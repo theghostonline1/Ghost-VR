@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 theghostonline
+// The community-mod install step (recipes in modrecipes.json) on node's file system: which releases it
+// fetches, which files land beside the game, OpenComposite in place of a mod's OpenVR, and the folder
+// put back by Remove. Downloads and unpacking are stand-ins that make each archive's known contents.
+import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
+  writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {basename, dirname, join} from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const source = join(here, '../../app/ghost-vr/src/data');
+const temp = mkdtempSync(join(tmpdir(), 'gv-mods-'));
+let failed = 0;
+const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
+const list = path => readdirSync(path).map(name => {
+  const info = statSync(join(path, name));
+  return {name, isDirectory: info.isDirectory(), size: info.size};
+});
+const text = path => readFileSync(path, 'utf8');
+const task = work => ({done: Promise.resolve().then(work), cancel() {}, subscribe: () => () => {}});
+const put = (root, files) => {
+  for (const [rel, body] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, rel)), {recursive: true});
+    writeFileSync(join(root, rel), body);
+  }
+};
+
+const RECIPES = {
+  'steam:1': {game: 'Pick', mod: 'Pick VR', by: 'a', page: 'p', exe: 'Pick_Steam.exe',
+    parts: [{repo: 'a/pick', asset: '^PICK_v.*\\.zip$', from: 'files', files: ['proxy.dll', 'pick.ini'], keep: ['pick.ini']}],
+    overrides: 'dinput8=n,b'},
+  'steam:2': {game: 'Bare', mod: 'Bare VR', by: 'b', page: 'p', exe: 'Bare.exe',
+    parts: [{repo: 'b/bare', asset: '^dxgi\\.dll$'}], overrides: 'dxgi=n,b'},
+  'steam:3': {game: 'Unity', mod: 'Unity VR', by: 'c', page: 'p', exe: 'Unity.exe', args: '-vrmode OpenVR',
+    parts: [{repo: 'c/unity', asset: '^UnityVR_v.*\\.zip$'}], overrides: 'winhttp=n,b',
+    writes: [{path: 'VRMODE.txt', text: 'SteamVR'}]},
+  'steam:4': {game: 'Two', mod: 'Two VR', by: 'd', page: 'p', exe: 'Two.exe',
+    parts: [{repo: 'Loader/Loader', tag: 'v6', asset: '^Loader-x64\\.zip$'}, {repo: 'd/two', asset: '^Two-.*\\.zip$', pre: true}]},
+  'steam:5': {game: 'Old', mod: 'Old VR', by: 'e', page: 'p', exe: 'Old.exe', parts: [{repo: 'e/old', asset: '^OldVR\\.zip$'}]},
+};
+// Archive contents by asset name; '32' marks a 32-bit DLL for the api stand-in.
+const ZIPS = {
+  'PICK_v1.zip': {'PICK/files/proxy.dll': 'mod', 'PICK/files/pick.ini': 'defaults', 'PICK/README.md': 'x', 'PICK/source/a.cpp': 'x'},
+  'UnityVR_v2.zip': {'UnityVR/BepInEx/plugins/vr.dll': 'plugin', 'UnityVR/winhttp.dll': 'doorstop',
+    'UnityVR/Unity_Data/Plugins/openvr_api.dll': 'modopenvr', 'UnityVR/Unity_Data/globalgamemanagers': 'modded'},
+  'Loader-x64.zip': {'BepInEx/core/Loader.dll': 'loader', 'winhttp.dll': 'doorstop'},
+  'Two-1.zip': {'BepInEx/plugins/two.dll': 'plugin', 'Two_Data/Plugins/x86_64/openvr_api.dll': 'modopenvr'},
+  'OldVR.zip': {'openvr_api.dll': '32', 'oldvr.dll': 'mod'},
+  'opencomposite.zip': {'openvr_api.dll': 'opencomposite'},
+};
+const RELEASES = {
+  'a/pick': ['PICK_v1.zip', 'PICK_v1.zip.sha256'], 'b/bare': ['dxgi.dll'], 'c/unity': ['UnityVR_v2.zip'],
+  'Loader/Loader': ['Loader-x64.zip', 'Loader-x86.zip'], 'd/two': ['Two-1.zip'], 'e/old': ['OldVR.zip'],
+};
+const asked = [];
+globalThis.__gvData = join(temp, 'data');
+globalThis.__gvFs = {
+  readDir: list, exists: existsSync, rename: renameSync, chmod: chmodSync,
+  mkdir: (path, options) => mkdirSync(path, options),
+  remove: path => rmSync(path, {recursive: true, force: true}),
+  removeTree: path => rmSync(path, {recursive: true, force: true}),
+  readFile: text,
+  writeFile: (path, body) => writeFileSync(path, body),
+};
+globalThis.__gvArchives = {extract: ({sources, destination}) => task(() => {
+  mkdirSync(destination, {recursive: true});
+  put(destination, ZIPS[basename(sources[0])] || {});
+})};
+globalThis.__gvDownloads = {enqueue: ({url, destination}) => task(() => {
+  asked.push(url);
+  mkdirSync(dirname(destination), {recursive: true});
+  writeFileSync(destination, basename(destination) === 'dxgi.dll' ? 'bare' : 'zip');
+})};
+globalThis.__gvHttp = {request: async url => {
+  asked.push(url);
+  const repo = /repos\/(.+?)\/releases/.exec(url)[1];
+  const release = tag => ({tag_name: tag, draft: false,
+    assets: RELEASES[repo].map(name => ({name, size: 3, browser_download_url: `https://github.com/${repo}/${tag}/${name}`}))});
+  if (url.endsWith('?per_page=10')) return {ok: true, json: async () => [{tag_name: 'draft', draft: true, assets: []}, release('pre-1')]};
+  return {ok: true, json: async () => release(/tags\/(.+)$/.exec(url)?.[1] || `${repo.split('/')[1]}-latest`)};
+}};
+globalThis.__gvTool = async (verb, args) => {
+  if (verb !== 'api') throw new Error(`no ${verb} here`);
+  return {machine: text(args.path) === '32' ? 0x14c : 0x8664};
+};
+
+const stubs = join(temp, 'stubs');
+mkdirSync(stubs);
+const url = name => pathToFileURL(join(stubs, name)).href;
+writeFileSync(join(stubs, 'core.mjs'), `export const FileSystem = globalThis.__gvFs, Archives = globalThis.__gvArchives,
+  Downloads = globalThis.__gvDownloads, Http = globalThis.__gvHttp, Platform = {OS: 'test'};`);
+writeFileSync(join(stubs, 'state.mjs'), 'export const DATA_DIR = globalThis.__gvData, note = () => {};');
+writeFileSync(join(stubs, 'tiles.mjs'), "export const publishTile = async () => 'FAKE79009', removeTile = async () => {};");
+writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = (...args) => globalThis.__gvTool(...args);');
+writeFileSync(join(stubs, 'entry.mjs'), 'export const gameData = () => ({});');
+writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false});');
+writeFileSync(join(stubs, 'uevr.mjs'), 'export const UEVR_BUILD = {}, UEVR_PROFILE = "uevr-profile", uevrPack = () => null, profileUrl = () => "", isUevrProfile = () => false;');
+writeFileSync(join(stubs, 'mods.mjs'), text(join(source, 'mods.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;')
+  .replace("import RECIPES from './modrecipes.json';", `const RECIPES = ${JSON.stringify(RECIPES)};`));
+writeFileSync(join(stubs, 'install.mjs'), text(join(source, 'install.js'))
+  .replace("'@ps5-react/core'", `'${url('core.mjs')}'`)
+  .replace("'./state.js'", `'${url('state.mjs')}'`)
+  .replace("'./tiles.js'", `'${url('tiles.mjs')}'`)
+  .replace("'./engine.js'", `'${url('engine.mjs')}'`)
+  .replace("'./entry.js'", `'${url('entry.mjs')}'`)
+  .replace("'./steam.js'", `'${url('steam.mjs')}'`)
+  .replace("'./uevr.js'", `'${url('uevr.mjs')}'`)
+  .replace("'./mods.js'", `'${url('mods.mjs')}'`)
+  .replace("'./detect.js'", `'${pathToFileURL(join(source, 'detect.js')).href}'`)
+  .replace("'./realvr.js'", `'${pathToFileURL(join(source, 'realvr.js')).href}'`));
+const {runInstall, restoreFolder} = await import(url('install.mjs'));
+
+const install = async (id, files, jobSource = 'folder') => {
+  const path = join(temp, 'games', String(id));
+  if (!existsSync(path)) put(path, files);
+  asked.length = 0;
+  const record = await runInstall({source: jobSource, state: 'running', detail: {path}},
+    {k: `steam:${id}`, n: RECIPES[`steam:${id}`]?.game || 'None', t: 'mod', i: {}}, () => {});
+  return {path, record};
+};
+const has = (path, rel) => existsSync(join(path, rel));
+
+// A part taken from one folder of the zip, two files of it; the recipe names the program.
+let {path, record} = await install(1, {'Pick_Steam.exe': 'exe', 'tools/BiggerHelper.exe': 'x'.repeat(50)});
+expect('method is mod', record.method === 'mod');
+expect("the recipe's program, not the biggest", record.exe === 'Pick_Steam.exe');
+expect('only the named files, beside the program', text(join(path, 'proxy.dll')) === 'mod' && has(path, 'pick.ini') &&
+  !has(path, 'README.md') && !has(path, 'source') && !has(path, 'files'));
+expect('overrides recorded for the entry', record.overrides === 'dinput8=n,b');
+expect('version is the release', record.version === 'pick-latest');
+expect('no stage left', !has(path, '.ghostvr-stage'));
+writeFileSync(join(path, 'pick.ini'), 'mine');
+({record} = await install(1));
+expect('a second install fetches nothing', asked.length === 0 && record.version === 'pick-latest');
+await install(1, null, 'vr');
+expect("Reinstall VR fetches again and keeps the player's settings", asked.length > 0 && text(join(path, 'pick.ini')) === 'mine');
+expect('and replaces its own file without calling it the original', !has(path, `proxy.dll.ghostvr-orig`));
+restoreFolder(path);
+expect('Remove takes the mod out, the game stays', !has(path, 'proxy.dll') && has(path, 'Pick_Steam.exe'));
+
+// A release that is one bare DLL, beside a program deep in the folder.
+({path, record} = await install(2, {'Sources/Bin/Bare.exe': 'exe', 'Bare.exe.lnk': 'x'}));
+expect('bare DLL beside the program', record.exe === 'Sources/Bin/Bare.exe' && text(join(path, 'Sources/Bin/dxgi.dll')) === 'bare');
+
+// A Unity mod with its own loader and OpenVR: the game's openvr_api.dll was there first.
+({path, record} = await install(3, {'Unity.exe': 'exe', 'Unity_Data/Plugins/openvr_api.dll': 'gameopenvr',
+  'Unity_Data/globalgamemanagers': 'original'}));
+expect('the zip folder goes in the root', text(join(path, 'BepInEx/plugins/vr.dll')) === 'plugin' && has(path, 'winhttp.dll'));
+expect("the game's file stays as its original", text(join(path, 'Unity_Data/globalgamemanagers')) === 'modded' &&
+  text(join(path, 'Unity_Data/globalgamemanagers.ghostvr-orig')) === 'original');
+expect('OpenComposite in place of OpenVR', text(join(path, 'Unity_Data/Plugins/openvr_api.dll')) === 'opencomposite');
+expect("the game's own OpenVR kept as the original, not the mod's",
+  text(join(path, 'Unity_Data/Plugins/openvr_api.dll.ghostvr-orig')) === 'gameopenvr');
+expect('OpenComposite settings beside it', has(path, 'Unity_Data/Plugins/opencomposite.ini'));
+expect('launch arguments from the recipe', record.args === '-vrmode OpenVR');
+expect('a written file', text(join(path, 'VRMODE.txt')) === 'SteamVR');
+restoreFolder(path);
+expect('Remove brings back the game OpenVR and data', text(join(path, 'Unity_Data/Plugins/openvr_api.dll')) === 'gameopenvr' &&
+  text(join(path, 'Unity_Data/globalgamemanagers')) === 'original');
+expect('and leaves no mod file', !has(path, 'winhttp.dll') && !has(path, 'BepInEx') && !has(path, 'VRMODE.txt') &&
+  !has(path, 'Unity_Data/Plugins/opencomposite.ini'));
+
+// Two parts in order: a loader pinned to its tag, then a mod that only has pre-releases.
+({path, record} = await install(4, {'Two.exe': 'exe'}));
+expect('loader asked for at its tag', asked.some(u => u.endsWith('/repos/Loader/Loader/releases/tags/v6')));
+expect('pre-releases listed, the draft skipped', asked.some(u => u.endsWith('/repos/d/two/releases?per_page=10')) && record.version === 'v6 + pre-1');
+expect('both parts in place', has(path, 'BepInEx/core/Loader.dll') && has(path, 'BepInEx/plugins/two.dll'));
+expect('the 64-bit mod OpenVR became OpenComposite', text(join(path, 'Two_Data/Plugins/x86_64/openvr_api.dll')) === 'opencomposite');
+
+// A 32-bit OpenVR mod keeps its own DLL.
+({path} = await install(5, {'Old.exe': 'exe'}));
+expect('32-bit OpenVR left alone', text(join(path, 'openvr_api.dll')) === '32' && !has(path, 'opencomposite.ini'));
+
+// No recipe: a clear error.
+let message = '';
+try { await install(9, {'Game.exe': 'exe'}); } catch (error) { message = error.message; }
+expect('no recipe, no install', /No VR mod recipe/.test(message));
+
+rmSync(temp, {recursive: true, force: true});
+console.log(failed ? `mods: ${failed} FAILED` : 'mods: all passed');
+process.exit(failed ? 1 : 0);

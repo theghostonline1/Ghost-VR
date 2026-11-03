@@ -1,0 +1,60 @@
+{
+ "steam:960990": {
+  "game": "Beyond: Two Souls",
+  "mod": "Beyond: Two Souls VR Mod", "by": "adore11s", "page": "https://github.com/adore11s/Beyond-Two-Souls-VR-Mod",
+  "exe": "BeyondTwoSouls_Steam.exe",
+  "parts": [
+   {"repo": "adore11s/Beyond-Two-Souls-VR-Mod", "asset": "^B2S_VR_MOD_v.*\\.zip$", "from": "files",
+    "files": ["dinput8.dll", "b2svr.ini"], "keep": ["b2svr.ini"]}
+  ],
+  "overrides": "dinput8=n,b",
+  "vr": "openxr",
+  "checked": "2026-11-03, v0.17.16: files/dinput8.dll and b2svr.ini beside the exe (its GUIDE.md); OpenXR loader linked in"
+ },
+ "steam:1465360": {
+  "game": "SnowRunner",
+  "mod": "SnowRunner VR", "by": "Timguin-87", "page": "https://github.com/Timguin-87/Snowrunner-VR",
+  "exe": "SnowRunner.exe",
+  "parts": [
+   {"repo": "Timguin-87/Snowrunner-VR", "asset": "^dxgi\\.dll$"}
+  ],
+  "overrides": "dxgi=n,b",
+  "vr": "openxr",
+  "checked": "2026-11-03, v0.5: the release is dxgi.dll alone, next to SnowRunner.exe (its README); OpenXR linked in"
+ },
+ "steam:681280": {
+  "game": "Descenders",
+  "mod": "Descenders VR Mod", "by": "kyanite-rock", "page": "https://github.com/kyanite-rock/DescendersVRMod",
+  "exe": "Descenders.exe",
+  "args": "-vrmode OpenVR",
+  "parts": [
+   {"repo": "kyanite-rock/DescendersVRMod", "asset": "^DescendersVRMod_v.*\\.zip$"}
+  ],
+  "overrides": "winhttp=n,b",
+  "vr": "openvr",
+  "checked": "2026-11-03, v1.0.6: the zip's folder goes in the game's root (BepInEx 5, the plugin, Unity's VR files); -vrmode OpenVR from its README"
+ },
+ "steam:1353230": {
+  "game": "Bomb Rush Cyberfunk",
+  "mod": "Bomb Rush Cyberfunk VR", "by": "AstienVR", "page": "https://github.com/AstienVR/Bomb_Rush_Cyberfunk_VR",
+  "exe": "Bomb Rush Cyberfunk.exe",
+  "parts": [
+   {"repo": "AstienVR/Bomb_Rush_Cyberfunk_VR", "asset": "^BombRushCyberFunk_VR\\.zip$"}
+  ],
+  "overrides": "winhttp=n,b",
+  "vr": "openvr",
+  "checked": "2026-11-03, 1.0.0: the zip goes in the game's root (BepInEx 5 with winhttp.dll, the plugin, SteamVR's Unity files, openvr_api.dll)"
+ },
+ "steam:2527500": {
+  "game": "MiSide",
+  "mod": "MiSide VR", "by": "Glitchtest51", "page": "https://github.com/Glitchtest51/MiSide_VR",
+  "exe": "MiSideFull.exe",
+  "parts": [
+   {"repo": "BepInEx/BepInEx", "tag": "v6.0.0-pre.2", "asset": "^BepInEx-Unity\\.IL2CPP-win-x64-6\\.0\\.0-pre\\.2\\.zip$"},
+   {"repo": "Glitchtest51/MiSide_VR", "asset": "^MiSide_VR-.*\\.zip$"}
+  ],
+  "overrides": "winhttp=n,b",
+  "vr": "openvr",
+  "checked": "2026-11-03, 0.9.0: BepInEx IL2CPP 6.0.0-pre.2 first, as its author asks, then the mod's zip in the game's root (OpenVR through Unity's XR plugin)"
+ }
+}

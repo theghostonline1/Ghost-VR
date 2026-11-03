@@ -1,0 +1,5 @@
+{
+    "auto_standing_height_frame_delay": 60,
+    "auto_standing_height_grace_s": 3.0,
+    "auto_standing_height_openxr": true
+}

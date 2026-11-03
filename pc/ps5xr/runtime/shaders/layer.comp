@@ -1,0 +1,158 @@
+#version 450
+/*
+ * PS5XR layer pass: blends one composition layer into one eye of an output
+ * buffer that already holds the layers below it (PLAN B3).
+ *
+ * The output buffer is what Hmd2 reads: RGBA8, display-encoded (sRGB) values,
+ * both eyes side by side. Each invocation shoots the ray of one output pixel
+ * through the layer: a quad (plane), a cylinder (XR_KHR_composition_layer_cylinder)
+ * or a projection layer after the first one (rotation only). Pixels the layer
+ * does not cover are not written, so the layers below stay bit-exact.
+ *
+ * Blending is in linear light, as the OpenXR spec composes: the layer's texel
+ * (sRGB views decode in the sampler, UNORM sources are display values and are
+ * decoded here), color scale and bias, then premultiplied or unpremultiplied
+ * "over". Quads are seen from their front (+Z) side only, as Monado draws them;
+ * the cylinder conventions also follow Monado's layer.comp.
+ *
+ * TYPE_SHRINK is not a layer: it fills the eye from a first projection layer bigger
+ * than the output (a game's own supersampling), with four bilinear taps across each
+ * output pixel's footprint averaged in linear light, so every texel counts.
+ *
+ * Build: shaders/build.sh writes layer_comp.h (SPIR-V words) next to the C code.
+ */
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2DArray src;
+layout(set = 0, binding = 1, std430) buffer Out { uint px[]; } dst;
+
+/* Same layout as layer_pass in xr_vulkan.c. */
+layout(push_constant, std430) uniform Pass {
+    uvec4 out_dim;   /* eye width, eye height, the eye's first texel, row pitch in texels */
+    uvec4 rect;      /* pixels this pass covers in the eye: x0, y0, x1, y1 */
+    vec4 tan;        /* the output eye's tangents: left, right, up, down (all positive) */
+    vec4 row0;       /* output eye view space -> layer space: rotation rows, w = translation */
+    vec4 row1;
+    vec4 row2;
+    vec4 shape;      /* quad: width, height; cylinder: radius (0 = infinite), central angle, aspect;
+                        projection: the layer view's tangents left, right, up, down */
+    vec4 uv;         /* sub-image in the texture: offset xy, size zw (0..1) */
+    vec4 scale;      /* XR_KHR_composition_layer_color_scale_bias */
+    vec4 bias;
+    ivec4 mode;      /* type, flags, array layer, - */
+} p;
+
+const int TYPE_PROJECTION = 0;
+const int TYPE_QUAD = 1;
+const int TYPE_CYLINDER = 2;
+const int TYPE_SHRINK = 3;
+
+const int FLAG_BLEND = 1;       /* XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT */
+const int FLAG_UNPREMUL = 2;    /* XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT */
+const int FLAG_INVERT = 4;      /* XR_COMPOSITION_LAYER_INVERTED_ALPHA_BIT_EXT */
+const int FLAG_DECODE = 8;      /* UNORM source: its values are display-encoded */
+
+const float PI = 3.14159265358979;
+
+vec3 to_linear(vec3 c)
+{
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045)));
+}
+
+vec3 to_srgb(vec3 c)
+{
+    c = clamp(c, 0.0, 1.0);
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, greaterThanEqual(c, vec3(0.0031308)));
+}
+
+/* The layer's texture coordinate (0..1 over its sub-image) hit by ray o + t d
+ * (layer space), or false when the ray misses it. */
+bool hit(vec3 o, vec3 d, out vec2 st)
+{
+    st = vec2(0.0);
+    if (p.mode.x == TYPE_QUAD) {
+        /* Front side only: the ray has to travel toward -Z from in front of it. */
+        if (d.z > -1e-6 || o.z <= 0.0)
+            return false;
+        vec3 q = o + d * (-o.z / d.z);
+        st = vec2(q.x / p.shape.x + 0.5, 0.5 - q.y / p.shape.y);
+    } else if (p.mode.x == TYPE_CYLINDER) {
+        float radius = p.shape.x, angle = p.shape.y, height = angle / p.shape.z; /* height in radii */
+        vec3 on;
+        float y;
+        if (radius == 0.0) {
+            on = d;
+            y = d.y / length(d.xz);
+        } else {
+            /* Ray against the infinite cylinder around Y; the far hit is the
+             * inside face, which is the one the texture is on. */
+            float a = 1.0 - d.y * d.y;
+            float b = dot(o.xz, d.xz);
+            float c = dot(o.xz, o.xz) - radius * radius;
+            float h = b * b - a * c;
+            if (a < 1e-8 || h < 0.0)
+                return false;
+            float t = (-b + sqrt(h)) / a;
+            if (t < 0.0)
+                return false;
+            on = o + d * t;
+            y = on.y / radius;
+        }
+        float lon = atan(on.x, -on.z);
+        st = vec2(lon / angle + 0.5, 0.5 - y / height);
+    } else {
+        /* Another projection view: only the direction matters. */
+        if (d.z > -1e-6)
+            return false;
+        vec2 t = d.xy / -d.z;
+        st = vec2((t.x + p.shape.x) / (p.shape.x + p.shape.y), (p.shape.z - t.y) / (p.shape.z + p.shape.w));
+    }
+    return all(greaterThanEqual(st, vec2(0.0))) && all(lessThanEqual(st, vec2(1.0)));
+}
+
+void main()
+{
+    uint x = p.rect.x + gl_GlobalInvocationID.x, y = p.rect.y + gl_GlobalInvocationID.y;
+    if (x >= p.rect.z || y >= p.rect.w)
+        return;
+    vec2 f = (vec2(x, y) + 0.5) / vec2(p.out_dim.xy);
+    if (p.mode.x == TYPE_SHRINK) {
+        vec2 half_texel = 0.5 / vec2(textureSize(src, 0).xy);
+        vec2 lo = p.uv.xy + half_texel, hi = p.uv.xy + p.uv.zw - half_texel;
+        vec2 centre = p.uv.xy + f * p.uv.zw, reach = 0.25 * p.uv.zw / vec2(p.out_dim.xy);
+        vec3 sum = vec3(0.0);
+        for (int j = 0; j < 4; j++) {
+            vec2 at = centre + reach * vec2((j & 1) != 0 ? 1.0 : -1.0, (j & 2) != 0 ? 1.0 : -1.0);
+            vec3 c = textureLod(src, vec3(clamp(at, lo, hi), float(p.mode.z)), 0.0).rgb;
+            sum += (p.mode.y & FLAG_DECODE) != 0 ? to_linear(c) : c;
+        }
+        dst.px[p.out_dim.z + y * p.out_dim.w + x] = packUnorm4x8(vec4(to_srgb(sum * 0.25), 1.0));
+        return;
+    }
+    /* The pixel's ray in the output eye's view space (-Z forward, Y up). */
+    vec3 d = normalize(vec3(mix(-p.tan.x, p.tan.y, f.x), mix(p.tan.z, -p.tan.w, f.y), -1.0));
+    vec3 o = vec3(p.row0.w, p.row1.w, p.row2.w);
+    d = vec3(dot(p.row0.xyz, d), dot(p.row1.xyz, d), dot(p.row2.xyz, d));
+    vec2 st;
+    if (!hit(o, d, st))
+        return;
+    /* Bilinear taps stay inside the sub-image, so texels beside it (the other eye of a
+     * side-by-side image, an atlas neighbour) never bleed in at the layer's edges. */
+    vec2 texel = 0.5 / vec2(textureSize(src, 0).xy);
+    vec2 coord = clamp(p.uv.xy + st * p.uv.zw, p.uv.xy + texel, p.uv.xy + p.uv.zw - texel);
+    vec4 c = textureLod(src, vec3(coord, float(p.mode.z)), 0.0);
+    int flags = p.mode.y;
+    if ((flags & FLAG_DECODE) != 0)
+        c.rgb = to_linear(c.rgb);
+    if ((flags & FLAG_BLEND) == 0)
+        c.a = 1.0;
+    else if ((flags & FLAG_INVERT) != 0)
+        c.a = 1.0 - c.a;
+    c = clamp(c * p.scale + p.bias, 0.0, 1.0);
+    uint i = p.out_dim.z + y * p.out_dim.w + x;
+    vec4 under = unpackUnorm4x8(dst.px[i]);
+    vec3 below = to_linear(under.rgb);
+    vec3 rgb = (flags & FLAG_UNPREMUL) != 0 ? mix(below, c.rgb, c.a) : c.rgb + below * (1.0 - c.a);
+    float a = c.a + under.a * (1.0 - c.a);
+    dst.px[i] = packUnorm4x8(vec4(to_srgb(rgb), a));
+}

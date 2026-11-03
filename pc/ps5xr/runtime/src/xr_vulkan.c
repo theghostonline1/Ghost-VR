@@ -1,0 +1,1463 @@
+/*
+ * PS5XR - Vulkan: XR_KHR_vulkan_enable2 / XR_KHR_vulkan_enable, swapchains and
+ * the compositor.
+ *
+ * The compositor copies the first projection layer's two views into one of three
+ * host-visible buffers, side by side, on the app's own queue. Every other layer
+ * (quads, cylinders, later projection layers) is blended on top by the layer
+ * pass, a compute shader (shaders/layer.comp) that writes only the pixels the
+ * layer covers, so the projection picture stays bit-exact around it. RADV on this
+ * console maps direct memory at the same address for the CPU and the GPU
+ * (PS5_Mesa winsys: bo->va = memory.cpu), so the mapped pointer is the address
+ * Hmd2's linear T# points at. After the copy's fence, psvr2_submit hands the
+ * buffer to Hmd2's reprojection with the pose it was rendered with.
+ */
+#include "xr_internal.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "layer_comp.h" /* SPIR-V of shaders/layer.comp */
+
+/* RADV, linked into the title. A hosted build (wineopenxr.prx) has no RADV
+ * of its own: the host's driver comes through xrSetVulkanLoaderPS5XR. */
+#ifndef PS5XR_HOSTED
+extern VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance instance, const char *name)
+    __attribute__((weak));
+#endif
+
+static PFN_vkGetInstanceProcAddr gipa_of(ps5xr_instance *inst)
+{
+    if (inst && inst->vk_gipa)
+        return inst->vk_gipa;
+    if (g_host_vk_gipa)
+        return g_host_vk_gipa;
+#ifdef PS5XR_HOSTED
+    return NULL;
+#else
+    return (PFN_vkGetInstanceProcAddr)vk_icdGetInstanceProcAddr;
+#endif
+}
+
+/* -- graphics requirements and device creation ------------------------------------ */
+static XrResult XRAPI_CALL x_GetVulkanGraphicsRequirementsKHR(XrInstance instance, XrSystemId id,
+                                                              XrGraphicsRequirementsVulkanKHR *req)
+{
+    if (!inst_get(instance))
+        return XR_ERROR_HANDLE_INVALID;
+    if (id != PS5XR_SYSTEM_ID)
+        return XR_ERROR_SYSTEM_INVALID;
+    req->minApiVersionSupported = XR_MAKE_VERSION(1, 0, 0);
+    req->maxApiVersionSupported = XR_MAKE_VERSION(1, 4, 0);
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_CreateVulkanInstanceKHR(XrInstance instance, const XrVulkanInstanceCreateInfoKHR *info,
+                                                     VkInstance *out, VkResult *vkr)
+{
+    ps5xr_instance *inst = inst_get(instance);
+    if (!inst)
+        return XR_ERROR_HANDLE_INVALID;
+    if (info->systemId != PS5XR_SYSTEM_ID)
+        return XR_ERROR_SYSTEM_INVALID;
+    PFN_vkGetInstanceProcAddr gipa = info->pfnGetInstanceProcAddr ? info->pfnGetInstanceProcAddr : gipa_of(NULL);
+    if (!gipa)
+        return XR_ERROR_RUNTIME_FAILURE;
+    inst->vk_gipa = gipa;
+    PFN_vkCreateInstance create = (PFN_vkCreateInstance)gipa(VK_NULL_HANDLE, "vkCreateInstance");
+    if (!create)
+        return XR_ERROR_RUNTIME_FAILURE;
+    *vkr = create(info->vulkanCreateInfo, info->vulkanAllocator, out);
+    if (*vkr == VK_SUCCESS)
+        inst->vk_inst = *out;
+    XRLOG("vulkan: instance -> %d", *vkr);
+    return XR_SUCCESS;
+}
+
+static VkPhysicalDevice first_device(PFN_vkGetInstanceProcAddr gipa, VkInstance vki)
+{
+    PFN_vkEnumeratePhysicalDevices en = (PFN_vkEnumeratePhysicalDevices)gipa(vki, "vkEnumeratePhysicalDevices");
+    uint32_t n = 1;
+    VkPhysicalDevice dev = VK_NULL_HANDLE;
+    if (!en || en(vki, &n, &dev) < 0 || !n)
+        return VK_NULL_HANDLE;
+    return dev;
+}
+
+static XrResult XRAPI_CALL x_GetVulkanGraphicsDevice2KHR(XrInstance instance, const XrVulkanGraphicsDeviceGetInfoKHR *info,
+                                                         VkPhysicalDevice *dev)
+{
+    ps5xr_instance *inst = inst_get(instance);
+    if (!inst)
+        return XR_ERROR_HANDLE_INVALID;
+    PFN_vkGetInstanceProcAddr gipa = gipa_of(inst);
+    inst->vk_inst = info->vulkanInstance;
+    *dev = gipa ? first_device(gipa, info->vulkanInstance) : VK_NULL_HANDLE;
+    return *dev ? XR_SUCCESS : XR_ERROR_RUNTIME_FAILURE;
+}
+
+static XrResult XRAPI_CALL x_GetVulkanGraphicsDeviceKHR(XrInstance instance, XrSystemId id, VkInstance vki,
+                                                        VkPhysicalDevice *dev)
+{
+    (void)id;
+    XrVulkanGraphicsDeviceGetInfoKHR info = {XR_TYPE_VULKAN_GRAPHICS_DEVICE_GET_INFO_KHR};
+    info.systemId = PS5XR_SYSTEM_ID;
+    info.vulkanInstance = vki;
+    return x_GetVulkanGraphicsDevice2KHR(instance, &info, dev);
+}
+
+static XrResult XRAPI_CALL x_CreateVulkanDeviceKHR(XrInstance instance, const XrVulkanDeviceCreateInfoKHR *info,
+                                                   VkDevice *out, VkResult *vkr)
+{
+    ps5xr_instance *inst = inst_get(instance);
+    if (!inst)
+        return XR_ERROR_HANDLE_INVALID;
+    PFN_vkGetInstanceProcAddr gipa = info->pfnGetInstanceProcAddr ? info->pfnGetInstanceProcAddr : gipa_of(inst);
+    /* vkCreateDevice is an instance-level command: look it up on the instance. */
+    PFN_vkCreateDevice create = (PFN_vkCreateDevice)gipa(inst->vk_inst, "vkCreateDevice");
+    if (!create)
+        return XR_ERROR_RUNTIME_FAILURE;
+    *vkr = create(info->vulkanPhysicalDevice, info->vulkanCreateInfo, info->vulkanAllocator, out);
+    XRLOG("vulkan: device -> %d", *vkr);
+    return XR_SUCCESS;
+}
+
+/* XR_KHR_vulkan_enable: the app creates the instance and the device itself and
+ * needs nothing extra from them. */
+static XrResult empty_string(uint32_t cap, uint32_t *count, char *buffer)
+{
+    *count = 1;
+    if (!cap)
+        return XR_SUCCESS;
+    buffer[0] = 0;
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_GetVulkanInstanceExtensionsKHR(XrInstance instance, XrSystemId id, uint32_t cap,
+                                                            uint32_t *count, char *buffer)
+{
+    (void)id;
+    if (!inst_get(instance))
+        return XR_ERROR_HANDLE_INVALID;
+    return empty_string(cap, count, buffer);
+}
+
+static XrResult XRAPI_CALL x_GetVulkanDeviceExtensionsKHR(XrInstance instance, XrSystemId id, uint32_t cap,
+                                                          uint32_t *count, char *buffer)
+{
+    (void)id;
+    if (!inst_get(instance))
+        return XR_ERROR_HANDLE_INVALID;
+    return empty_string(cap, count, buffer);
+}
+
+/* -- frame timing (PLAN B6) ---------------------------------------------------------- */
+/* Timestamps on the app's queue: one at xrBeginFrame (vk_frame_begin), one where the
+ * compositor's command buffer starts (all the app sent for the frame is done by then) and one
+ * where it ends. The first two give the app's GPU time per frame, as SteamVR measures it
+ * (work submitted between WaitGetPoses and Submit); the last two the compositor's. */
+static void timing_init(ps5xr_session *s)
+{
+    const vkfns *v = &s->vk;
+    if (!v->GetPhysicalDeviceQueueFamilyProperties || !v->GetPhysicalDeviceProperties || !v->CreateQueryPool ||
+        !v->DestroyQueryPool || !v->CmdResetQueryPool || !v->CmdWriteTimestamp || !v->GetQueryPoolResults)
+        return;
+    uint32_t n = 0;
+    v->GetPhysicalDeviceQueueFamilyProperties(s->vk_phys, &n, NULL);
+    VkQueueFamilyProperties qf[16];
+    n = n > 16 ? 16 : n;
+    v->GetPhysicalDeviceQueueFamilyProperties(s->vk_phys, &n, qf);
+    VkPhysicalDeviceProperties props;
+    v->GetPhysicalDeviceProperties(s->vk_phys, &props);
+    const uint32_t bits = s->queue_family < n ? qf[s->queue_family].timestampValidBits : 0;
+    if (!bits || props.limits.timestampPeriod <= 0) {
+        XRLOG("vulkan: no GPU timestamps on this queue: frame times are the CPU's");
+        return;
+    }
+    VkQueryPoolCreateInfo qi = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    qi.queryCount = TS_SLOTS * 3;
+    VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    ai.commandPool = s->cmd_pool;
+    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ai.commandBufferCount = TS_SLOTS;
+    if (v->CreateQueryPool(s->vk_device, &qi, NULL, &s->ts_pool) != VK_SUCCESS)
+        return;
+    if (v->AllocateCommandBuffers(s->vk_device, &ai, s->ts_cmd) != VK_SUCCESS) {
+        v->DestroyQueryPool(s->vk_device, s->ts_pool, NULL);
+        s->ts_pool = VK_NULL_HANDLE;
+        return;
+    }
+    for (uint32_t i = 0; i < TS_SLOTS; i++) {
+        VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        bi.flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
+        v->BeginCommandBuffer(s->ts_cmd[i], &bi);
+        v->CmdResetQueryPool(s->ts_cmd[i], s->ts_pool, i * 3, 3);
+        v->CmdWriteTimestamp(s->ts_cmd[i], VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s->ts_pool, i * 3);
+        v->EndCommandBuffer(s->ts_cmd[i]);
+    }
+    s->ts_ns = props.limits.timestampPeriod;
+    s->ts_mask = bits >= 64 ? ~0ull : (1ull << bits) - 1;
+    XRLOG("vulkan: GPU timestamps on (%.2f ns a tick, %u bits)", s->ts_ns, bits);
+}
+
+void vk_frame_begin(ps5xr_session *s)
+{
+    if (!s->ts_pool || !s->out_started)
+        return;
+    const uint32_t slot = (s->ts_slot + 1) % TS_SLOTS;
+    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &s->ts_cmd[slot];
+    s->ts_begun = s->vk.QueueSubmit(s->queue, 1, &si, VK_NULL_HANDLE) == VK_SUCCESS;
+    s->ts_slot = slot;
+}
+
+/* After the compositor's fence: the frame's GPU times. */
+static void timing_read(ps5xr_session *s)
+{
+    uint64_t t[3];
+    if (s->vk.GetQueryPoolResults(s->vk_device, s->ts_pool, s->ts_slot * 3, 3, sizeof t, t, sizeof t[0],
+                                  VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+        return;
+    const double ms = s->ts_ns / 1e6;
+    s->perf.app_gpu_ms = (float)(((t[1] - t[0]) & s->ts_mask) * ms);
+    s->perf.comp_gpu_ms = (float)(((t[2] - t[1]) & s->ts_mask) * ms);
+    psvr2_note_gpu((uint64_t)(s->perf.comp_gpu_ms * 1000.0f));
+}
+
+/* -- session ------------------------------------------------------------------------ */
+#define LOAD_DEV(name) s->vk.name = (PFN_vk##name)s->vk.GetDeviceProcAddr(s->vk_device, "vk" #name)
+
+XrResult vk_session_init(ps5xr_session *s, const XrGraphicsBindingVulkanKHR *b)
+{
+    if (!b->instance || !b->physicalDevice || !b->device)
+        return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    PFN_vkGetInstanceProcAddr gipa = gipa_of(s->inst);
+    if (!gipa)
+        return XR_ERROR_RUNTIME_FAILURE;
+    s->vk_instance = b->instance;
+    s->vk_phys = b->physicalDevice;
+    s->vk_device = b->device;
+    s->queue_family = b->queueFamilyIndex;
+    s->queue_index = b->queueIndex;
+    s->vk.GetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)gipa(b->instance, "vkGetDeviceProcAddr");
+    s->vk.GetPhysicalDeviceMemoryProperties =
+        (PFN_vkGetPhysicalDeviceMemoryProperties)gipa(b->instance, "vkGetPhysicalDeviceMemoryProperties");
+    s->vk.GetPhysicalDeviceFormatProperties =
+        (PFN_vkGetPhysicalDeviceFormatProperties)gipa(b->instance, "vkGetPhysicalDeviceFormatProperties");
+    if (!s->vk.GetDeviceProcAddr || !s->vk.GetPhysicalDeviceMemoryProperties)
+        return XR_ERROR_RUNTIME_FAILURE;
+    LOAD_DEV(CreateImage); LOAD_DEV(DestroyImage); LOAD_DEV(GetImageMemoryRequirements);
+    LOAD_DEV(AllocateMemory); LOAD_DEV(FreeMemory); LOAD_DEV(BindImageMemory);
+    LOAD_DEV(CreateBuffer); LOAD_DEV(DestroyBuffer); LOAD_DEV(GetBufferMemoryRequirements);
+    LOAD_DEV(BindBufferMemory); LOAD_DEV(MapMemory);
+    LOAD_DEV(CreateCommandPool); LOAD_DEV(DestroyCommandPool); LOAD_DEV(AllocateCommandBuffers);
+    LOAD_DEV(BeginCommandBuffer); LOAD_DEV(EndCommandBuffer); LOAD_DEV(ResetCommandBuffer);
+    LOAD_DEV(CmdPipelineBarrier); LOAD_DEV(CmdCopyImageToBuffer); LOAD_DEV(CmdBlitImage);
+    LOAD_DEV(CmdClearColorImage); LOAD_DEV(CmdFillBuffer);
+    LOAD_DEV(CreateFence); LOAD_DEV(DestroyFence); LOAD_DEV(WaitForFences); LOAD_DEV(ResetFences);
+    LOAD_DEV(GetFenceStatus); LOAD_DEV(QueueSubmit); LOAD_DEV(GetDeviceQueue); LOAD_DEV(DeviceWaitIdle);
+    if (!s->vk.QueueSubmit || !s->vk.CmdCopyImageToBuffer)
+        return XR_ERROR_RUNTIME_FAILURE;
+    /* The layer pass; without these the frame shows its first projection layer only. */
+    s->vk.GetPhysicalDeviceProperties =
+        (PFN_vkGetPhysicalDeviceProperties)gipa(b->instance, "vkGetPhysicalDeviceProperties");
+    LOAD_DEV(CreateImageView); LOAD_DEV(DestroyImageView); LOAD_DEV(CreateSampler); LOAD_DEV(DestroySampler);
+    LOAD_DEV(CreateShaderModule); LOAD_DEV(DestroyShaderModule);
+    LOAD_DEV(CreateDescriptorSetLayout); LOAD_DEV(DestroyDescriptorSetLayout);
+    LOAD_DEV(CreatePipelineLayout); LOAD_DEV(DestroyPipelineLayout);
+    LOAD_DEV(CreateComputePipelines); LOAD_DEV(DestroyPipeline);
+    LOAD_DEV(CreateDescriptorPool); LOAD_DEV(DestroyDescriptorPool);
+    LOAD_DEV(AllocateDescriptorSets); LOAD_DEV(UpdateDescriptorSets);
+    LOAD_DEV(CmdBindPipeline); LOAD_DEV(CmdBindDescriptorSets); LOAD_DEV(CmdPushConstants); LOAD_DEV(CmdDispatch);
+    /* Frame timing; without these the frame times are the CPU's only. */
+    s->vk.GetPhysicalDeviceQueueFamilyProperties = (PFN_vkGetPhysicalDeviceQueueFamilyProperties)gipa(
+        b->instance, "vkGetPhysicalDeviceQueueFamilyProperties");
+    LOAD_DEV(CreateQueryPool); LOAD_DEV(DestroyQueryPool); LOAD_DEV(CmdResetQueryPool); LOAD_DEV(CmdWriteTimestamp);
+    LOAD_DEV(GetQueryPoolResults);
+    s->vk.GetDeviceQueue(s->vk_device, s->queue_family, s->queue_index, &s->queue);
+    s->vk.GetPhysicalDeviceMemoryProperties(s->vk_phys, &s->memprops);
+    VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    pi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    pi.queueFamilyIndex = s->queue_family;
+    if (s->vk.CreateCommandPool(s->vk_device, &pi, NULL, &s->cmd_pool) != VK_SUCCESS)
+        return XR_ERROR_RUNTIME_FAILURE;
+    VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    ai.commandPool = s->cmd_pool;
+    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ai.commandBufferCount = OUT_BUFFERS;
+    if (s->vk.AllocateCommandBuffers(s->vk_device, &ai, s->cmd) != VK_SUCCESS)
+        return XR_ERROR_RUNTIME_FAILURE;
+    for (int i = 0; i < OUT_BUFFERS; i++) {
+        VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        if (s->vk.CreateFence(s->vk_device, &fi, NULL, &s->fence[i]) != VK_SUCCESS)
+            return XR_ERROR_RUNTIME_FAILURE;
+    }
+    XRLOG("vulkan: session on queue family %u index %u, %u memory types", s->queue_family, s->queue_index,
+          s->memprops.memoryTypeCount);
+    timing_init(s);
+    return XR_SUCCESS;
+}
+
+static int32_t memory_type(ps5xr_session *s, uint32_t bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags prefer)
+{
+    int32_t found = -1;
+    for (uint32_t i = 0; i < s->memprops.memoryTypeCount; i++) {
+        if (!(bits & (1u << i)))
+            continue;
+        VkMemoryPropertyFlags f = s->memprops.memoryTypes[i].propertyFlags;
+        if ((f & want) != want)
+            continue;
+        if ((f & prefer) == prefer)
+            return (int32_t)i;
+        if (found < 0)
+            found = (int32_t)i;
+    }
+    return found;
+}
+
+/* A one-off command buffer, waited for. */
+static VkResult run_once(ps5xr_session *s, void (*record)(ps5xr_session *, VkCommandBuffer, void *), void *user)
+{
+    VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    ai.commandPool = s->cmd_pool;
+    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ai.commandBufferCount = 1;
+    VkCommandBuffer cb;
+    VkResult r = s->vk.AllocateCommandBuffers(s->vk_device, &ai, &cb);
+    if (r != VK_SUCCESS)
+        return r;
+    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    s->vk.BeginCommandBuffer(cb, &bi);
+    record(s, cb, user);
+    s->vk.EndCommandBuffer(cb);
+    VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    VkFence fence;
+    s->vk.CreateFence(s->vk_device, &fi, NULL, &fence);
+    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cb;
+    r = s->vk.QueueSubmit(s->queue, 1, &si, fence);
+    if (r == VK_SUCCESS)
+        r = s->vk.WaitForFences(s->vk_device, 1, &fence, VK_TRUE, 2000000000ull);
+    s->vk.DestroyFence(s->vk_device, fence, NULL);
+    return r;
+}
+
+static void record_clear_scratch(ps5xr_session *s, VkCommandBuffer cb, void *user)
+{
+    (void)user;
+    VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.srcAccessMask = 0;
+    b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = s->scratch;
+    b.subresourceRange = (VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 2};
+    s->vk.CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0,
+                             NULL, 1, &b);
+}
+
+static XrResult make_scratch(ps5xr_session *s, VkFormat format)
+{
+    if (s->scratch && s->scratch_format == format)
+        return XR_SUCCESS;
+    if (s->scratch) {
+        s->vk.DeviceWaitIdle(s->vk_device);
+        s->vk.DestroyImage(s->vk_device, s->scratch, NULL);
+        s->vk.FreeMemory(s->vk_device, s->scratch_mem, NULL);
+        s->scratch = VK_NULL_HANDLE;
+    }
+    VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ii.imageType = VK_IMAGE_TYPE_2D;
+    ii.format = format;
+    ii.extent = (VkExtent3D){s->eye_w, s->eye_h, 1};
+    ii.mipLevels = 1;
+    ii.arrayLayers = 2;
+    ii.samples = VK_SAMPLE_COUNT_1_BIT;
+    ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ii.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (s->vk.CreateImage(s->vk_device, &ii, NULL, &s->scratch) != VK_SUCCESS)
+        return XR_ERROR_RUNTIME_FAILURE;
+    VkMemoryRequirements mr;
+    s->vk.GetImageMemoryRequirements(s->vk_device, s->scratch, &mr);
+    VkMemoryAllocateInfo ma = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ma.allocationSize = mr.size;
+    ma.memoryTypeIndex = (uint32_t)memory_type(s, mr.memoryTypeBits, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (s->vk.AllocateMemory(s->vk_device, &ma, NULL, &s->scratch_mem) != VK_SUCCESS ||
+        s->vk.BindImageMemory(s->vk_device, s->scratch, s->scratch_mem, 0) != VK_SUCCESS)
+        return XR_ERROR_RUNTIME_FAILURE;
+    s->scratch_format = format;
+    run_once(s, record_clear_scratch, NULL);
+    XRLOG("vulkan: scratch image %ux%u x2 format %d", s->eye_w, s->eye_h, format);
+    return XR_SUCCESS;
+}
+
+XrResult vk_output_start(ps5xr_session *s)
+{
+    if (s->out_started)
+        return XR_SUCCESS;
+    if (!s->out_buf[0]) {
+        eye_size(&s->eye_w, &s->eye_h);
+        const VkDeviceSize size = (VkDeviceSize)s->eye_w * 2 * s->eye_h * 4;
+        for (int i = 0; i < OUT_BUFFERS; i++) {
+            VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+            bi.size = size;
+            bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+            bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            if (s->vk.CreateBuffer(s->vk_device, &bi, NULL, &s->out_buf[i]) != VK_SUCCESS)
+                return XR_ERROR_RUNTIME_FAILURE;
+            VkMemoryRequirements mr;
+            s->vk.GetBufferMemoryRequirements(s->vk_device, s->out_buf[i], &mr);
+            int32_t type = memory_type(s, mr.memoryTypeBits,
+                                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            if (type < 0)
+                return XR_ERROR_RUNTIME_FAILURE;
+            VkMemoryAllocateInfo ma = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            ma.allocationSize = mr.size;
+            ma.memoryTypeIndex = (uint32_t)type;
+            if (s->vk.AllocateMemory(s->vk_device, &ma, NULL, &s->out_mem[i]) != VK_SUCCESS ||
+                s->vk.BindBufferMemory(s->vk_device, s->out_buf[i], s->out_mem[i], 0) != VK_SUCCESS ||
+                s->vk.MapMemory(s->vk_device, s->out_mem[i], 0, VK_WHOLE_SIZE, 0, &s->out_ptr[i]) != VK_SUCCESS)
+                return XR_ERROR_RUNTIME_FAILURE;
+            if ((uintptr_t)s->out_ptr[i] & 0xff) {
+                XRLOG("vulkan: output buffer %d at %p is not 256-byte aligned", i, s->out_ptr[i]);
+                return XR_ERROR_RUNTIME_FAILURE;
+            }
+            memset(s->out_ptr[i], 0, (size_t)size);
+            XRLOG("vulkan: output buffer %d: %ux%u at %p (memory type %d, %lu bytes)", i, s->eye_w * 2, s->eye_h,
+                  s->out_ptr[i], type, (unsigned long)mr.size);
+        }
+    }
+    if (psvr2_output_start(s->eye_w, s->eye_h, s->out_ptr, OUT_BUFFERS, s->mode) != 0)
+        return XR_ERROR_RUNTIME_FAILURE;
+    s->out_started = true;
+    s->out_index = 0;
+    return XR_SUCCESS;
+}
+
+static void layer_pass_free(ps5xr_session *s);
+
+void vk_session_destroy(ps5xr_session *s)
+{
+    if (!s->vk_device || !s->vk.DeviceWaitIdle)
+        return;
+    s->vk.DeviceWaitIdle(s->vk_device);
+    vk_swapchain_destroy_all(s);
+    layer_pass_free(s);
+    for (int i = 0; i < OUT_BUFFERS; i++) {
+        if (s->out_buf[i])
+            s->vk.DestroyBuffer(s->vk_device, s->out_buf[i], NULL);
+        if (s->out_mem[i])
+            s->vk.FreeMemory(s->vk_device, s->out_mem[i], NULL);
+        if (s->fence[i])
+            s->vk.DestroyFence(s->vk_device, s->fence[i], NULL);
+    }
+    if (s->scratch) {
+        s->vk.DestroyImage(s->vk_device, s->scratch, NULL);
+        s->vk.FreeMemory(s->vk_device, s->scratch_mem, NULL);
+    }
+    if (s->ts_pool)
+        s->vk.DestroyQueryPool(s->vk_device, s->ts_pool, NULL);
+    if (s->cmd_pool)
+        s->vk.DestroyCommandPool(s->vk_device, s->cmd_pool, NULL);
+}
+
+/* -- swapchains ------------------------------------------------------------------ */
+static const int64_t kColorFormats[] = {
+    VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM,
+    /* D3D11 games' own back-buffer formats, which UEVR and REFramework copy
+     * into the swapchain; they reach Hmd2 through the scratch blit. */
+    VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_R16G16B16A16_SFLOAT,
+};
+static const int64_t kDepthFormats[] = {
+    VK_FORMAT_D32_SFLOAT, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_X8_D24_UNORM_PACK32,
+    VK_FORMAT_D16_UNORM,
+};
+
+static bool is_depth(VkFormat f)
+{
+    for (size_t i = 0; i < sizeof kDepthFormats / sizeof *kDepthFormats; i++)
+        if (kDepthFormats[i] == f)
+            return true;
+    return false;
+}
+
+static bool format_ok(ps5xr_session *s, VkFormat f)
+{
+    VkFormatProperties p;
+    memset(&p, 0, sizeof p);
+    if (s->vk.GetPhysicalDeviceFormatProperties)
+        s->vk.GetPhysicalDeviceFormatProperties(s->vk_phys, f, &p);
+    else
+        return true;
+    return is_depth(f) ? (p.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0
+                       : (p.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0;
+}
+
+static XrResult XRAPI_CALL x_EnumerateSwapchainFormats(XrSession session, uint32_t cap, uint32_t *count, int64_t *formats)
+{
+    ps5xr_session *s = sess_get(session);
+    if (!s)
+        return XR_ERROR_HANDLE_INVALID;
+    int64_t all[16];
+    uint32_t n = 0;
+    for (size_t i = 0; i < sizeof kColorFormats / sizeof *kColorFormats; i++)
+        if (format_ok(s, (VkFormat)kColorFormats[i]))
+            all[n++] = kColorFormats[i];
+    for (size_t i = 0; i < sizeof kDepthFormats / sizeof *kDepthFormats; i++)
+        if (format_ok(s, (VkFormat)kDepthFormats[i]))
+            all[n++] = kDepthFormats[i];
+    *count = n;
+    if (!cap)
+        return XR_SUCCESS;
+    if (cap < n)
+        return XR_ERROR_SIZE_INSUFFICIENT;
+    memcpy(formats, all, n * sizeof *formats);
+    return XR_SUCCESS;
+}
+
+typedef struct { ps5xr_swapchain *sc; } init_layouts_t;
+
+static void record_init_layouts(ps5xr_session *s, VkCommandBuffer cb, void *user)
+{
+    ps5xr_swapchain *sc = ((init_layouts_t *)user)->sc;
+    const bool depth = is_depth(sc->format);
+    VkImageMemoryBarrier b[MAX_SWAPCHAIN_IMAGES];
+    for (uint32_t i = 0; i < sc->count; i++) {
+        VkImageMemoryBarrier *x = &b[i];
+        memset(x, 0, sizeof *x);
+        x->sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        x->dstAccessMask = depth ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        x->oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        x->newLayout = depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        x->srcQueueFamilyIndex = x->dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        x->image = sc->images[i];
+        VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+        if (depth) {
+            aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
+            if (sc->format == VK_FORMAT_D24_UNORM_S8_UINT || sc->format == VK_FORMAT_D32_SFLOAT_S8_UINT)
+                aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
+        }
+        x->subresourceRange = (VkImageSubresourceRange){aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+    }
+    s->vk.CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0,
+                             NULL, sc->count, b);
+}
+
+static XrResult XRAPI_CALL x_CreateSwapchain(XrSession session, const XrSwapchainCreateInfo *info, XrSwapchain *out)
+{
+    ps5xr_session *s = sess_get(session);
+    if (!s)
+        return XR_ERROR_HANDLE_INVALID;
+    const VkFormat format = (VkFormat)info->format;
+    bool known = false;
+    for (size_t i = 0; i < sizeof kColorFormats / sizeof *kColorFormats; i++)
+        known |= kColorFormats[i] == format;
+    known |= is_depth(format);
+    if (!known)
+        return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
+    if (info->sampleCount > 1)
+        return XR_ERROR_FEATURE_UNSUPPORTED;
+    /* The GPU takes 2D images up to 16384. A game that renders both eyes side by side (Half-Life: Alyx
+     * through OpenComposite: 4884x2521) asks for more than 4096 across. */
+    if (!info->width || !info->height || info->width > PS5XR_MAX_SWAPCHAIN_SIZE ||
+        info->height > PS5XR_MAX_SWAPCHAIN_SIZE || !info->arraySize ||
+        (info->faceCount != 1 && info->faceCount != 6))
+        return XR_ERROR_VALIDATION_FAILURE;
+    ps5xr_swapchain *sc = calloc(1, sizeof *sc);
+    if (!sc)
+        return XR_ERROR_OUT_OF_MEMORY;
+    sc->magic = MAGIC_SWAPCHAIN;
+    sc->session = s;
+    sc->format = format;
+    sc->width = info->width;
+    sc->height = info->height;
+    sc->layers = info->arraySize;
+    sc->faces = info->faceCount;
+    sc->mips = info->mipCount ? info->mipCount : 1;
+    sc->samples = info->sampleCount ? info->sampleCount : 1;
+    sc->usage = info->usageFlags;
+    sc->is_static = (info->createFlags & XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT) != 0;
+    sc->count = sc->is_static ? 1 : MAX_SWAPCHAIN_IMAGES;
+    sc->waited = -1;
+    sc->last_released = -1;
+    const bool depth = is_depth(format);
+    VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    if (info->usageFlags & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT) usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (info->usageFlags & XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    if (info->usageFlags & XR_SWAPCHAIN_USAGE_UNORDERED_ACCESS_BIT) usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    if (info->usageFlags & XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT) usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (info->usageFlags & XR_SWAPCHAIN_USAGE_INPUT_ATTACHMENT_BIT_KHR) usage |= VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+    if (depth)
+        usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    else
+        usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    for (uint32_t i = 0; i < sc->count; i++) {
+        VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ii.flags = info->faceCount == 6 ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
+        if (info->usageFlags & XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT)
+            ii.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+        ii.imageType = VK_IMAGE_TYPE_2D;
+        ii.format = format;
+        ii.extent = (VkExtent3D){info->width, info->height, 1};
+        ii.mipLevels = sc->mips;
+        ii.arrayLayers = info->arraySize * info->faceCount;
+        ii.samples = (VkSampleCountFlagBits)sc->samples;
+        ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ii.usage = usage;
+        ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VkResult r = s->vk.CreateImage(s->vk_device, &ii, NULL, &sc->images[i]);
+        if (r != VK_SUCCESS) {
+            XRLOG("vulkan: swapchain image -> %d", r);
+            goto fail;
+        }
+        VkMemoryRequirements mr;
+        s->vk.GetImageMemoryRequirements(s->vk_device, sc->images[i], &mr);
+        VkMemoryAllocateInfo ma = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ma.allocationSize = mr.size;
+        int32_t type = memory_type(s, mr.memoryTypeBits, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (type < 0)
+            goto fail;
+        ma.memoryTypeIndex = (uint32_t)type;
+        if (s->vk.AllocateMemory(s->vk_device, &ma, NULL, &sc->memory[i]) != VK_SUCCESS ||
+            s->vk.BindImageMemory(s->vk_device, sc->images[i], sc->memory[i], 0) != VK_SUCCESS)
+            goto fail;
+    }
+    init_layouts_t u = {sc};
+    run_once(s, record_init_layouts, &u);
+    sc->next = s->swapchains;
+    s->swapchains = sc;
+    *out = (XrSwapchain)sc;
+    XRLOG("swapchain %ux%u x%u layers, format %d, %u samples, %u images", sc->width, sc->height, sc->layers,
+          sc->format, sc->samples, sc->count);
+    return XR_SUCCESS;
+fail:
+    for (uint32_t i = 0; i < sc->count; i++) {
+        if (sc->images[i])
+            s->vk.DestroyImage(s->vk_device, sc->images[i], NULL);
+        if (sc->memory[i])
+            s->vk.FreeMemory(s->vk_device, sc->memory[i], NULL);
+    }
+    free(sc);
+    return XR_ERROR_RUNTIME_FAILURE;
+}
+
+static ps5xr_swapchain *sc_get(XrSwapchain h)
+{
+    ps5xr_swapchain *sc = (ps5xr_swapchain *)h;
+    return sc && sc->magic == MAGIC_SWAPCHAIN ? sc : NULL;
+}
+
+static void sc_free(ps5xr_session *s, ps5xr_swapchain *sc)
+{
+    for (uint32_t i = 0; i < sc->count; i++) {
+        if (sc->views[i])
+            s->vk.DestroyImageView(s->vk_device, sc->views[i], NULL);
+        s->vk.DestroyImage(s->vk_device, sc->images[i], NULL);
+        s->vk.FreeMemory(s->vk_device, sc->memory[i], NULL);
+    }
+    sc->magic = 0;
+    free(sc);
+}
+
+void vk_swapchain_destroy_all(ps5xr_session *s)
+{
+    for (ps5xr_swapchain *sc = s->swapchains, *n; sc; sc = n) {
+        n = sc->next;
+        sc_free(s, sc);
+    }
+    s->swapchains = NULL;
+}
+
+static XrResult XRAPI_CALL x_DestroySwapchain(XrSwapchain h)
+{
+    ps5xr_swapchain *sc = sc_get(h);
+    if (!sc)
+        return XR_ERROR_HANDLE_INVALID;
+    ps5xr_session *s = sc->session;
+    s->vk.DeviceWaitIdle(s->vk_device);
+    for (ps5xr_swapchain **p = &s->swapchains; *p; p = &(*p)->next)
+        if (*p == sc) {
+            *p = sc->next;
+            break;
+        }
+    sc_free(s, sc);
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_EnumerateSwapchainImages(XrSwapchain h, uint32_t cap, uint32_t *count,
+                                                      XrSwapchainImageBaseHeader *images)
+{
+    ps5xr_swapchain *sc = sc_get(h);
+    if (!sc)
+        return XR_ERROR_HANDLE_INVALID;
+    *count = sc->count;
+    if (!cap)
+        return XR_SUCCESS;
+    if (cap < sc->count)
+        return XR_ERROR_SIZE_INSUFFICIENT;
+    XrSwapchainImageVulkanKHR *v = (XrSwapchainImageVulkanKHR *)images;
+    for (uint32_t i = 0; i < sc->count; i++) {
+        if (v[i].type != XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR)
+            return XR_ERROR_VALIDATION_FAILURE;
+        v[i].image = sc->images[i];
+    }
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_AcquireSwapchainImage(XrSwapchain h, const XrSwapchainImageAcquireInfo *info, uint32_t *index)
+{
+    (void)info;
+    ps5xr_swapchain *sc = sc_get(h);
+    if (!sc)
+        return XR_ERROR_HANDLE_INVALID;
+    if (sc->acquired_count >= sc->count)
+        return XR_ERROR_CALL_ORDER_INVALID;
+    if (sc->is_static && sc->released_once)
+        return XR_ERROR_CALL_ORDER_INVALID;
+    *index = sc->next_acquire;
+    sc->acquired[(sc->next_acquire) % MAX_SWAPCHAIN_IMAGES] = *index;
+    sc->acquired_count++;
+    sc->next_acquire = (sc->next_acquire + 1) % sc->count;
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_WaitSwapchainImage(XrSwapchain h, const XrSwapchainImageWaitInfo *info)
+{
+    (void)info;
+    ps5xr_swapchain *sc = sc_get(h);
+    if (!sc)
+        return XR_ERROR_HANDLE_INVALID;
+    if (!sc->acquired_count || sc->waited >= 0)
+        return XR_ERROR_CALL_ORDER_INVALID;
+    /* The oldest acquired image; its previous contents were copied out at the
+     * xrEndFrame that showed it, which waited for the copy. */
+    sc->waited = (int32_t)((sc->next_acquire + sc->count - sc->acquired_count) % sc->count);
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_ReleaseSwapchainImage(XrSwapchain h, const XrSwapchainImageReleaseInfo *info)
+{
+    (void)info;
+    ps5xr_swapchain *sc = sc_get(h);
+    if (!sc)
+        return XR_ERROR_HANDLE_INVALID;
+    if (sc->waited < 0)
+        return XR_ERROR_CALL_ORDER_INVALID;
+    sc->last_released = sc->waited;
+    sc->waited = -1;
+    sc->acquired_count--;
+    sc->released_once = true;
+    return XR_SUCCESS;
+}
+
+/* -- compositor ----------------------------------------------------------------- */
+static void tangents(const XrFovf *f, float t[4])
+{
+    t[0] = tanf(-f->angleLeft);
+    t[1] = tanf(f->angleRight);
+    t[2] = tanf(f->angleUp);
+    t[3] = tanf(-f->angleDown);
+}
+
+static void image_barrier(ps5xr_session *s, VkCommandBuffer cb, VkImage img, uint32_t layer, VkImageLayout from,
+                          VkImageLayout to, VkAccessFlags src_access, VkAccessFlags dst_access,
+                          VkPipelineStageFlags src_stage, VkPipelineStageFlags dst_stage)
+{
+    VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.srcAccessMask = src_access;
+    b.dstAccessMask = dst_access;
+    b.oldLayout = from;
+    b.newLayout = to;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = img;
+    b.subresourceRange = (VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1};
+    s->vk.CmdPipelineBarrier(cb, src_stage, dst_stage, 0, 0, NULL, 0, NULL, 1, &b);
+}
+
+static bool rgba_order(VkFormat f)
+{
+    return f == VK_FORMAT_R8G8B8A8_SRGB || f == VK_FORMAT_R8G8B8A8_UNORM;
+}
+
+/* A layer's sub-image: its swapchain, checked as xrEndFrame must. */
+static XrResult sub_image(const XrSwapchainSubImage *si, ps5xr_swapchain **out)
+{
+    ps5xr_swapchain *sc = sc_get(si->swapchain);
+    if (!sc)
+        return XR_ERROR_HANDLE_INVALID;
+    if (sc->last_released < 0 || is_depth(sc->format))
+        return XR_ERROR_LAYER_INVALID;
+    if (si->imageArrayIndex >= sc->layers)
+        return XR_ERROR_VALIDATION_FAILURE;
+    if (si->imageRect.offset.x < 0 || si->imageRect.offset.y < 0 ||
+        si->imageRect.offset.x + si->imageRect.extent.width > (int32_t)sc->width ||
+        si->imageRect.offset.y + si->imageRect.extent.height > (int32_t)sc->height ||
+        si->imageRect.extent.width <= 0 || si->imageRect.extent.height <= 0)
+        return XR_ERROR_SWAPCHAIN_RECT_INVALID;
+    *out = sc;
+    return XR_SUCCESS;
+}
+
+/* -- layer pass ------------------------------------------------------------------- */
+/* Push constants of shaders/layer.comp (std430). */
+typedef struct {
+    uint32_t out_dim[4]; /* eye width, eye height, the eye's first texel, row pitch in texels */
+    uint32_t rect[4];    /* pixels covered: x0, y0, x1, y1 */
+    float tan[4];        /* output eye tangents: left, right, up, down */
+    float row[3][4];     /* output eye view space -> layer space */
+    float shape[4];
+    float uv[4];         /* sub-image: offset, size (0..1) */
+    float scale[4], bias[4];
+    int32_t mode[4];     /* type, flags, array layer */
+} layer_pass;
+_Static_assert(sizeof(layer_pass) == 176, "layer.comp push constants");
+
+enum { LP_PROJECTION, LP_QUAD, LP_CYLINDER, LP_SHRINK };
+enum { LP_BLEND = 1, LP_UNPREMUL = 2, LP_INVERT = 4, LP_DECODE = 8 };
+
+/* One layer for one eye. */
+typedef struct {
+    ps5xr_swapchain *sc;
+    layer_pass pc;
+} pass_job;
+
+static void layer_pass_free(ps5xr_session *s)
+{
+    if (s->lp_pipeline)
+        s->vk.DestroyPipeline(s->vk_device, s->lp_pipeline, NULL);
+    if (s->lp_layout)
+        s->vk.DestroyPipelineLayout(s->vk_device, s->lp_layout, NULL);
+    if (s->lp_pool)
+        s->vk.DestroyDescriptorPool(s->vk_device, s->lp_pool, NULL);
+    if (s->lp_set_layout)
+        s->vk.DestroyDescriptorSetLayout(s->vk_device, s->lp_set_layout, NULL);
+    if (s->lp_sampler)
+        s->vk.DestroySampler(s->vk_device, s->lp_sampler, NULL);
+    s->lp_pipeline = VK_NULL_HANDLE;
+    s->lp_layout = VK_NULL_HANDLE;
+    s->lp_pool = VK_NULL_HANDLE;
+    s->lp_set_layout = VK_NULL_HANDLE;
+    s->lp_sampler = VK_NULL_HANDLE;
+}
+
+/* Made at the first frame that has a layer for it (the output buffers exist by then). */
+static bool make_layer_pass(ps5xr_session *s)
+{
+    if (s->lp_state)
+        return s->lp_state > 0;
+    s->lp_state = -1;
+    const vkfns *v = &s->vk;
+    if (!v->GetPhysicalDeviceProperties || !v->CreateImageView || !v->DestroyImageView || !v->CreateSampler ||
+        !v->DestroySampler || !v->CreateShaderModule || !v->DestroyShaderModule || !v->CreateDescriptorSetLayout ||
+        !v->DestroyDescriptorSetLayout || !v->CreatePipelineLayout || !v->DestroyPipelineLayout ||
+        !v->CreateComputePipelines || !v->DestroyPipeline || !v->CreateDescriptorPool || !v->DestroyDescriptorPool ||
+        !v->AllocateDescriptorSets || !v->UpdateDescriptorSets || !v->CmdBindPipeline || !v->CmdBindDescriptorSets ||
+        !v->CmdPushConstants || !v->CmdDispatch) {
+        XRLOG("compositor: no layer pass (Vulkan functions missing): only the first projection layer is shown");
+        return false;
+    }
+    VkPhysicalDeviceProperties props;
+    v->GetPhysicalDeviceProperties(s->vk_phys, &props);
+    if (props.limits.maxPushConstantsSize < sizeof(layer_pass)) {
+        XRLOG("compositor: no layer pass (%u push constant bytes, %u needed)", props.limits.maxPushConstantsSize,
+              (unsigned)sizeof(layer_pass));
+        return false;
+    }
+    VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    VkDescriptorSetLayoutBinding bind[2] = {
+        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, &s->lp_sampler},
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+    };
+    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dl.bindingCount = 2;
+    dl.pBindings = bind;
+    VkPushConstantRange push = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(layer_pass)};
+    VkPipelineLayoutCreateInfo pl = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pl.setLayoutCount = 1;
+    pl.pSetLayouts = &s->lp_set_layout;
+    pl.pushConstantRangeCount = 1;
+    pl.pPushConstantRanges = &push;
+    VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    mi.codeSize = sizeof layer_comp_spv;
+    mi.pCode = layer_comp_spv;
+    VkShaderModule module = VK_NULL_HANDLE;
+    VkDescriptorPoolSize sizes[2] = {
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, OUT_BUFFERS * MAX_LAYER_PASSES},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, OUT_BUFFERS * MAX_LAYER_PASSES},
+    };
+    VkDescriptorPoolCreateInfo dp = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    dp.maxSets = OUT_BUFFERS * MAX_LAYER_PASSES;
+    dp.poolSizeCount = 2;
+    dp.pPoolSizes = sizes;
+    VkResult r;
+    if ((r = v->CreateSampler(s->vk_device, &si, NULL, &s->lp_sampler)) != VK_SUCCESS ||
+        (r = v->CreateDescriptorSetLayout(s->vk_device, &dl, NULL, &s->lp_set_layout)) != VK_SUCCESS ||
+        (r = v->CreatePipelineLayout(s->vk_device, &pl, NULL, &s->lp_layout)) != VK_SUCCESS ||
+        (r = v->CreateShaderModule(s->vk_device, &mi, NULL, &module)) != VK_SUCCESS)
+        goto fail;
+    VkComputePipelineCreateInfo cp = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    cp.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    cp.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    cp.stage.module = module;
+    cp.stage.pName = "main";
+    cp.layout = s->lp_layout;
+    r = v->CreateComputePipelines(s->vk_device, VK_NULL_HANDLE, 1, &cp, NULL, &s->lp_pipeline);
+    v->DestroyShaderModule(s->vk_device, module, NULL);
+    if (r != VK_SUCCESS || (r = v->CreateDescriptorPool(s->vk_device, &dp, NULL, &s->lp_pool)) != VK_SUCCESS)
+        goto fail;
+    VkDescriptorSetLayout layouts[MAX_LAYER_PASSES];
+    for (int i = 0; i < MAX_LAYER_PASSES; i++)
+        layouts[i] = s->lp_set_layout;
+    for (int b = 0; b < OUT_BUFFERS; b++) {
+        VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = s->lp_pool;
+        ai.descriptorSetCount = MAX_LAYER_PASSES;
+        ai.pSetLayouts = layouts;
+        if ((r = v->AllocateDescriptorSets(s->vk_device, &ai, s->lp_sets[b])) != VK_SUCCESS)
+            goto fail;
+        VkDescriptorBufferInfo out = {s->out_buf[b], 0, VK_WHOLE_SIZE};
+        VkWriteDescriptorSet w[MAX_LAYER_PASSES];
+        for (int i = 0; i < MAX_LAYER_PASSES; i++) {
+            memset(&w[i], 0, sizeof w[i]);
+            w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w[i].dstSet = s->lp_sets[b][i];
+            w[i].dstBinding = 1;
+            w[i].descriptorCount = 1;
+            w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            w[i].pBufferInfo = &out;
+        }
+        v->UpdateDescriptorSets(s->vk_device, MAX_LAYER_PASSES, w, 0, NULL);
+    }
+    s->lp_state = 1;
+    XRLOG("compositor: layer pass ready (quad, cylinder and projection layers, up to %d a frame)", MAX_LAYERS);
+    return true;
+fail:
+    XRLOG("compositor: no layer pass (Vulkan %d): only the first projection layer is shown", r);
+    layer_pass_free(s);
+    return false;
+}
+
+static VkImageView sc_view(ps5xr_session *s, ps5xr_swapchain *sc, uint32_t index)
+{
+    if (!sc->views[index]) {
+        VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = sc->images[index];
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+        vi.format = sc->format;
+        vi.subresourceRange = (VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, sc->layers * sc->faces};
+        if (s->vk.CreateImageView(s->vk_device, &vi, NULL, &sc->views[index]) != VK_SUCCESS)
+            sc->views[index] = VK_NULL_HANDLE;
+    }
+    return sc->views[index];
+}
+
+/* sRGB views decode in the sampler and float images hold linear light; UNORM
+ * images hold display values, as they go to Hmd2 unchanged on the copy path. */
+static int decode_flag(VkFormat f)
+{
+    return f == VK_FORMAT_R8G8B8A8_UNORM || f == VK_FORMAT_B8G8R8A8_UNORM || f == VK_FORMAT_A2B10G10R10_UNORM_PACK32
+               ? LP_DECODE
+               : 0;
+}
+
+static const XrCompositionLayerColorScaleBiasKHR *scale_bias_of(const XrCompositionLayerBaseHeader *l)
+{
+    for (const XrBaseInStructure *n = (const XrBaseInStructure *)l->next; n; n = n->next)
+        if (n->type == XR_TYPE_COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR)
+            return (const XrCompositionLayerColorScaleBiasKHR *)n;
+    return NULL;
+}
+
+static bool is_identity(const XrCompositionLayerColorScaleBiasKHR *cb)
+{
+    return !cb || (cb->colorScale.r == 1 && cb->colorScale.g == 1 && cb->colorScale.b == 1 && cb->colorScale.a == 1 &&
+                   cb->colorBias.r == 0 && cb->colorBias.g == 0 && cb->colorBias.b == 0 && cb->colorBias.a == 0);
+}
+
+/* The rigid transform m (output eye view space -> layer space) as three rows: rotation, then translation in w. */
+static void set_rows(layer_pass *pc, xpose m)
+{
+    const float x = m.q[0], y = m.q[1], z = m.q[2], w = m.q[3];
+    const float r[3][3] = {
+        {1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)},
+        {2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)},
+        {2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)},
+    };
+    for (int i = 0; i < 3; i++) {
+        memcpy(pc->row[i], r[i], sizeof r[i]);
+        pc->row[i][3] = m.p[i];
+    }
+}
+
+/* The pixels of an eye a quad can cover: the box around its projected corners, or the whole
+ * eye when a corner is at or behind the eye. false when none. */
+static bool quad_rect(xpose to_layer, float w, float h, const float tan[4], uint32_t ew, uint32_t eh,
+                      uint32_t rect[4])
+{
+    const xpose to_eye = xp_inv(to_layer);
+    float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+    for (int i = 0; i < 4; i++) {
+        const float corner[3] = {(i & 1 ? 0.5f : -0.5f) * w, (i & 2 ? 0.5f : -0.5f) * h, 0};
+        float c[3];
+        xq_rot(to_eye.q, corner, c);
+        for (int k = 0; k < 3; k++)
+            c[k] += to_eye.p[k];
+        if (c[2] > -1e-3f) {
+            x0 = y0 = 0;
+            x1 = (float)ew;
+            y1 = (float)eh;
+            break;
+        }
+        const float px = (c[0] / -c[2] + tan[0]) / (tan[0] + tan[1]) * (float)ew;
+        const float py = (tan[2] - c[1] / -c[2]) / (tan[2] + tan[3]) * (float)eh;
+        x0 = fminf(x0, px);
+        x1 = fmaxf(x1, px);
+        y0 = fminf(y0, py);
+        y1 = fmaxf(y1, py);
+    }
+    x0 = fmaxf(x0 - 1, 0);
+    y0 = fmaxf(y0 - 1, 0);
+    x1 = fminf(x1 + 1, (float)ew);
+    y1 = fminf(y1 + 1, (float)eh);
+    if (x0 >= x1 || y0 >= y1)
+        return false;
+    rect[0] = (uint32_t)x0;
+    rect[1] = (uint32_t)y0;
+    rect[2] = (uint32_t)ceilf(x1);
+    rect[3] = (uint32_t)ceilf(y1);
+    return true;
+}
+
+/* The layer pass jobs for one layer: one per eye it shows in. */
+static XrResult layer_jobs(ps5xr_session *s, const XrFrameEndInfo *info, const XrCompositionLayerBaseHeader *l,
+                           const xpose eye[2], float *const tan[2], pass_job *jobs, uint32_t *count)
+{
+    static bool said[3], said_other;
+    const XrSwapchainSubImage *si[2] = {NULL, NULL};
+    xpose layer[2];
+    float shape[2][4];
+    int type, vis = XR_EYE_VISIBILITY_BOTH;
+    if (l->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION) {
+        const XrCompositionLayerProjection *pr = (const XrCompositionLayerProjection *)l;
+        xpose space;
+        if (pr->viewCount != 2)
+            return XR_ERROR_VALIDATION_FAILURE;
+        if (!sess_locate_handle(s, pr->space, info->displayTime, &space))
+            return XR_ERROR_HANDLE_INVALID;
+        type = LP_PROJECTION;
+        for (int e = 0; e < 2; e++) {
+            si[e] = &pr->views[e].subImage;
+            layer[e] = xp_mul(space, xp_from_xr(&pr->views[e].pose));
+            tangents(&pr->views[e].fov, shape[e]);
+        }
+    } else if (l->type == XR_TYPE_COMPOSITION_LAYER_QUAD) {
+        const XrCompositionLayerQuad *q = (const XrCompositionLayerQuad *)l;
+        xpose space;
+        if (!sess_locate_handle(s, q->space, info->displayTime, &space))
+            return XR_ERROR_HANDLE_INVALID;
+        if (!(q->size.width > 0 && q->size.height > 0))
+            return XR_SUCCESS;
+        type = LP_QUAD;
+        vis = q->eyeVisibility;
+        for (int e = 0; e < 2; e++) {
+            si[e] = &q->subImage;
+            layer[e] = xp_mul(space, xp_from_xr(&q->pose));
+            shape[e][0] = q->size.width;
+            shape[e][1] = q->size.height;
+            shape[e][2] = shape[e][3] = 0;
+        }
+    } else if (l->type == XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR) {
+        const XrCompositionLayerCylinderKHR *c = (const XrCompositionLayerCylinderKHR *)l;
+        xpose space;
+        if (!sess_locate_handle(s, c->space, info->displayTime, &space))
+            return XR_ERROR_HANDLE_INVALID;
+        if (!(c->radius >= 0) || !(c->centralAngle >= 0 && c->centralAngle <= 2 * (float)M_PI) ||
+            !(c->aspectRatio > 0))
+            return XR_ERROR_VALIDATION_FAILURE;
+        if (c->centralAngle == 0)
+            return XR_SUCCESS;
+        type = LP_CYLINDER;
+        vis = c->eyeVisibility;
+        for (int e = 0; e < 2; e++) {
+            si[e] = &c->subImage;
+            layer[e] = xp_mul(space, xp_from_xr(&c->pose));
+            shape[e][0] = isinf(c->radius) ? 0 : c->radius; /* 0: infinitely far */
+            shape[e][1] = c->centralAngle;
+            shape[e][2] = c->aspectRatio;
+            shape[e][3] = 0;
+        }
+    } else {
+        if (!said_other) {
+            said_other = true;
+            XRLOG("compositor: layer type %d not composed", l->type);
+        }
+        return XR_SUCCESS;
+    }
+    if (vis != XR_EYE_VISIBILITY_BOTH && vis != XR_EYE_VISIBILITY_LEFT && vis != XR_EYE_VISIBILITY_RIGHT)
+        return XR_ERROR_VALIDATION_FAILURE;
+    const XrCompositionLayerColorScaleBiasKHR *cb = scale_bias_of(l);
+    for (int e = 0; e < 2; e++) {
+        if ((vis == XR_EYE_VISIBILITY_LEFT && e == 1) || (vis == XR_EYE_VISIBILITY_RIGHT && e == 0))
+            continue;
+        ps5xr_swapchain *sc;
+        XrResult r = sub_image(si[e], &sc);
+        if (XR_FAILED(r))
+            return r;
+        if (*count >= MAX_LAYER_PASSES)
+            return XR_ERROR_LAYER_LIMIT_EXCEEDED;
+        pass_job *j = &jobs[*count];
+        layer_pass *pc = &j->pc;
+        memset(j, 0, sizeof *j);
+        const xpose to_layer = xp_mul(xp_inv(layer[e]), eye[e]);
+        pc->out_dim[0] = s->eye_w;
+        pc->out_dim[1] = s->eye_h;
+        pc->out_dim[2] = (uint32_t)e * s->eye_w;
+        pc->out_dim[3] = 2 * s->eye_w;
+        pc->rect[2] = s->eye_w;
+        pc->rect[3] = s->eye_h;
+        if (type == LP_QUAD && !quad_rect(to_layer, shape[e][0], shape[e][1], tan[e], s->eye_w, s->eye_h, pc->rect))
+            continue;
+        memcpy(pc->tan, tan[e], sizeof pc->tan);
+        set_rows(pc, to_layer);
+        memcpy(pc->shape, shape[e], sizeof pc->shape);
+        pc->uv[0] = (float)si[e]->imageRect.offset.x / (float)sc->width;
+        pc->uv[1] = (float)si[e]->imageRect.offset.y / (float)sc->height;
+        pc->uv[2] = (float)si[e]->imageRect.extent.width / (float)sc->width;
+        pc->uv[3] = (float)si[e]->imageRect.extent.height / (float)sc->height;
+        for (int k = 0; k < 4; k++)
+            pc->scale[k] = 1;
+        if (cb) {
+            memcpy(pc->scale, &cb->colorScale, sizeof pc->scale);
+            memcpy(pc->bias, &cb->colorBias, sizeof pc->bias);
+        }
+        const XrCompositionLayerFlags f = l->layerFlags;
+        pc->mode[0] = type;
+        pc->mode[1] = (f & XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT ? LP_BLEND : 0) |
+                      (f & XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT ? LP_UNPREMUL : 0) |
+                      (f & XR_COMPOSITION_LAYER_INVERTED_ALPHA_BIT_EXT ? LP_INVERT : 0) | decode_flag(sc->format);
+        pc->mode[2] = (int32_t)(si[e]->imageArrayIndex * sc->faces);
+        j->sc = sc;
+        (*count)++;
+        if (!said[type]) {
+            said[type] = true;
+            static const char *const names[3] = {"projection", "quad", "cylinder"};
+            XRLOG("compositor: first %s layer composed (%dx%d of a %ux%u swapchain, format %d, flags %#x)",
+                  names[type], si[e]->imageRect.extent.width, si[e]->imageRect.extent.height, sc->width,
+                  sc->height, sc->format, (unsigned)f);
+        }
+    }
+    return XR_SUCCESS;
+}
+
+/* The eye filled from a sub-image bigger than the output (a game's own supersampling): a linear
+ * blit only reads 2 x 2 texels for each output pixel, which drops what the game rendered. */
+static bool bigger_than_eye(const ps5xr_session *s, const XrSwapchainSubImage *si)
+{
+    return (uint32_t)si->imageRect.extent.width > s->eye_w || (uint32_t)si->imageRect.extent.height > s->eye_h;
+}
+
+static void shrink_job(const ps5xr_session *s, int e, const XrSwapchainSubImage *si, ps5xr_swapchain *sc,
+                       pass_job *jobs, uint32_t *count)
+{
+    pass_job *j = &jobs[(*count)++];
+    memset(j, 0, sizeof *j);
+    layer_pass *pc = &j->pc;
+    pc->out_dim[0] = s->eye_w;
+    pc->out_dim[1] = s->eye_h;
+    pc->out_dim[2] = (uint32_t)e * s->eye_w;
+    pc->out_dim[3] = 2 * s->eye_w;
+    pc->rect[2] = s->eye_w;
+    pc->rect[3] = s->eye_h;
+    pc->uv[0] = (float)si->imageRect.offset.x / (float)sc->width;
+    pc->uv[1] = (float)si->imageRect.offset.y / (float)sc->height;
+    pc->uv[2] = (float)si->imageRect.extent.width / (float)sc->width;
+    pc->uv[3] = (float)si->imageRect.extent.height / (float)sc->height;
+    pc->mode[0] = LP_SHRINK;
+    pc->mode[1] = decode_flag(sc->format);
+    pc->mode[2] = (int32_t)(si->imageArrayIndex * sc->faces);
+    j->sc = sc;
+}
+
+/* Every layer job, recorded after the projection copy into out_buf[buf]. */
+static void record_layer_jobs(ps5xr_session *s, VkCommandBuffer cb, int buf, const pass_job *jobs, uint32_t count)
+{
+    s->vk.CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s->lp_pipeline);
+    for (uint32_t i = 0; i < count; i++) {
+        const pass_job *j = &jobs[i];
+        const VkImage img = j->sc->images[j->sc->last_released];
+        const VkImageView view = sc_view(s, j->sc, (uint32_t)j->sc->last_released);
+        if (!view)
+            continue;
+        VkDescriptorImageInfo ii = {VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        w.dstSet = s->lp_sets[buf][i];
+        w.dstBinding = 0;
+        w.descriptorCount = 1;
+        w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        w.pImageInfo = &ii;
+        s->vk.UpdateDescriptorSets(s->vk_device, 1, &w, 0, NULL);
+        /* The layer's image from the app's rendering, the output buffer from the copy or the pass before. */
+        const VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, j->sc->layers * j->sc->faces};
+        VkImageMemoryBarrier ib = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        ib.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        ib.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        ib.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        ib.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ib.image = img;
+        ib.subresourceRange = all;
+        VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        s->vk.CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1,
+                                 &mb, 0, NULL, 1, &ib);
+        s->vk.CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s->lp_layout, 0, 1, &s->lp_sets[buf][i], 0,
+                                    NULL);
+        s->vk.CmdPushConstants(cb, s->lp_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof j->pc, &j->pc);
+        s->vk.CmdDispatch(cb, (j->pc.rect[2] - j->pc.rect[0] + 7) / 8, (j->pc.rect[3] - j->pc.rect[1] + 7) / 8, 1);
+        ib.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        ib.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        ib.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        ib.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        s->vk.CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                 0, 0, NULL, 0, NULL, 1, &ib);
+    }
+}
+
+XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, float tan_l[4], float tan_r[4],
+                    xpose view_pose[2], XrSpace *view_space)
+{
+    *buf_out = -1;
+    *view_space = XR_NULL_HANDLE;
+    if (!s->out_started)
+        return XR_SUCCESS;
+    /* The first projection layer is the base: its views are the frustum Hmd2 gets, and its
+     * pictures are copied as they are. A frame without one (a loading screen of quads) gets the
+     * headset's own views over black. Layers before the base are under an opaque picture. */
+    const XrCompositionLayerProjection *proj = NULL;
+    uint32_t first = 0;
+    for (uint32_t i = 0; i < info->layerCount && !proj; i++)
+        if (info->layers[i]->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION) {
+            proj = (const XrCompositionLayerProjection *)info->layers[i];
+            first = i;
+        }
+    float *const tan[2] = {tan_l, tan_r};
+    xpose eye[2]; /* the output eyes, tracker space */
+    ps5xr_swapchain *src[2] = {NULL, NULL};
+    if (proj) {
+        if (proj->viewCount != 2)
+            return XR_ERROR_VALIDATION_FAILURE;
+        xpose space;
+        if (!sess_locate_handle(s, proj->space, info->displayTime, &space))
+            return XR_ERROR_HANDLE_INVALID;
+        for (int e = 0; e < 2; e++) {
+            XrResult r = sub_image(&proj->views[e].subImage, &src[e]);
+            if (XR_FAILED(r))
+                return r;
+            tangents(&proj->views[e].fov, tan[e]);
+            view_pose[e] = xp_from_xr(&proj->views[e].pose);
+            eye[e] = xp_mul(space, view_pose[e]);
+        }
+        *view_space = proj->space;
+        static bool said_under;
+        if (first && !said_under) {
+            said_under = true;
+            XRLOG("compositor: %u layer(s) under the projection layer not composed", first);
+        }
+    } else {
+        for (int e = 0; e < 2; e++) {
+            sess_eye_view(s, info->displayTime, e, &eye[e], tan[e]);
+            view_pose[e] = eye[e];
+        }
+    }
+    /* A base with a colour scale or bias (a fade) goes through the layer pass too, over black. */
+    const bool base_scaled = proj && !is_identity(scale_bias_of((const XrCompositionLayerBaseHeader *)proj));
+    pass_job jobs[MAX_LAYER_PASSES];
+    uint32_t njobs = 0;
+    /* What the game really renders: a game's own quality scaling draws into part of a bigger texture
+     * (The Lab: a 5552x2866 allocation) and moves that window, so the swapchain's size says little. */
+    if (proj) {
+        const XrExtent2Di extent = proj->views[0].subImage.imageRect.extent;
+        static XrExtent2Di said;
+        static unsigned changes;
+        if ((extent.width != said.width || extent.height != said.height) && changes < 256) {
+            said = extent;
+            changes++;
+            XRLOG("compositor: eye image %dx%d of a %ux%u swapchain, output %ux%u", extent.width, extent.height,
+                  src[0]->width, src[0]->height, s->eye_w, s->eye_h);
+        }
+    }
+    bool shrink[2] = {false, false};
+    if (proj && !base_scaled)
+        for (int e = 0; e < 2; e++)
+            shrink[e] = bigger_than_eye(s, &proj->views[e].subImage);
+    const bool want = shrink[0] || shrink[1] || (proj ? info->layerCount > first + 1 || base_scaled : info->layerCount > 0);
+    const bool passes = want && make_layer_pass(s);
+    const bool copy_base = proj && !(passes && base_scaled);
+    if (!passes)
+        shrink[0] = shrink[1] = false;
+    for (int e = 0; e < 2; e++)
+        if (shrink[e]) {
+            shrink_job(s, e, &proj->views[e].subImage, src[e], jobs, &njobs);
+            static bool said_shrink;
+            if (!said_shrink) {
+                said_shrink = true;
+                XRLOG("compositor: first projection layer %dx%d filtered down to %ux%u", proj->views[e].subImage.imageRect.extent.width,
+                      proj->views[e].subImage.imageRect.extent.height, s->eye_w, s->eye_h);
+            }
+        }
+    if (passes)
+        for (uint32_t i = proj ? first : 0; i < info->layerCount; i++) {
+            if (proj && i == first && copy_base)
+                continue;
+            XrResult r = layer_jobs(s, info, info->layers[i], eye, tan, jobs, &njobs);
+            if (XR_FAILED(r))
+                return r;
+        }
+    if (!proj && !njobs)
+        return XR_SUCCESS;
+
+    const int buf = s->out_index;
+    s->out_index = (s->out_index + 1) % OUT_BUFFERS;
+    VkCommandBuffer cb = s->cmd[buf];
+    s->vk.ResetCommandBuffer(cb, 0);
+    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    s->vk.BeginCommandBuffer(cb, &bi);
+    const bool timed = s->ts_pool && s->ts_begun;
+    if (timed)
+        s->vk.CmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s->ts_pool, s->ts_slot * 3 + 1);
+    const VkPipelineStageFlags prior = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    const VkAccessFlags prior_access = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    for (int e = 0; e < 2 && copy_base; e++) {
+        if (shrink[e])
+            continue;
+        const XrSwapchainSubImage *si = &proj->views[e].subImage;
+        ps5xr_swapchain *sc = src[e];
+        VkImage img = sc->images[sc->last_released];
+        const uint32_t layer = si->imageArrayIndex;
+        const bool direct = rgba_order(sc->format) && sc->samples == 1 &&
+                            (uint32_t)si->imageRect.extent.width == s->eye_w &&
+                            (uint32_t)si->imageRect.extent.height == s->eye_h;
+        image_barrier(s, cb, img, layer, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                      prior_access, VK_ACCESS_TRANSFER_READ_BIT, prior, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkBufferImageCopy copy;
+        memset(&copy, 0, sizeof copy);
+        copy.bufferOffset = (VkDeviceSize)e * s->eye_w * 4;
+        copy.bufferRowLength = s->eye_w * 2;
+        copy.bufferImageHeight = s->eye_h;
+        copy.imageExtent = (VkExtent3D){s->eye_w, s->eye_h, 1};
+        if (direct) {
+            copy.imageSubresource = (VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
+            copy.imageOffset = (VkOffset3D){si->imageRect.offset.x, si->imageRect.offset.y, 0};
+            s->vk.CmdCopyImageToBuffer(cb, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s->out_buf[buf], 1, &copy);
+        } else {
+            /* Scale and swizzle through the scratch image (same sRGB-ness, so
+             * the stored values stay as the app wrote them). */
+            /* Float images hold linear light, so they are encoded to sRGB on the
+             * way into the scratch image. */
+            const bool srgb = sc->format == VK_FORMAT_R8G8B8A8_SRGB || sc->format == VK_FORMAT_B8G8R8A8_SRGB ||
+                              sc->format == VK_FORMAT_R16G16B16A16_SFLOAT;
+            if (XR_FAILED(make_scratch(s, srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM))) {
+                s->vk.EndCommandBuffer(cb);
+                return XR_ERROR_RUNTIME_FAILURE;
+            }
+            image_barrier(s, cb, s->scratch, (uint32_t)e, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            VkImageBlit blit;
+            memset(&blit, 0, sizeof blit);
+            blit.srcSubresource = (VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
+            blit.srcOffsets[0] = (VkOffset3D){si->imageRect.offset.x, si->imageRect.offset.y, 0};
+            blit.srcOffsets[1] = (VkOffset3D){si->imageRect.offset.x + si->imageRect.extent.width,
+                                              si->imageRect.offset.y + si->imageRect.extent.height, 1};
+            blit.dstSubresource = (VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT, 0, (uint32_t)e, 1};
+            blit.dstOffsets[1] = (VkOffset3D){(int32_t)s->eye_w, (int32_t)s->eye_h, 1};
+            s->vk.CmdBlitImage(cb, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s->scratch,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+            image_barrier(s, cb, s->scratch, (uint32_t)e, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            copy.imageSubresource = (VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT, 0, (uint32_t)e, 1};
+            s->vk.CmdCopyImageToBuffer(cb, s->scratch, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s->out_buf[buf], 1, &copy);
+        }
+        image_barrier(s, cb, img, layer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                      VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    }
+    if (!copy_base)
+        s->vk.CmdFillBuffer(cb, s->out_buf[buf], 0, VK_WHOLE_SIZE, 0);
+    if (njobs)
+        record_layer_jobs(s, cb, buf, jobs, njobs);
+    VkBufferMemoryBarrier bb = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    bb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    bb.dstAccessMask = VK_ACCESS_HOST_READ_BIT | VK_ACCESS_MEMORY_READ_BIT;
+    bb.srcQueueFamilyIndex = bb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    bb.buffer = s->out_buf[buf];
+    bb.size = VK_WHOLE_SIZE;
+    s->vk.CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 1, &bb, 0,
+                             NULL);
+    if (timed)
+        s->vk.CmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s->ts_pool, s->ts_slot * 3 + 2);
+    s->vk.EndCommandBuffer(cb);
+    s->vk.ResetFences(s->vk_device, 1, &s->fence[buf]);
+    VkSubmitInfo sub = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    sub.commandBufferCount = 1;
+    sub.pCommandBuffers = &cb;
+    const uint64_t t0 = psvr2_now_us();
+    VkResult r = s->vk.QueueSubmit(s->queue, 1, &sub, s->fence[buf]);
+    if (r != VK_SUCCESS) {
+        XRLOG("compositor: submit -> %d", r);
+        return r == VK_ERROR_DEVICE_LOST ? XR_ERROR_SESSION_LOST : XR_ERROR_RUNTIME_FAILURE;
+    }
+    /* The app's frame and the copy finish before Hmd2 is told about it. */
+    r = s->vk.WaitForFences(s->vk_device, 1, &s->fence[buf], VK_TRUE, 500000000ull);
+    const uint64_t waited = psvr2_now_us() - t0;
+    static uint64_t worst, n;
+    if (waited > worst)
+        worst = waited;
+    if (r == VK_SUCCESS && timed) {
+        timing_read(s);
+        s->ts_begun = false;
+    }
+    if (++n % 900 == 1)
+        XRLOG("compositor: frame %lu, GPU wait %.2f ms (worst %.2f), %u layer passes; GPU app %.2f ms, ours %.2f ms",
+              (unsigned long)n, waited / 1000.0, worst / 1000.0, njobs, (double)s->perf.app_gpu_ms,
+              (double)s->perf.comp_gpu_ms);
+    if (r != VK_SUCCESS) {
+        XRLOG("compositor: fence -> %d", r);
+        return r == VK_ERROR_DEVICE_LOST ? XR_ERROR_SESSION_LOST : XR_SUCCESS;
+    }
+    *buf_out = buf;
+    return XR_SUCCESS;
+}
+
+/* -- exports ----------------------------------------------------------------------- */
+PFN_xrGetVulkanGraphicsRequirements2KHR ps5xr_xrGetVulkanGraphicsRequirements2KHR =
+    (PFN_xrGetVulkanGraphicsRequirements2KHR)x_GetVulkanGraphicsRequirementsKHR;
+PFN_xrGetVulkanGraphicsRequirementsKHR ps5xr_xrGetVulkanGraphicsRequirementsKHR = x_GetVulkanGraphicsRequirementsKHR;
+PFN_xrCreateVulkanInstanceKHR ps5xr_xrCreateVulkanInstanceKHR = x_CreateVulkanInstanceKHR;
+PFN_xrCreateVulkanDeviceKHR ps5xr_xrCreateVulkanDeviceKHR = x_CreateVulkanDeviceKHR;
+PFN_xrGetVulkanGraphicsDevice2KHR ps5xr_xrGetVulkanGraphicsDevice2KHR = x_GetVulkanGraphicsDevice2KHR;
+PFN_xrGetVulkanGraphicsDeviceKHR ps5xr_xrGetVulkanGraphicsDeviceKHR = x_GetVulkanGraphicsDeviceKHR;
+PFN_xrGetVulkanInstanceExtensionsKHR ps5xr_xrGetVulkanInstanceExtensionsKHR = x_GetVulkanInstanceExtensionsKHR;
+PFN_xrGetVulkanDeviceExtensionsKHR ps5xr_xrGetVulkanDeviceExtensionsKHR = x_GetVulkanDeviceExtensionsKHR;
+PFN_xrEnumerateSwapchainFormats ps5xr_xrEnumerateSwapchainFormats = x_EnumerateSwapchainFormats;
+PFN_xrCreateSwapchain ps5xr_xrCreateSwapchain = x_CreateSwapchain;
+PFN_xrDestroySwapchain ps5xr_xrDestroySwapchain = x_DestroySwapchain;
+PFN_xrEnumerateSwapchainImages ps5xr_xrEnumerateSwapchainImages = x_EnumerateSwapchainImages;
+PFN_xrAcquireSwapchainImage ps5xr_xrAcquireSwapchainImage = x_AcquireSwapchainImage;
+PFN_xrWaitSwapchainImage ps5xr_xrWaitSwapchainImage = x_WaitSwapchainImage;
+PFN_xrReleaseSwapchainImage ps5xr_xrReleaseSwapchainImage = x_ReleaseSwapchainImage;

@@ -1,0 +1,8 @@
+{
+    "enabled": true,
+    "flatten_look": true,
+    "mirror_left": true,
+    "palm_axis": 6,
+    "palm_forward_dot": 0.78,
+    "require_best_match": true
+}

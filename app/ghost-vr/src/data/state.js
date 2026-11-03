@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 theghostonline
+// What Ghost VR remembers between launches: favourites, recently played games and the settings.
+// One small JSON file under the app's data folder, written whole and renamed into place.
+import {FileSystem, Platform} from '@ps5-react/core';
+
+export const DATA_DIR = Platform.OS === 'ps5' ? '/data/ghostvr' : `${FileSystem.dataDir}/ghostvr`;
+const FILE = `${DATA_DIR}/state.json`;
+
+/** A line in <data>/app.log. JavaScript's own console prints nowhere on the console. */
+export function note(text) {
+  try {
+    FileSystem.mkdir(DATA_DIR, {recursive: true});
+    FileSystem.appendFile(`${DATA_DIR}/app.log`, `${text}\n`);
+  } catch {
+    // a log line is never worth stopping for
+  }
+}
+
+const DEFAULTS = {
+  favourites: [],
+  recent: [],          // game keys, newest first
+  prefs: {sounds: true, vibration: true, motion: true, lightBar: true, music: false, installTo: 'data', guide: true},
+};
+
+function read() {
+  try {
+    const saved = JSON.parse(FileSystem.readFile(FILE));
+    return {...DEFAULTS, ...saved, prefs: {...DEFAULTS.prefs, ...(saved.prefs || {})}};
+  } catch {
+    return {...DEFAULTS, prefs: {...DEFAULTS.prefs}};
+  }
+}
+
+let state = read();
+const listeners = new Set();
+let saveTimer = null;
+
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      FileSystem.mkdir(DATA_DIR, {recursive: true});
+      FileSystem.writeFile(`${FILE}.tmp`, JSON.stringify(state), {sync: true});
+      FileSystem.rename(`${FILE}.tmp`, FILE);
+    } catch (error) {
+      note(`state: ${error.message}`);
+    }
+  }, 400);
+}
+
+function change(next) {
+  state = next;
+  save();
+  for (const listener of listeners) listener();
+}
+
+export const getState = () => state;
+export const subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener); };
+
+/** Live settings (one object, updated in place), read on every navigation event by the sound and
+ * vibration hooks. */
+export const prefs = {...state.prefs};
+
+export function setPref(key, value) {
+  prefs[key] = value;
+  change({...state, prefs: {...state.prefs, [key]: value}});
+}
+
+export const isFavourite = key => state.favourites.includes(key);
+
+export function toggleFavourite(key) {
+  const on = !isFavourite(key);
+  change({...state, favourites: on ? [key, ...state.favourites] : state.favourites.filter(k => k !== key)});
+  return on;
+}
+
+export function markPlayed(key) {
+  change({...state, recent: [key, ...state.recent.filter(k => k !== key)].slice(0, 24)});
+}

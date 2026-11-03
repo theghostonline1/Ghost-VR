@@ -1,0 +1,550 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 theghostonline
+// Getting a game ready, on PS5 React's own services: a pasted link is downloaded, checked and
+// unpacked into <data>/pc/<folder>; a picked folder is used where it is. Then the files say which VR
+// method the game needs (detect.js), that method's parts go in beside the game, ghostvr.json records
+// it all, and tiles.js makes the Home tile.
+//   UEVR and REFramework come from their official GitHub releases at install time, never with the
+//   app, and a UEVR game's community profile from where its makers publish it (uevr.js), which the
+//   shell copies into the game's Wine prefix. OpenComposite and the UEVR loader are our own builds, in
+//   the app as zips, since the app can only make binary files by unpacking or downloading them.
+//   R.E.A.L. VR is the player's: unpacked in <data>/mods/realvr, or beside the game as its installer
+//   expects. A community mod comes from its maker's GitHub releases, placed as its recipe says (mods.js).
+import {Archives, Downloads, FileSystem, Http} from '@ps5-react/core';
+import {DATA_DIR, note} from './state.js';
+import {SHIPPING, chooseSteamDir, detectGame, scanFolder} from './detect.js';
+import {REAL_VR_DLL, matchRealVr, realVrRules, realVrSection} from './realvr.js';
+import {gameData} from './entry.js';
+import {UEVR_BUILD, UEVR_PROFILE, isUevrProfile, profileUrl, uevrPack} from './uevr.js';
+import {isArchive, keeps, modRecipe, pickAsset, recipeExe, takes} from './mods.js';
+import {publishTile, removeTile} from './tiles.js';
+import {tool} from './engine.js';
+import {downloadApp, steamState} from './steam.js';
+
+export const KIT = '/app0/data/kit';
+const ORIGINAL = '.ghostvr-orig';
+const GITHUB = 'https://api.github.com/repos';
+
+export const GAME_FILE = 'ghostvr.json';
+export const REAL_VR_HOME = `${DATA_DIR}/mods/realvr`;
+
+const pause = () => new Promise(resolve => { setTimeout(resolve, 0); });
+const dirOf = path => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
+const join = (...parts) => parts.filter(Boolean).join('/');
+export const folderFor = game => game.k.replace(/\W+/g, '-');
+const list = path => { try { return FileSystem.readDir(path) || []; } catch { return []; } };
+const readText = path => { try { return FileSystem.readFile(path); } catch { return null; } };
+
+/** Follows a native task to its end, passing on progress and giving the job a way to stop it. */
+async function follow(job, task, onChange) {
+  job.stop = () => task.cancel();
+  const off = onChange ? task.subscribe(onChange) : null;
+  try {
+    return await task.done;
+  } finally {
+    off?.();
+    job.stop = null;
+  }
+}
+
+function clear(path) {
+  if (FileSystem.exists(path)) FileSystem.removeTree(path);
+}
+
+// The unpacker's receipts in a folder that stays.
+function dropReceipts(folder) {
+  for (const entry of list(folder)) if (entry.name.startsWith('.ps5-react')) FileSystem.remove(`${folder}/${entry.name}`);
+}
+
+async function unzip(job, source, destination) {
+  clear(destination);
+  await follow(job, Archives.extract({sources: [source], destination, maxBytes: 8 * 1024 ** 3}));
+  dropReceipts(destination);
+}
+
+// --- a pasted link ----------------------------------------------------------------------------
+
+function archiveName(url, folder) {
+  const name = decodeURIComponent(url.split(/[?#]/)[0].split('/').pop() || '');
+  return /^[\w .()+-]+\.\w+$/.test(name) ? name : `${folder}.bin`;
+}
+
+async function download(job, game, report) {
+  const folder = `${job.detail.base || DATA_DIR}/downloads`;
+  FileSystem.mkdir(folder, {recursive: true});
+  const destination = `${folder}/${archiveName(job.detail.url, folderFor(game))}`;
+  await follow(job, Downloads.enqueue({url: job.detail.url, destination, rejectHtml: true, recoverCompleted: true}), snap => {
+    report('download', snap.total ? snap.written / snap.total : 0, {bytes: snap.written, total: snap.total});
+  });
+  return destination;
+}
+
+function verify(file, report) {
+  report('verify', 0);
+  const {kind, refusal} = Archives.inspect([file]);
+  if (refusal) throw new Error(refusal);
+  if (!/^(zip|7z|rar|tar)/.test(kind)) throw new Error('That link isn’t a zip, 7z or rar of a game');
+  report('verify', 1);
+}
+
+async function unpack(job, game, file, report) {
+  const base = job.detail.base || DATA_DIR;
+  const destination = `${base}/pc/${folderFor(game)}`;
+  FileSystem.mkdir(`${base}/pc`, {recursive: true});
+  job.detail.home = destination;
+  report('unpack', 0);
+  await follow(job, Archives.extract({sources: [file], destination, maxBytes: 1024 ** 4}), snap => {
+    report('unpack', 0, {bytes: snap.written});
+  });
+  dropReceipts(destination);
+  for (const sidecar of [file, `${file}.complete`, `${file}.resume`]) {
+    if (FileSystem.exists(sidecar)) FileSystem.remove(sidecar);
+  }
+  // A zip of one folder: the game is in that folder.
+  const entries = list(destination).filter(entry => !entry.name.startsWith('.'));
+  return entries.length === 1 && entries[0].isDirectory ? `${destination}/${entries[0].name}` : destination;
+}
+
+// --- releases ---------------------------------------------------------------------------------
+
+async function latestRelease(repo, tag, pre = false) {
+  const path = tag ? `tags/${tag}` : pre ? '?per_page=10' : 'latest';
+  const response = await Http.request(`${GITHUB}/${repo}/releases${path.startsWith('?') ? '' : '/'}${path}`, {maxBytes: 2 * 1024 * 1024,
+    headers: {'User-Agent': 'ghost-vr', Accept: 'application/vnd.github+json'}});
+  if (!response.ok) throw new Error(`GitHub said ${response.status} for ${repo}`);
+  const answer = await response.json();
+  // A mod that only publishes pre-releases: the newest that isn't a draft.
+  if (Array.isArray(answer)) {
+    const release = answer.find(item => !item.draft);
+    if (!release) throw new Error(`${repo} has no releases`);
+    return release;
+  }
+  return answer;
+}
+
+/** A release file, downloaded once and kept under <data>/mods/<repo>/<tag>. */
+async function fetchAsset(job, release, name, repo, report) {
+  const asset = release.assets.find(item => item.name.toLowerCase() === name.toLowerCase());
+  if (!asset) throw new Error(`${repo} ${release.tag_name} has no ${name}`);
+  const folder = `${DATA_DIR}/mods/${repo.split('/')[1]}/${release.tag_name}`;
+  FileSystem.mkdir(folder, {recursive: true});
+  const destination = `${folder}/${asset.name}`;
+  const sha256 = /^sha256:([0-9a-f]{64})$/.exec(asset.digest || '')?.[1];
+  await follow(job, Downloads.enqueue({url: asset.browser_download_url, destination, rejectHtml: true, recoverCompleted: true,
+    expectedBytes: asset.size, ...(sha256 ? {sha256} : {})}), snap => {
+    report('vr', snap.total ? snap.written / snap.total : 0, {bytes: snap.written, total: snap.total});
+  });
+  return destination;
+}
+
+// --- files beside the game --------------------------------------------------------------------
+
+/** Moves a staged file into the game; a game file of that name stays as <name>.ghostvr-orig. */
+function place(root, from, rel, placed) {
+  const target = `${root}/${rel}`;
+  const kept = `${target}${ORIGINAL}`;
+  const original = FileSystem.exists(kept);
+  if (FileSystem.exists(target)) {
+    if (original) FileSystem.remove(target);
+    else FileSystem.rename(target, kept);
+  }
+  FileSystem.rename(from, target);
+  FileSystem.chmod(target, 0o777);
+  placed.push({path: rel, original: original || FileSystem.exists(kept)});
+}
+
+/** Moves a staged folder's files into the game, keeping what is there unless it is the same file. */
+function mergeTree(root, from, rel, placed) {
+  for (const entry of list(from)) {
+    const inner = `${rel}/${entry.name}`;
+    if (entry.isDirectory) {
+      FileSystem.mkdir(`${root}/${inner}`, {recursive: true});
+      mergeTree(root, `${from}/${entry.name}`, inner, placed);
+    } else if (!FileSystem.exists(`${root}/${inner}`)) {
+      FileSystem.rename(`${from}/${entry.name}`, `${root}/${inner}`);
+      placed.push({path: inner, original: false});
+    }
+  }
+}
+
+// --- each VR method ---------------------------------------------------------------------------
+
+/** A DLL's machine type is 32-bit x86. Unreadable counts as no. */
+async function is32Bit(path) {
+  try { return (await tool('api', {path})).machine === 0x14c; } catch { return false; }
+}
+
+async function putOpenComposite(job, game, root, scan, placed) {
+  const stage = `${root}/.ghostvr-stage`;
+  const lines = ['haptics = on', ...(gameData(game.k).opencomposite || [])];
+  for (const dir of new Set(scan.openvr)) {
+    // Our OpenComposite is 64-bit: a 32-bit program in the download (The Lab's Secret Shop) keeps its own
+    // DLL, and gets it back from an older install that replaced it.
+    const dll = `${root}/${join(dir, 'openvr_api.dll')}`;
+    const original = `${dll}${ORIGINAL}`;
+    const kept = FileSystem.exists(original);
+    if (await is32Bit(kept ? original : dll)) {
+      if (kept) FileSystem.rename(original, dll);
+      continue;
+    }
+    await unzip(job, `${KIT}/opencomposite.zip`, stage);
+    place(root, `${stage}/openvr_api.dll`, join(dir, 'openvr_api.dll'), placed);
+    const ini = join(dir, 'opencomposite.ini');
+    FileSystem.writeFile(`${root}/${ini}`, `${lines.join('\n')}\n`);
+    placed.push({path: ini, original: false});
+  }
+  clear(stage);
+}
+
+async function putReframework(job, root, update, report, placed) {
+  // Render settings the headset needs, for every RE Engine game (pc/refw/ps5vr_settings.lua).
+  const settings = `${root}/.ghostvr-stage`;
+  await unzip(job, `${KIT}/refw-settings.zip`, settings);
+  FileSystem.mkdir(`${root}/reframework/autorun`, {recursive: true});
+  place(root, `${settings}/ps5vr_settings.lua`, 'reframework/autorun/ps5vr_settings.lua', placed);
+  clear(settings);
+  // Its movies: Media Foundation's source reader on FFmpeg (pc/nullmedia), beside the program.
+  await unzip(job, `${KIT}/mfreadwrite.zip`, settings);
+  place(root, `${settings}/MFReadWrite.dll`, 'MFReadWrite.dll', placed);
+  clear(settings);
+  if (!update && FileSystem.exists(`${root}/dinput8.dll`) && FileSystem.exists(`${root}/reframework`)) return null;
+  const repo = 'praydog/REFramework-nightly';
+  const release = await latestRelease(repo);
+  const stage = `${root}/.ghostvr-stage`;
+  const core = await fetchAsset(job, release, 'REFramework.zip', repo, report);
+  await unzip(job, core, stage);
+  place(root, `${stage}/dinput8.dll`, 'dinput8.dll', placed);
+  place(root, `${stage}/reframework_revision.txt`, 'reframework_revision.txt', placed);
+  const vr = await fetchAsset(job, release, 'VR.zip', repo, report);
+  await unzip(job, vr, stage);
+  // OpenXR, which goes straight to PS5XR: with openvr_api.dll there REFramework would try OpenVR.
+  place(root, `${stage}/openxr_loader.dll`, 'openxr_loader.dll', placed);
+  FileSystem.mkdir(`${root}/reframework`, {recursive: true});
+  mergeTree(root, `${stage}/reframework`, 'reframework', placed);
+  if (FileSystem.exists(`${root}/openvr_api.dll`)) FileSystem.rename(`${root}/openvr_api.dll`, `${root}/openvr_api.dll${ORIGINAL}`);
+  clear(stage);
+  return release.tag_name;
+}
+
+/** The game's community profile, beside its program as uevr-profile: the shell puts it in the prefix. */
+async function putUevrProfile(job, pack, root, home, update, report, placed) {
+  const target = `${root}/${join(home, UEVR_PROFILE)}`;
+  if (!pack || (!update && FileSystem.exists(target))) return;
+  let zip;
+  if (pack.archive) {
+    const folder = `${DATA_DIR}/mods/uevr-profiles`;
+    FileSystem.mkdir(folder, {recursive: true});
+    zip = `${folder}/${pack.archive.replace(/[^\w .()+-]/g, '_')}`;
+    await follow(job, Downloads.enqueue({url: profileUrl(pack.archive), destination: zip, rejectHtml: true, recoverCompleted: true}), snap => {
+      report('vr', snap.total ? snap.written / snap.total : 0, {bytes: snap.written, total: snap.total});
+    });
+  } else {
+    const {repo, tag, asset} = pack.profile;
+    zip = await fetchAsset(job, await latestRelease(repo, tag), asset, repo, report);
+  }
+  const stage = `${root}/.ghostvr-stage`;
+  await unzip(job, zip, stage);
+  // Many profiles are a zip of one folder named after the program.
+  let from = stage;
+  for (let entries = list(from); entries.length === 1 && entries[0].isDirectory; entries = list(from)) from = `${from}/${entries[0].name}`;
+  if (!isUevrProfile(list(from).map(entry => entry.name))) {
+    clear(stage);
+    throw new Error(`${zip} isn’t a UEVR profile`);
+  }
+  clear(target);
+  FileSystem.rename(from, target);
+  clear(stage);
+  placed.push({path: join(home, UEVR_PROFILE), original: false});
+}
+
+async function putUevr(job, game, root, found, update, report, placed) {
+  const home = dirOf(found.exe);
+  // What an earlier install put here is replaced, not kept as the game's original.
+  const ours = new Set((found.before?.files || []).filter(file => !file.original).map(file => file.path));
+  const replace = rel => { if (ours.has(rel)) clear(`${root}/${rel}`); };
+  const pack = uevrPack(game);
+  // Without its profile a game still runs on UEVR's defaults: a bad download costs the profile, not the game.
+  try {
+    await putUevrProfile(job, pack, root, home, update, report, placed);
+  } catch (error) {
+    if (job.state !== 'running') throw error;
+    note(`uevr profile ${game.k}: ${error?.message || error}`);
+  }
+  const backend = join(root, home, 'uevr');
+  if (!update && FileSystem.exists(`${backend}/UEVRBackend.dll`)) return null;
+  const {repo, tag, asset} = pack?.backend || UEVR_BUILD;
+  const release = await latestRelease(repo, tag);
+  const zip = await fetchAsset(job, release, asset, repo, report);
+  await unzip(job, zip, backend);
+  // uevr_loader: UEVR tries OpenVR first, so it must find no openvr_api.dll here. The debug symbols are 149 MB.
+  for (const name of ['openvr_api.dll', 'UEVRBackend.pdb']) {
+    if (FileSystem.exists(`${backend}/${name}`)) FileSystem.remove(`${backend}/${name}`);
+  }
+  placed.push({path: join(home, 'uevr'), original: false});
+  // Wine here can't start UEVR's injector: our loader sits beside the game as version.dll instead.
+  const stage = `${root}/.ghostvr-stage`;
+  await unzip(job, `${KIT}/uevr-loader.zip`, stage);
+  replace(join(home, 'version.dll'));
+  place(root, `${stage}/version.dll`, join(home, 'version.dll'), placed);
+  clear(stage);
+  // The OpenXR loader goes beside the game's program too, or UEVR's OpenXR start finds none (Stray).
+  await unzip(job, zip, stage);
+  replace(join(home, 'openxr_loader.dll'));
+  place(root, `${stage}/openxr_loader.dll`, join(home, 'openxr_loader.dll'), placed);
+  clear(stage);
+  return release.tag_name;
+}
+
+/** A community mod, as its recipe says: each part's release, then the files it takes beside the game's
+ * program. An OpenVR mod's openvr_api.dll gives way to OpenComposite, as a SteamVR game's does. */
+async function putMod(job, game, root, found, update, report, placed) {
+  const recipe = modRecipe(game);
+  if (!recipe) throw new Error(`No VR mod recipe for ${game.n}`);
+  if (!update && found.before?.method === 'mod' && found.before.version) return found.before.version;
+  const home = dirOf(found.exe);
+  // What an earlier install put here is replaced, not kept as the game's original.
+  const ours = new Set((found.before?.files || []).filter(file => !file.original).map(file => file.path));
+  const replace = rel => { if (ours.has(rel)) clear(`${root}/${rel}`); };
+  const stage = `${root}/.ghostvr-stage`;
+  const tags = [];
+  const walk = (part, from, inner) => {
+    for (const entry of list(from)) {
+      const rel = inner ? `${inner}/${entry.name}` : entry.name;
+      const target = join(home, part.to, rel);
+      if (entry.isDirectory) {
+        FileSystem.mkdir(`${root}/${target}`, {recursive: true});
+        walk(part, `${from}/${entry.name}`, rel);
+      } else if (takes(part, rel) && !(keeps(part, rel) && FileSystem.exists(`${root}/${target}`))) {
+        // A settings file the recipe keeps stays as the player left it, even one an earlier install made.
+        replace(target);
+        place(root, `${from}/${entry.name}`, target, placed);
+      }
+    }
+  };
+  for (const part of recipe.parts) {
+    const release = await latestRelease(part.repo, part.tag, part.pre);
+    const asset = pickAsset(release, part);
+    if (!asset) throw new Error(`${part.repo} ${release.tag_name} has no file like ${part.asset}`);
+    const file = await fetchAsset(job, release, asset.name, part.repo, report);
+    clear(stage);
+    if (isArchive(asset.name)) {
+      await unzip(job, file, stage);
+      // A zip of one folder: the part is that folder's contents.
+      let from = stage;
+      const entries = list(from).filter(entry => !entry.name.startsWith('.'));
+      if (entries.length === 1 && entries[0].isDirectory) from = `${from}/${entries[0].name}`;
+      if (part.from) from = `${from}/${part.from}`;
+      if (!FileSystem.exists(from)) throw new Error(`${asset.name} has no ${part.from}`);
+      walk(part, from, '');
+    } else {
+      FileSystem.mkdir(stage, {recursive: true});
+      FileSystem.rename(file, `${stage}/${asset.name}`);
+      walk(part, stage, '');
+    }
+    clear(stage);
+    tags.push(release.tag_name);
+  }
+  for (const {path, text} of recipe.writes || []) {
+    const target = join(home, path);
+    if (FileSystem.exists(`${root}/${target}`)) continue;
+    FileSystem.writeFile(`${root}/${target}`, text);
+    placed.push({path: target, original: false});
+  }
+  // OpenVR: the mod's own openvr_api.dll (64-bit) leaves first, so OpenComposite takes the game's
+  // original's place, not the mod's. A 32-bit one stays: no 32-bit OpenComposite yet (PLAN B21).
+  const openvr = [];
+  for (const dir of (await scanFolder(root, list, pause)).openvr) {
+    const rel = join(dir, 'openvr_api.dll');
+    const index = placed.findIndex(file => file.path === rel);
+    if (index >= 0) {
+      if (await is32Bit(`${root}/${rel}`)) continue;
+      const kept = placed[index].original;
+      placed.splice(index, 1);
+      clear(`${root}/${rel}`);
+      if (kept) FileSystem.rename(`${root}/${rel}${ORIGINAL}`, `${root}/${rel}`);
+    }
+    openvr.push(dir);
+  }
+  if (openvr.length) await putOpenComposite(job, game, root, {openvr}, placed);
+  return tags.join(' + ');
+}
+
+/** The installer's game rules of the R.E.A.L. VR build in <data>/mods/realvr, when there is one. */
+export function realVrOnConsole() {
+  const script = readText(`${REAL_VR_HOME}/RealConfig.bat`);
+  return script && FileSystem.exists(`${REAL_VR_HOME}/RealRepo/${REAL_VR_DLL}`) ? realVrRules(script) : null;
+}
+
+/** Does what RealConfig.bat's section for the game does inside the game's folder (realvr.js), from the
+ * build on the console or the player's own copy beside the game. Its OpenVR goes to our OpenComposite.
+ * Returns the program the installer's rule names, which is the one to start. */
+async function putRealVr(job, game, root, found, update, placed) {
+  // The folder the installer's rule met, or the one holding the player's RealRepo: Steam's program can
+  // be a small launcher somewhere else.
+  const modDir = found.scan?.realvr;
+  const home = found.scan?.realvrGame?.dir ?? (modDir != null && /(^|\/)RealRepo$/i.test(modDir) ? dirOf(modDir) : null)
+    ?? dirOf(found.exe);
+  const own = join(root, home);
+  const onConsole = FileSystem.exists(`${REAL_VR_HOME}/RealRepo/${REAL_VR_DLL}`);
+  const source = onConsole ? REAL_VR_HOME : own;
+  const script = readText(`${source}/RealConfig.bat`);
+  if (!script || !FileSystem.exists(`${source}/RealRepo/${REAL_VR_DLL}`)) {
+    throw new Error('R.E.A.L. VR isn’t in the game’s folder or in Ghost VR’s mods folder');
+  }
+  const match = matchRealVr(realVrRules(script), list(own).filter(entry => !entry.isDirectory).map(entry => entry.name));
+  if (!match) throw new Error(`This R.E.A.L. VR build has no setup for ${found.exe}`);
+  const exe = join(home, match.exe);
+  const section = realVrSection(script, match.key);
+  if (!section) throw new Error('This R.E.A.L. VR game installs outside its folder, which Ghost VR can’t do yet');
+  // What an earlier install put here is replaced, not kept as the game's original.
+  const ours = new Set((found.before?.files || []).filter(file => !file.original).map(file => file.path));
+  if (!update && ours.has(join(home, 'dxgi.dll'))) return exe;
+  const replace = rel => { if (ours.has(rel)) clear(`${root}/${rel}`); };
+  const stage = `${root}/.ghostvr-stage`;
+  if (onConsole) {
+    // RealRepo with only this game's folder, as the installer leaves it, and the DLLs beside RealConfig.bat.
+    clear(stage);
+    await tool('copy', {from: source, to: stage});
+    for (const entry of list(`${stage}/RealRepo`)) {
+      if (entry.isDirectory && entry.name !== section.folder) clear(`${stage}/RealRepo/${entry.name}`);
+    }
+    replace(join(home, 'RealRepo'));
+    if (!FileSystem.exists(`${own}/RealRepo`)) {
+      FileSystem.rename(`${stage}/RealRepo`, `${own}/RealRepo`);
+      placed.push({path: join(home, 'RealRepo'), original: false});
+    }
+    for (const entry of list(stage)) {
+      if (entry.isDirectory || !/\.dll$/i.test(entry.name) || /^openvr_api\.dll$/i.test(entry.name)) continue;
+      replace(join(home, entry.name));
+      place(root, `${stage}/${entry.name}`, join(home, entry.name), placed);
+    }
+  }
+  clear(stage);
+  await tool('copy', {from: `${own}/RealRepo`, to: stage});
+  for (const copy of section.copies) {
+    const rel = join(home, copy.to);
+    if (copy.ifMissing && FileSystem.exists(`${own}/${copy.ifMissing}`)) continue;
+    if (!FileSystem.exists(`${stage}/${copy.from}`)) throw new Error(`R.E.A.L. VR’s RealRepo has no ${copy.from}`);
+    if (copy.tree) {
+      FileSystem.mkdir(`${root}/${rel}`, {recursive: true});
+      mergeTree(root, `${stage}/${copy.from}`, rel, placed);
+    } else {
+      replace(rel);
+      place(root, `${stage}/${copy.from}`, rel, placed);
+    }
+  }
+  clear(stage);
+  replace(join(home, 'openvr_api.dll'));
+  await putOpenComposite(job, game, root, {openvr: [home]}, placed);
+  return exe;
+}
+
+async function putVr(job, game, root, found, report) {
+  const placed = [];
+  const update = job.source === 'vr';
+  let version = null;
+  let exe = null;
+  if (found.method === 'openvr') await putOpenComposite(job, game, root, found.scan, placed);
+  else if (found.method === 'refw') version = await putReframework(job, root, update, report, placed);
+  else if (found.method === 'uevr') version = await putUevr(job, game, root, found, update, report, placed);
+  else if (found.method === 'realvr') exe = await putRealVr(job, game, root, found, update, placed);
+  else if (found.method === 'mod') version = await putMod(job, game, root, found, update, report, placed);
+  return {placed, version, exe};
+}
+
+// Steam's program for a game Ghost VR downloaded from Steam (gv_steam.cpp writes it).
+const LAUNCH_FILE = '.ghostvr-launch.json';
+const readLaunch = root => { try { return JSON.parse(FileSystem.readFile(`${root}/${LAUNCH_FILE}`)); } catch { return null; } };
+
+/** Steam's program for a Steam download, asked for again when the folder came before Ghost VR kept it. */
+async function steamLaunch(job, game, root, report) {
+  if (!readLaunch(root) && game.i?.steam && steamState().signedIn && FileSystem.exists(`${root}/.playden-install.json`)) {
+    await downloadApp(job, game.i.steam, root, report, {launchOnly: true});
+  }
+  const launch = readLaunch(root);
+  return launch?.exe && FileSystem.exists(`${root}/${launch.exe}`) ? launch : null;
+}
+
+/** 'opengl' for a program that only draws with OpenGL: it needs Mesa in its Wine prefix, and its frames
+ * cross to PS5XR through OpenComposite's GL bridge. A program that imports Direct3D too stays on DXVK. */
+async function graphicsOf(root, exe) {
+  try {
+    const {opengl, direct3d} = await tool('api', {path: `${root}/${exe}`});
+    return opengl && !direct3d ? 'opengl' : '';
+  } catch {
+    return '';
+  }
+}
+
+function readGameFile(root) {
+  try { return JSON.parse(FileSystem.readFile(`${root}/${GAME_FILE}`)); } catch { return null; }
+}
+
+/** The whole job. report(step, progress, extra) moves the queue's display along. */
+export async function runInstall(job, game, report) {
+  let root;
+  if (job.source === 'link') {
+    const file = await download(job, game, report);
+    verify(file, report);
+    root = await unpack(job, game, file, report);
+  } else {
+    root = job.detail.path;
+    if (job.source === 'folder') report('scan', 0);
+    if (!FileSystem.exists(root)) throw new Error(`${root} isn’t there any more`);
+  }
+  const found = await detectGame(root, list, game.t, pause, realVrOnConsole());
+  if (!found.method) throw new Error(`No VR files in ${root}, and it isn’t an Unreal or RE Engine game`);
+  const launch = await steamLaunch(job, game, root, report);
+  // Steam often names an Unreal game's small launcher, which only starts its Shipping program, and a tile
+  // can't start a second program: the Shipping program detection found goes first then.
+  const launcher = launch && SHIPPING.test(found.exe || '') && !SHIPPING.test(launch.exe);
+  const recipe = found.method === 'mod' ? modRecipe(game) : null;
+  const chosen = gameData(game.k).exe || recipeExe(recipe, found.scan.exes) || (launcher ? found.exe : launch?.exe) || found.exe;
+  if (!chosen) throw new Error(`No game program in ${root}`);
+  report('vr', 0);
+  const before = readGameFile(root);
+  const {placed, version, exe: named} = await putVr(job, game, root, {...found, exe: chosen, before}, report);
+  const exe = gameData(game.k).exe || named || chosen;
+  const record = {key: game.k, name: game.n, exe, method: found.method, source: before?.source || job.source, dir: root,
+    steam_dir: chooseSteamDir(found.scan, exe),
+    args: [recipe?.args, launch?.args].filter(Boolean).join(' '),
+    overrides: recipe?.overrides || undefined,
+    graphics: await graphicsOf(root, exe),
+    eac: found.scan.eac || undefined,
+    // The folder Ghost VR made for a download (Remove deletes it); none for a folder of the player's own.
+    home: job.detail.home || before?.home || null,
+    version: version || before?.version || null, tile: before?.tile || null,
+    files: [...(before?.files || []).filter(file => !placed.some(item => item.path === file.path)), ...placed]};
+  report('tile', 0);
+  record.tile = await publishTile(game, record, progress => report('tile', progress));
+  FileSystem.writeFile(`${root}/${GAME_FILE}`, `${JSON.stringify(record, null, 2)}\n`, {sync: true});
+  FileSystem.chmod(`${root}/${GAME_FILE}`, 0o666);
+  return record;
+}
+
+/** Takes back what Ghost VR put beside a game in a folder that stays: the originals return. */
+export function restoreFolder(root) {
+  const record = readGameFile(root);
+  if (!record) return;
+  for (const file of [...record.files].reverse()) {
+    const target = `${root}/${file.path}`;
+    clear(target);
+    if (file.original && FileSystem.exists(`${target}${ORIGINAL}`)) FileSystem.rename(`${target}${ORIGINAL}`, target);
+    // Folders that held only our files go too.
+    for (let dir = dirOf(file.path); dir && !list(`${root}/${dir}`).length; dir = dirOf(dir)) FileSystem.remove(`${root}/${dir}`);
+  }
+  if (FileSystem.exists(`${root}/openvr_api.dll${ORIGINAL}`)) FileSystem.rename(`${root}/openvr_api.dll${ORIGINAL}`, `${root}/openvr_api.dll`);
+  FileSystem.remove(`${root}/${GAME_FILE}`);
+}
+
+/** Removes a game: its tile first, as tiles.js orders that, then our folder, or in a folder of the
+ * player's own only what Ghost VR added. Saves stay in the Wine prefix. */
+export async function runRemove(job, game, report) {
+  const {path, tile, source} = job.detail;
+  report('remove', 0.1);
+  if (tile) await removeTile(tile);
+  report('remove', 0.6);
+  if (source === 'folder') restoreFolder(path);
+  else await tool('rmtree', {path: readGameFile(path)?.home || `${DATA_DIR}/pc/${folderFor(game)}`});
+  report('remove', 1);
+}

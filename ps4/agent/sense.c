@@ -1,0 +1,131 @@
+/* PS VR2 Sense controllers inside the PS4 game, for the games' PS Move and aim controllers: the
+ * pads come from libScePad (types 3 left and 4 right, read with scePadVrControllerReadState, as
+ * PS5XR and Horizon Call of the Mountain do), the poses from VrTracker2 (devices 2 left, 1 right).
+ * libScePad serves PS4 and PS5 processes alike and only opens these types for a PS5 one: its
+ * sceKernelIsPs4Process import answers "PS5" on the VR threads (ps5compat.c).
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+#include "vr2.h"
+
+static struct {
+  volatile s32 pad[2];
+  volatile u32 registered[2], connected[2];
+  u64 next_try;
+  float amp[2];
+  u64 amp_until[2];
+  u32 vib_mode[2];
+  volatile u32 lock;
+} g_s = {.pad = {-1, -1}};
+
+static void lock(void) {
+  while (__atomic_exchange_n(&g_s.lock, 1, __ATOMIC_ACQUIRE))
+    sceKernelUsleep(50);
+}
+static void unlock(void) { __atomic_store_n(&g_s.lock, 0, __ATOMIC_RELEASE); }
+
+/* Opens what is switched on (again every 2 s for controllers switched on later). VR thread. */
+void sense_poll(void) {
+  u64 now = now_us();
+  if (now < g_s.next_try || !scePadOpen || g_vr.user_id < 0)
+    return;
+  g_s.next_try = now + 2000000;
+  for (int side = 0; side < 2; side++) {
+    if (g_s.pad[side] >= 0) {
+      /* opened before the game asked for a Move or aim controller: tracked from now on */
+      if (!g_s.registered[side] && g_vr.wants_sense && sceVrTracker2RegisterDevice) {
+        s32 rc = sceVrTracker2RegisterDevice(side ? 1 : 2, g_s.pad[side]);
+        g_s.registered[side] = rc == 0;
+        LOG("sense: %s controller tracker register 0x%x", side ? "right" : "left", rc);
+      }
+      continue;
+    }
+    s32 h = scePadOpen(g_vr.user_id, side ? 4 : 3, 0, 0);
+    if (h < 0 && scePadGetHandle)
+      h = scePadGetHandle(g_vr.user_id, side ? 4 : 3, 0);
+    static u32 n;
+    if (h < 0) {
+      LOG_FIRST(n, 4, "sense: %s controller not available (0x%x)", side ? "right" : "left", h);
+      continue;
+    }
+    /* tracked (camera LED tracking) only for a game with Move or aim controllers */
+    s32 rc = !g_vr.wants_sense ? 1 : sceVrTracker2RegisterDevice ? sceVrTracker2RegisterDevice(side ? 1 : 2, h) : -1;
+    g_s.registered[side] = rc == 0;
+    g_s.pad[side] = h;
+    if (rc == 1)
+      LOG("sense: %s controller pad 0x%x, not tracked (the game has no Move or aim controller)",
+          side ? "right" : "left", h);
+    else
+      LOG("sense: %s controller pad 0x%x, tracker register 0x%x", side ? "right" : "left", h, rc);
+  }
+  /* vibration that ran its time */
+  for (int side = 0; side < 2; side++)
+    if (g_s.amp_until[side] && now >= g_s.amp_until[side]) {
+      g_s.amp_until[side] = 0;
+      sense_vibrate(side, 0, 0);
+    }
+}
+
+int sense_read(int side, u64 time, struct sense_state *out) {
+  memset(out, 0, sizeof *out);
+  out->rot[3] = 1.0f;
+  s32 h = g_s.pad[side & 1];
+  if (h < 0 || !scePadVrControllerReadState)
+    return 0;
+  u8 raw[0x68] __attribute__((aligned(16)));
+  memset(raw, 0, sizeof raw);
+  if (scePadVrControllerReadState(h, raw) != 0 || !(raw[0x40] & 1)) {
+    if (g_s.connected[side])
+      LOG("sense: %s controller gone", side ? "right" : "left");
+    g_s.connected[side] = 0;
+    return 0;
+  }
+  if (!g_s.connected[side])
+    LOG("sense: %s controller connected", side ? "right" : "left");
+  g_s.connected[side] = 1;
+  out->connected = 1;
+  u32 b = *(u32 *)raw;
+  out->intercepted = (b & 0x80000000u) != 0;
+  out->buttons = out->intercepted ? 0 : b;
+  out->touch = out->intercepted ? 0 : *(u32 *)(raw + 0x0c);
+  out->stick[0] = ((float)raw[4] - 128.0f) / 127.0f;
+  out->stick[1] = -((float)raw[5] - 128.0f) / 127.0f;
+  out->trigger = out->intercepted ? 0 : raw[8] > raw[9] ? raw[8] : raw[9];
+  memcpy(out->imu_acc, raw + 0x14, 12);
+  memcpy(out->imu_gyro, raw + 0x20, 12);
+  if (!g_s.registered[side] || !sceVrTracker2GetResult)
+    return 1;
+  u8 gp[0x20], res[0x400] __attribute__((aligned(16)));
+  memset(gp, 0, sizeof gp);
+  *(u32 *)(gp + 0x00) = 0x20;
+  *(s32 *)(gp + 0x04) = h;
+  u64 limit = now_us() + 24000; /* as CotM: no further ahead than now + 24 ms */
+  *(u64 *)(gp + 0x10) = time > limit ? limit : time;
+  if (sceVrTracker2GetResult(gp, res) == 0 && *(u32 *)(res + 4)) {
+    out->tracked = 1;
+    memcpy(out->pos, res + 0x60, 12);
+    memcpy(out->rot, res + 0x70, 16);
+    memcpy(out->vel, res + 0x80, 12);
+    memcpy(out->angvel, res + 0x90, 12);
+  }
+  return 1;
+}
+
+int sense_connected(int side) { return g_s.connected[side & 1]; }
+
+/* amp 0..1 for ms (0: until changed) */
+void sense_vibrate(int side, float amp, u32 ms) {
+  s32 h = g_s.pad[side & 1];
+  if (h < 0 || !scePadSetVibration)
+    return;
+  lock();
+  if (!g_s.vib_mode[side] && scePadSetVibrationMode) {
+    s32 rc = scePadSetVibrationMode(h, 2);
+    LOG("sense: vibration mode (pad 0x%x) -> 0x%x", h, rc);
+    g_s.vib_mode[side] = 1;
+  }
+  amp = amp < 0 ? 0 : amp > 1 ? 1 : amp;
+  u8 m[2] = {(u8)(amp * 255), (u8)(amp * 255)};
+  scePadSetVibration(h, m);
+  g_s.amp[side] = amp;
+  g_s.amp_until[side] = amp > 0 && ms ? now_us() + (u64)ms * 1000 : 0;
+  unlock();
+}

@@ -1,0 +1,23 @@
+
+[debug]
+; the game presents its desktop window every frame and VideoOut flips at most
+; 60 times a second, which would hold VR at 60: the window gets a headless swapchain
+env = MESA_VK_WSI_HEADLESS_SWAPCHAIN=true
+; OpenComposite hands the game's D3D11 frames to PS5XR through DXVK's OpenXR
+; provider. DXVK's OpenVR provider would ask OpenComposite for a SteamVR
+; compositor's Vulkan extensions, which PS5XR has no XR_KHR_vulkan_enable for,
+; and OpenComposite aborts. DXVK_NO_VR turns off only the OpenVR provider.
+env = DXVK_NO_VR=1
+; ps5xr.ini is shared by every PS5XR title: Half-Life: Alyx renders 60 frames a
+; second and the headset fills in to 120 Hz, whatever another title set there
+env = PW_PS5XR_REFRESH=60
+; the PS VR2 controller pose points about 32 degrees lower than the hand the game
+; draws for it, so pointing straight ahead aimed down (found by int_el)
+env = PW_PS5XR_GRIP_PITCH=32.0
+env = PW_PS5XR_AIM_PITCH=32.0
+; Half-Life: Alyx can want more graphics memory than the heap DXVK sees (about 6 GB), and an
+; allocation that fails ends the game; DXVK may go over it instead (found by N30RYU)
+env = DXVK_CONFIG=dxvk.allowMemoryOvercommit=True
+; errors and module loads only: prospero-win's default also traces every
+; environment lookup, which the game makes many of each frame
+winedebug = err+all,+loaddll

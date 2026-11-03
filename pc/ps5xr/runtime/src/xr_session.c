@@ -1,0 +1,1137 @@
+/*
+ * PS5XR - the session: its states, reference and action spaces, the frame
+ * loop (paced by Hmd2's predicted display times) and the views.
+ */
+#include "xr_internal.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+int sceKernelUsleep(unsigned usec);
+
+#define DEG(x) ((x) * 0.017453292f)
+
+/* -- states ------------------------------------------------------------------ */
+static const char *state_name(XrSessionState st)
+{
+    static const char *names[] = {"UNKNOWN", "IDLE", "READY", "SYNCHRONIZED", "VISIBLE",
+                                  "FOCUSED", "STOPPING", "LOSS_PENDING", "EXITING"};
+    return (unsigned)st < 9 ? names[st] : "?";
+}
+
+void sess_set_state(ps5xr_session *s, XrSessionState state)
+{
+    if (s->state == state)
+        return;
+    XRLOG("session: %s -> %s", state_name(s->state), state_name(state));
+    s->state = state;
+    XrEventDataSessionStateChanged e = {XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED};
+    e.session = (XrSession)s;
+    e.state = state;
+    e.time = xr_now();
+    inst_push_event(s->inst, &e, sizeof e);
+}
+
+static void step_down_to_stopping(ps5xr_session *s)
+{
+    if (s->state == XR_SESSION_STATE_FOCUSED)
+        sess_set_state(s, XR_SESSION_STATE_VISIBLE);
+    if (s->state == XR_SESSION_STATE_VISIBLE)
+        sess_set_state(s, XR_SESSION_STATE_SYNCHRONIZED);
+    sess_set_state(s, XR_SESSION_STATE_STOPPING);
+}
+
+/* -- tracking ------------------------------------------------------------------ */
+/* A tracker sample for `time`, the same one for every query of that time. */
+const head_sample *sess_head(ps5xr_session *s, XrTime time)
+{
+    pthread_mutex_lock(&s->frame_lock);
+    for (uint32_t i = 0; i < 8; i++)
+        if (s->samples[i].time == time && time) {
+            pthread_mutex_unlock(&s->frame_lock);
+            return &s->samples[i];
+        }
+    head_sample *h = &s->samples[s->sample_next];
+    s->sample_next = (s->sample_next + 1) % 8;
+    memset(h, 0, sizeof *h);
+    h->time = time;
+    uint64_t us = xr_to_us(time);
+    const uint64_t now = psvr2_now_us();
+    if (us > now + 40000)
+        us = now + 40000;   /* the tracker predicts a short way ahead */
+    h->tracked = psvr2_head(us, &h->device, h->eyes, h->lin_vel, h->ang_vel);
+    static psvr2_pose last_dev, last_eyes[2];
+    static int have_last;
+    const bool has_pos = h->device.pos[0] != 0 || h->device.pos[1] != 0 || h->device.pos[2] != 0;
+    if (h->tracked || (!have_last && has_pos)) {
+        last_dev = h->device;
+        last_eyes[0] = h->eyes[0];
+        last_eyes[1] = h->eyes[1];
+        have_last = 1;
+    } else if (have_last) {
+        h->device = last_dev;
+        h->eyes[0] = last_eyes[0];
+        h->eyes[1] = last_eyes[1];
+    } else {
+        /* No headset yet: a seated head at the stage origin. */
+        h->device = (psvr2_pose){{0, 1.2f, 0}, {0, 0, 0, 1}};
+        h->eyes[0] = (psvr2_pose){{-0.032f, 1.2f, 0}, {0, 0, 0, 1}};
+        h->eyes[1] = (psvr2_pose){{0.032f, 1.2f, 0}, {0, 0, 0, 1}};
+    }
+    pthread_mutex_unlock(&s->frame_lock);
+    /* LOCAL is placed on the first real head pose (the tracker's first poses
+     * after it starts are a stale default). */
+    if (!s->local_set && h->tracked && now >= s->local_after_us)
+        sess_recenter(s, true);
+    return h;
+}
+
+void sess_recenter(ps5xr_session *s, bool notify)
+{
+    psvr2_pose dev;
+    if (!psvr2_head(0, &dev, NULL, NULL, NULL))
+        return;
+    xpose head = {{dev.quat[0], dev.quat[1], dev.quat[2], dev.quat[3]}, {dev.pos[0], dev.pos[1], dev.pos[2]}};
+    s->local = xp_yaw_only(head);
+    const bool first = !s->local_set;
+    s->local_set = true;
+    XRLOG("session: LOCAL %s at %.2f %.2f %.2f yaw q %.3f %.3f", first ? "placed" : "recentred",
+          (double)s->local.p[0], (double)s->local.p[1], (double)s->local.p[2], (double)s->local.q[1],
+          (double)s->local.q[3]);
+    if (!notify)
+        return;
+    XrReferenceSpaceType types[3] = {XR_REFERENCE_SPACE_TYPE_LOCAL, XR_REFERENCE_SPACE_TYPE_STAGE,
+                                     XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR_EXT};
+    for (int i = 0; i < (s->inst->ext.local_floor ? 3 : 2); i++) {
+        XrEventDataReferenceSpaceChangePending e = {XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING};
+        e.session = (XrSession)s;
+        e.referenceSpaceType = types[i];
+        e.changeTime = xr_now();
+        e.poseValid = XR_FALSE;
+        e.poseInPreviousSpace.orientation.w = 1;
+        inst_push_event(s->inst, &e, sizeof e);
+    }
+}
+
+/* Once a frame: the menu-button hold, and putting the headset back on after
+ * at least 2 s off (LOCAL may have been placed while it lay on a desk), both
+ * place LOCAL at the head again. */
+void sess_recenter_checks(ps5xr_session *s, uint64_t now)
+{
+    if (psvr2_take_recenter() && s->local_set)
+        sess_recenter(s, true);
+    const int worn = psvr2_worn();
+    if (!worn) {
+        if (s->last_worn != 0)
+            s->off_since_us = now;
+        s->recenter_at_us = 0;
+    } else if (s->last_worn == 0 && now - s->off_since_us >= 2000000) {
+        s->recenter_at_us = now + 1500000;   /* let the head settle */
+    }
+    s->last_worn = worn;
+    if (s->recenter_at_us && now >= s->recenter_at_us) {
+        s->recenter_at_us = 0;
+        if (s->local_set) {
+            XRLOG("session: headset put on, recentring");
+            sess_recenter(s, true);
+        }
+    }
+}
+
+xpose sess_ref_origin(ps5xr_session *s, XrReferenceSpaceType type, XrTime time)
+{
+    switch (type) {
+    case XR_REFERENCE_SPACE_TYPE_VIEW: {
+        const head_sample *h = sess_head(s, time);
+        xpose v = {{h->device.quat[0], h->device.quat[1], h->device.quat[2], h->device.quat[3]},
+                   {h->device.pos[0], h->device.pos[1], h->device.pos[2]}};
+        return v;
+    }
+    case XR_REFERENCE_SPACE_TYPE_LOCAL:
+        if (!s->local_set) {
+            xpose l = {{0, 0, 0, 1}, {0, 1.2f, 0}};
+            return l;
+        }
+        return s->local;
+    case XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR_EXT: {
+        xpose l = s->local_set ? s->local : xp_identity();
+        l.p[1] = s->floor_y;
+        return l;
+    }
+    case XR_REFERENCE_SPACE_TYPE_STAGE:
+    default: {
+        /* PS VR2 has no play area here, so the stage sits on the floor under LOCAL: games that
+         * stand in STAGE (Half-Life: Alyx through OpenComposite) start centred and follow the
+         * recentre too. It used to be the tracker's own origin, often a metre or more away. */
+        xpose st = s->local_set ? s->local : xp_identity();
+        st.p[1] = s->floor_y;
+        return st;
+    }
+    }
+}
+
+static xpose pose_of(const psvr2_pose *p)
+{
+    xpose r = {{p->quat[0], p->quat[1], p->quat[2], p->quat[3]}, {p->pos[0], p->pos[1], p->pos[2]}};
+    return r;
+}
+
+static xpose rot_x(float deg)
+{
+    xpose r = {{sinf(DEG(deg) * 0.5f), 0, 0, cosf(DEG(deg) * 0.5f)}, {0, 0, 0}};
+    return r;
+}
+
+/* A space's pose in tracker space at `time`. */
+bool sess_space_pose(ps5xr_session *s, ps5xr_space *sp, XrTime time, xpose *out, bool *tracked,
+                     float lin_vel[3], float ang_vel[3])
+{
+    if (lin_vel)
+        memset(lin_vel, 0, 12);
+    if (ang_vel)
+        memset(ang_vel, 0, 12);
+    if (sp->kind == SPACE_REFERENCE) {
+        *out = xp_mul(sess_ref_origin(s, sp->ref, time), sp->offset);
+        if (tracked)
+            *tracked = sp->ref != XR_REFERENCE_SPACE_TYPE_VIEW || sess_head(s, time)->tracked;
+        if (sp->ref == XR_REFERENCE_SPACE_TYPE_VIEW) {
+            const head_sample *h = sess_head(s, time);
+            if (lin_vel)
+                memcpy(lin_vel, h->lin_vel, 12);
+            if (ang_vel)
+                memcpy(ang_vel, h->ang_vel, 12);
+        }
+        return true;
+    }
+    int hand = -1, kind = 0;
+    if (!input_pose_binding(s, sp->action, sp->subaction, &hand, &kind))
+        return false;
+    psvr2_controller c;
+    psvr2_get_controller(hand, xr_to_us(time) > psvr2_now_us() + 40000 ? psvr2_now_us() + 40000 : xr_to_us(time), &c);
+    if (!c.connected || !(c.tracked || c.source == 2))
+        return false;
+    xpose p = pose_of(&c.pose);
+    if (c.source == 1) {
+        /* A Sense controller's tracked pose, turned into the grip or aim pose
+         * (tunable in /app0/ps5xr.ini until measured on more games). */
+        if (kind == 1) {
+            p = xp_mul(p, rot_x(s->aim_pitch_deg));
+        } else {
+            p = xp_mul(p, rot_x(s->grip_pitch_deg));
+            xpose off = {{0, 0, 0, 1}, {s->grip_offset[0] * (hand ? 1.0f : -1.0f), s->grip_offset[1], s->grip_offset[2]}};
+            p = xp_mul(p, off);
+        }
+    }
+    *out = xp_mul(p, sp->offset);
+    if (tracked)
+        *tracked = c.tracked != 0;
+    if (lin_vel)
+        memcpy(lin_vel, c.lin_vel, 12);
+    if (ang_vel)
+        memcpy(ang_vel, c.ang_vel, 12);
+    return true;
+}
+
+/* -- session ------------------------------------------------------------------ */
+static XrResult XRAPI_CALL x_CreateSession(XrInstance instance, const XrSessionCreateInfo *info, XrSession *out)
+{
+    ps5xr_instance *inst = inst_get(instance);
+    if (!inst)
+        return XR_ERROR_HANDLE_INVALID;
+    if (!info || info->type != XR_TYPE_SESSION_CREATE_INFO || !out)
+        return XR_ERROR_VALIDATION_FAILURE;
+    if (info->systemId != PS5XR_SYSTEM_ID)
+        return XR_ERROR_SYSTEM_INVALID;
+    if (inst->session)
+        return XR_ERROR_LIMIT_REACHED;
+    const XrGraphicsBindingVulkanKHR *binding = NULL;
+    for (const XrBaseInStructure *n = info->next; n; n = n->next)
+        if (n->type == XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR)
+            binding = (const XrGraphicsBindingVulkanKHR *)n;
+    if (!binding)
+        return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    if (!psvr2_ready() && psvr2_init_output() != 0)
+        return XR_ERROR_RUNTIME_FAILURE;
+    ps5xr_session *s = calloc(1, sizeof *s);
+    if (!s)
+        return XR_ERROR_OUT_OF_MEMORY;
+    s->magic = MAGIC_SESSION;
+    s->inst = inst;
+    s->state = XR_SESSION_STATE_UNKNOWN;
+    s->shown_index = -1;
+    pthread_mutex_init(&s->frame_lock, NULL);
+    s->local_after_us = psvr2_now_us() + 1500000;
+    s->last_worn = -1;
+    s->floor_y = cfg_float("floor_y", 0.0f);
+    s->grip_pitch_deg = cfg_float("grip_pitch", 0.0f);
+    s->aim_pitch_deg = cfg_float("aim_pitch", 0.0f);
+    s->grip_offset[0] = cfg_float("grip_x", 0.0f);
+    s->grip_offset[1] = cfg_float("grip_y", 0.0f);
+    s->grip_offset[2] = cfg_float("grip_z", 0.0f);
+    const char *refresh = cfg_str("refresh", "90");
+    s->mode = !strcmp(refresh, "120") ? PSVR2_MODE_120 : !strcmp(refresh, "60") || !strcmp(refresh, "120half")
+                                                          ? PSVR2_MODE_120_HALF : PSVR2_MODE_90;
+    /* lock = auto|off|<fps>: frames paced on whole headset refreshes (see sess_cadence) */
+    const char *lock = cfg_str("lock", "auto");
+    s->lock_fps = !strcmp(lock, "off") ? 0.0f : !strcmp(lock, "auto") ? -1.0f : cfg_float("lock", -1.0f);
+    s->lock_n = 1;
+    /* mirror = on|off: the headset's view on the TV (Hmd2's social screen);
+     * unset keeps the default (on, or off when the host owns the TV). */
+    const char *mirror = cfg_str("mirror", "");
+    if (!strcmp(mirror, "on") || !strcmp(mirror, "off"))
+        psvr2_set_mirror(!strcmp(mirror, "on"));
+    XrResult r = vk_session_init(s, binding);
+    if (XR_FAILED(r)) {
+        free(s);
+        return r;
+    }
+    inst->session = s;
+    *out = (XrSession)s;
+    debug_set_session(s);
+    sess_set_state(s, XR_SESSION_STATE_IDLE);
+    sess_set_state(s, XR_SESSION_STATE_READY);
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_DestroySession(XrSession session)
+{
+    ps5xr_session *s = sess_get(session);
+    if (!s)
+        return XR_ERROR_HANDLE_INVALID;
+    debug_set_session(NULL);
+    psvr2_output_stop();
+    vk_session_destroy(s);
+    for (ps5xr_space *sp = s->spaces, *n; sp; sp = n) {
+        n = sp->next;
+        sp->magic = 0;
+        free(sp);
+    }
+    s->magic = 0;
+    s->inst->session = NULL;
+    free(s);
+    XRLOG("session destroyed");
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_BeginSession(XrSession session, const XrSessionBeginInfo *info)
+{
+    ps5xr_session *s = sess_get(session);
+    if (!s)
+        return XR_ERROR_HANDLE_INVALID;
+    if (!info || info->primaryViewConfigurationType != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO)
+        return XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED;
+    if (s->running)
+        return XR_ERROR_SESSION_RUNNING;
+    if (s->state != XR_SESSION_STATE_READY)
+        return XR_ERROR_SESSION_NOT_READY;
+    XrResult r = vk_output_start(s);
+    if (XR_FAILED(r))
+        return r;
+    s->running = true;
+    s->vis_frames = 0;
+    XRLOG("session: running, %ux%u per eye, mode %d", s->eye_w, s->eye_h, s->mode);
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_EndSession(XrSession session)
+{
+    ps5xr_session *s = sess_get(session);
+    if (!s)
+        return XR_ERROR_HANDLE_INVALID;
+    if (!s->running)
+        return XR_ERROR_SESSION_NOT_RUNNING;
+    if (s->state != XR_SESSION_STATE_STOPPING)
+        return XR_ERROR_SESSION_NOT_STOPPING;
+    if (s->vk.DeviceWaitIdle)
+        s->vk.DeviceWaitIdle(s->vk_device);
+    psvr2_output_stop();
+    s->out_started = false;
+    s->running = false;
+    s->waited = s->begun = false;
+    sess_set_state(s, XR_SESSION_STATE_IDLE);
+    if (s->exit_requested) {
+        sess_set_state(s, XR_SESSION_STATE_EXITING);
+        /* An app on its way out may end the process with the instance alive
+         * (Venture). The tracker then goes down at exit, where it frees its
+         * instance under its own boundary thread (SIGSEGV in
+         * SceVrtBoundaryMgrClientThr, 11-03). Hosted, take the headset down
+         * now, while the process is whole; a new session starts it again. */
+        if (host_shutdown_on_destroy())
+            psvr2_shutdown();
+    } else {
+        sess_set_state(s, XR_SESSION_STATE_READY);
+    }
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_RequestExitSession(XrSession session)
+{
+    ps5xr_session *s = sess_get(session);
+    if (!s)
+        return XR_ERROR_HANDLE_INVALID;
+    if (!s->running)
+        return XR_ERROR_SESSION_NOT_RUNNING;
+    s->exit_requested = true;
+    step_down_to_stopping(s);
+    return XR_SUCCESS;
+}
+
+/* -- reference and action spaces ----------------------------------------------- */
+static XrResult XRAPI_CALL x_EnumerateReferenceSpaces(XrSession session, uint32_t cap, uint32_t *count,
+                                                      XrReferenceSpaceType *spaces)
+{
+    ps5xr_session *s = sess_get(session);
+    if (!s)
+        return XR_ERROR_HANDLE_INVALID;
+    XrReferenceSpaceType all[4] = {XR_REFERENCE_SPACE_TYPE_VIEW, XR_REFERENCE_SPACE_TYPE_LOCAL,
+                                   XR_REFERENCE_SPACE_TYPE_STAGE, XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR_EXT};
+    uint32_t n = s->inst->ext.local_floor ? 4 : 3;
+    *count = n;
+    if (!cap)
+        return XR_SUCCESS;
+    if (cap < n)
+        return XR_ERROR_SIZE_INSUFFICIENT;
+    memcpy(spaces, all, n * sizeof *spaces);
+    return XR_SUCCESS;
+}
+
+static ps5xr_space *space_new(ps5xr_session *s, const XrPosef *pose)
+{
+    ps5xr_space *sp = calloc(1, sizeof *sp);
+    if (!sp)
+        return NULL;
+    sp->magic = MAGIC_SPACE;
+    sp->session = s;
+    sp->offset = xp_from_xr(pose);
+    sp->next = s->spaces;
+    s->spaces = sp;
+    return sp;
+}
+
+static ps5xr_space *space_get(XrSpace h)
+{
+    ps5xr_space *sp = (ps5xr_space *)h;
+    return sp && sp->magic == MAGIC_SPACE ? sp : NULL;
+}
+
+static XrResult XRAPI_CALL x_CreateReferenceSpace(XrSession session, const XrReferenceSpaceCreateInfo *info,
+                                                  XrSpace *out)
+{
+    ps5xr_session *s = sess_get(session);
+    if (!s)
+        return XR_ERROR_HANDLE_INVALID;
+    switch (info->referenceSpaceType) {
+    case XR_REFERENCE_SPACE_TYPE_VIEW:
+    case XR_REFERENCE_SPACE_TYPE_LOCAL:
+    case XR_REFERENCE_SPACE_TYPE_STAGE:
+        break;
+    case XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR_EXT:
+        if (s->inst->ext.local_floor)
+            break;
+        /* fall through */
+    default:
+        XRLOG("xrCreateReferenceSpace: type %d not supported", (int)info->referenceSpaceType);
+        return XR_ERROR_REFERENCE_SPACE_UNSUPPORTED;
+    }
+    XRLOG("xrCreateReferenceSpace: type %d", (int)info->referenceSpaceType);
+    ps5xr_space *sp = space_new(s, &info->poseInReferenceSpace);
+    if (!sp)
+        return XR_ERROR_OUT_OF_MEMORY;
+    sp->kind = SPACE_REFERENCE;
+    sp->ref = info->referenceSpaceType;
+    *out = (XrSpace)sp;
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_GetReferenceSpaceBoundsRect(XrSession session, XrReferenceSpaceType type, XrExtent2Df *bounds)
+{
+    if (!sess_get(session))
+        return XR_ERROR_HANDLE_INVALID;
+    (void)type;
+    bounds->width = 0;
+    bounds->height = 0;
+    return XR_SPACE_BOUNDS_UNAVAILABLE;
+}
+
+static XrResult XRAPI_CALL x_CreateActionSpace(XrSession session, const XrActionSpaceCreateInfo *info, XrSpace *out)
+{
+    ps5xr_session *s = sess_get(session);
+    if (!s)
+        return XR_ERROR_HANDLE_INVALID;
+    ps5xr_action *a = (ps5xr_action *)info->action;
+    if (!a || a->magic != MAGIC_ACTION)
+        return XR_ERROR_HANDLE_INVALID;
+    if (a->type != XR_ACTION_TYPE_POSE_INPUT)
+        return XR_ERROR_ACTION_TYPE_MISMATCH;
+    if (info->subactionPath) {
+        bool found = false;
+        for (uint32_t i = 0; i < a->sub_count; i++)
+            found |= a->subs[i] == info->subactionPath;
+        if (!found)
+            return XR_ERROR_PATH_UNSUPPORTED;
+    }
+    ps5xr_space *sp = space_new(s, &info->poseInActionSpace);
+    if (!sp)
+        return XR_ERROR_OUT_OF_MEMORY;
+    sp->kind = SPACE_ACTION;
+    sp->action = a;
+    sp->subaction = info->subactionPath;
+    *out = (XrSpace)sp;
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_DestroySpace(XrSpace space)
+{
+    ps5xr_space *sp = space_get(space);
+    if (!sp)
+        return XR_ERROR_HANDLE_INVALID;
+    ps5xr_session *s = sp->session;
+    for (ps5xr_space **p = &s->spaces; *p; p = &(*p)->next)
+        if (*p == sp) {
+            *p = sp->next;
+            break;
+        }
+    sp->magic = 0;
+    free(sp);
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_LocateSpace(XrSpace space, XrSpace base, XrTime time, XrSpaceLocation *loc)
+{
+    ps5xr_space *sp = space_get(space), *bs = space_get(base);
+    if (!sp || !bs)
+        return XR_ERROR_HANDLE_INVALID;
+    if (time <= 0)
+        return XR_ERROR_TIME_INVALID;
+    ps5xr_session *s = sp->session;
+    xpose a, b;
+    bool ta = false, tb = false;
+    float lv[3], av[3], blv[3], bav[3];
+    XrSpaceVelocity *vel = NULL;
+    for (XrBaseOutStructure *n = (XrBaseOutStructure *)loc->next; n; n = n->next)
+        if (n->type == XR_TYPE_SPACE_VELOCITY)
+            vel = (XrSpaceVelocity *)n;
+    if (!sess_space_pose(s, sp, time, &a, &ta, lv, av) || !sess_space_pose(s, bs, time, &b, &tb, blv, bav)) {
+        loc->locationFlags = 0;
+        loc->pose.orientation.x = loc->pose.orientation.y = loc->pose.orientation.z = 0;
+        loc->pose.orientation.w = 1;
+        loc->pose.position.x = loc->pose.position.y = loc->pose.position.z = 0;
+        if (vel)
+            vel->velocityFlags = 0;
+        return XR_SUCCESS;
+    }
+    xpose rel = xp_mul(xp_inv(b), a);
+    xp_to_xr(rel, &loc->pose);
+    loc->locationFlags = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
+    if (ta && tb)
+        loc->locationFlags |= XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT | XR_SPACE_LOCATION_POSITION_TRACKED_BIT;
+    if (vel) {
+        /* Velocities relative to the base space, in its axes (the base is
+         * taken as still unless it is the head). */
+        float binv[4] = {-b.q[0], -b.q[1], -b.q[2], b.q[3]};
+        float d[3] = {lv[0] - blv[0], lv[1] - blv[1], lv[2] - blv[2]};
+        float w[3] = {av[0] - bav[0], av[1] - bav[1], av[2] - bav[2]};
+        float o[3];
+        xq_rot(binv, d, o);
+        vel->linearVelocity.x = o[0];
+        vel->linearVelocity.y = o[1];
+        vel->linearVelocity.z = o[2];
+        xq_rot(binv, w, o);
+        vel->angularVelocity.x = o[0];
+        vel->angularVelocity.y = o[1];
+        vel->angularVelocity.z = o[2];
+        vel->velocityFlags = XR_SPACE_VELOCITY_LINEAR_VALID_BIT | XR_SPACE_VELOCITY_ANGULAR_VALID_BIT;
+    }
+    return XR_SUCCESS;
+}
+
+/* -- views ------------------------------------------------------------------------ */
+static void eye_fov(int eye, XrFovf *fov)
+{
+    psvr2_info info;
+    psvr2_get_info(&info);
+    const float out = info.fov[0], in = info.fov[1], top = info.fov[2], bottom = info.fov[3];
+    fov->angleUp = atanf(top);
+    fov->angleDown = -atanf(bottom);
+    if (eye == 0) {
+        fov->angleLeft = -atanf(out);
+        fov->angleRight = atanf(in);
+    } else {
+        fov->angleLeft = -atanf(in);
+        fov->angleRight = atanf(out);
+    }
+}
+
+bool sess_locate_handle(ps5xr_session *s, XrSpace space, XrTime time, xpose *out)
+{
+    ps5xr_space *sp = space_get(space);
+    if (!sp || sp->session != s)
+        return false;
+    bool tracked = false;
+    sess_space_pose(s, sp, time, out, &tracked, NULL, NULL);
+    return true;
+}
+
+void sess_eye_view(ps5xr_session *s, XrTime time, int eye, xpose *pose, float tan[4])
+{
+    XrFovf f;
+    eye_fov(eye, &f);
+    tan[0] = tanf(-f.angleLeft);
+    tan[1] = tanf(f.angleRight);
+    tan[2] = tanf(f.angleUp);
+    tan[3] = tanf(-f.angleDown);
+    *pose = pose_of(&sess_head(s, time)->eyes[eye]);
+}
+
+static XrResult XRAPI_CALL x_LocateViews(XrSession session, const XrViewLocateInfo *info, XrViewState *state,
+                                         uint32_t cap, uint32_t *count, XrView *views)
+{
+    ps5xr_session *s = sess_get(session);
+    if (!s)
+        return XR_ERROR_HANDLE_INVALID;
+    if (info->viewConfigurationType != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO)
+        return XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED;
+    if (info->displayTime <= 0)
+        return XR_ERROR_TIME_INVALID;
+    *count = 2;
+    if (!cap)
+        return XR_SUCCESS;
+    if (cap < 2)
+        return XR_ERROR_SIZE_INSUFFICIENT;
+    ps5xr_space *sp = space_get(info->space);
+    if (!sp)
+        return XR_ERROR_HANDLE_INVALID;
+    const head_sample *h = sess_head(s, info->displayTime);
+    xpose base;
+    bool tracked = false;
+    sess_space_pose(s, sp, info->displayTime, &base, &tracked, NULL, NULL);
+    const xpose binv = xp_inv(base);
+    for (int i = 0; i < 2; i++) {
+        xpose eye = pose_of(&h->eyes[i]);
+        xp_to_xr(xp_mul(binv, eye), &views[i].pose);
+        eye_fov(i, &views[i].fov);
+    }
+    state->viewStateFlags = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
+    if (h->tracked)
+        state->viewStateFlags |= XR_VIEW_STATE_ORIENTATION_TRACKED_BIT | XR_VIEW_STATE_POSITION_TRACKED_BIT;
+    return XR_SUCCESS;
+}
+
+/* -- frames ------------------------------------------------------------------------ */
+/* Frame ids for the display times handed out, so xrEndFrame finds its frame. */
+static struct { XrTime t; uint64_t frame; uint64_t us; } frame_map[8];
+static uint32_t frame_map_next;
+
+/* Cadence lock, as Astro Bot runs on PS VR2: the game renders 60 frames a
+ * second and Hmd2 shows each on two 120 Hz refreshes, reprojecting the head
+ * pose for the second. A PC game that can't hold 60 here (RE7: 35 to 60) puts
+ * its frames on two refreshes, then three, then two, so the picture judders
+ * even though the head turns smoothly. Locked, each frame starts n refreshes
+ * after the last (120 Hz: n = 2 is 60 fps, 3 is 40), timed on the headset's
+ * own vblanks to be ready half a refresh before its display, and Hmd2
+ * reprojects the refreshes in between. lock = auto takes the fastest n that
+ * nearly all of the game's frames fit (locking after it has fitted for 1 s,
+ * going faster after 2 s), and runs free for 5 s when more than 15% of
+ * frames miss; a game slower than 40 fps runs free. lock = <fps> holds one
+ * rate. Off in the half-rate mode (Hmd2 paces that itself) and for a game
+ * that keeps up with the refresh. */
+static void sess_cadence(ps5xr_session *s, uint64_t latency)
+{
+    const float hz = psvr2_refresh_hz();
+    uint64_t vc = 0, vt = 0;
+    if (s->lock_fps == 0.0f || psvr2_frame_hz() != hz || psvr2_vblank(&vc, &vt) != 0) {
+        s->lock_n = 1;
+        return;
+    }
+    const double nominal = 1001000.0 / hz;
+    if (!s->vb_count0 || vc < s->vb_count0) {
+        s->vb_count0 = vc;
+        s->vb_time0 = vt;
+    } else if (vc - s->vb_count0 >= (uint64_t)hz) {
+        const double p = (double)(vt - s->vb_time0) / (double)(vc - s->vb_count0);
+        if (fabs(p - nominal) < nominal * 0.02)
+            s->refresh_us = p;
+        else
+            s->vb_count0 = 0;
+    }
+    const double P = s->refresh_us > 0.0 ? s->refresh_us : nominal;
+    const uint64_t now = psvr2_now_us();
+    const int n_max = hz > 100.0f ? 3 : 2;
+    int want;
+    if (s->lock_fps > 0.0f) {
+        want = (int)lround(hz / s->lock_fps);
+        want = want < 1 ? 1 : want > 4 ? 4 : want;
+    } else if (s->lock_n > 1 && s->lock_miss > 0.15) {
+        /* the game can't hold it: run free, and stay free a while */
+        XRLOG("pace: %.0f%% of frames missed their refresh", s->lock_miss * 100.0);
+        s->lock_free_until = now + 5000000;
+        want = 1;
+        s->lock_pending = 1;
+    } else {
+        /* refreshes nearly all of the game's frames fit; a lock only ends on misses */
+        int fit = (int)ceil((s->busy_peak_us + 300.0) / P);
+        fit = fit < 1 ? 1 : fit;
+        if (s->lock_n > 1)
+            want = fit < s->lock_n ? fit : s->lock_n;
+        else
+            want = fit <= n_max && now >= s->lock_free_until ? fit : 1;
+        /* a new cadence has to hold first: 1 s to lock, 2 s to go faster */
+        if (want != s->lock_n) {
+            if (want != s->lock_pending) {
+                s->lock_pending = want;
+                s->lock_room_since = now;
+            }
+            if (now - s->lock_room_since < (s->lock_n > 1 ? 2000000u : 1000000u))
+                want = s->lock_n;
+        } else {
+            s->lock_pending = want;
+        }
+    }
+    if (want != s->lock_n) {
+        XRLOG("pace: %s (game %.1f ms a frame, peak %.1f; refresh %.3f ms)",
+              want > 1 ? "locked" : "unlocked", s->busy_est_us / 1000.0, s->busy_peak_us / 1000.0, P / 1000.0);
+        if (want > 1)
+            XRLOG("pace: each frame on %d refreshes, %.1f fps", want, 1e6 / (P * want));
+        s->lock_n = want;
+        s->lock_display_us = 0;
+        s->lock_room_since = 0;
+        s->lock_miss = 0.0;
+    }
+    if (s->lock_n < 2)
+        return;
+    /* Start lead before the refresh this frame is for: the game's time and
+     * the flip latency (need), plus half a refresh to spare either way. A
+     * game running late uses the spare; past it, the frame takes the next
+     * refresh still in reach. */
+    const double need = s->busy_est_us + (double)latency, lead = need + P * 0.5;
+    double target = s->lock_display_us ? (double)s->lock_display_us + s->lock_n * P : (double)now + lead;
+    target = (double)vt + floor((target - (double)vt) / P + 0.5) * P;
+    const bool late = target - need < (double)now;
+    if (late) {
+        target = (double)vt + ceil(((double)now + need - (double)vt) / P) * P;
+        if (s->lock_display_us)
+            s->lock_late++;
+    }
+    if (s->lock_display_us)
+        s->lock_miss = s->lock_miss * 0.95 + (late ? 0.05 : 0.0);
+    s->lock_display_us = (uint64_t)target;
+    const double start = target - lead;
+    if (start > (double)now) {
+        uint64_t nap = (uint64_t)(start - (double)now);
+        if (nap > (uint64_t)(4 * P))
+            nap = (uint64_t)(4 * P);
+        sceKernelUsleep((unsigned)nap);
+        s->tm_nap += nap;
+    }
+}
+
+static XrResult XRAPI_CALL x_WaitFrame(XrSession session, const XrFrameWaitInfo *wait, XrFrameState *fs)
+{
+    (void)wait;
+    ps5xr_session *s = sess_get(session);
+    if (!s)
+        return XR_ERROR_HANDLE_INVALID;
+    if (!s->running)
+        return XR_ERROR_SESSION_NOT_RUNNING;
+    const uint64_t t_in = psvr2_now_us();
+    sess_recenter_checks(s, t_in);
+    if (s->tm_end_out && t_in > s->tm_end_out && t_in - s->tm_end_out < 200000)
+        s->busy_cur_us += (double)(t_in - s->tm_end_out);
+    const float hz = psvr2_frame_hz();
+    const uint64_t period = (uint64_t)(1e6f / hz);
+    const uint64_t latency = psvr2_refresh_hz() > 100 ? 4160 : 5555;
+    sess_cadence(s, latency);
+    uint64_t disp = 0;
+    const uint64_t frame = s->frame_id + 1;
+    if (psvr2_begin_frame(frame, &disp) != 0)
+        disp = psvr2_now_us() + period + latency;
+    s->frame_id = frame;
+    if (s->lock_n > 1 && s->lock_display_us) {
+        static uint32_t logged;
+        if (logged < 8 || frame % 900 == 0) {
+            logged++;
+            XRLOG("pace: frame %lu: Hmd2 predicts %+ld us from its locked refresh", (unsigned long)frame,
+                  (long)(disp - s->lock_display_us));
+        }
+    }
+    /* Pace: a game with time to spare wakes a period plus the flip latency
+     * before the display time, so the frame is rendered just in time and not
+     * queued. One that needs most of the period (its measured cost) is not
+     * held at all: a nap there only loses frames (RE7 at 16 ms of work ran
+     * 18 ms frames). */
+    const uint64_t now = psvr2_now_us();
+    const uint64_t lead = period + latency + 1500;
+    const bool slack = s->lock_n < 2 && s->busy_est_us * 1.25 < (double)period * 0.8;
+    if (slack && disp > now + lead) {
+        uint64_t nap = disp - lead - now;
+        if (nap > 3 * period)
+            nap = 3 * period;
+        sceKernelUsleep((unsigned)nap);
+        s->tm_nap += nap;
+    }
+    s->frame_display_us = disp;
+    s->frame_display = us_to_xr(disp);
+    frame_map[frame_map_next].t = s->frame_display;
+    frame_map[frame_map_next].frame = frame;
+    frame_map[frame_map_next].us = disp;
+    frame_map_next = (frame_map_next + 1) % 8;
+    fs->predictedDisplayTime = s->frame_display;
+    fs->predictedDisplayPeriod = (XrDuration)period * 1000;
+    if (s->state == XR_SESSION_STATE_READY) {
+        sess_set_state(s, XR_SESSION_STATE_SYNCHRONIZED);
+        sess_set_state(s, XR_SESSION_STATE_VISIBLE);
+        sess_set_state(s, XR_SESSION_STATE_FOCUSED);
+    }
+    fs->shouldRender = s->state == XR_SESSION_STATE_VISIBLE || s->state == XR_SESSION_STATE_FOCUSED;
+    s->waited = true;
+    s->tm_wait_ret = psvr2_now_us();
+    s->tm_wait += s->tm_wait_ret - t_in;
+    /* fps for the debug server */
+    if (!s->fps_t0)
+        s->fps_t0 = now;
+    s->fps_n++;
+    if (now - s->fps_t0 >= 1000000) {
+        s->fps = s->fps_n * 1e6 / (double)(now - s->fps_t0);
+        s->fps_t0 = now;
+        s->fps_n = 0;
+    }
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_BeginFrame(XrSession session, const XrFrameBeginInfo *info)
+{
+    (void)info;
+    ps5xr_session *s = sess_get(session);
+    if (!s)
+        return XR_ERROR_HANDLE_INVALID;
+    if (!s->running)
+        return XR_ERROR_SESSION_NOT_RUNNING;
+    if (!s->waited)
+        return XR_ERROR_CALL_ORDER_INVALID;
+    s->waited = false;
+    /* A frame begun again over a discarded one gets a new begin timestamp too. */
+    vk_frame_begin(s);
+    if (s->begun)
+        return XR_FRAME_DISCARDED;
+    s->begun = true;
+    return XR_SUCCESS;
+}
+
+static XrResult end_frame(ps5xr_session *s, const XrFrameEndInfo *info);
+
+static XrResult XRAPI_CALL x_EndFrame(XrSession session, const XrFrameEndInfo *info)
+{
+    ps5xr_session *s = sess_get(session);
+    if (!s)
+        return XR_ERROR_HANDLE_INVALID;
+    if (!s->running)
+        return XR_ERROR_SESSION_NOT_RUNNING;
+    if (!s->begun)
+        return XR_ERROR_CALL_ORDER_INVALID;
+    if (info->displayTime <= 0)
+        return XR_ERROR_TIME_INVALID;
+    if (info->environmentBlendMode != XR_ENVIRONMENT_BLEND_MODE_OPAQUE)
+        return XR_ERROR_ENVIRONMENT_BLEND_MODE_UNSUPPORTED;
+    s->begun = false;
+    const uint64_t t_in = psvr2_now_us();
+    XrResult r = end_frame(s, info);
+    const uint64_t t_out = psvr2_now_us();
+    if (s->tm_wait_ret && t_in > s->tm_wait_ret) {
+        s->tm_app += t_in - s->tm_wait_ret;
+        /* the game's own time per frame, our waits left out */
+        const double busy = s->busy_cur_us + (double)(t_out - s->tm_wait_ret);
+        s->busy_est_us = s->busy_est_us ? s->busy_est_us * 0.9 + busy * 0.1 : busy;
+        const double d = busy - s->busy_est_us;
+        s->busy_var = s->busy_var * 0.95 + d * d * 0.05;
+        /* nearly all frames are under this: the mean plus two deviations */
+        s->busy_peak_us = s->busy_est_us + 2.0 * sqrt(s->busy_var);
+    }
+    s->busy_cur_us = 0;
+    s->tm_end_out = t_out;
+    s->tm_end += t_out - t_in;
+    s->tm_n++;
+    s->perf.app_cpu_ms = s->tm_wait_ret && t_in > s->tm_wait_ret ? (float)((t_in - s->tm_wait_ret) / 1000.0) : 0;
+    s->perf.comp_cpu_ms = (float)((t_out - t_in) / 1000.0);
+    psvr2_stats st;
+    psvr2_get_stats(&st);
+    const uint64_t missed = st.late + st.repeated;
+    s->perf.dropped = s->perf.missed0 && missed >= s->perf.missed0 ? (uint32_t)(missed - s->perf.missed0) : 0;
+    s->perf.missed0 = missed;
+    if (!s->tm_t0)
+        s->tm_t0 = t_out;
+    if (t_out - s->tm_t0 >= 5000000 && s->tm_n) {
+        const double n = (double)s->tm_n;
+        s->tm_last[0] = (float)(s->tm_wait / n / 1000.0);
+        s->tm_last[1] = (float)(s->tm_app / n / 1000.0);
+        s->tm_last[2] = (float)(s->tm_end / n / 1000.0);
+        s->tm_last[3] = (float)((t_out - s->tm_t0) / n / 1000.0);
+        float pc[4];
+        psvr2_take_pace(pc);
+        XRLOG("frame timing: %.1f fps, per frame %.1f ms: in xrWaitFrame %.1f (begin nap %.1f, BeginFrame %.1f, "
+              "wait nap %.1f), app %.1f, xrEndFrame %.1f; display ahead %.1f, step %.1f; cost %.1f; lock %d, late %u",
+              1000.0 / s->tm_last[3], (double)s->tm_last[3], (double)s->tm_last[0], (double)pc[0], (double)pc[1],
+              s->tm_nap / n / 1000.0, (double)s->tm_last[1], (double)s->tm_last[2], (double)pc[2], (double)pc[3],
+              s->busy_est_us / 1000.0, s->lock_n, s->lock_late);
+        s->tm_wait = s->tm_app = s->tm_end = s->tm_n = s->tm_nap = 0;
+        s->lock_late = 0;
+        s->tm_t0 = t_out;
+    }
+    return r;
+}
+
+static XrResult end_frame(ps5xr_session *s, const XrFrameEndInfo *info)
+{
+    /* The Hmd2 frame this is. One ended without an image still has to be
+     * submitted (psvr2_repeat_frame), or it holds its place in Hmd2's queue. */
+    uint64_t frame = s->frame_id, disp_us = xr_to_us(info->displayTime);
+    for (int i = 0; i < 8; i++)
+        if (frame_map[i].t == info->displayTime) {
+            frame = frame_map[i].frame;
+            disp_us = frame_map[i].us;
+        }
+    if (!info->layerCount) {
+        psvr2_repeat_frame(frame);
+        return XR_SUCCESS;
+    }
+    if (info->layerCount > MAX_LAYERS)
+        return XR_ERROR_LAYER_LIMIT_EXCEEDED;
+    for (uint32_t i = 0; i < info->layerCount; i++)
+        if (!info->layers[i])
+            return XR_ERROR_LAYER_INVALID;
+    int buf = -1;
+    float tl[4], tr[4];
+    xpose views[2];
+    XrSpace view_space = XR_NULL_HANDLE;
+    XrResult r = vk_compose(s, info, &buf, tl, tr, views, &view_space);
+    if (XR_FAILED(r) || buf < 0) {
+        psvr2_repeat_frame(frame);
+        return XR_FAILED(r) ? r : XR_SUCCESS;
+    }
+    /* The head pose this frame was rendered with. */
+    const head_sample *h = sess_head(s, info->displayTime);
+    psvr2_pose dev = h->device;
+    /* If the app's views are not the ones located for that time, take the
+     * device pose from its left view instead. */
+    ps5xr_space *sp = space_get(view_space);
+    if (sp) {
+        xpose base;
+        bool tracked;
+        sess_space_pose(s, sp, info->displayTime, &base, &tracked, NULL, NULL);
+        xpose left = xp_mul(base, views[0]);
+        const xpose eye0 = pose_of(&h->eyes[0]);
+        float dpos = fabsf(left.p[0] - eye0.p[0]) + fabsf(left.p[1] - eye0.p[1]) + fabsf(left.p[2] - eye0.p[2]);
+        float dq = fabsf(left.q[0] * eye0.q[0] + left.q[1] * eye0.q[1] + left.q[2] * eye0.q[2] + left.q[3] * eye0.q[3]);
+        if (dpos > 0.002f || dq < 0.99999f) {
+            /* device = left * inv(eye0) * device */
+            xpose d = xp_mul(xp_mul(left, xp_inv(eye0)), pose_of(&h->device));
+            memcpy(dev.pos, d.p, 12);
+            memcpy(dev.quat, d.q, 16);
+        }
+    }
+    psvr2_submit(buf, frame, disp_us, &dev, tl, tr);
+    s->shown_index = buf;
+    s->frames_ended++;
+    return XR_SUCCESS;
+}
+
+/* -- refresh rate (XR_FB_display_refresh_rate) ---------------------------------- */
+static XrResult XRAPI_CALL x_EnumerateDisplayRefreshRatesFB(XrSession session, uint32_t cap, uint32_t *count, float *rates)
+{
+    if (!sess_get(session))
+        return XR_ERROR_HANDLE_INVALID;
+    static const float all[3] = {60.0f, 90.0f, 120.0f};
+    *count = 3;
+    if (!cap)
+        return XR_SUCCESS;
+    if (cap < 3)
+        return XR_ERROR_SIZE_INSUFFICIENT;
+    memcpy(rates, all, sizeof all);
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_GetDisplayRefreshRateFB(XrSession session, float *rate)
+{
+    ps5xr_session *s = sess_get(session);
+    if (!s)
+        return XR_ERROR_HANDLE_INVALID;
+    *rate = s->mode == PSVR2_MODE_90 ? 90.0f : s->mode == PSVR2_MODE_120 ? 120.0f : 60.0f;
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_RequestDisplayRefreshRateFB(XrSession session, float rate)
+{
+    ps5xr_session *s = sess_get(session);
+    if (!s)
+        return XR_ERROR_HANDLE_INVALID;
+    int mode;
+    if (rate == 0.0f || (rate > 85 && rate < 95))
+        mode = PSVR2_MODE_90;
+    else if (rate > 115 && rate < 125)
+        mode = PSVR2_MODE_120;
+    else if (rate > 55 && rate < 65)
+        mode = PSVR2_MODE_120_HALF;
+    else
+        return XR_ERROR_DISPLAY_REFRESH_RATE_UNSUPPORTED_FB;
+    float from = 0;
+    x_GetDisplayRefreshRateFB(session, &from);
+    if (s->out_started && mode != s->mode) {
+        /* A live switch wedged Hmd2 (LESSONS): the rate is the game's to choose before its first
+         * frame, and stays for the session after that. */
+        XRLOG("session: refresh %.0f asked for after the headset started: kept at %.0f", (double)rate,
+              (double)from);
+        return XR_SUCCESS;
+    }
+    s->mode = mode;
+    XRLOG("session: refresh %.0f asked for: the headset starts at it", (double)(rate == 0.0f ? 90.0f : rate));
+    XrEventDataDisplayRefreshRateChangedFB e = {XR_TYPE_EVENT_DATA_DISPLAY_REFRESH_RATE_CHANGED_FB};
+    e.fromDisplayRefreshRate = from;
+    e.toDisplayRefreshRate = rate == 0.0f ? 90.0f : rate;
+    inst_push_event(s->inst, &e, sizeof e);
+    return XR_SUCCESS;
+}
+
+/* OpenXR 1.1: several spaces at once, each as xrLocateSpace would, velocities too when asked. */
+static XrResult XRAPI_CALL x_LocateSpaces(XrSession session, const XrSpacesLocateInfo *info, XrSpaceLocations *out)
+{
+    if (!sess_get(session))
+        return XR_ERROR_HANDLE_INVALID;
+    if (!info || !out || info->type != XR_TYPE_SPACES_LOCATE_INFO || out->type != XR_TYPE_SPACE_LOCATIONS ||
+        out->locationCount != info->spaceCount)
+        return XR_ERROR_VALIDATION_FAILURE;
+    XrSpaceVelocities *vels = NULL;
+    for (XrBaseOutStructure *n = (XrBaseOutStructure *)out->next; n; n = n->next)
+        if (n->type == XR_TYPE_SPACE_VELOCITIES)
+            vels = (XrSpaceVelocities *)n;
+    if (vels && vels->velocityCount != info->spaceCount)
+        return XR_ERROR_VALIDATION_FAILURE;
+    for (uint32_t i = 0; i < info->spaceCount; i++) {
+        XrSpaceVelocity v = {XR_TYPE_SPACE_VELOCITY};
+        XrSpaceLocation l = {XR_TYPE_SPACE_LOCATION, vels ? &v : NULL};
+        XrResult r = x_LocateSpace(info->spaces[i], info->baseSpace, info->time, &l);
+        if (XR_FAILED(r))
+            return r;
+        out->locations[i].locationFlags = l.locationFlags;
+        out->locations[i].pose = l.pose;
+        if (vels) {
+            vels->velocities[i].velocityFlags = v.velocityFlags;
+            vels->velocities[i].linearVelocity = v.linearVelocity;
+            vels->velocities[i].angularVelocity = v.angularVelocity;
+        }
+    }
+    return XR_SUCCESS;
+}
+
+/* -- XR_META_performance_metrics -------------------------------------------------- */
+/* The last frame's times (B6): what OpenComposite turns into OpenVR frame timing, so a game's
+ * own quality scaling (Half-Life: Alyx's auto fidelity) sees the real cost. */
+static const char *const kCounters[] = {
+    "/perfmetrics_meta/app/cpu_frametime",       "/perfmetrics_meta/app/gpu_frametime",
+    "/perfmetrics_meta/compositor/cpu_frametime", "/perfmetrics_meta/compositor/gpu_frametime",
+    "/perfmetrics_meta/compositor/dropped_frame_count",
+};
+
+static XrResult XRAPI_CALL x_EnumeratePerformanceMetricsCounterPathsMETA(XrInstance instance, uint32_t cap,
+                                                                         uint32_t *count, XrPath *paths)
+{
+    ps5xr_instance *inst = inst_get(instance);
+    if (!inst)
+        return XR_ERROR_HANDLE_INVALID;
+    if (!count)
+        return XR_ERROR_VALIDATION_FAILURE;
+    const uint32_t n = sizeof kCounters / sizeof *kCounters;
+    *count = n;
+    if (!cap)
+        return XR_SUCCESS;
+    if (cap < n)
+        return XR_ERROR_SIZE_INSUFFICIENT;
+    for (uint32_t i = 0; i < n; i++)
+        if (!(paths[i] = path_get(inst, kCounters[i])))
+            return XR_ERROR_PATH_COUNT_EXCEEDED;
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_SetPerformanceMetricsStateMETA(XrSession session, const XrPerformanceMetricsStateMETA *state)
+{
+    ps5xr_session *s = sess_get(session);
+    if (!s)
+        return XR_ERROR_HANDLE_INVALID;
+    if (!state || state->type != XR_TYPE_PERFORMANCE_METRICS_STATE_META)
+        return XR_ERROR_VALIDATION_FAILURE;
+    if (s->perf.enabled != (state->enabled != XR_FALSE))
+        XRLOG("session: performance metrics %s", state->enabled ? "on" : "off");
+    s->perf.enabled = state->enabled != XR_FALSE;
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_GetPerformanceMetricsStateMETA(XrSession session, XrPerformanceMetricsStateMETA *state)
+{
+    ps5xr_session *s = sess_get(session);
+    if (!s)
+        return XR_ERROR_HANDLE_INVALID;
+    if (!state || state->type != XR_TYPE_PERFORMANCE_METRICS_STATE_META)
+        return XR_ERROR_VALIDATION_FAILURE;
+    state->enabled = s->perf.enabled ? XR_TRUE : XR_FALSE;
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_QueryPerformanceMetricsCounterMETA(XrSession session, XrPath path,
+                                                                XrPerformanceMetricsCounterMETA *counter)
+{
+    ps5xr_session *s = sess_get(session);
+    if (!s)
+        return XR_ERROR_HANDLE_INVALID;
+    if (!counter || counter->type != XR_TYPE_PERFORMANCE_METRICS_COUNTER_META || !s->perf.enabled)
+        return XR_ERROR_VALIDATION_FAILURE;
+    const char *name = path_str(s->inst, path);
+    int which = -1;
+    for (int i = 0; name && i < (int)(sizeof kCounters / sizeof *kCounters); i++)
+        if (!strcmp(name, kCounters[i]))
+            which = i;
+    if (which < 0)
+        return XR_ERROR_PATH_UNSUPPORTED;
+    const float ms[4] = {s->perf.app_cpu_ms, s->perf.app_gpu_ms, s->perf.comp_cpu_ms, s->perf.comp_gpu_ms};
+    counter->counterFlags = XR_PERFORMANCE_METRICS_COUNTER_ANY_VALUE_VALID_BIT_META;
+    if (which < 4) {
+        /* GPU times only when the queue gives timestamps. */
+        if ((which == 1 || which == 3) && !s->ts_pool) {
+            counter->counterFlags = 0;
+            return XR_SUCCESS;
+        }
+        counter->counterFlags |= XR_PERFORMANCE_METRICS_COUNTER_FLOAT_VALUE_VALID_BIT_META;
+        counter->counterUnit = XR_PERFORMANCE_METRICS_COUNTER_UNIT_MILLISECONDS_META;
+        counter->floatValue = ms[which];
+    } else {
+        counter->counterFlags |= XR_PERFORMANCE_METRICS_COUNTER_UINT_VALUE_VALID_BIT_META;
+        counter->counterUnit = XR_PERFORMANCE_METRICS_COUNTER_UNIT_GENERIC_META;
+        counter->uintValue = s->perf.dropped;
+    }
+    return XR_SUCCESS;
+}
+
+/* -- exports to the function table ------------------------------------------------ */
+PFN_xrCreateSession ps5xr_xrCreateSession = x_CreateSession;
+PFN_xrDestroySession ps5xr_xrDestroySession = x_DestroySession;
+PFN_xrBeginSession ps5xr_xrBeginSession = x_BeginSession;
+PFN_xrEndSession ps5xr_xrEndSession = x_EndSession;
+PFN_xrRequestExitSession ps5xr_xrRequestExitSession = x_RequestExitSession;
+PFN_xrWaitFrame ps5xr_xrWaitFrame = x_WaitFrame;
+PFN_xrBeginFrame ps5xr_xrBeginFrame = x_BeginFrame;
+PFN_xrEndFrame ps5xr_xrEndFrame = x_EndFrame;
+PFN_xrLocateViews ps5xr_xrLocateViews = x_LocateViews;
+PFN_xrEnumerateReferenceSpaces ps5xr_xrEnumerateReferenceSpaces = x_EnumerateReferenceSpaces;
+PFN_xrCreateReferenceSpace ps5xr_xrCreateReferenceSpace = x_CreateReferenceSpace;
+PFN_xrGetReferenceSpaceBoundsRect ps5xr_xrGetReferenceSpaceBoundsRect = x_GetReferenceSpaceBoundsRect;
+PFN_xrCreateActionSpace ps5xr_xrCreateActionSpace = x_CreateActionSpace;
+PFN_xrLocateSpace ps5xr_xrLocateSpace = x_LocateSpace;
+PFN_xrLocateSpaces ps5xr_xrLocateSpaces = x_LocateSpaces;
+PFN_xrDestroySpace ps5xr_xrDestroySpace = x_DestroySpace;
+PFN_xrEnumerateDisplayRefreshRatesFB ps5xr_xrEnumerateDisplayRefreshRatesFB = x_EnumerateDisplayRefreshRatesFB;
+PFN_xrGetDisplayRefreshRateFB ps5xr_xrGetDisplayRefreshRateFB = x_GetDisplayRefreshRateFB;
+PFN_xrRequestDisplayRefreshRateFB ps5xr_xrRequestDisplayRefreshRateFB = x_RequestDisplayRefreshRateFB;
+PFN_xrEnumeratePerformanceMetricsCounterPathsMETA ps5xr_xrEnumeratePerformanceMetricsCounterPathsMETA =
+    x_EnumeratePerformanceMetricsCounterPathsMETA;
+PFN_xrSetPerformanceMetricsStateMETA ps5xr_xrSetPerformanceMetricsStateMETA = x_SetPerformanceMetricsStateMETA;
+PFN_xrGetPerformanceMetricsStateMETA ps5xr_xrGetPerformanceMetricsStateMETA = x_GetPerformanceMetricsStateMETA;
+PFN_xrQueryPerformanceMetricsCounterMETA ps5xr_xrQueryPerformanceMetricsCounterMETA =
+    x_QueryPerformanceMetricsCounterMETA;

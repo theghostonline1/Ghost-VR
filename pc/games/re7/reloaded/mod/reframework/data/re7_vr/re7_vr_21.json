@@ -1,0 +1,9 @@
+{
+    "debug": false,
+    "draw": "right_trigger",
+    "enabled": true,
+    "inventory": "left_b",
+    "stay": "left_trigger",
+    "table_ui": "right_b",
+    "trigger_axis": 0.65
+}

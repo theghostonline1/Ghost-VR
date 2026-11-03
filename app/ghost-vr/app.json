@@ -1,0 +1,30 @@
+{
+  "$schema": "../../../../gc/ps5-react/app.schema.json",
+  "titleId": "PPSA99480",
+  "contentId": "UP9000-PPSA99480_00-GHOSTVR000000000",
+  "name": "Ghost VR Beta",
+  "version": "00.900.000",
+  "render": {
+    "width": 1920,
+    "height": 1080
+  },
+  "surface": {
+    "width": 1920,
+    "height": 1080
+  },
+  "timeoutSeconds": 0,
+  "textFonts": [
+    "emoji",
+    "symbols",
+    "chinese",
+    "japanese"
+  ],
+  "jsIntrinsics": [
+    "date"
+  ],
+  "networking": true,
+  "resources": [
+    "data/kit"
+  ],
+  "filesystemAccess": "console"
+}

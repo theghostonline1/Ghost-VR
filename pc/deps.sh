@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Fetches what the build needs into refs/ and dl/ (pinned versions), and
+# applies this project's patches to prospero-win and Lapy.
+#
+#   ./deps.sh
+#
+# Needs git, curl, unzip, tar and Python 3. FFmpeg is cross-built with
+# x86_64-w64-mingw32-gcc (Homebrew: mingw-w64).
+set -euo pipefail
+cd "$(dirname "$0")"
+mkdir -p refs dl
+
+clone() { # url commit-or-tag dir
+    [ -d "$3/.git" ] && return
+    git clone --quiet "$1" "$3"
+    git -C "$3" checkout --quiet "$2"
+}
+fetch() { # url file
+    [ -f "$2" ] || curl -fL --retry 3 -o "$2" "$1"
+}
+
+# prospero-win v0.2.0 (GPL-3.0): the title's source, with the VR title patch.
+if [ ! -d prospero-win-v020 ]; then
+    clone https://github.com/mpereiraesaa/prospero-win.git v0.2.0 prospero-win-v020
+    git -C prospero-win-v020 apply "$PWD/vrtitle/patches/0001-prospero-win-vr-title.patch"
+fi
+# Its released package (Wine, DXVK, Mesa and the runtime the tile carries).
+fetch https://github.com/mpereiraesaa/prospero-win/releases/download/v0.2.0/prospero-win-v0.2.0.zip dl/prospero-win-v0.2.0.zip
+[ -d dl/pw020/PPSA99995 ] || { mkdir -p dl/pw020; unzip -q dl/prospero-win-v0.2.0.zip -d dl/pw020; }
+
+# PC5 v1.0.0 (LGPL-2.1): its template prefix (DXVK 2.6.2-prospero2, VKD3D-Proton 2.14.1).
+fetch https://github.com/bornaradusin/PC5/releases/download/v1.0.0/PPSA11018.zip dl/PPSA11018.zip
+[ -d dl/pc5/PPSA11018 ] || { mkdir -p dl/pc5; unzip -q dl/PPSA11018.zip -d dl/pc5; }
+
+# Build tools: the PS5 payload SDK v0.42 and ps5-native-app-boilerplate (module tool, link layout).
+fetch https://github.com/ps5-payload-dev/sdk/releases/download/v0.42/ps5-payload-sdk.zip dl/ps5-payload-sdk.zip
+[ -d refs/sdk/ps5-payload-sdk ] || { mkdir -p refs/sdk; unzip -q dl/ps5-payload-sdk.zip -d refs/sdk; }
+clone https://github.com/mpereiraesaa/ps5-native-app-boilerplate.git 9c0b994 refs/boilerplate-9c0b994
+clone https://github.com/mpereiraesaa/ps5-native-app-boilerplate.git 3059751 refs/boilerplate-3059751
+for b in refs/boilerplate-9c0b994 refs/boilerplate-3059751; do
+    n=$b/tooling/native
+    [ -x "$b/build/host/ps5-native-tool" ] || { mkdir -p "$b/build/host"; clang++ -std=c++20 -O2 \
+        "$n/native_app_builder.cpp" "$n/self_container.cpp" "$n/elf_object.cpp" "$n/sce_module_writer.cpp" \
+        -lz -o "$b/build/host/ps5-native-tool"; }
+done
+
+# Lapy (MIT): the /data helper, one per title, with its keep-level switch.
+if [ ! -d refs/lapy-b48b7d7 ]; then
+    clone https://github.com/mpereiraesaa/PS5-Lapy-JB-Daemon.git b48b7d7 refs/lapy-b48b7d7
+    git -C refs/lapy-b48b7d7 apply "$PWD/vrtitle/patches/0002-lapy-keep-level.patch"
+fi
+
+# Vulkan headers.
+[ -d refs/Vulkan-Headers ] || git clone --quiet --depth 1 --branch v1.4.354 \
+    https://github.com/KhronosGroup/Vulkan-Headers.git refs/Vulkan-Headers
+
+# OpenComposite (GPL-3.0) at cff07db: OpenVR on OpenXR, built as the game's openvr_api.dll, with this
+# project's patch (mingw build, Half-Life: Alyx's struct returns and VRControlPanel, see the patch).
+if [ ! -d refs/OpenComposite ]; then
+    clone https://gitlab.com/znixian/OpenOVR.git cff07db75c4823afe93ed7027b03d5f7bc86f164 refs/OpenComposite
+    git -C refs/OpenComposite submodule update --init --quiet libs/glm libs/openxr-sdk
+    git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0001-opencomposite-ps5.patch"
+fi
+
+# The Wine runtime of Playden's kit 0.12 (prospero-win f729534, github.com/leolobato/prospero-win):
+# v0.2.0's plus the memory fixes a game this size needs (patches 0603 and 0982). Its lib/ and share/ only.
+[ -f dl/playden-kit-0.12-runtime/REVISION ] || python3 vrtitle/fetch_kit_runtime.py \
+    https://github.com/leolobato/playden-ps5/releases/download/v0.6.0/playden-kit-0.12.zip dl/playden-kit-0.12-runtime
+
+# REFramework nightly 01433 (MIT) and its VR files (the OpenXR loader, Apache-2.0).
+R=https://github.com/praydog/REFramework-nightly/releases/download/nightly-01433-d4611aef1d63effd3a736bdf9404ea702428017d
+mkdir -p dl/reframework
+fetch $R/REFramework.zip dl/reframework/REFramework.zip
+fetch $R/VR.zip dl/reframework/VR.zip
+if [ ! -d dl/reframework/stage ]; then
+    mkdir -p dl/reframework/stage
+    unzip -q dl/reframework/REFramework.zip -d dl/reframework/stage
+    unzip -q dl/reframework/VR.zip openxr_loader.dll 'reframework/*' -d dl/reframework/stage
+fi
+
+# gbe_fork (LGPL-3.0), the Goldberg Steam emulator: its regular 64-bit steam_api64.dll, unmodified.
+G=https://github.com/Detanup01/gbe_fork
+fetch $G/releases/download/release-2026_09_27/emu-win-release-vs22.7z dl/gbe-emu-win-release-vs22.7z
+if [ ! -f dl/gbe/steam/steam_api64.dll ]; then
+    mkdir -p dl/gbe/steam
+    tar -xOf dl/gbe-emu-win-release-vs22.7z release/regular/x64/steam_api64.dll > dl/gbe/steam/steam_api64.dll
+    echo "70d9826a402d3a78b0c07e9f7ea7c6832468a1113013f31ea570fccaa5445ea9  dl/gbe/steam/steam_api64.dll" | shasum -a 256 -c -
+    curl -fL --retry 3 -o dl/gbe/steam/LICENSE https://raw.githubusercontent.com/Detanup01/gbe_fork/release-2026_09_27/LICENSE
+fi
+
+# FFmpeg 7.1.1 (LGPL-2.1+), static for x86_64 Windows, for MFReadWrite.dll.
+fetch https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz dl/ffmpeg-7.1.1.tar.xz
+if [ ! -f refs/ffmpeg/install-mingw/lib/libavcodec.a ]; then
+    mkdir -p refs/ffmpeg/build-mingw
+    [ -d refs/ffmpeg/ffmpeg-7.1.1 ] || tar -xf dl/ffmpeg-7.1.1.tar.xz -C refs/ffmpeg
+    root=$(cd refs/ffmpeg && pwd)
+    (cd refs/ffmpeg/build-mingw && sh "$PWD/../../../nullmedia/ffmpeg-configure.sh" "$root" && make -s -j4 && make -s install)
+fi
+echo "deps ready"

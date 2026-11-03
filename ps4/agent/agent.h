@@ -1,0 +1,128 @@
+/* TGOVR agent: freestanding code that runs inside the PS4 game process.
+ * The payload (payload/main.c) maps it, applies its relative relocations,
+ * resolves its imports by NID in the game's modules, points the game's GOT
+ * slots for the hooked functions at it and saves the old values in the
+ * hooks' "orig" pointers.
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "nids_gen.h"
+
+typedef int8_t s8;
+typedef uint8_t u8;
+typedef int16_t s16;
+typedef uint16_t u16;
+typedef int32_t s32;
+typedef uint32_t u32;
+typedef int64_t s64;
+typedef uint64_t u64;
+
+#define AGENT_MAGIC 0x313052564F475400ull /* "\0TGOVR01" */
+#define LOG_SIZE (256 * 1024)
+
+struct agent_import {
+  const char *module;
+  const char *nid;
+  void **slot;
+};
+
+struct agent_hook {
+  const char *nid;
+  void *hook;
+  void **orig;
+  u64 slot; /* game VA of the eboot GOT slot (filled by the injector, 0 = not imported) */
+};
+
+/* Shared with the injector, which polls it with kernel reads. */
+struct agent_shared {
+  volatile u64 log_wpos; /* bytes ever written; the ring holds the last LOG_SIZE */
+  volatile u32 log_lock;
+  volatile u32 boot_done;
+  volatile u32 cmd;      /* written by the injector */
+  volatile u32 cmd_seq;
+  volatile u64 cmd_arg[4];
+  volatile u32 cmd_ack;
+  volatile u32 repatch;  /* set by the agent: GOT needs re-pointing (injector does it) */
+  char log[LOG_SIZE];
+};
+
+/* Hmd2's reprojection shader as GCN code: built on the console by the injector (from the
+ * console's own libSceHmd2) and written here before the agent is mapped. */
+#define GCN_MAX_DWORDS 0x1400
+struct agent_gcn {
+  u32 magic, dwords, rsrc1_vgprs, rsrc1_sgprs;
+  u32 code[GCN_MAX_DWORDS];
+};
+
+struct agent_header {
+  u64 magic;
+  struct agent_import *imports;
+  u32 nimports;
+  struct agent_hook *hooks;
+  u32 nhooks;
+  struct agent_shared *shared;
+  void (*boot)(void); /* unused */
+  void *vr_state;     /* struct vr_state; its first vr_persist bytes survive a hot swap */
+  u32 vr_persist;
+  void *unbound_stub; /* what CMD_STUB points unbound imports at */
+  struct agent_gcn *gcn;
+  u32 ipd_um; /* written by the injector: the eye distance saved by CMD_SAVE_IPD, 0 = none */
+  u32 profile; /* written by the injector: PROFILE_* flags for this title */
+  char title_id[16]; /* written by the injector */
+  u32 firmware;      /* written by the injector: the firmware profile it selected (core/fw) */
+};
+
+/* per-title behaviour (payload/profiles.c) */
+#define PROFILE_L1_COMBOS 0x1    /* L1 + stick turns the view, L1 + d-pad moves the controller */
+#define PROFILE_FIRST_X_SEAT 0x2 /* the first press of X takes the seat */
+#define PROFILE_BGM_TO_MAIN 0x4  /* the BGM audio port plays on the earphones only */
+#define PROFILE_MOVE_SWAP 0x8    /* Move 0 is the left hand */
+#define PROFILE_FORCE_COPY 0x10  /* always copy the game's pictures (no direct registration) */
+#define PROFILE_NO_RESERVE 0x20  /* no direct memory reserve at boot (vr2.c) */
+#define PROFILE_TAKE_BACK 0x40   /* the reserve may come off a block set aside before the game ran */
+#define PROFILE_DIRECT 0x80      /* eye pictures to Hmd2 as they are, not composed (compose.c) */
+#define PROFILE_PSVR2_FOV 0x200  /* PS VR2's own field of view, no lens view (hmd.c): for comparison */
+u32 vr_profile(void);
+
+struct size_align {
+  u64 size, align;
+};
+
+#define CMD_QUIT 1
+#define CMD_RESOLVE 2 /* injector: resolve every import slot that is still zero */
+#define CMD_STUB 5    /* injector: unbound imports of modules cmd_arg[0..3] -> unbound_stub */
+#define CMD_OVERRIDE 6 /* injector: module cmd_arg[0]'s import of NID (char *)cmd_arg[1] -> cmd_arg[2];
+                          cmd_arg[3] != 0: the module whose code holds that address instead */
+#define CMD_STAGE 7 /* injector: copy PS5 lib cmd_arg[0] (0-3, 4 = libSceVrHand) into the game's
+                     * sandbox as /tgovr/<name>; cmd_arg[1] = 1 deletes it */
+#define CMD_SAVE_IPD 8 /* injector: keep cmd_arg[0] (micrometres) for the next start */
+#define CMD_NOTIFY 9 /* injector: show (char *)cmd_arg[0] as a PS5 notification */
+#define CMD_MODEL 10 /* injector: libSceVrHand model cmd_arg[0] into cmd_arg[1] (cmd_arg[2] bytes);
+                      * answer in cmd_arg[3]: bytes, -1 not read, -2 buffer too small */
+#define CMD_CAMERA 11 /* injector: cmd_arg[0] = 1: let the game open the headset cameras (raise its
+                       * credentials), 0: its own back; answer in cmd_arg[0] */
+int agent_request(u32 cmd);
+/* A request with its arguments; one at a time (the hand thread asks while others may). k < 4:
+ * cmd_arg[k] afterwards into *out. 0 = answered within wait_ms. */
+int agent_call(u32 cmd, u64 a0, u64 a1, u64 a2, u64 a3, u32 wait_ms, u32 k, u64 *out);
+
+/* Imports: one function pointer per entry of imports.def. */
+#define IMP(ret, name, args) extern ret(*name) args;
+#include "imports.inc"
+#undef IMP
+
+void agent_log(const char *fmt, ...);
+int agent_vsnprintf(char *out, size_t n, const char *fmt, __builtin_va_list ap);
+int agent_snprintf(char *out, size_t n, const char *fmt, ...);
+void *memcpy(void *d, const void *s, size_t n);
+void *memset(void *d, int c, size_t n);
+int memcmp(const void *a, const void *b, size_t n);
+size_t strlen(const char *s);
+
+extern struct agent_shared g_shared;
+extern struct agent_gcn g_gcn;
+
+#define LOG(...) agent_log(__VA_ARGS__)

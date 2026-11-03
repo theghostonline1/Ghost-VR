@@ -1,0 +1,4 @@
+# Settings the title sets in the game folder on every start: <file> KEY=VALUE.
+# REFramework's "Force Disable TAA" leaves RE Engine's dithered effects unresolved
+# (a grain of bright dots in the headset); its per-eye temporal fix makes TAA safe.
+re2_fw_config.txt VR_ForceAntiAliasing=false

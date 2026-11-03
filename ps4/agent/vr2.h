@@ -1,0 +1,94 @@
+/* PS VR2 inside the PS4 game: shared by vr2.c (output and tracking), compose.c (the game's pictures
+ * into the headset's buffers), gen1.c (PS5 GPU work in a PS4-mode GPU context), ps5compat.c (the
+ * PS5 libraries in a PS4 process), sense.c (Sense controllers) and mirror.c (the TV).
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+#pragma once
+#include "vr.h"
+
+/* the four libraries, in load order */
+enum { LIB_AGCDRIVER, LIB_AGC, LIB_HMD2, LIB_VRTRACKER2, NLIBS };
+
+/* helpers (vr2.c) */
+int vr2_override(int handle, const char *nid, void *fn);
+int vr2_find_module(const char *name);
+u64 vr2_module_of(u64 addr, const char **name); /* module holding addr, its base */
+u64 vr2_module_base(int handle);
+void vr2_log_modules(const char *part);
+int vr2_override_in(u64 addr, const char *nid, void *fn);
+void *vr2_dalloc(size_t size, size_t align);
+/* video.c: decoder queues made before the PS5 libraries load */
+void video_queues_make(void);
+void vr2_reserve(void);
+void *vr2_dalloc_type(size_t size, size_t align, int type);
+int vr2_half_rate(void);
+void vr2_notify(const char *msg);
+
+/* gen1.c */
+void gen1_install(const int handles[NLIBS]);
+int gen1_upload_shader(void);
+void gen1_note_game_tsharp(const u32 *t);
+int gen1_queue_ready(void);
+u32 gen1_refreshes(void);
+void gen1_flip_counts(u32 *refreshes, u32 *shown, u32 *again); /* for the stats line */
+int gen1_submit_acb(const u32 *cb, u32 ndw);
+extern volatile u32 g_display_pitch; /* set by ps5compat.c for the linear headset buffers */
+
+/* ps5compat.c */
+void ps5compat_install(const int handles[NLIBS]);
+void ps5compat_mark_thread(void);
+void ps5compat_allow_vr_layout(void);
+void ps5compat_pad(void);
+void ps5compat_install_hand(int handle);
+
+/* hand.c: PS VR2 hand tracking (libSceVrHand in the game) for a game that tracks its DualShock 4
+ * by the light bar. hand_wanted: the game asked for that (VrTracker RegisterDevice of a DualShock 4),
+ * starts it once; hand_palm: a palm seen in the last 150 ms, in VrTracker2 space. */
+void hand_wanted(void);
+int hand_palm(int hand, float pos[3]);
+
+/* compose.c: a frame's layers into our own eye buffers on the GPU */
+struct compose_target {
+  u8 *mem;           /* one buffer pair: left eye, then right eye */
+  u32 w, h, pitch;   /* per eye, pixels */
+  u32 tsharp[2][8];  /* GCN T# of each eye (RGBA16F, linear) */
+};
+int compose_init(u32 w, u32 h, struct compose_target *t, u32 n);
+int compose_frame(const struct vr_frame *f, const struct compose_target *t,
+                  struct eye_window out[2]);
+int compose_lens_mask(u32 tsharp[2][8], u32 *size, float *tan); /* PS VR's lens view, per eye */
+
+/* sense.c */
+struct sense_state {
+  u32 connected, tracked, intercepted;
+  u32 buttons, touch, trigger; /* libScePad bits; trigger 0..255 */
+  float stick[2];              /* x right, y up, -1..1 */
+  float pos[3], rot[4], vel[3], angvel[3]; /* VrTracker2 space */
+  float imu_acc[3], imu_gyro[3]; /* the controller's own IMU (ReadState +0x14, +0x20; units unverified) */
+};
+void sense_poll(void);
+int sense_read(int side, u64 time, struct sense_state *out);
+int sense_connected(int side);
+void sense_vibrate(int side, float amp, u32 ms);
+
+/* aim.c: the virtual Aim controller */
+int aim_handle(s32 h);
+int aim_read(s32 h, u8 *data, s32 num, s32 *out);
+
+/* vr.c: controllers */
+void vr_device_pose(u32 type, s32 handle, u64 time, struct tracked *out);
+void vr_move_pose(int side, u64 time, struct tracked *out);
+void vr_move_imu_frame(const float pose_rot[4], float out[4]); /* the Move's sensor axes */
+void vr_reset_controller(u32 type, s32 handle);
+void vr_world_to_local(const float q[4], const float v[3], float out[3]);
+int move_side_of_handle(s32 handle);
+
+/* mirror.c: the TV */
+void mirror_start(void);
+void mirror_note_port(s32 port, const void *attr);
+int social_frame(void **addr, const u32 **attr);
+
+/* system.c / hmd.c / defaults.c */
+void hooks_log_audio(void);
+s32 hooks_register_buffers(s32 port, s32 start, void *const *addrs, s32 n, const void *attr);
+void hmd_distortion_flipped(s64 flip_arg);
+void defaults_report(void);

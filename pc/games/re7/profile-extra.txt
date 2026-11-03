@@ -1,0 +1,5 @@
+
+[debug]
+; REFramework presents twice per VR frame (one engine frame per eye) and VideoOut flips
+; at most 60 times a second, which held VR at 30 fps: the window gets a headless swapchain
+env = MESA_VK_WSI_HEADLESS_SWAPCHAIN=true

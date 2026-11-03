@@ -1,0 +1,157 @@
+/* The PS VR Aim controller from the two Sense controllers (PLAN A5, research/03 sec. 4).
+ * A game finds the Aim by opening libScePad's special port (type 2) and reading its device class
+ * (Gun, 9) from scePadGetControllerInformation (Farpoint); its buttons then come from scePadRead /
+ * scePadReadState on that handle and its pose from VrTracker's gun device (vrtracker.c: the right
+ * Sense controller, -Z along the barrel). On PS5 nothing answers on the special port, so the handle
+ * here is ours. The Aim has a DualShock 4's buttons and two sticks: the Sense controllers already
+ * report DualShock 4 bits for their own half (01d sec. 4.1), so the hands' bits OR together, each
+ * hand's trigger is its L2 / R2, and the motion sensors are the right Sense's (measured 10-31: g,
+ * rad/s, a pad's axes: +Y up, -Z forward).
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+#include "vr2.h"
+#include "hooks_decl.h"
+
+#define PAD_PORT_SPECIAL 2
+#define PAD_CLASS_STANDARD 0
+#define PAD_CLASS_GUN 9
+#define AIM_HANDLE 0x41494d00 /* "AIM" */
+
+static volatile u32 g_aim_open;
+static s32 g_aim_user;
+static u32 g_aim_count;
+
+int aim_handle(s32 h) { return h == AIM_HANDLE && g_aim_open; }
+
+/* Sony's libScePad gives one special handle per user: a second open by that user is
+ * ALREADY_OPENED (0x80920004, measured on a PS4 Pro by AnyPS5's survey; the code is in the 13.60
+ * PS4 libScePad). Farpoint's UE4 pad layer opens the special port again before every standard pad
+ * and closes whatever handle it gets, so a second handle here closed the Aim (research/03 sec. 4).
+ * The one Aim belongs to the first user who opens it; other users get Sony's own special port.
+ * With no Sense controller on, the port reads as a PS4's does with no Aim plugged in: open, not
+ * connected, class Standard, so the game plays with the pad in hand (a DualSense, 11-01: Farpoint
+ * sat on the Aim's calibration otherwise). It connects as the Gun once a Sense controller is on. */
+s32 h_scePadOpen(s32 user, s32 type, s32 index, const void *param) {
+  if (type == PAD_PORT_SPECIAL && index == 0 && (!g_aim_open || user == g_aim_user)) {
+    if (g_aim_open)
+      return (s32)0x80920004;
+    sense_poll();
+    int ok = sense_connected(1) || sense_connected(0);
+    static u32 n; /* Farpoint opens it again before every pad */
+    LOG_FIRST(n, 2, "aim: scePadOpen(special) -> %s", ok ? "the Aim (two Sense controllers)" : "no Sense controller on: not connected for now");
+    g_aim_user = user;
+    g_aim_open = 1;
+    return AIM_HANDLE;
+  }
+  s32 h = CALL_ORIG(s32(*)(s32, s32, s32, const void *), scePadOpen, user, type, index, param);
+  static u32 n;
+  LOG_FIRST(n, 8, "pad: Open(user 0x%x, type %d, index %d) -> 0x%x", user, type, index, h);
+  return h;
+}
+
+s32 h_scePadClose(s32 h) {
+  if (aim_handle(h)) {
+    g_aim_open = 0;
+    return 0;
+  }
+  return CALL_ORIG(s32(*)(s32), scePadClose, h);
+}
+
+/* is a Sense controller on? read again at most every 0.5 s, as the game may not read a pad that
+ * isn't connected */
+static int aim_connected(void) {
+  static u64 next;
+  static int was = -1;
+  u64 now = now_us();
+  if (now >= next) {
+    struct sense_state s;
+    sense_read(0, 0, &s);
+    sense_read(1, 0, &s);
+    next = now + 500000;
+  }
+  int on = sense_connected(0) || sense_connected(1);
+  if (on != was)
+    LOG("aim: %s", on ? "a Sense controller is on: the Aim is connected" : "no Sense controller on: the Aim is not connected");
+  was = on;
+  return on;
+}
+
+/* ScePadControllerInformation: touch pad {float density, u16 x, u16 y}, stick dead zones (2),
+ * connectionType, connectedCount, connected, device class (s32 at +0x10), reserved */
+s32 h_scePadGetControllerInformation(s32 h, u8 *info) {
+  if (!aim_handle(h))
+    return CALL_ORIG(s32(*)(s32, u8 *), scePadGetControllerInformation, h, info);
+  if (!info)
+    return (s32)0x80920001;
+  memset(info, 0, 0x1c);
+  float density = 44.86f;
+  memcpy(info, &density, 4);
+  *(u16 *)(info + 4) = 1920, *(u16 *)(info + 6) = 942;
+  info[8] = info[9] = 13;
+  int on = aim_connected();
+  info[0xa] = 0;                      /* local */
+  info[0xb] = (u8)on;                 /* connected count */
+  info[0xc] = (u8)on;                 /* connected */
+  *(s32 *)(info + 0x10) = on ? PAD_CLASS_GUN : PAD_CLASS_STANDARD;
+  return 0;
+}
+
+static u8 stick8(float v) {
+  int i = (int)(v * 127.0f + 128.0f);
+  return (u8)(i < 0 ? 0 : i > 255 ? 255 : i);
+}
+
+/* ScePadData (0x78): buttons, sticks L R {x,y}, analog L2 R2, orientation quat, acceleration,
+ * angular velocity, touch data, connected (+0x4c), timestamp (+0x50), ..., connected count (+0x68) */
+static void aim_fill(u8 *d) {
+  struct sense_state l, r;
+  sense_read(0, 0, &l);
+  sense_read(1, 0, &r);
+  memset(d, 0, 0x78);
+  int on = aim_connected();
+  *(u64 *)(d + 0x50) = now_us();
+  if (!on)
+    return;
+  *(u32 *)d = (l.connected ? l.buttons : 0) | (r.connected ? r.buttons : 0);
+  d[4] = stick8(l.stick[0]), d[5] = stick8(-l.stick[1]);
+  d[6] = stick8(r.stick[0]), d[7] = stick8(-r.stick[1]);
+  d[8] = (u8)l.trigger, d[9] = (u8)r.trigger;
+  struct tracked t;
+  vr_device_pose(VRT_DEVICE_GUN, AIM_HANDLE, 0, &t);
+  memcpy(d + 0x0c, t.pose.rot, 16);
+  memcpy(d + 0x1c, r.imu_acc, 12);
+  memcpy(d + 0x28, r.imu_gyro, 12);
+  d[0x4c] = 1;
+  d[0x68] = 1;
+  g_aim_count++;
+}
+
+/* system.c's pad hooks hand the Aim's handle here: 1 = done */
+int aim_read(s32 h, u8 *data, s32 num, s32 *out) {
+  if (!aim_handle(h))
+    return 0;
+  if (data && num > 0)
+    aim_fill(data);
+  *out = data && num > 0 ? 1 : 0;
+  return 1;
+}
+
+s32 h_scePadSetLightBar(s32 h, const void *colour) {
+  if (aim_handle(h))
+    return 0; /* the sphere colour: nothing on PS VR2 to show it */
+  return CALL_ORIG(s32(*)(s32, const void *), scePadSetLightBar, h, colour);
+}
+
+s32 h_scePadSetVibration(s32 h, const u8 *v) {
+  if (aim_handle(h)) {
+    if (v)
+      sense_vibrate(1, (float)(v[0] > v[1] ? v[0] : v[1]) / 255.0f, 0);
+    return 0;
+  }
+  return CALL_ORIG(s32(*)(s32, const u8 *), scePadSetVibration, h, v);
+}
+
+s32 h_scePadResetOrientation(s32 h) {
+  if (aim_handle(h))
+    return 0;
+  return CALL_ORIG(s32(*)(s32), scePadResetOrientation, h);
+}

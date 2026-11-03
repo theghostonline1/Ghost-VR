@@ -1,0 +1,9 @@
+-vr
+-novid
+-condebug
+-w 1280 -h 720
++vr_fidelity_level_auto 0
++vr_fidelity_level 3
++vr_msaa 2
++hlvr_pause_after_realmap 0
++hlvr_pause_after_loadsavegame 0

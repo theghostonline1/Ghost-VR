@@ -1,0 +1,1320 @@
+{
+    "active_profile_hint": "default",
+    "ammo_grab_haptic_enabled": true,
+    "ammo_left_enabled": true,
+    "ammo_left_zone_haptic_continuous": true,
+    "ammo_left_zone_haptic_enabled": true,
+    "ammo_probe_visual": {
+        "enabled": true,
+        "hide_when_drop_mag_active": true,
+        "mag_part_index": 4,
+        "mesh_off_forward": 0.0,
+        "mesh_off_right": 0.0,
+        "mesh_off_up": 0.0,
+        "require_mag_material": true,
+        "rot_pitch": 0.0,
+        "rot_roll": 0.0,
+        "rot_yaw": 0.0,
+        "scale": 1.0,
+        "static_mesh_flags": true,
+        "use_part_mask": true
+    },
+    "block_swap_anims": true,
+    "chest_enabled": false,
+    "chest_zone_haptic_continuous": true,
+    "chest_zone_haptic_enabled": true,
+    "enabled": true,
+    "grab_haptic_amplitude": 0.7,
+    "grab_haptic_duration": 0.06,
+    "grab_haptic_frequency": 200.0,
+    "haptic_intensity": 0.800000011920929,
+    "head_flash_zone_haptic_continuous": false,
+    "head_flash_zone_haptic_enabled": true,
+    "head_flashlight_enabled": true,
+    "hip_pistol_enabled": true,
+    "hip_probe_visual": {
+        "mesh_off_forward": 0.4000000059604645,
+        "mesh_off_right": 0.014999999664723873,
+        "mesh_off_up": -0.029999999329447746,
+        "rot_pitch": 90.0,
+        "rot_roll": 0.0,
+        "rot_yaw": 0.0,
+        "scale": 1.0
+    },
+    "hip_visual": {
+        "mesh_off_forward": 0.4000000059604645,
+        "mesh_off_right": 0.014999999664723873,
+        "mesh_off_up": -0.029999999329447746,
+        "rot_pitch": 90.0,
+        "rot_roll": 0.0,
+        "rot_yaw": 0.0,
+        "scale": 1.0
+    },
+    "hip_zone_haptic_continuous": false,
+    "hip_zone_haptic_enabled": true,
+    "holster_fly_enabled": true,
+    "holster_fly_hold_off_f": 0.02,
+    "holster_fly_hold_off_r": -0.1,
+    "holster_fly_hold_off_u": -0.03,
+    "holster_fly_s": 0.10000000149011612,
+    "holster_follow_v1": true,
+    "holster_mesh_follow_tight": true,
+    "holster_mesh_smooth_deadzone_m": 0.008,
+    "holster_mesh_smooth_enabled": true,
+    "holster_mesh_smooth_snap_m": 0.55,
+    "holster_mesh_smooth_tau_fast": 0.02,
+    "holster_mesh_smooth_tau_slow": 0.035,
+    "holster_weapon_hover_m": 0.24,
+    "holster_zone_chest_tau": 0.25,
+    "holster_zone_motion_sync": true,
+    "holster_zone_waist_tau": 0.12,
+    "holster_zone_yaw_tau": 0.1,
+    "inventory_gesture_enabled": true,
+    "inventory_wrist_front_m": 0.04,
+    "inventory_wrist_front_min": 0.02,
+    "inventory_wrist_front_only": true,
+    "inventory_wrist_front_sign": 1.0,
+    "inventory_zone_haptic_continuous": true,
+    "inventory_zone_haptic_enabled": true,
+    "knife_enabled": true,
+    "knife_probe_visual": {
+        "mesh_off_forward": 0.0,
+        "mesh_off_right": 0.029999999329447746,
+        "mesh_off_up": -0.05000000074505806,
+        "rot_pitch": -85.5,
+        "rot_roll": 0.0,
+        "rot_yaw": 93.5,
+        "scale": 1.0
+    },
+    "knife_visual": {
+        "mesh_off_forward": 0.0,
+        "mesh_off_right": 0.029999999329447746,
+        "mesh_off_up": -0.05000000074505806,
+        "rot_pitch": -85.5,
+        "rot_roll": 0.0,
+        "rot_yaw": 93.5,
+        "scale": 1.0
+    },
+    "knife_zone_haptic_continuous": false,
+    "knife_zone_haptic_enabled": true,
+    "medicine_blocks_weapon_m": 0.17,
+    "medicine_enabled": true,
+    "medicine_fly_s": 0.28,
+    "medicine_grab_haptic_amplitude": 5.0,
+    "medicine_grab_haptic_duration": 0.1,
+    "medicine_grab_haptic_frequency": 1.0,
+    "medicine_holster_v2": true,
+    "medicine_holster_v3": true,
+    "medicine_inject_bottom_m": 0.07,
+    "medicine_inject_hold_s": 0.12,
+    "medicine_inject_m": 0.24,
+    "medicine_inject_tune_v2": true,
+    "medicine_inner_m": 0.16,
+    "medicine_pour_above_m": 0.05,
+    "medicine_pour_axis": 1,
+    "medicine_pour_axis_sign": 1.0,
+    "medicine_pour_dot": -0.5,
+    "medicine_pour_hold_s": 0.12,
+    "medicine_pour_palm_m": 0.1,
+    "medicine_pour_xy_m": 0.2,
+    "medicine_probe_visual": {
+        "hold_by_item": {
+            "RemedyAmpoulesM": {
+                "f": -0.03500000014901161,
+                "pitch": -180.0,
+                "r": -0.08500000089406967,
+                "roll": 71.0,
+                "u": -0.029999999329447746,
+                "yaw": -7.5
+            },
+            "RemedyL": {
+                "f": -0.04500000178813934,
+                "pitch": 77.5,
+                "r": -0.0949999988079071,
+                "roll": 0.0,
+                "u": -0.06499999761581421,
+                "yaw": -4.5
+            },
+            "RemedyM": {
+                "f": -0.05000000074505806,
+                "pitch": 80.5,
+                "r": -0.10000000149011612,
+                "roll": 0.0,
+                "u": -0.07000000029802322,
+                "yaw": 0.0
+            }
+        },
+        "hold_off_forward": 0.08,
+        "hold_off_right": -0.1,
+        "hold_off_up": -0.03,
+        "mesh_off_forward": 0.0,
+        "mesh_off_right": 0.0,
+        "mesh_off_up": 0.054999999701976776,
+        "right_hand_pose": {
+            "apply_enabled": true,
+            "blend_sec": 0.12,
+            "by_item": {
+                "RemedyAmpoulesM": {
+                    "apply_enabled": true,
+                    "emv": {
+                        "l_hand_index_0": {
+                            "_LocalEulerAngle": "vec:0.17605686187744 0.13655065000057 0.86364954710007"
+                        },
+                        "l_hand_index_1": {
+                            "_LocalEulerAngle": "vec:-0.00055538932792842 0.0016663336427882 1.4309594631195"
+                        },
+                        "l_hand_index_2": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 1.2166460752487"
+                        },
+                        "l_hand_little_0": {
+                            "_LocalEulerAngle": "vec:0.0 0.0 -0.24901489913464"
+                        },
+                        "l_hand_little_1": {
+                            "_LocalEulerAngle": "vec:-0.12908864021301 -0.14100977778435 0.51436418294907"
+                        },
+                        "l_hand_little_2": {
+                            "_LocalEulerAngle": "vec:-0.0042409137822688 0.0048028528690338 1.3236204385757"
+                        },
+                        "l_hand_little_3": {
+                            "_LocalEulerAngle": "vec:-1.7059469428204e-06 -1.0041233508673e-05 0.99871236085892"
+                        },
+                        "l_hand_middle_0": {
+                            "_LocalEulerAngle": "vec:0.016796883195639 0.018512893468142 0.83403897285461"
+                        },
+                        "l_hand_middle_1": {
+                            "_LocalEulerAngle": "vec:-0.00077204481931403 0.0015227114781737 1.5740418434143"
+                        },
+                        "l_hand_middle_2": {
+                            "_LocalEulerAngle": "vec:-0.036337845027447 -0.029143255203962 1.2829623222351"
+                        },
+                        "l_hand_ring_0": {
+                            "_LocalEulerAngle": "vec:0.0 0.0 -0.38133481144905"
+                        },
+                        "l_hand_ring_1": {
+                            "_LocalEulerAngle": "vec:-0.01773133315146 -0.017619954422116 0.78232568502426"
+                        },
+                        "l_hand_ring_2": {
+                            "_LocalEulerAngle": "vec:0.0020947058219463 0.0016007360536605 1.5740375518799"
+                        },
+                        "l_hand_ring_3": {
+                            "_LocalEulerAngle": "vec:-0.00014268944505602 5.791531293653e-06 1.2591888904572"
+                        },
+                        "l_hand_thumb_0": {
+                            "_LocalEulerAngle": "vec:0.23383964598179 -0.26588293910027 0.07053716480732"
+                        },
+                        "l_hand_thumb_1": {
+                            "_LocalEulerAngle": "vec:-0.00074726965976879 0.77212619781494 0.00054048333549872"
+                        },
+                        "l_hand_thumb_2": {
+                            "_LocalEulerAngle": "vec:-0.014994461089373 0.090618327260017 -0.040653176605701"
+                        }
+                    },
+                    "pose": {
+                        "l_hand_index_0": [
+                            0.1760568618774414,
+                            0.1365506500005722,
+                            0.8636495471000671
+                        ],
+                        "l_hand_index_1": [
+                            -0.0005553893279284239,
+                            0.0016663336427882314,
+                            1.4309594631195068
+                        ],
+                        "l_hand_index_2": [
+                            -0.0,
+                            0.0,
+                            1.2166460752487183
+                        ],
+                        "l_hand_little_0": [
+                            0.0,
+                            0.0,
+                            -0.24901489913463593
+                        ],
+                        "l_hand_little_1": [
+                            -0.1290886402130127,
+                            -0.14100977778434753,
+                            0.5143641829490662
+                        ],
+                        "l_hand_little_2": [
+                            -0.004240913782268763,
+                            0.0048028528690338135,
+                            1.3236204385757446
+                        ],
+                        "l_hand_little_3": [
+                            -1.7059469428204466e-06,
+                            -1.0041233508673031e-05,
+                            0.9987123608589172
+                        ],
+                        "l_hand_middle_0": [
+                            0.016796883195638657,
+                            0.018512893468141556,
+                            0.8340389728546143
+                        ],
+                        "l_hand_middle_1": [
+                            -0.0007720448193140328,
+                            0.0015227114781737328,
+                            1.5740418434143066
+                        ],
+                        "l_hand_middle_2": [
+                            -0.03633784502744675,
+                            -0.029143255203962326,
+                            1.2829623222351074
+                        ],
+                        "l_hand_ring_0": [
+                            0.0,
+                            0.0,
+                            -0.3813348114490509
+                        ],
+                        "l_hand_ring_1": [
+                            -0.017731333151459694,
+                            -0.01761995442211628,
+                            0.7823256850242615
+                        ],
+                        "l_hand_ring_2": [
+                            0.0020947058219462633,
+                            0.001600736053660512,
+                            1.5740375518798828
+                        ],
+                        "l_hand_ring_3": [
+                            -0.0001426894450560212,
+                            5.791531293652952e-06,
+                            1.2591888904571533
+                        ],
+                        "l_hand_thumb_0": [
+                            0.23383964598178864,
+                            -0.2658829391002655,
+                            0.07053716480731964
+                        ],
+                        "l_hand_thumb_1": [
+                            -0.00074726965976879,
+                            0.7721261978149414,
+                            0.0005404833354987204
+                        ],
+                        "l_hand_thumb_2": [
+                            -0.014994461089372635,
+                            0.0906183272600174,
+                            -0.040653176605701447
+                        ]
+                    }
+                },
+                "RemedyL": {
+                    "apply_enabled": true,
+                    "emv": {
+                        "l_hand_index_0": {
+                            "_LocalEulerAngle": "vec:-0.068437673151493 0.23318390548229 0.28012707829475"
+                        },
+                        "l_hand_index_1": {
+                            "_LocalEulerAngle": "vec:0.00081714463885874 -0.00011128417827422 0.87101900577545"
+                        },
+                        "l_hand_index_2": {
+                            "_LocalEulerAngle": "vec:-0.00027170300018042 0.00048391619930044 0.66042810678482"
+                        },
+                        "l_hand_little_0": {
+                            "_LocalEulerAngle": "vec:0.030302803963423 -0.0011178147979081 -0.036877106875181"
+                        },
+                        "l_hand_little_1": {
+                            "_LocalEulerAngle": "vec:0.034985385835171 -0.62773793935776 0.059649541974068"
+                        },
+                        "l_hand_little_2": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 0.57601660490036"
+                        },
+                        "l_hand_little_3": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 0.55270063877106"
+                        },
+                        "l_hand_middle_0": {
+                            "_LocalEulerAngle": "vec:-0.010435198433697 -0.010153611190617 0.44481867551804"
+                        },
+                        "l_hand_middle_1": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 0.86529326438904"
+                        },
+                        "l_hand_middle_2": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 0.6925882101059"
+                        },
+                        "l_hand_ring_0": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 -0.13415887951851"
+                        },
+                        "l_hand_ring_1": {
+                            "_LocalEulerAngle": "vec:0.05375837162137 0.0098898075520992 0.2694776058197"
+                        },
+                        "l_hand_ring_2": {
+                            "_LocalEulerAngle": "vec:-0.00018408932373859 -0.00039623668999411 0.82197040319443"
+                        },
+                        "l_hand_ring_3": {
+                            "_LocalEulerAngle": "vec:4.2621642933227e-05 1.8958047803608e-05 0.67100250720978"
+                        },
+                        "l_hand_thumb_0": {
+                            "_LocalEulerAngle": "vec:1.1078886985779 0.041620634496212 0.24868459999561"
+                        },
+                        "l_hand_thumb_1": {
+                            "_LocalEulerAngle": "vec:-0.62235242128372 0.73380994796753 -0.090829700231552"
+                        },
+                        "l_hand_thumb_2": {
+                            "_LocalEulerAngle": "vec:0.0 -0.54024803638458 0.0"
+                        }
+                    },
+                    "pose": {
+                        "l_hand_index_0": [
+                            -0.06843767315149307,
+                            0.23318390548229218,
+                            0.28012707829475403
+                        ],
+                        "l_hand_index_1": [
+                            0.0008171446388587356,
+                            -0.00011128417827421799,
+                            0.8710190057754517
+                        ],
+                        "l_hand_index_2": [
+                            -0.00027170300018042326,
+                            0.00048391619930043817,
+                            0.6604281067848206
+                        ],
+                        "l_hand_little_0": [
+                            0.030302803963422775,
+                            -0.0011178147979080677,
+                            -0.0368771068751812
+                        ],
+                        "l_hand_little_1": [
+                            0.12999999523162842,
+                            0.07000000029802322,
+                            0.3100000023841858
+                        ],
+                        "l_hand_little_2": [
+                            -0.30000001192092896,
+                            0.0,
+                            0.33000001311302185
+                        ],
+                        "l_hand_little_3": [
+                            -0.0,
+                            0.0,
+                            0.5527006387710571
+                        ],
+                        "l_hand_middle_0": [
+                            -0.25999999046325684,
+                            -0.010153611190617085,
+                            0.4448186755180359
+                        ],
+                        "l_hand_middle_1": [
+                            -0.0,
+                            0.0,
+                            0.8652932643890381
+                        ],
+                        "l_hand_middle_2": [
+                            -0.0,
+                            0.0,
+                            0.692588210105896
+                        ],
+                        "l_hand_ring_0": [
+                            -0.3499999940395355,
+                            0.0,
+                            -0.1341588795185089
+                        ],
+                        "l_hand_ring_1": [
+                            -0.10000000149011612,
+                            0.009889807552099228,
+                            0.3199999928474426
+                        ],
+                        "l_hand_ring_2": [
+                            -0.00018408932373858988,
+                            -0.00039623668999411166,
+                            0.8219704031944275
+                        ],
+                        "l_hand_ring_3": [
+                            4.262164293322712e-05,
+                            1.895804780360777e-05,
+                            0.6710025072097778
+                        ],
+                        "l_hand_thumb_0": [
+                            1.1078886985778809,
+                            0.041620634496212006,
+                            0.2486845999956131
+                        ],
+                        "l_hand_thumb_1": [
+                            -0.6223524212837219,
+                            0.7338099479675293,
+                            -0.09082970023155212
+                        ],
+                        "l_hand_thumb_2": [
+                            0.0,
+                            -0.5402480363845825,
+                            0.0
+                        ]
+                    }
+                },
+                "RemedyM": {
+                    "apply_enabled": true,
+                    "emv": {
+                        "l_hand_index_0": {
+                            "_LocalEulerAngle": "vec:-0.068437673151493 0.23318390548229 0.28012707829475"
+                        },
+                        "l_hand_index_1": {
+                            "_LocalEulerAngle": "vec:0.00046848409692757 1.1225494063183e-06 0.89726167917252"
+                        },
+                        "l_hand_index_2": {
+                            "_LocalEulerAngle": "vec:-0.00041044701356441 0.00075567164458334 0.70754927396774"
+                        },
+                        "l_hand_little_0": {
+                            "_LocalEulerAngle": "vec:0.030302803963423 -0.0011178147979081 -0.036877106875181"
+                        },
+                        "l_hand_little_1": {
+                            "_LocalEulerAngle": "vec:0.034985385835171 -0.62773793935776 0.059649541974068"
+                        },
+                        "l_hand_little_2": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 0.57601660490036"
+                        },
+                        "l_hand_little_3": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 0.54390305280685"
+                        },
+                        "l_hand_middle_0": {
+                            "_LocalEulerAngle": "vec:-0.039581086486578 0.014262769371271 0.43021240830421"
+                        },
+                        "l_hand_middle_1": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 0.89267498254776"
+                        },
+                        "l_hand_middle_2": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 0.68624687194824"
+                        },
+                        "l_hand_ring_0": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 -0.14705520868301"
+                        },
+                        "l_hand_ring_1": {
+                            "_LocalEulerAngle": "vec:0.051665872335434 0.022044060751796 0.29584541916847"
+                        },
+                        "l_hand_ring_2": {
+                            "_LocalEulerAngle": "vec:-0.00011341504432494 8.1536076322664e-05 0.87367421388626"
+                        },
+                        "l_hand_ring_3": {
+                            "_LocalEulerAngle": "vec:0.00048721508937888 0.00027662725187838 0.69158446788788"
+                        },
+                        "l_hand_thumb_0": {
+                            "_LocalEulerAngle": "vec:1.1078886985779 0.041620634496212 0.24868459999561"
+                        },
+                        "l_hand_thumb_1": {
+                            "_LocalEulerAngle": "vec:-0.62235242128372 0.73380994796753 -0.090829700231552"
+                        },
+                        "l_hand_thumb_2": {
+                            "_LocalEulerAngle": "vec:0.0 -0.55965197086334 0.0"
+                        }
+                    },
+                    "pose": {
+                        "l_hand_index_0": [
+                            -0.06843767315149307,
+                            0.23318390548229218,
+                            0.28012707829475403
+                        ],
+                        "l_hand_index_1": [
+                            0.0004684840969275683,
+                            1.122549406318285e-06,
+                            0.8972616791725159
+                        ],
+                        "l_hand_index_2": [
+                            -0.0004104470135644078,
+                            0.0007556716445833445,
+                            0.7075492739677429
+                        ],
+                        "l_hand_little_0": [
+                            -0.6200000047683716,
+                            -0.0011178147979080677,
+                            -0.14000000059604645
+                        ],
+                        "l_hand_little_1": [
+                            -0.2199999988079071,
+                            -0.18000000715255737,
+                            0.05964954197406769
+                        ],
+                        "l_hand_little_2": [
+                            0.0,
+                            0.0,
+                            0.7799999713897705
+                        ],
+                        "l_hand_little_3": [
+                            0.25,
+                            0.0,
+                            0.5439030528068542
+                        ],
+                        "l_hand_middle_0": [
+                            -0.03958108648657799,
+                            0.014262769371271133,
+                            0.4302124083042145
+                        ],
+                        "l_hand_middle_1": [
+                            -0.0,
+                            0.0,
+                            0.89267498254776
+                        ],
+                        "l_hand_middle_2": [
+                            -0.0,
+                            0.0,
+                            0.6862468719482422
+                        ],
+                        "l_hand_ring_0": [
+                            -0.0,
+                            0.0,
+                            -0.14705520868301392
+                        ],
+                        "l_hand_ring_1": [
+                            0.05166587233543396,
+                            0.02204406075179577,
+                            0.2958454191684723
+                        ],
+                        "l_hand_ring_2": [
+                            -0.00011341504432493821,
+                            8.153607632266358e-05,
+                            0.873674213886261
+                        ],
+                        "l_hand_ring_3": [
+                            0.0004872150893788785,
+                            0.0002766272518783808,
+                            0.6915844678878784
+                        ],
+                        "l_hand_thumb_0": [
+                            1.1078886985778809,
+                            0.041620634496212006,
+                            0.2486845999956131
+                        ],
+                        "l_hand_thumb_1": [
+                            -0.6223524212837219,
+                            0.9300000071525574,
+                            0.1599999964237213
+                        ],
+                        "l_hand_thumb_2": [
+                            0.3499999940395355,
+                            -0.6100000143051147,
+                            -0.30000001192092896
+                        ]
+                    }
+                }
+            },
+            "preview_sec": 5.0
+        },
+        "rot_pitch": 89.5,
+        "rot_roll": -1.0,
+        "rot_yaw": -176.0,
+        "scale": 1.0
+    },
+    "medicine_visual": {
+        "hold_by_item": {
+            "RemedyAmpoulesM": {
+                "f": -0.03500000014901161,
+                "pitch": -180.0,
+                "r": -0.08500000089406967,
+                "roll": 71.0,
+                "u": -0.029999999329447746,
+                "yaw": -7.5
+            },
+            "RemedyL": {
+                "f": -0.04500000178813934,
+                "pitch": 77.5,
+                "r": -0.0949999988079071,
+                "roll": 0.0,
+                "u": -0.06499999761581421,
+                "yaw": -4.5
+            },
+            "RemedyM": {
+                "f": -0.05000000074505806,
+                "pitch": 80.5,
+                "r": -0.10000000149011612,
+                "roll": 0.0,
+                "u": -0.07000000029802322,
+                "yaw": 0.0
+            }
+        },
+        "hold_off_forward": 0.08,
+        "hold_off_right": -0.1,
+        "hold_off_up": -0.03,
+        "mesh_off_forward": 0.0,
+        "mesh_off_right": 0.0,
+        "mesh_off_up": 0.054999999701976776,
+        "right_hand_pose": {
+            "apply_enabled": true,
+            "blend_sec": 0.12,
+            "by_item": {
+                "RemedyAmpoulesM": {
+                    "apply_enabled": true,
+                    "emv": {
+                        "l_hand_index_0": {
+                            "_LocalEulerAngle": "vec:0.17605686187744 0.13655065000057 0.86364954710007"
+                        },
+                        "l_hand_index_1": {
+                            "_LocalEulerAngle": "vec:-0.00055538932792842 0.0016663336427882 1.4309594631195"
+                        },
+                        "l_hand_index_2": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 1.2166460752487"
+                        },
+                        "l_hand_little_0": {
+                            "_LocalEulerAngle": "vec:0.0 0.0 -0.24901489913464"
+                        },
+                        "l_hand_little_1": {
+                            "_LocalEulerAngle": "vec:-0.12908864021301 -0.14100977778435 0.51436418294907"
+                        },
+                        "l_hand_little_2": {
+                            "_LocalEulerAngle": "vec:-0.0042409137822688 0.0048028528690338 1.3236204385757"
+                        },
+                        "l_hand_little_3": {
+                            "_LocalEulerAngle": "vec:-1.7059469428204e-06 -1.0041233508673e-05 0.99871236085892"
+                        },
+                        "l_hand_middle_0": {
+                            "_LocalEulerAngle": "vec:0.016796883195639 0.018512893468142 0.83403897285461"
+                        },
+                        "l_hand_middle_1": {
+                            "_LocalEulerAngle": "vec:-0.00077204481931403 0.0015227114781737 1.5740418434143"
+                        },
+                        "l_hand_middle_2": {
+                            "_LocalEulerAngle": "vec:-0.036337845027447 -0.029143255203962 1.2829623222351"
+                        },
+                        "l_hand_ring_0": {
+                            "_LocalEulerAngle": "vec:0.0 0.0 -0.38133481144905"
+                        },
+                        "l_hand_ring_1": {
+                            "_LocalEulerAngle": "vec:-0.01773133315146 -0.017619954422116 0.78232568502426"
+                        },
+                        "l_hand_ring_2": {
+                            "_LocalEulerAngle": "vec:0.0020947058219463 0.0016007360536605 1.5740375518799"
+                        },
+                        "l_hand_ring_3": {
+                            "_LocalEulerAngle": "vec:-0.00014268944505602 5.791531293653e-06 1.2591888904572"
+                        },
+                        "l_hand_thumb_0": {
+                            "_LocalEulerAngle": "vec:0.23383964598179 -0.26588293910027 0.07053716480732"
+                        },
+                        "l_hand_thumb_1": {
+                            "_LocalEulerAngle": "vec:-0.00074726965976879 0.77212619781494 0.00054048333549872"
+                        },
+                        "l_hand_thumb_2": {
+                            "_LocalEulerAngle": "vec:-0.014994461089373 0.090618327260017 -0.040653176605701"
+                        }
+                    },
+                    "pose": {
+                        "l_hand_index_0": [
+                            0.1760568618774414,
+                            0.1365506500005722,
+                            0.8636495471000671
+                        ],
+                        "l_hand_index_1": [
+                            -0.0005553893279284239,
+                            0.0016663336427882314,
+                            1.4309594631195068
+                        ],
+                        "l_hand_index_2": [
+                            -0.0,
+                            0.0,
+                            1.2166460752487183
+                        ],
+                        "l_hand_little_0": [
+                            0.0,
+                            0.0,
+                            -0.24901489913463593
+                        ],
+                        "l_hand_little_1": [
+                            -0.1290886402130127,
+                            -0.14100977778434753,
+                            0.5143641829490662
+                        ],
+                        "l_hand_little_2": [
+                            -0.004240913782268763,
+                            0.0048028528690338135,
+                            1.3236204385757446
+                        ],
+                        "l_hand_little_3": [
+                            -1.7059469428204466e-06,
+                            -1.0041233508673031e-05,
+                            0.9987123608589172
+                        ],
+                        "l_hand_middle_0": [
+                            0.016796883195638657,
+                            0.018512893468141556,
+                            0.8340389728546143
+                        ],
+                        "l_hand_middle_1": [
+                            -0.0007720448193140328,
+                            0.0015227114781737328,
+                            1.5740418434143066
+                        ],
+                        "l_hand_middle_2": [
+                            -0.03633784502744675,
+                            -0.029143255203962326,
+                            1.2829623222351074
+                        ],
+                        "l_hand_ring_0": [
+                            0.0,
+                            0.0,
+                            -0.3813348114490509
+                        ],
+                        "l_hand_ring_1": [
+                            -0.017731333151459694,
+                            -0.01761995442211628,
+                            0.7823256850242615
+                        ],
+                        "l_hand_ring_2": [
+                            0.0020947058219462633,
+                            0.001600736053660512,
+                            1.5740375518798828
+                        ],
+                        "l_hand_ring_3": [
+                            -0.0001426894450560212,
+                            5.791531293652952e-06,
+                            1.2591888904571533
+                        ],
+                        "l_hand_thumb_0": [
+                            0.23383964598178864,
+                            -0.2658829391002655,
+                            0.07053716480731964
+                        ],
+                        "l_hand_thumb_1": [
+                            -0.00074726965976879,
+                            0.7721261978149414,
+                            0.0005404833354987204
+                        ],
+                        "l_hand_thumb_2": [
+                            -0.014994461089372635,
+                            0.0906183272600174,
+                            -0.040653176605701447
+                        ]
+                    }
+                },
+                "RemedyL": {
+                    "apply_enabled": true,
+                    "emv": {
+                        "l_hand_index_0": {
+                            "_LocalEulerAngle": "vec:-0.068437673151493 0.23318390548229 0.28012707829475"
+                        },
+                        "l_hand_index_1": {
+                            "_LocalEulerAngle": "vec:0.00081714463885874 -0.00011128417827422 0.87101900577545"
+                        },
+                        "l_hand_index_2": {
+                            "_LocalEulerAngle": "vec:-0.00027170300018042 0.00048391619930044 0.66042810678482"
+                        },
+                        "l_hand_little_0": {
+                            "_LocalEulerAngle": "vec:0.030302803963423 -0.0011178147979081 -0.036877106875181"
+                        },
+                        "l_hand_little_1": {
+                            "_LocalEulerAngle": "vec:0.034985385835171 -0.62773793935776 0.059649541974068"
+                        },
+                        "l_hand_little_2": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 0.57601660490036"
+                        },
+                        "l_hand_little_3": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 0.55270063877106"
+                        },
+                        "l_hand_middle_0": {
+                            "_LocalEulerAngle": "vec:-0.010435198433697 -0.010153611190617 0.44481867551804"
+                        },
+                        "l_hand_middle_1": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 0.86529326438904"
+                        },
+                        "l_hand_middle_2": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 0.6925882101059"
+                        },
+                        "l_hand_ring_0": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 -0.13415887951851"
+                        },
+                        "l_hand_ring_1": {
+                            "_LocalEulerAngle": "vec:0.05375837162137 0.0098898075520992 0.2694776058197"
+                        },
+                        "l_hand_ring_2": {
+                            "_LocalEulerAngle": "vec:-0.00018408932373859 -0.00039623668999411 0.82197040319443"
+                        },
+                        "l_hand_ring_3": {
+                            "_LocalEulerAngle": "vec:4.2621642933227e-05 1.8958047803608e-05 0.67100250720978"
+                        },
+                        "l_hand_thumb_0": {
+                            "_LocalEulerAngle": "vec:1.1078886985779 0.041620634496212 0.24868459999561"
+                        },
+                        "l_hand_thumb_1": {
+                            "_LocalEulerAngle": "vec:-0.62235242128372 0.73380994796753 -0.090829700231552"
+                        },
+                        "l_hand_thumb_2": {
+                            "_LocalEulerAngle": "vec:0.0 -0.54024803638458 0.0"
+                        }
+                    },
+                    "pose": {
+                        "l_hand_index_0": [
+                            -0.06843767315149307,
+                            0.23318390548229218,
+                            0.28012707829475403
+                        ],
+                        "l_hand_index_1": [
+                            0.0008171446388587356,
+                            -0.00011128417827421799,
+                            0.8710190057754517
+                        ],
+                        "l_hand_index_2": [
+                            -0.00027170300018042326,
+                            0.00048391619930043817,
+                            0.6604281067848206
+                        ],
+                        "l_hand_little_0": [
+                            0.030302803963422775,
+                            -0.0011178147979080677,
+                            -0.0368771068751812
+                        ],
+                        "l_hand_little_1": [
+                            0.12999999523162842,
+                            0.07000000029802322,
+                            0.3100000023841858
+                        ],
+                        "l_hand_little_2": [
+                            -0.30000001192092896,
+                            0.0,
+                            0.33000001311302185
+                        ],
+                        "l_hand_little_3": [
+                            -0.0,
+                            0.0,
+                            0.5527006387710571
+                        ],
+                        "l_hand_middle_0": [
+                            -0.25999999046325684,
+                            -0.010153611190617085,
+                            0.4448186755180359
+                        ],
+                        "l_hand_middle_1": [
+                            -0.0,
+                            0.0,
+                            0.8652932643890381
+                        ],
+                        "l_hand_middle_2": [
+                            -0.0,
+                            0.0,
+                            0.692588210105896
+                        ],
+                        "l_hand_ring_0": [
+                            -0.3499999940395355,
+                            0.0,
+                            -0.1341588795185089
+                        ],
+                        "l_hand_ring_1": [
+                            -0.10000000149011612,
+                            0.009889807552099228,
+                            0.3199999928474426
+                        ],
+                        "l_hand_ring_2": [
+                            -0.00018408932373858988,
+                            -0.00039623668999411166,
+                            0.8219704031944275
+                        ],
+                        "l_hand_ring_3": [
+                            4.262164293322712e-05,
+                            1.895804780360777e-05,
+                            0.6710025072097778
+                        ],
+                        "l_hand_thumb_0": [
+                            1.1078886985778809,
+                            0.041620634496212006,
+                            0.2486845999956131
+                        ],
+                        "l_hand_thumb_1": [
+                            -0.6223524212837219,
+                            0.7338099479675293,
+                            -0.09082970023155212
+                        ],
+                        "l_hand_thumb_2": [
+                            0.0,
+                            -0.5402480363845825,
+                            0.0
+                        ]
+                    }
+                },
+                "RemedyM": {
+                    "apply_enabled": true,
+                    "emv": {
+                        "l_hand_index_0": {
+                            "_LocalEulerAngle": "vec:-0.068437673151493 0.23318390548229 0.28012707829475"
+                        },
+                        "l_hand_index_1": {
+                            "_LocalEulerAngle": "vec:0.00046848409692757 1.1225494063183e-06 0.89726167917252"
+                        },
+                        "l_hand_index_2": {
+                            "_LocalEulerAngle": "vec:-0.00041044701356441 0.00075567164458334 0.70754927396774"
+                        },
+                        "l_hand_little_0": {
+                            "_LocalEulerAngle": "vec:0.030302803963423 -0.0011178147979081 -0.036877106875181"
+                        },
+                        "l_hand_little_1": {
+                            "_LocalEulerAngle": "vec:0.034985385835171 -0.62773793935776 0.059649541974068"
+                        },
+                        "l_hand_little_2": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 0.57601660490036"
+                        },
+                        "l_hand_little_3": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 0.54390305280685"
+                        },
+                        "l_hand_middle_0": {
+                            "_LocalEulerAngle": "vec:-0.039581086486578 0.014262769371271 0.43021240830421"
+                        },
+                        "l_hand_middle_1": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 0.89267498254776"
+                        },
+                        "l_hand_middle_2": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 0.68624687194824"
+                        },
+                        "l_hand_ring_0": {
+                            "_LocalEulerAngle": "vec:-0.0 0.0 -0.14705520868301"
+                        },
+                        "l_hand_ring_1": {
+                            "_LocalEulerAngle": "vec:0.051665872335434 0.022044060751796 0.29584541916847"
+                        },
+                        "l_hand_ring_2": {
+                            "_LocalEulerAngle": "vec:-0.00011341504432494 8.1536076322664e-05 0.87367421388626"
+                        },
+                        "l_hand_ring_3": {
+                            "_LocalEulerAngle": "vec:0.00048721508937888 0.00027662725187838 0.69158446788788"
+                        },
+                        "l_hand_thumb_0": {
+                            "_LocalEulerAngle": "vec:1.1078886985779 0.041620634496212 0.24868459999561"
+                        },
+                        "l_hand_thumb_1": {
+                            "_LocalEulerAngle": "vec:-0.62235242128372 0.73380994796753 -0.090829700231552"
+                        },
+                        "l_hand_thumb_2": {
+                            "_LocalEulerAngle": "vec:0.0 -0.55965197086334 0.0"
+                        }
+                    },
+                    "pose": {
+                        "l_hand_index_0": [
+                            -0.06843767315149307,
+                            0.23318390548229218,
+                            0.28012707829475403
+                        ],
+                        "l_hand_index_1": [
+                            0.0004684840969275683,
+                            1.122549406318285e-06,
+                            0.8972616791725159
+                        ],
+                        "l_hand_index_2": [
+                            -0.0004104470135644078,
+                            0.0007556716445833445,
+                            0.7075492739677429
+                        ],
+                        "l_hand_little_0": [
+                            -0.6200000047683716,
+                            -0.0011178147979080677,
+                            -0.14000000059604645
+                        ],
+                        "l_hand_little_1": [
+                            -0.2199999988079071,
+                            -0.18000000715255737,
+                            0.05964954197406769
+                        ],
+                        "l_hand_little_2": [
+                            0.0,
+                            0.0,
+                            0.7799999713897705
+                        ],
+                        "l_hand_little_3": [
+                            0.25,
+                            0.0,
+                            0.5439030528068542
+                        ],
+                        "l_hand_middle_0": [
+                            -0.03958108648657799,
+                            0.014262769371271133,
+                            0.4302124083042145
+                        ],
+                        "l_hand_middle_1": [
+                            -0.0,
+                            0.0,
+                            0.89267498254776
+                        ],
+                        "l_hand_middle_2": [
+                            -0.0,
+                            0.0,
+                            0.6862468719482422
+                        ],
+                        "l_hand_ring_0": [
+                            -0.0,
+                            0.0,
+                            -0.14705520868301392
+                        ],
+                        "l_hand_ring_1": [
+                            0.05166587233543396,
+                            0.02204406075179577,
+                            0.2958454191684723
+                        ],
+                        "l_hand_ring_2": [
+                            -0.00011341504432493821,
+                            8.153607632266358e-05,
+                            0.873674213886261
+                        ],
+                        "l_hand_ring_3": [
+                            0.0004872150893788785,
+                            0.0002766272518783808,
+                            0.6915844678878784
+                        ],
+                        "l_hand_thumb_0": [
+                            1.1078886985778809,
+                            0.041620634496212006,
+                            0.2486845999956131
+                        ],
+                        "l_hand_thumb_1": [
+                            -0.6223524212837219,
+                            0.9300000071525574,
+                            0.1599999964237213
+                        ],
+                        "l_hand_thumb_2": [
+                            0.3499999940395355,
+                            -0.6100000143051147,
+                            -0.30000001192092896
+                        ]
+                    }
+                }
+            },
+            "preview_sec": 5.0
+        },
+        "rot_pitch": 89.5,
+        "rot_roll": -1.0,
+        "rot_yaw": -176.0,
+        "scale": 1.0
+    },
+    "medicine_zone_haptic_continuous": false,
+    "medicine_zone_haptic_enabled": true,
+    "profiles": {
+        "chris": {
+            "ammo_left_cooldown": 0.45,
+            "ammo_left_off_forward": 0.008698713984337303,
+            "ammo_left_off_right": 0.34470150762389484,
+            "ammo_left_off_up": 0.04021004482211055,
+            "ammo_left_release_dist": 0.34,
+            "ammo_left_trigger_dist": 0.24,
+            "chest_cooldown": 0.6,
+            "chest_off_x": -0.2970419969179548,
+            "chest_off_y": 0.17201436252781332,
+            "chest_off_z": -0.12454713812898097,
+            "chest_release_dist": 0.11,
+            "chest_trigger_dist": 0.23000000417232513,
+            "head_flash_cooldown": 0.5,
+            "head_flash_off_x": -0.16000282433421262,
+            "head_flash_off_y": 0.004465746947476267,
+            "head_flash_off_z": -0.06936190240480249,
+            "head_flash_release_dist": 0.20000000149011612,
+            "head_flash_trigger_dist": 0.10000000149011612,
+            "hip_pistol_cooldown": 0.6,
+            "hip_pistol_grab_scale": 1.1,
+            "hip_pistol_off_forward": 0.36382629248441845,
+            "hip_pistol_off_right": -0.28032702062988335,
+            "hip_pistol_off_up": 0.3138640489513165,
+            "hip_pistol_release_dist": 0.11,
+            "hip_pistol_trigger_dist": 0.10000000149011612,
+            "inventory_cooldown": 0.8,
+            "inventory_release_dist": 0.16,
+            "inventory_trigger_dist": 0.1,
+            "knife_cooldown": 0.6,
+            "knife_grab_scale": 1.1,
+            "knife_off_x": 0.029207583665765924,
+            "knife_off_y": -0.10679626464843749,
+            "knife_off_z": 0.2704452345747086,
+            "knife_release_dist": 0.11,
+            "knife_trigger_dist": 0.10000000149011612,
+            "last_chest_id": "",
+            "last_knife_id": "wp1390_ChrisKnife_Item",
+            "last_longarm_id": "wp1330_ChrisShotgun_Item",
+            "last_medicine_id": "RemedyAmpoulesM",
+            "last_pistol_id": "wp1340_ChrisHandgun_Item",
+            "last_utility_id": "",
+            "medicine_cooldown": 0.5,
+            "medicine_grab_scale": 0.699999988079071,
+            "medicine_off_forward": 0.2498858266183106,
+            "medicine_off_right": -0.07630366090734242,
+            "medicine_off_up": 0.08892059326171875,
+            "medicine_release_dist": 0.20999999940395356,
+            "medicine_trigger_dist": 0.10999999940395355,
+            "shoulder_cooldown": 0.6,
+            "shoulder_off_x": -0.1520686949958485,
+            "shoulder_off_y": -0.037568839918572364,
+            "shoulder_off_z": 0.014533467698119643,
+            "shoulder_release_dist": 0.3300000041723251,
+            "shoulder_trigger_dist": 0.23000000417232513
+        },
+        "clancy": {
+            "ammo_left_cooldown": 0.45,
+            "ammo_left_off_forward": 0.008698713984337303,
+            "ammo_left_off_right": 0.34470150762389484,
+            "ammo_left_off_up": 0.04021004482211055,
+            "ammo_left_release_dist": 0.34,
+            "ammo_left_trigger_dist": 0.24,
+            "chest_cooldown": 0.6,
+            "chest_off_x": -0.2970419969179548,
+            "chest_off_y": 0.17201436252781332,
+            "chest_off_z": -0.12454713812898097,
+            "chest_release_dist": 0.11,
+            "chest_trigger_dist": 0.23000000417232513,
+            "head_flash_cooldown": 0.5,
+            "head_flash_off_x": -0.16000282433421262,
+            "head_flash_off_y": 0.004465746947476267,
+            "head_flash_off_z": -0.06936190240480249,
+            "head_flash_release_dist": 0.16000000149011612,
+            "head_flash_trigger_dist": 0.10000000149011612,
+            "hip_pistol_cooldown": 0.6,
+            "hip_pistol_grab_scale": 1.1,
+            "hip_pistol_off_forward": 0.15094777712697272,
+            "hip_pistol_off_right": -0.24957496712143068,
+            "hip_pistol_off_up": 0.34659043220402697,
+            "hip_pistol_release_dist": 0.11,
+            "hip_pistol_trigger_dist": 0.10000000149011612,
+            "inventory_cooldown": 0.8,
+            "inventory_release_dist": 0.09999999910593033,
+            "inventory_trigger_dist": 0.03999999910593033,
+            "knife_cooldown": 0.6,
+            "knife_grab_scale": 1.1,
+            "knife_off_x": 0.10730164479790005,
+            "knife_off_y": 0.03405523300170898,
+            "knife_off_z": 0.19803739430777512,
+            "knife_release_dist": 0.11,
+            "knife_trigger_dist": 0.10000000149011612,
+            "last_chest_id": "",
+            "last_knife_id": "",
+            "last_longarm_id": "",
+            "last_medicine_id": "",
+            "last_pistol_id": "",
+            "last_utility_id": "",
+            "medicine_cooldown": 0.5,
+            "medicine_grab_scale": 1.1,
+            "medicine_off_forward": 0.1291045371932853,
+            "medicine_off_right": -0.056025118971660966,
+            "medicine_off_up": 0.011517047882080068,
+            "medicine_release_dist": 0.16000000149011612,
+            "medicine_trigger_dist": 0.10000000149011612,
+            "shoulder_cooldown": 0.6,
+            "shoulder_off_x": -0.1520686949958485,
+            "shoulder_off_y": -0.037568839918572364,
+            "shoulder_off_z": 0.014533467698119643,
+            "shoulder_release_dist": 0.3300000041723251,
+            "shoulder_trigger_dist": 0.23000000417232513
+        },
+        "default": {
+            "ammo_left_cooldown": 0.45,
+            "ammo_left_off_forward": 0.008698713984337303,
+            "ammo_left_off_right": 0.34470150762389484,
+            "ammo_left_off_up": 0.04021004482211055,
+            "ammo_left_release_dist": 0.34,
+            "ammo_left_trigger_dist": 0.24,
+            "chest_cooldown": 0.6,
+            "chest_off_x": -0.2970419969179548,
+            "chest_off_y": 0.17201436252781332,
+            "chest_off_z": -0.12454713812898097,
+            "chest_release_dist": 0.11,
+            "chest_trigger_dist": 0.23000000417232513,
+            "head_flash_cooldown": 0.5,
+            "head_flash_off_x": -0.16000282433421262,
+            "head_flash_off_y": 0.004465746947476267,
+            "head_flash_off_z": -0.06936190240480249,
+            "head_flash_release_dist": 0.16000000149011612,
+            "head_flash_trigger_dist": 0.10000000149011612,
+            "hip_pistol_cooldown": 0.6,
+            "hip_pistol_grab_scale": 1.1,
+            "hip_pistol_off_forward": 0.15094777712697272,
+            "hip_pistol_off_right": -0.24957496712143068,
+            "hip_pistol_off_up": 0.34659043220402697,
+            "hip_pistol_release_dist": 0.11,
+            "hip_pistol_trigger_dist": 0.10000000149011612,
+            "inventory_cooldown": 0.8,
+            "inventory_release_dist": 0.09999999910593033,
+            "inventory_trigger_dist": 0.03999999910593033,
+            "knife_cooldown": 0.6,
+            "knife_grab_scale": 1.1,
+            "knife_off_x": 0.03797339896846097,
+            "knife_off_y": -0.0264306664466858,
+            "knife_off_z": 0.18073278537372062,
+            "knife_release_dist": 0.11,
+            "knife_trigger_dist": 0.10000000149011612,
+            "last_chest_id": "",
+            "last_knife_id": "",
+            "last_longarm_id": "wp1230_PumpShotgun_Item",
+            "last_medicine_id": "RemedyM",
+            "last_pistol_id": "wp1210_Handgun_Item",
+            "last_utility_id": "",
+            "medicine_cooldown": 0.5,
+            "medicine_grab_scale": 1.1,
+            "medicine_off_forward": 0.15177918949143532,
+            "medicine_off_right": -0.08693507836846946,
+            "medicine_off_up": -0.12359374761581422,
+            "medicine_release_dist": 0.16000000149011612,
+            "medicine_trigger_dist": 0.10000000149011612,
+            "shoulder_cooldown": 0.6,
+            "shoulder_off_x": -0.1520686949958485,
+            "shoulder_off_y": -0.037568839918572364,
+            "shoulder_off_z": 0.014533467698119643,
+            "shoulder_release_dist": 0.3300000041723251,
+            "shoulder_trigger_dist": 0.23000000417232513
+        },
+        "mia": {
+            "ammo_left_cooldown": 0.45,
+            "ammo_left_off_forward": 0.008698713984337303,
+            "ammo_left_off_right": 0.34470150762389484,
+            "ammo_left_off_up": 0.04021004482211055,
+            "ammo_left_release_dist": 0.34,
+            "ammo_left_trigger_dist": 0.24,
+            "chest_cooldown": 0.6,
+            "chest_off_x": -0.2970419969179548,
+            "chest_off_y": 0.17201436252781332,
+            "chest_off_z": -0.12454713812898097,
+            "chest_release_dist": 0.11,
+            "chest_trigger_dist": 0.23000000417232513,
+            "head_flash_cooldown": 0.5,
+            "head_flash_off_x": -0.16000282433421262,
+            "head_flash_off_y": 0.004465746947476267,
+            "head_flash_off_z": -0.06936190240480249,
+            "head_flash_release_dist": 0.16000000149011612,
+            "head_flash_trigger_dist": 0.10000000149011612,
+            "hip_pistol_cooldown": 0.6,
+            "hip_pistol_grab_scale": 1.1,
+            "hip_pistol_off_forward": 0.15094777712697272,
+            "hip_pistol_off_right": -0.24957496712143068,
+            "hip_pistol_off_up": 0.34659043220402697,
+            "hip_pistol_release_dist": 0.11,
+            "hip_pistol_trigger_dist": 0.10000000149011612,
+            "inventory_cooldown": 0.8,
+            "inventory_release_dist": 0.09999999910593033,
+            "inventory_trigger_dist": 0.03999999910593033,
+            "knife_cooldown": 0.6,
+            "knife_grab_scale": 1.1,
+            "knife_off_x": 0.06911828112038167,
+            "knife_off_y": -0.06320995092391966,
+            "knife_off_z": 0.19818798383914782,
+            "knife_release_dist": 0.11,
+            "knife_trigger_dist": 0.10000000149011612,
+            "last_chest_id": "",
+            "last_knife_id": "",
+            "last_longarm_id": "",
+            "last_medicine_id": "",
+            "last_pistol_id": "wp1210_Handgun_Item",
+            "last_utility_id": "",
+            "medicine_cooldown": 0.5,
+            "medicine_grab_scale": 1.1,
+            "medicine_off_forward": 0.16367426811675045,
+            "medicine_off_right": -0.09186137021077913,
+            "medicine_off_up": -0.18121802806854248,
+            "medicine_release_dist": 0.16000000149011612,
+            "medicine_trigger_dist": 0.10000000149011612,
+            "shoulder_cooldown": 0.6,
+            "shoulder_off_x": -0.1520686949958485,
+            "shoulder_off_y": -0.037568839918572364,
+            "shoulder_off_z": 0.014533467698119643,
+            "shoulder_release_dist": 0.3300000041723251,
+            "shoulder_trigger_dist": 0.23000000417232513
+        }
+    },
+    "quick_calib_enabled": true,
+    "quick_calib_hold_s": 3.0,
+    "shoulder_enabled": true,
+    "shoulder_zone_haptic_continuous": false,
+    "shoulder_zone_haptic_enabled": true,
+    "suppress_motion_layers": [
+        0,
+        2,
+        3,
+        5
+    ],
+    "suppress_shoot_ready_after_holster_equip": true,
+    "suppress_shoot_ready_after_holster_s": 0.45,
+    "suppress_shoot_ready_in_holster_zone": true,
+    "torso_neck_off_x": 0.0,
+    "torso_neck_off_y": -0.15,
+    "torso_neck_off_z": 0.02,
+    "zone_haptic_amplitude": 0.05,
+    "zone_haptic_duration": 0.15,
+    "zone_haptic_enabled": true,
+    "zone_haptic_frames": 2,
+    "zone_haptic_frequency": 58.883,
+    "zone_haptic_mode": "continuous",
+    "zone_haptic_preset": 2
+}

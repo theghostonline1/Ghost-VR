@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 theghostonline
+// A PC game's own Home tile. Each tile is the one shell title (app/kit shell.zip) with the game's
+// param.json, art and entry.ini, and its own copy of the shared runtime's Wine: the console's drives
+// have no hard links, so a tile costs about 414 MB. ShadowMount registers the folder: it takes only
+// PPSA, CUSA, LAPY and FAKE title IDs, so tiles are FAKE79000 to FAKE79999, and its API is plain
+// HTTP on 127.0.0.1:10101.
+//   publish: entry, art, shell, Wine, art into sce_sys, param.json, allow-list, registration.
+//   remove:  drop ShadowMount's manual source so it can't find the folder again, move the folder to
+//            the trash, take the title out of the console's inventory, then delete, last the
+//            allow-list line. Saves stay: they live in the Wine prefix.
+import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';
+import {coverOf, loadHero} from '../art.js';
+import {typeOf} from '../theme.js';
+import {DATA_DIR, note} from './state.js';
+import {makeEntry, entryIni, paramJson} from './entry.js';
+import {tool} from './engine.js';
+import RELEASE from './runtimes.json';
+
+const ON_CONSOLE = Platform.OS === 'ps5';
+export const HOMEBREW = ON_CONSOLE ? '/data/homebrew' : `${DATA_DIR}/homebrew`;
+export const GAMES = `${DATA_DIR}/games`;
+const RUNTIMES = `${DATA_DIR}/runtime`;
+const ALLOW_LIST = `${DATA_DIR}/title-rule/allow-list`;
+const TRASH = `${DATA_DIR}/trash`;
+const SHELL = '/app0/data/kit/shell.zip';
+const SHADOWMOUNT = 'http://127.0.0.1:10101';
+const FIRST = 79000;
+const LAST = 79999;
+const SCAN_WAIT_MS = 20000;
+
+const titleOf = number => `FAKE${number}`;
+const later = ms => new Promise(resolve => { setTimeout(resolve, ms); });
+const names = path => { try { return FileSystem.readDir(path).map(entry => entry.name); } catch { return []; } };
+
+// --- ShadowMountPlus -----------------------------------------------------------------------------
+
+async function shadowMount(route, body = {}) {
+  const response = await Http.request(`${SHADOWMOUNT}${route}`, {method: 'POST', body: JSON.stringify(body),
+    headers: {'Content-Type': 'application/json'}, maxBytes: 1024 * 1024});
+  return response.json();
+}
+
+/** absent, pending, ready or collision, as Playden reads ShadowMount's list. */
+export async function registration(title) {
+  const list = await shadowMount('/api/v1/games');
+  if (list.status !== 0 || !Array.isArray(list.games)) throw new Error('ShadowMount gave no game list');
+  const source = `${HOMEBREW}/${title}`;
+  const rows = list.games.filter(game => game.title_id === title);
+  if (rows.length > 1) return 'collision';
+  const row = rows[0];
+  if (!row) return 'absent';
+  // A removed title's row stays behind; with no source left it counts as gone.
+  if (!row.managed && row.path === source && row.source_type === 'folder' && !row.installed && !row.mounted &&
+      !row.source_available) return 'absent';
+  if (row.path !== source || !row.managed) return 'collision';
+  return row.installed && row.source_available && row.source_type === 'folder' ? 'ready' : 'pending';
+}
+
+async function register(title) {
+  const state = await registration(title);
+  if (state === 'collision') throw new Error(`Another title already uses ${title}`);
+  if (state !== 'absent') return state;
+  const added = await shadowMount('/api/v1/manual/add', {path: `${HOMEBREW}/${title}`});
+  if (added.status !== 0) throw new Error(`ShadowMount refused the tile (${added.status})`);
+  await shadowMount('/api/v1/scan').catch(() => null);   // it rescans by itself anyway
+  const end = Date.now() + SCAN_WAIT_MS;
+  while (Date.now() < end) {
+    await later(1000);
+    if ((await registration(title)) === 'ready') return 'ready';
+  }
+  return 'pending';
+}
+
+// --- title IDs -----------------------------------------------------------------------------------
+
+function freeTitle() {
+  const taken = new Set([...names(GAMES), ...names(HOMEBREW), ...names('/user/app')]);
+  for (let number = FIRST; number <= LAST; number += 1) if (!taken.has(titleOf(number))) return titleOf(number);
+  throw new Error('Every Ghost VR tile number is in use');
+}
+
+const gameTitles = () => names(GAMES).filter(name => /^FAKE79\d{3}$/.test(name));
+
+// --- publish -------------------------------------------------------------------------------------
+
+const textOf = path => { try { return FileSystem.readFile(path); } catch { return ''; } };
+
+/** The picture at `url`, kept beside the address it came from: a re-add can be a different game. */
+async function fetchArt(url, destination) {
+  const source = `${destination}.url`;
+  if (url && FileSystem.exists(destination) && textOf(source) === url) return destination;
+  if (FileSystem.exists(destination)) FileSystem.remove(destination);
+  if (FileSystem.exists(source)) FileSystem.remove(source);
+  if (!url) return '';
+  try {
+    await Downloads.enqueue({url, destination, rejectHtml: true}).done;
+    FileSystem.writeFile(source, url);
+    return destination;
+  } catch (error) {
+    note(`tile art ${url}: ${error.message}`);
+    return '';
+  }
+}
+
+// A title's files open to every user, as the console's services need them. gv-tool leaves win/ so.
+function openToAll(folder) {
+  FileSystem.chmod(folder, 0o777);
+  for (const entry of FileSystem.readDir(folder)) {
+    if (entry.name === 'win') continue;
+    const path = `${folder}/${entry.name}`;
+    if (entry.isDirectory) openToAll(path);
+    else if (entry.name.startsWith('.ps5-react')) FileSystem.remove(path);   // the unpacker's receipts
+    else FileSystem.chmod(path, 0o777);
+  }
+}
+
+/** Makes or refreshes the game's tile; resolves with its title ID. A new tile that fails leaves
+ * nothing behind, and a game only counts as installed once game.json is there, its last step. */
+export async function publishTile(game, record, progress) {
+  const title = record.tile || freeTitle();
+  try {
+    await buildTile(game, record, title, progress);
+    return title;
+  } catch (error) {
+    if (!record.tile) {
+      for (const path of [`${GAMES}/${title}`, `${HOMEBREW}/${title}`]) await tool('rmtree', {path}).catch(() => null);
+      await tool('allow', {list: ALLOW_LIST, titles: gameTitles().join(' ')}).catch(() => null);
+    }
+    throw error;
+  }
+}
+
+// The PC runtime (Wine, the prefix template, PS5XR; about 800 MB unpacked). On a player's console it
+// comes from the release's own files the first time a PC game needs it: runtimes.json, which
+// engine/release.py writes with each file's size and SHA-256. It is unpacked beside its place and
+// renamed in, so a stopped download never looks like a runtime; a newer release's runtime replaces it.
+async function ensureRuntime(name, progress) {
+  const root = `${RUNTIMES}/${name}`;
+  const mark = `${root}/.ghostvr-runtime`;
+  if (FileSystem.exists(`${root}/win`) && (!FileSystem.exists(mark) || textOf(mark) === RELEASE.tag)) return;
+  const files = RELEASE.runtimes?.[name];
+  if (!ON_CONSOLE) return;
+  if (!files?.length) throw new Error(`Ghost VR’s PC runtime (${name}) isn’t on this console`);
+  const folder = `${DATA_DIR}/downloads`;
+  FileSystem.mkdir(folder, {recursive: true});
+  const total = files.reduce((sum, file) => sum + file.bytes, 0);
+  let before = 0;
+  const zips = [];
+  for (const file of files) {
+    const destination = `${folder}/${file.name}`;
+    const task = Downloads.enqueue({url: `${RELEASE.base}/${file.name}`, destination, rejectHtml: true,
+      recoverCompleted: true, expectedBytes: file.bytes, sha256: file.sha256});
+    const off = task.subscribe(snap => progress(0.4 + 0.12 * (before + (snap.written || 0)) / total));
+    try { await task.done; } finally { off(); }
+    before += file.bytes;
+    zips.push(destination);
+  }
+  const stage = `${root}.part`;
+  if (FileSystem.exists(stage)) FileSystem.removeTree(stage);
+  FileSystem.mkdir(stage, {recursive: true});
+  for (const zip of zips) await Archives.extract({sources: [zip], destination: stage, maxBytes: 4 * 1024 ** 3}).done;
+  for (const entry of names(stage)) if (entry.startsWith('.ps5-react')) FileSystem.remove(`${stage}/${entry}`);
+  FileSystem.writeFile(`${stage}/.ghostvr-runtime`, RELEASE.tag, {sync: true});
+  const retired = `${TRASH}/runtime-${name}-${Date.now()}`;
+  if (FileSystem.exists(root)) {
+    FileSystem.mkdir(TRASH, {recursive: true});
+    FileSystem.rename(root, retired);
+  }
+  FileSystem.rename(stage, root);
+  if (FileSystem.exists(retired)) await tool('rmtree', {path: retired});
+  for (const zip of zips) for (const path of [zip, `${zip}.complete`, `${zip}.resume`]) if (FileSystem.exists(path)) FileSystem.remove(path);
+  note(`runtime ${name} ${RELEASE.tag} installed`);
+}
+
+async function buildTile(game, record, title, progress) {
+  const home = `${GAMES}/${title}`;
+  const tile = `${HOMEBREW}/${title}`;
+  FileSystem.mkdir(`${home}/art`, {recursive: true});
+  FileSystem.mkdir(HOMEBREW, {recursive: true});
+
+  // What Home shows of a tile. ShadowMount copies it in at install only, so a change needs a new install.
+  const faceOf = () => [`${tile}/sce_sys/param.json`, `${home}/art/cover.jpg.url`, `${home}/art/hero.jpg.url`].map(textOf).join('\n');
+  const face = faceOf();
+  const installed = record.tile ? await registration(title).catch(() => null) === 'ready' : false;
+
+  const entry = makeEntry(game, {...record, tile: title});
+  const ini = entryIni(entry);
+  FileSystem.writeFile(`${home}/entry.ini`, ini, {sync: true});
+  progress(0.1);
+
+  const hero = (await loadHero(game))?.hero;
+  const art = {cover: await fetchArt(coverOf(game)?.uri, `${home}/art/cover.jpg`), hero: await fetchArt(hero, `${home}/art/hero.jpg`)};
+  progress(0.3);
+
+  if (!FileSystem.exists(tile)) await Archives.extract({sources: [SHELL], destination: tile, maxBytes: 64 * 1024 * 1024}).done;
+  FileSystem.mkdir(`${tile}/sce_sys`, {recursive: true});
+  FileSystem.writeFile(`${tile}/entry.ini`, ini, {sync: true});
+  progress(0.4);
+
+  await ensureRuntime(entry.runtime, progress);
+  const wine = `${RUNTIMES}/${entry.runtime}/win`;
+  if (FileSystem.exists(wine)) await tool('copy', {from: wine, to: `${tile}/win`});
+  else if (ON_CONSOLE) throw new Error(`Ghost VR’s PC runtime (${entry.runtime}) isn’t on this console`);
+  progress(0.6);
+
+  await tool('art', {out: `${tile}/sce_sys`, color: typeOf(game).color, ...art});
+  // Last: to ShadowMount's scan a folder with a param.json is a title, finished or not.
+  FileSystem.writeFile(`${tile}/sce_sys/param.json`, paramJson(game, title), {sync: true});
+  openToAll(tile);
+  progress(0.8);
+
+  await tool('allow', {list: ALLOW_LIST, titles: gameTitles().join(' ')});
+  if (installed && faceOf() !== face) {
+    // Only the console's record goes, not the folder: ShadowMount installs it again when this app
+    // closes, as it does a new tile, and gv-tool's launch waits for that.
+    note(`tile ${title}: new name or art, installs again when the app closes`);
+    await tool('remove', {title});
+  } else {
+    await register(title);
+  }
+  FileSystem.writeFile(`${home}/game.json`, `${JSON.stringify({...record, tile: title})}\n`, {sync: true});
+  progress(1);
+}
+
+// --- remove --------------------------------------------------------------------------------------
+
+/** Takes the tile away; the game's folder is the caller's. */
+export async function removeTile(title) {
+  const tile = `${HOMEBREW}/${title}`;
+  await shadowMount('/api/v1/manual/remove', {path: tile}).catch(error => note(`manual remove: ${error.message}`));
+  FileSystem.mkdir(TRASH, {recursive: true});
+  const retired = `${TRASH}/${title}-${Date.now()}`;
+  if (FileSystem.exists(tile)) FileSystem.rename(tile, retired);
+  await tool('remove', {title});
+  if (FileSystem.exists(retired)) await tool('rmtree', {path: retired});
+  await tool('rmtree', {path: `${GAMES}/${title}`});
+  await tool('allow', {list: ALLOW_LIST, titles: gameTitles().join(' ')});
+}

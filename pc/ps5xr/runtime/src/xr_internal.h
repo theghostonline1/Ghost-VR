@@ -1,0 +1,408 @@
+/*
+ * PS5XR - an OpenXR 1.0 runtime for PlayStation VR2 on the PS5.
+ *
+ * Linked into the title in place of the OpenXR loader: it exports the loader's
+ * entry points (xrGetInstanceProcAddr, xrCreateInstance, ...) and answers every
+ * other function through xrGetInstanceProcAddr. Graphics: Vulkan
+ * (XR_KHR_vulkan_enable2 / XR_KHR_vulkan_enable). Output: Hmd2's reprojection
+ * on the headset (psvr2.c).
+ */
+#pragma once
+
+#define XR_USE_GRAPHICS_API_VULKAN
+#define XR_USE_TIMESPEC
+#include <time.h>
+#include <vulkan/vulkan.h>
+#define XR_NO_PROTOTYPES
+#include <openxr/openxr.h>
+#include <openxr/openxr_platform.h>
+
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "psvr2.h"
+#include "xr_log.h"
+
+#define PS5XR_RUNTIME_NAME "PS5XR (PlayStation VR2)"
+#define PS5XR_RUNTIME_VERSION XR_MAKE_VERSION(0, 1, 0)
+
+enum {
+    MAGIC_INSTANCE = 0x58494e53,
+    MAGIC_SESSION = 0x58534553,
+    MAGIC_SPACE = 0x58535043,
+    MAGIC_SWAPCHAIN = 0x58535743,
+    MAGIC_ACTIONSET = 0x58415354,
+    MAGIC_ACTION = 0x58414354,
+    MAGIC_MESSENGER = 0x58444247,
+};
+
+#define PS5XR_SYSTEM_ID ((XrSystemId)0x5052)
+
+/* Hosted mode (ps5xr_host.h): the Vulkan entry point the app's handles
+ * belong to, when no RADV archive is linked into the title. */
+extern PFN_vkGetInstanceProcAddr g_host_vk_gipa;
+/* the host asked for the headset to go down with the instance */
+bool host_shutdown_on_destroy(void);
+#define MAX_PATHS 4096
+#define MAX_EVENTS 64
+#define MAX_SUBACTIONS 8
+#define MAX_BINDINGS 32
+#define MAX_PROFILES 24   /* suggested profiles kept; one each of kProfiles (xr_input.c) fits */
+#define MAX_SWAPCHAIN_IMAGES 3
+#define PS5XR_MAX_SWAPCHAIN_SIZE 8192   /* per side; the GPU takes 2D images up to 16384 */
+#define OUT_BUFFERS 3
+#define MAX_LAYERS 16            /* XrSystemGraphicsProperties.maxLayerCount */
+#define MAX_LAYER_PASSES (2 * MAX_LAYERS) /* layer pass dispatches a frame: one per layer and eye */
+#define TS_SLOTS 4               /* frames of GPU timestamps in flight */
+
+/* -- math -------------------------------------------------------------------- */
+typedef struct { float q[4]; float p[3]; } xpose; /* q = x,y,z,w */
+
+xpose xp_identity(void);
+xpose xp_mul(xpose a, xpose b);        /* a then b in a's frame: a * b */
+xpose xp_inv(xpose a);
+xpose xp_from_xr(const XrPosef *p);
+void xp_to_xr(xpose a, XrPosef *out);
+void xq_mul(const float a[4], const float b[4], float o[4]);
+void xq_rot(const float q[4], const float v[3], float o[3]);
+void xq_norm(float q[4]);
+xpose xp_yaw_only(xpose a);
+
+/* -- objects ----------------------------------------------------------------- */
+struct ps5xr_session;
+
+typedef struct ps5xr_instance {
+    uint32_t magic;
+    char app_name[XR_MAX_APPLICATION_NAME_SIZE];
+    char engine_name[XR_MAX_ENGINE_NAME_SIZE];
+    struct {
+        bool vulkan2, vulkan1, timespec, local_floor, refresh_rate, debug_utils, eye_gaze,
+            depth_layer, visibility_mask;
+    } ext;
+    /* paths */
+    char *paths[MAX_PATHS];
+    uint32_t path_count;
+    pthread_mutex_t lock;
+    /* events */
+    XrEventDataBuffer events[MAX_EVENTS];
+    uint32_t event_head, event_count;
+    /* suggested bindings: profile path -> (action, binding path) list */
+    struct {
+        XrPath profile;
+        uint32_t count;
+        struct { XrAction action; XrPath binding; } b[128];
+    } suggested[MAX_PROFILES];
+    uint32_t suggested_count;
+    struct ps5xr_session *session;
+    PFN_vkGetInstanceProcAddr vk_gipa;
+    VkInstance vk_inst;          /* the instance xrCreateVulkanInstanceKHR made (or the app named) */
+    /* debug utils */
+    struct {
+        PFN_xrDebugUtilsMessengerCallbackEXT cb;
+        void *user;
+        XrDebugUtilsMessageSeverityFlagsEXT sev;
+    } messenger;
+} ps5xr_instance;
+
+typedef struct ps5xr_actionset ps5xr_actionset;
+
+typedef struct ps5xr_action {
+    uint32_t magic;
+    ps5xr_actionset *set;
+    char name[XR_MAX_ACTION_NAME_SIZE];
+    XrActionType type;
+    uint32_t sub_count;
+    XrPath subs[MAX_SUBACTIONS];
+    /* resolved at attach / profile change: bindings in the current profile */
+    uint32_t bind_count;
+    XrPath binds[MAX_BINDINGS];
+    /* state per subaction path index (sub_count, or 1 when none), plus [MAX_SUBACTIONS] = any */
+    struct {
+        bool active;
+        bool bval, bprev, bchanged;
+        float fval, fprev;
+        bool fchanged;
+        float v2[2], v2prev[2];
+        bool v2changed;
+        XrTime changed_at;
+    } st[MAX_SUBACTIONS + 1];
+    struct ps5xr_action *next;
+} ps5xr_action;
+
+struct ps5xr_actionset {
+    uint32_t magic;
+    ps5xr_instance *inst;
+    char name[XR_MAX_ACTION_SET_NAME_SIZE];
+    uint32_t priority;
+    bool attached;
+    ps5xr_action *actions;
+    struct ps5xr_actionset *next;
+};
+
+typedef struct ps5xr_swapchain {
+    uint32_t magic;
+    struct ps5xr_session *session;
+    VkFormat format;
+    uint32_t width, height, layers, faces, mips, samples;
+    XrSwapchainUsageFlags usage;
+    bool is_static;
+    uint32_t count;
+    VkImage images[MAX_SWAPCHAIN_IMAGES];
+    VkDeviceMemory memory[MAX_SWAPCHAIN_IMAGES];
+    VkImageView views[MAX_SWAPCHAIN_IMAGES]; /* for the layer pass, made when first sampled */
+    /* acquire order (FIFO) */
+    uint32_t next_acquire;
+    uint32_t acquired[MAX_SWAPCHAIN_IMAGES];
+    uint32_t acquired_count;
+    int32_t waited;          /* index waited and not released, -1 none */
+    int32_t last_released;   /* index of the newest released image */
+    bool released_once;
+    struct ps5xr_swapchain *next;
+} ps5xr_swapchain;
+
+enum { SPACE_REFERENCE, SPACE_ACTION };
+
+typedef struct ps5xr_space {
+    uint32_t magic;
+    struct ps5xr_session *session;
+    int kind;
+    XrReferenceSpaceType ref;
+    ps5xr_action *action;
+    XrPath subaction;
+    xpose offset;
+    struct ps5xr_space *next;
+} ps5xr_space;
+
+typedef struct {
+    PFN_vkGetDeviceProcAddr GetDeviceProcAddr;
+    PFN_vkCreateImage CreateImage;
+    PFN_vkDestroyImage DestroyImage;
+    PFN_vkGetImageMemoryRequirements GetImageMemoryRequirements;
+    PFN_vkAllocateMemory AllocateMemory;
+    PFN_vkFreeMemory FreeMemory;
+    PFN_vkBindImageMemory BindImageMemory;
+    PFN_vkCreateBuffer CreateBuffer;
+    PFN_vkDestroyBuffer DestroyBuffer;
+    PFN_vkGetBufferMemoryRequirements GetBufferMemoryRequirements;
+    PFN_vkBindBufferMemory BindBufferMemory;
+    PFN_vkMapMemory MapMemory;
+    PFN_vkCreateCommandPool CreateCommandPool;
+    PFN_vkDestroyCommandPool DestroyCommandPool;
+    PFN_vkAllocateCommandBuffers AllocateCommandBuffers;
+    PFN_vkBeginCommandBuffer BeginCommandBuffer;
+    PFN_vkEndCommandBuffer EndCommandBuffer;
+    PFN_vkResetCommandBuffer ResetCommandBuffer;
+    PFN_vkCmdPipelineBarrier CmdPipelineBarrier;
+    PFN_vkCmdCopyImageToBuffer CmdCopyImageToBuffer;
+    PFN_vkCmdBlitImage CmdBlitImage;
+    PFN_vkCmdClearColorImage CmdClearColorImage;
+    PFN_vkCmdFillBuffer CmdFillBuffer;
+    PFN_vkCreateFence CreateFence;
+    PFN_vkDestroyFence DestroyFence;
+    PFN_vkWaitForFences WaitForFences;
+    PFN_vkResetFences ResetFences;
+    PFN_vkGetFenceStatus GetFenceStatus;
+    PFN_vkQueueSubmit QueueSubmit;
+    PFN_vkGetDeviceQueue GetDeviceQueue;
+    PFN_vkDeviceWaitIdle DeviceWaitIdle;
+    PFN_vkGetPhysicalDeviceMemoryProperties GetPhysicalDeviceMemoryProperties;
+    PFN_vkGetPhysicalDeviceFormatProperties GetPhysicalDeviceFormatProperties;
+    PFN_vkGetPhysicalDeviceProperties GetPhysicalDeviceProperties;
+    /* the layer pass */
+    PFN_vkCreateImageView CreateImageView;
+    PFN_vkDestroyImageView DestroyImageView;
+    PFN_vkCreateSampler CreateSampler;
+    PFN_vkDestroySampler DestroySampler;
+    PFN_vkCreateShaderModule CreateShaderModule;
+    PFN_vkDestroyShaderModule DestroyShaderModule;
+    PFN_vkCreateDescriptorSetLayout CreateDescriptorSetLayout;
+    PFN_vkDestroyDescriptorSetLayout DestroyDescriptorSetLayout;
+    PFN_vkCreatePipelineLayout CreatePipelineLayout;
+    PFN_vkDestroyPipelineLayout DestroyPipelineLayout;
+    PFN_vkCreateComputePipelines CreateComputePipelines;
+    PFN_vkDestroyPipeline DestroyPipeline;
+    PFN_vkCreateDescriptorPool CreateDescriptorPool;
+    PFN_vkDestroyDescriptorPool DestroyDescriptorPool;
+    PFN_vkAllocateDescriptorSets AllocateDescriptorSets;
+    PFN_vkUpdateDescriptorSets UpdateDescriptorSets;
+    PFN_vkCmdBindPipeline CmdBindPipeline;
+    PFN_vkCmdBindDescriptorSets CmdBindDescriptorSets;
+    PFN_vkCmdPushConstants CmdPushConstants;
+    PFN_vkCmdDispatch CmdDispatch;
+    /* frame timing */
+    PFN_vkGetPhysicalDeviceQueueFamilyProperties GetPhysicalDeviceQueueFamilyProperties;
+    PFN_vkCreateQueryPool CreateQueryPool;
+    PFN_vkDestroyQueryPool DestroyQueryPool;
+    PFN_vkCmdResetQueryPool CmdResetQueryPool;
+    PFN_vkCmdWriteTimestamp CmdWriteTimestamp;
+    PFN_vkGetQueryPoolResults GetQueryPoolResults;
+} vkfns;
+
+/* A tracker sample for one display time, shared by every query in a frame. */
+typedef struct {
+    XrTime time;
+    int tracked;
+    psvr2_pose device, eyes[2];
+    float lin_vel[3], ang_vel[3];
+} head_sample;
+
+typedef struct ps5xr_session {
+    uint32_t magic;
+    ps5xr_instance *inst;
+    XrSessionState state;
+    bool running;              /* between xrBeginSession and xrEndSession */
+    bool exit_requested;
+    bool lost;
+    /* vulkan */
+    VkInstance vk_instance;
+    VkPhysicalDevice vk_phys;
+    VkDevice vk_device;
+    uint32_t queue_family, queue_index;
+    VkQueue queue;
+    vkfns vk;
+    VkPhysicalDeviceMemoryProperties memprops;
+    /* output */
+    uint32_t eye_w, eye_h;
+    bool out_started;
+    VkBuffer out_buf[OUT_BUFFERS];
+    VkDeviceMemory out_mem[OUT_BUFFERS];
+    void *out_ptr[OUT_BUFFERS];
+    VkCommandPool cmd_pool;
+    VkCommandBuffer cmd[OUT_BUFFERS];
+    VkFence fence[OUT_BUFFERS];
+    bool fence_pending[OUT_BUFFERS];
+    VkImage scratch;           /* eye_w x eye_h x 2 for scaled / swizzled copies */
+    VkDeviceMemory scratch_mem;
+    VkFormat scratch_format;
+    /* layer pass (shaders/layer.comp): quads, cylinders and projection layers after the first */
+    int lp_state;              /* 0 not made yet, 1 ready, -1 unavailable on this device */
+    VkSampler lp_sampler;
+    VkDescriptorSetLayout lp_set_layout;
+    VkPipelineLayout lp_layout;
+    VkPipeline lp_pipeline;
+    VkDescriptorPool lp_pool;
+    VkDescriptorSet lp_sets[OUT_BUFFERS][MAX_LAYER_PASSES];
+    /* frame timing (PLAN B6): GPU timestamps at xrBeginFrame, at the start of the compositor's
+     * work (everything the app sent for the frame done) and at its end */
+    VkQueryPool ts_pool;       /* TS_SLOTS x {begin, end, composed} */
+    VkCommandBuffer ts_cmd[TS_SLOTS]; /* query reset + begin timestamp, recorded once */
+    double ts_ns;              /* nanoseconds a tick */
+    uint64_t ts_mask;          /* valid timestamp bits */
+    uint32_t ts_slot;          /* slot of the frame begun last */
+    bool ts_begun;             /* its begin timestamp is on the queue */
+    /* the last frame's numbers, for XR_META_performance_metrics */
+    struct {
+        bool enabled;          /* xrSetPerformanceMetricsStateMETA */
+        float app_cpu_ms;      /* xrWaitFrame returned -> xrEndFrame */
+        float app_gpu_ms;      /* GPU, xrBeginFrame -> xrEndFrame */
+        float comp_cpu_ms;     /* in xrEndFrame */
+        float comp_gpu_ms;     /* the compositor's GPU work */
+        uint32_t dropped;      /* frames late or shown again since the previous xrEndFrame */
+        uint64_t missed0;
+    } perf;
+    int out_index;             /* next buffer to fill */
+    int shown_index;           /* last buffer submitted, -1 none */
+    int mode;                  /* PSVR2_MODE_* */
+    /* frames */
+    pthread_mutex_t frame_lock;
+    uint64_t frame_id;         /* Hmd2 frame of the last xrWaitFrame */
+    XrTime frame_display;      /* its predicted display time */
+    uint64_t frame_display_us;
+    bool waited, begun;
+    uint64_t frames_ended;
+    XrTime last_wait_return;
+    double fps;                /* measured, for the debug server */
+    uint64_t fps_t0, fps_n;
+    uint32_t vis_frames;       /* frames since running, for SYNCHRONIZED -> FOCUSED */
+    /* frame timing for the log: time blocked in xrWaitFrame, the app's time
+     * from there to xrEndFrame, and xrEndFrame itself */
+    uint64_t tm_wait, tm_app, tm_end, tm_n, tm_t0, tm_wait_ret, tm_nap, tm_end_out;
+    double busy_cur_us, busy_est_us; /* the game's time per frame without our waits (EMA) */
+    double busy_var, busy_peak_us; /* its variance (EMA) and mean + 2 deviations */
+    /* cadence lock: every frame on the same number of headset refreshes */
+    float lock_fps;            /* "lock" setting: 0 off, -1 auto, else frames a second */
+    int lock_n;                /* refreshes a frame now; 1 = not locked */
+    uint64_t lock_display_us;  /* the refresh the last locked frame was timed for */
+    int lock_pending;          /* the cadence the game has fitted since lock_room_since */
+    uint64_t lock_room_since;
+    uint32_t lock_late;        /* locked frames that missed their refresh, this log window */
+    double lock_miss;          /* share of recent locked frames that missed (EMA) */
+    uint64_t lock_free_until;  /* after too many misses, no lock before this */
+    uint64_t vb_count0, vb_time0;
+    double refresh_us;         /* the headset's refresh, measured from vblanks */
+    float tm_last[4];          /* last window's averages (ms): wait, app, end, interval */
+    /* recentre when the headset is put back on */
+    int last_worn;
+    uint64_t off_since_us, recenter_at_us;
+    head_sample samples[8];
+    uint32_t sample_next;
+    /* spaces */
+    xpose local;               /* LOCAL origin in tracker space */
+    bool local_set;
+    uint64_t local_after_us;
+    float floor_y;             /* tracker y of the floor (stage origin height) */
+    ps5xr_space *spaces;
+    ps5xr_swapchain *swapchains;
+    /* input */
+    bool attached;
+    ps5xr_actionset *attached_sets[16];
+    uint32_t attached_count;
+    XrPath profile[2];         /* current interaction profile per hand */
+    psvr2_controller ctl[2];   /* synced at xrSyncActions */
+    XrTime ctl_time;
+    /* controller pose tuning (degrees / metres, from /app0/ps5xr.ini) */
+    float grip_pitch_deg, aim_pitch_deg;
+    float grip_offset[3];
+    float eye_scale;
+} ps5xr_session;
+
+/* -- shared helpers ----------------------------------------------------------- */
+ps5xr_instance *inst_get(XrInstance h);
+ps5xr_session *sess_get(XrSession h);
+XrTime xr_now(void);
+static inline XrTime us_to_xr(uint64_t us) { return (XrTime)us * 1000; }
+static inline uint64_t xr_to_us(XrTime t) { return t <= 0 ? 0 : (uint64_t)(t / 1000); }
+
+void inst_push_event(ps5xr_instance *inst, const void *event, size_t size);
+void sess_set_state(ps5xr_session *s, XrSessionState state);
+const char *path_str(ps5xr_instance *inst, XrPath path);
+XrPath path_get(ps5xr_instance *inst, const char *str);   /* existing or new, 0 on error */
+
+/* tracking */
+const head_sample *sess_head(ps5xr_session *s, XrTime time);
+bool sess_space_pose(ps5xr_session *s, ps5xr_space *sp, XrTime time, xpose *out, bool *tracked,
+                     float lin_vel[3], float ang_vel[3]);
+/* The compositor's view of a frame: a space handle's tracker-space pose at `time` (false for a
+ * bad handle), and an eye as the headset shows it (tracker-space pose, tangents
+ * {left, right, up, down}) for frames without a projection layer. */
+bool sess_locate_handle(ps5xr_session *s, XrSpace space, XrTime time, xpose *out);
+void sess_eye_view(ps5xr_session *s, XrTime time, int eye, xpose *pose, float tan[4]);
+xpose sess_ref_origin(ps5xr_session *s, XrReferenceSpaceType type, XrTime time);
+void sess_recenter(ps5xr_session *s, bool notify);
+void sess_recenter_checks(ps5xr_session *s, uint64_t now);
+
+/* input */
+void input_on_attach(ps5xr_session *s);
+bool input_pose_binding(ps5xr_session *s, ps5xr_action *a, XrPath sub, int *hand, int *kind);
+void input_sync_controllers(ps5xr_session *s, XrTime time);
+
+/* vulkan / compositor */
+XrResult vk_session_init(ps5xr_session *s, const XrGraphicsBindingVulkanKHR *binding);
+void vk_session_destroy(ps5xr_session *s);
+XrResult vk_output_start(ps5xr_session *s);
+void vk_frame_begin(ps5xr_session *s); /* the begin timestamp, on the app's queue */
+XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out,
+                    float tan_l[4], float tan_r[4], xpose view_pose[2], XrSpace *view_space);
+void vk_swapchain_destroy_all(ps5xr_session *s);
+
+void eye_size(uint32_t *w, uint32_t *h);
+
+/* config (/app0/ps5xr.ini) */
+float cfg_float(const char *key, float def);
+const char *cfg_str(const char *key, const char *def);
+
+/* debug server */
+void debug_start(void);
+ps5xr_session *debug_session(void);
+void debug_set_session(ps5xr_session *s);

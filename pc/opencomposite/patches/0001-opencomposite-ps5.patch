@@ -1,0 +1,2948 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 17fd03e..8a8f239 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -64,7 +64,7 @@ else ()
+ 	# In general using private symbols is a great idea, and it's something we'd want to do anyway.
+ 	# There is also -Bsymbolic set when linking the final shared library, see the bottom of this file
+ 	# FIXME the Vulkan functions still get exported, hopefully they won't fight with the application's ones.
+-    add_definitions(-fvisibility=hidden)
++    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-fvisibility=hidden>)
+ 	add_compile_options(-Wall -Wextra -Wpedantic -pedantic-errors -Wno-unused-parameter -Wno-missing-field-initializers -Wno-format-security)
+ 	set(ERROR_ON_WARNING_FLAG -Werror)
+ endif ()
+@@ -244,6 +244,9 @@ add_library(DrvOpenXR STATIC
+ target_include_directories(DrvOpenXR PUBLIC DrvOpenXR/pub ${CMAKE_BINARY_DIR})
+ target_include_directories(DrvOpenXR PRIVATE DrvOpenXR OpenOVR)
+ target_link_libraries(DrvOpenXR PUBLIC OpenVR ${XrLib} ${jsoncppLib} ${glmLib})
++if (MINGW)
++	target_link_libraries(DrvOpenXR PUBLIC shlwapi)
++endif ()
+ if (NOT WIN32 AND NOT ANDROID)
+ 	target_link_libraries(DrvOpenXR PRIVATE X11) # for XFree()
+ endif ()
+@@ -295,6 +298,7 @@ add_library(OCCore STATIC
+ 	OpenOVR/Compositor/dx10compositor.cpp
+ 	OpenOVR/Compositor/dx12compositor.cpp
+ 	OpenOVR/Compositor/glcompositor.cpp
++	OpenOVR/Compositor/glbridgecompositor.cpp
+ 	OpenOVR/Compositor/glescompositor.cpp
+ 	OpenOVR/Compositor/vkcompositor.cpp
+ 	OpenOVR/convert.cpp
+@@ -302,6 +306,7 @@ add_library(OCCore STATIC
+ 	OpenOVR/linux_funcs.cpp
+ 	OpenOVR/Misc/backtrace.cpp
+ 	OpenOVR/Misc/Config.cpp
++	OpenOVR/Misc/msvc_aggregate_returns.cpp
+ 	OpenOVR/Misc/debug_helper.cpp
+ 	OpenOVR/Misc/xrutil.cpp
+ 	OpenOVR/Misc/xrmoreutils.cpp
+@@ -365,6 +370,7 @@ add_library(OCCore STATIC
+ 	OpenOVR/custom_types.h
+ 	OpenOVR/logging.h
+ 	OpenOVR/Misc/Config.h
++	OpenOVR/Misc/msvc_aggregate_returns.h
+ 	OpenOVR/Misc/debug_helper.h
+ 	OpenOVR/Misc/ini.h
+ 	OpenOVR/Misc/Keyboard/KeyboardLayout.h
+@@ -439,12 +445,12 @@ source_group(Interfaces\\Declarations REGULAR_EXPRESSION OpenOVR/Reimpl/CVR*)
+ 
+ # === OCOVR ===
+ if (WIN32)
+-	set(OCOVR_PLAT_SRC windows.cpp)
++	set(OCOVR_PLAT_SRC OCOVR/windows.cpp OCOVR/vpk_handles.cpp)
+ else ()
+-	set(OCOVR_PLAT_SRC linux.cpp)
++	set(OCOVR_PLAT_SRC OCOVR/linux.cpp)
+ endif ()
+ set(OCOVR_SRC_ALL
+-	OCOVR/${OCOVR_PLAT_SRC}
++	${OCOVR_PLAT_SRC}
+ 	OCOVR/openvr_api.cpp
+ 	OCOVR/openvr_api_0_9_12.cpp
+ 
+@@ -518,7 +524,13 @@ if (NOT WIN32)
+ 	target_link_libraries(OCOVR PUBLIC -Wl,--start-group OCCore DrvOpenXR -Wl,--end-group)
+ else ()
+ 	# On Windows this isn't a problem since the linker knows how to figure this stuff out
+-	target_link_libraries(OCOVR OCCore DrvOpenXR)
++	if (MINGW)
++		# GNU ld needs the group, and the system libraries MSVC picks up from #pragma comment(lib).
++		target_link_libraries(OCOVR PUBLIC -Wl,--start-group OCCore DrvOpenXR -Wl,--end-group
++			d3d11 d3d12 dxgi d3dcompiler opengl32 shlwapi -static-libgcc -static-libstdc++ -Wl,-Bstatic -lpthread -Wl,-Bdynamic)
++	else ()
++		target_link_libraries(OCOVR OCCore DrvOpenXR)
++	endif ()
+ endif ()
+ 
+ # If we're on Linux, compile everything as position-independent
+diff --git a/DrvOpenXR/DrvOpenXR.cpp b/DrvOpenXR/DrvOpenXR.cpp
+index 8e3bd9c..15ae07b 100644
+--- a/DrvOpenXR/DrvOpenXR.cpp
++++ b/DrvOpenXR/DrvOpenXR.cpp
+@@ -24,6 +24,7 @@ static XrBackend* currentBackend;
+ static bool initialised = false;
+ 
+ #ifdef _WIN32
++#include <shlwapi.h>
+ std::string GetExeName()
+ {
+ 	char exePath[MAX_PATH + 1] = { 0 };
+@@ -229,6 +230,14 @@ IBackend* DrvOpenXR::CreateOpenXRBackend(const char* startupInfo)
+ 	if (availableExtensions.contains(XR_EXT_HP_MIXED_REALITY_CONTROLLER_EXTENSION_NAME))
+ 		extensions.push_back(XR_EXT_HP_MIXED_REALITY_CONTROLLER_EXTENSION_NAME);
+ 
++	// Real frame times for IVRCompositor::GetFrameTiming (XrBackend.cpp)
++	if (availableExtensions.contains(XR_META_PERFORMANCE_METRICS_EXTENSION_NAME))
++		extensions.push_back(XR_META_PERFORMANCE_METRICS_EXTENSION_NAME);
++
++	// The headset's real rate for Prop_DisplayFrequency_Float (XrHMD.cpp)
++	if (availableExtensions.contains("XR_FB_display_refresh_rate"))
++		extensions.push_back("XR_FB_display_refresh_rate");
++
+ 	const char* const layers[] = {
+ #ifdef XR_VALIDATION_LAYER_PATH
+ 		"XR_APILAYER_LUNARG_core_validation",
+diff --git a/DrvOpenXR/XrBackend.cpp b/DrvOpenXR/XrBackend.cpp
+index 3e246d9..5ae8e9d 100644
+--- a/DrvOpenXR/XrBackend.cpp
++++ b/DrvOpenXR/XrBackend.cpp
+@@ -184,6 +184,12 @@ static void find_queue_family_and_queue_idx(VkDevice dev, VkPhysicalDevice pdev,
+ void XrBackend::CheckOrInitCompositors(const vr::Texture_t* tex)
+ {
+ 	// Check we're using the session with the application's device
++#ifdef SUPPORT_GL
++	// No OpenGL binding in the runtime: the session stays on our own D3D11 device (GLBridgeCompositor).
++	if (tex->eType == vr::TextureType_OpenGL && !xr_ext->xrGetOpenGLGraphicsRequirementsKHR_Available())
++		usingApplicationGraphicsAPI = true;
++#endif
++
+ 	if (!usingApplicationGraphicsAPI) {
+ 		usingApplicationGraphicsAPI = true;
+ 
+@@ -404,6 +410,8 @@ void XrBackend::WaitForTrackingData()
+ 		auto lock = xr_session.lock_shared();
+ 		OOVR_FAILED_XR_ABORT(xrWaitFrame(xr_session.get(), &waitInfo, &state));
+ 		xr_gbl->nextPredictedFrameTime = state.predictedDisplayTime;
++		xr_gbl->predictedDisplayPeriod = state.predictedDisplayPeriod;
++		xr_gbl->frameWaitReturned = std::chrono::steady_clock::now();
+ 
+ 		// FIXME loop until this returns true?
+ 		// OOVR_FALSE_ABORT(state.shouldRender);
+@@ -555,7 +563,10 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
+ 	}
+ 
+ 	auto now = std::chrono::system_clock::now().time_since_epoch();
+-	frameSubmitTimeUs = (double)std::chrono::duration_cast<std::chrono::microseconds>(now).count() / 1000000.0;
++	const double submitted = (double)std::chrono::duration_cast<std::chrono::microseconds>(now).count() / 1000000.0;
++	if (frameSubmitTimeUs > 0.0)
++		frameIntervalMs = (submitted - frameSubmitTimeUs) * 1000.0;
++	frameSubmitTimeUs = submitted;
+ 
+ 	nFrameIndex++;
+ }
+@@ -577,6 +588,8 @@ IBackend::openvr_enum_t XrBackend::SetSkyboxOverride(const vr::Texture_t* pTextu
+ 
+ 		OOVR_FAILED_XR_ABORT(xrWaitFrame(xr_session.get(), &waitInfo, &state));
+ 		xr_gbl->nextPredictedFrameTime = state.predictedDisplayTime;
++		xr_gbl->predictedDisplayPeriod = state.predictedDisplayPeriod;
++		xr_gbl->frameWaitReturned = std::chrono::steady_clock::now();
+ 
+ 		// This submits a frame when a skybox override is set. This is designed around rFactor2 where the skybox is used as
+ 		// a loading screen and is frequently updated, and most other games probably behave in a similar manner. It'd be
+@@ -636,6 +649,60 @@ void XrBackend::ClearSkyboxOverride()
+  *
+  * Returns true if successful
+  */
++// The runtime's own frame times (XR_META_performance_metrics), where it offers them: PS5XR
++// measures them with GPU timestamps around the app's frame and its compositor.
++namespace {
++struct RuntimeFrameTimes {
++	bool tried = false;
++	PFN_xrQueryPerformanceMetricsCounterMETA query = nullptr;
++	XrPath appCpu = XR_NULL_PATH, appGpu = XR_NULL_PATH, compCpu = XR_NULL_PATH, compGpu = XR_NULL_PATH,
++	       dropped = XR_NULL_PATH;
++
++	void init()
++	{
++		tried = true;
++		PFN_xrSetPerformanceMetricsStateMETA setState = nullptr;
++		if (XR_FAILED(xrGetInstanceProcAddr(xr_instance, "xrSetPerformanceMetricsStateMETA", (PFN_xrVoidFunction*)&setState)) ||
++		    XR_FAILED(xrGetInstanceProcAddr(xr_instance, "xrQueryPerformanceMetricsCounterMETA", (PFN_xrVoidFunction*)&query)) ||
++		    !setState || !query) {
++			query = nullptr;
++			return;
++		}
++		XrPerformanceMetricsStateMETA state = { XR_TYPE_PERFORMANCE_METRICS_STATE_META };
++		state.enabled = XR_TRUE;
++		if (XR_FAILED(setState(xr_session.get(), &state))) {
++			query = nullptr;
++			return;
++		}
++		xrStringToPath(xr_instance, "/perfmetrics_meta/app/cpu_frametime", &appCpu);
++		xrStringToPath(xr_instance, "/perfmetrics_meta/app/gpu_frametime", &appGpu);
++		xrStringToPath(xr_instance, "/perfmetrics_meta/compositor/cpu_frametime", &compCpu);
++		xrStringToPath(xr_instance, "/perfmetrics_meta/compositor/gpu_frametime", &compGpu);
++		xrStringToPath(xr_instance, "/perfmetrics_meta/compositor/dropped_frame_count", &dropped);
++		OOVR_LOG("Frame timing from the runtime's performance metrics");
++	}
++
++	bool ms(XrPath path, float* out)
++	{
++		XrPerformanceMetricsCounterMETA c = { XR_TYPE_PERFORMANCE_METRICS_COUNTER_META };
++		if (!query || XR_FAILED(query(xr_session.get(), path, &c)) || !(c.counterFlags & XR_PERFORMANCE_METRICS_COUNTER_FLOAT_VALUE_VALID_BIT_META))
++			return false;
++		*out = c.floatValue;
++		return true;
++	}
++
++	bool count(XrPath path, uint32_t* out)
++	{
++		XrPerformanceMetricsCounterMETA c = { XR_TYPE_PERFORMANCE_METRICS_COUNTER_META };
++		if (!query || XR_FAILED(query(xr_session.get(), path, &c)) || !(c.counterFlags & XR_PERFORMANCE_METRICS_COUNTER_UINT_VALUE_VALID_BIT_META))
++			return false;
++		*out = c.uintValue;
++		return true;
++	}
++};
++RuntimeFrameTimes runtimeFrameTimes;
++} // namespace
++
+ bool XrBackend::GetFrameTiming(OOVR_Compositor_FrameTiming* pTiming, uint32_t unFramesAgo)
+ {
+ 	// Zero everything except the size field
+@@ -677,6 +744,26 @@ bool XrBackend::GetFrameTiming(OOVR_Compositor_FrameTiming* pTiming, uint32_t un
+ 		pTiming->m_flCompositorUpdateEndMs = 0.0f;
+ 		pTiming->m_flCompositorRenderStartMs = 0.0f;
+ 
++		// Measured values where the runtime has them (a game's own quality scaling, such as
++		// Half-Life: Alyx's auto fidelity, reads these).
++		RuntimeFrameTimes& rt = runtimeFrameTimes;
++		if (!rt.tried && xr_session.get())
++			rt.init();
++		float appGpu, compGpu, compCpu;
++		if (rt.ms(rt.appGpu, &appGpu) && rt.ms(rt.compGpu, &compGpu)) {
++			pTiming->m_flPreSubmitGpuMs = appGpu;
++			pTiming->m_flPostSubmitGpuMs = 0.0f;
++			pTiming->m_flTotalRenderGpuMs = appGpu + compGpu;
++			pTiming->m_flCompositorRenderGpuMs = compGpu;
++		}
++		if (rt.ms(rt.compCpu, &compCpu))
++			pTiming->m_flCompositorRenderCpuMs = compCpu;
++		uint32_t dropped;
++		if (rt.count(rt.dropped, &dropped))
++			pTiming->m_nNumDroppedFrames = dropped;
++		if (rt.query && frameIntervalMs > 0.0)
++			pTiming->m_flClientFrameIntervalMs = (float)frameIntervalMs;
++
+ 		GetPrimaryHMD()->GetPose(vr::ETrackingUniverseOrigin::TrackingUniverseSeated, &pTiming->m_HmdPose, ETrackingStateType::TrackingStateType_Rendering);
+ 
+ 		return true;
+diff --git a/DrvOpenXR/XrBackend.h b/DrvOpenXR/XrBackend.h
+index 775c088..646a205 100644
+--- a/DrvOpenXR/XrBackend.h
++++ b/DrvOpenXR/XrBackend.h
+@@ -124,6 +124,7 @@ private:
+ 	uint32_t nFrameIndex = 0;
+ 
+ 	double frameSubmitTimeUs = 0.0;
++	double frameIntervalMs = 0.0; // between the last two submits
+ 
+ 	// Action set and action used for querying for the interaction profile
+ 	inline static XrActionSet infoSet = XR_NULL_HANDLE;
+diff --git a/DrvOpenXR/XrHMD.cpp b/DrvOpenXR/XrHMD.cpp
+index ffeab79..e1c65bd 100644
+--- a/DrvOpenXR/XrHMD.cpp
++++ b/DrvOpenXR/XrHMD.cpp
+@@ -328,8 +328,23 @@ float XrHMD::GetFloatTrackedDeviceProperty(vr::ETrackedDeviceProperty prop, vr::
+ 	TRY_PROFILE_PROP(float);
+ 
+ 	switch (prop) {
+-	case vr::Prop_DisplayFrequency_Float:
+-		return 90.0; // TODO use the real value
++	case vr::Prop_DisplayFrequency_Float: {
++		// The runtime's real rate: a game's quality scaling budgets each frame on this, and The Lab at a
++		// reported 90 Hz climbed to 1.4x render scale on a 120 Hz headset and missed every frame.
++		static XrInstance owner = XR_NULL_HANDLE;
++		using GetRate = XrResult(XRAPI_PTR*)(XrSession, float*); // XR_FB_display_refresh_rate, newer than our SDK headers
++		static GetRate get_rate = nullptr;
++		if (owner != xr_instance) {
++			owner = xr_instance;
++			get_rate = nullptr;
++			if (XR_FAILED(xrGetInstanceProcAddr(xr_instance, "xrGetDisplayRefreshRateFB", (PFN_xrVoidFunction*)&get_rate)))
++				get_rate = nullptr;
++		}
++		float rate = 0.0f;
++		if (get_rate && xr_session.get() && XR_SUCCEEDED(get_rate(xr_session.get(), &rate)) && rate > 0.0f)
++			return rate;
++		return 90.0;
++	}
+ 	case vr::Prop_LensCenterLeftU_Float:
+ 	case vr::Prop_LensCenterLeftV_Float:
+ 	case vr::Prop_LensCenterRightU_Float:
+diff --git a/OCOVR/openvr_api.cpp b/OCOVR/openvr_api.cpp
+index a49444a..a5b7139 100644
+--- a/OCOVR/openvr_api.cpp
++++ b/OCOVR/openvr_api.cpp
+@@ -141,6 +141,14 @@ VR_INTERFACE uint32_t VR_CALLTYPE VR_GetInitToken()
+ 	return current_init_token;
+ }
+ 
++// Half-Life: Alyx's vr.dll imports this accessor by name from its own openvr_api.dll, which hands out the
++// control panel interface. With OpenComposite in place of that DLL it has to come from here.
++VR_INTERFACE void* VR_CALLTYPE VRControlPanel()
++{
++	EVRInitError error;
++	return VR_GetGenericInterface("IVRControlPanel_006", &error);
++}
++
+ VR_INTERFACE char* VR_GetStringForHmdError(int err)
+ {
+ 	OOVR_ABORT("Stub");
+diff --git a/OCOVR/vpk_handles.cpp b/OCOVR/vpk_handles.cpp
+new file mode 100644
+index 0000000..3c8f8e3
+--- /dev/null
++++ b/OCOVR/vpk_handles.cpp
+@@ -0,0 +1,557 @@
++// Half-Life: Alyx keeps every archive chunk it has read from open, and hlvr/pak01 alone has 458 of them.
++// A PS5 title and its helpers share a budget of about 250 open files, and Wine's server holds one for
++// every file the game has open, so loading a chapter runs out ("Too many open files") and the engine
++// reads through a NULL handle. Here the engine's archive-chunk handles become stand-ins that cost no
++// file, and at most POOL real handles stay open: the least recently used one is closed when another
++// chunk is needed, and reopened by path on its next read.
++//
++// Only filesystem_stdio.dll opens the chunks, synchronously, with CreateFileW, SetFilePointer, ReadFile,
++// GetFileSizeEx and CloseHandle, so only its import table is patched. openvr_api.dll is loaded by vr.dll
++// just after filesystem_stdio.dll, before the first chunk is read.
++
++#include <windows.h>
++
++#include <stdarg.h>
++#include <stdio.h>
++#include <string.h>
++#include <unordered_map>
++#include <string>
++
++namespace {
++
++constexpr int POOL = 24;
++
++struct VFile {
++	std::wstring path;
++	DWORD share;
++	LONGLONG size;
++	LONGLONG pos;
++	int slot; // index into pool, or -1
++};
++
++struct Slot {
++	VFile* owner;
++	HANDLE real;
++	int users;
++	ULONGLONG used;
++};
++
++SRWLOCK lock = SRWLOCK_INIT;
++std::unordered_map<HANDLE, VFile*>* files;
++Slot pool[POOL];
++ULONGLONG clock_;
++LONG opens, reopens, maps, peak;
++
++decltype(&CreateFileW) real_CreateFileW;
++decltype(&ReadFile) real_ReadFile;
++decltype(&SetFilePointer) real_SetFilePointer;
++decltype(&GetFileSizeEx) real_GetFileSizeEx;
++decltype(&CloseHandle) real_CloseHandle;
++decltype(&CreateFileMappingA) real_CreateFileMappingA;
++decltype(&WriteFile) real_WriteFile;
++decltype(&FlushFileBuffers) real_FlushFileBuffers;
++decltype(&SetFileTime) real_SetFileTime;
++decltype(&DeviceIoControl) real_DeviceIoControl;
++
++void log(const char* fmt, ...)
++{
++	char buf[512];
++	int n = snprintf(buf, sizeof(buf), "vpk: ");
++	va_list ap;
++	va_start(ap, fmt);
++	n += vsnprintf(buf + n, sizeof(buf) - n - 1, fmt, ap);
++	va_end(ap);
++	if (n > (int)sizeof(buf) - 2)
++		n = sizeof(buf) - 2;
++	buf[n++] = '\n';
++	DWORD w;
++	real_WriteFile(GetStdHandle(STD_ERROR_HANDLE), buf, n, &w, nullptr);
++}
++
++// "..._NNN.vpk": an archive chunk (the _dir.vpk files stay ordinary handles)
++bool is_chunk(const wchar_t* p)
++{
++	size_t n = wcslen(p);
++	if (n < 8 || _wcsicmp(p + n - 4, L".vpk") != 0 || p[n - 8] != L'_')
++		return false;
++	for (size_t i = n - 7; i < n - 4; i++)
++		if (p[i] < L'0' || p[i] > L'9')
++			return false;
++	return true;
++}
++
++VFile* find(HANDLE h)
++{
++	if (!files || h == nullptr || h == INVALID_HANDLE_VALUE)
++		return nullptr;
++	AcquireSRWLockShared(&lock);
++	auto it = files->find(h);
++	VFile* f = it == files->end() ? nullptr : it->second;
++	ReleaseSRWLockShared(&lock);
++	return f;
++}
++
++HANDLE open_real(VFile* f)
++{
++	return real_CreateFileW(f->path.c_str(), GENERIC_READ, f->share | FILE_SHARE_READ, nullptr, OPEN_EXISTING,
++	    FILE_ATTRIBUTE_NORMAL, nullptr);
++}
++
++// A real handle for f: its pool slot, or a free or least recently used idle one, reopened by path.
++// Returns the slot, or -1 with *temp set to a handle the caller closes when every slot is busy.
++int acquire(VFile* f, HANDLE* temp)
++{
++	*temp = INVALID_HANDLE_VALUE;
++	AcquireSRWLockExclusive(&lock);
++	int s = f->slot;
++	if (s < 0) {
++		for (int i = 0; i < POOL; i++) {
++			if (pool[i].users)
++				continue;
++			if (!pool[i].owner) {
++				s = i;
++				break;
++			}
++			if (s < 0 || pool[i].used < pool[s].used)
++				s = i;
++		}
++		if (s >= 0) {
++			if (pool[s].owner) {
++				real_CloseHandle(pool[s].real);
++				pool[s].owner->slot = -1;
++				pool[s].owner = nullptr;
++			}
++			HANDLE r = open_real(f);
++			if (r == INVALID_HANDLE_VALUE) {
++				ReleaseSRWLockExclusive(&lock);
++				return -2;
++			}
++			pool[s].real = r;
++			pool[s].owner = f;
++			f->slot = s;
++			reopens++;
++		}
++	}
++	if (s >= 0) {
++		pool[s].users++;
++		pool[s].used = ++clock_;
++	}
++	ReleaseSRWLockExclusive(&lock);
++	if (s < 0) {
++		*temp = open_real(f);
++		if (*temp == INVALID_HANDLE_VALUE)
++			return -2;
++	}
++	return s;
++}
++
++void release(int s, HANDLE temp)
++{
++	if (s < 0) {
++		real_CloseHandle(temp);
++		return;
++	}
++	AcquireSRWLockExclusive(&lock);
++	pool[s].users--;
++	ReleaseSRWLockExclusive(&lock);
++}
++
++HANDLE WINAPI hook_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disposition,
++    DWORD flags, HANDLE tmpl)
++{
++	const DWORD writes = GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE;
++	if (!name || (access & writes) || disposition != OPEN_EXISTING
++	    || (flags & (FILE_FLAG_OVERLAPPED | FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_DELETE_ON_CLOSE)) || !is_chunk(name))
++		return real_CreateFileW(name, access, share, sa, disposition, flags, tmpl);
++
++	HANDLE r = real_CreateFileW(name, GENERIC_READ, share | FILE_SHARE_READ, nullptr, OPEN_EXISTING,
++	    FILE_ATTRIBUTE_NORMAL, nullptr);
++	if (r == INVALID_HANDLE_VALUE)
++		return r;
++	LARGE_INTEGER size;
++	HANDLE stand_in = real_GetFileSizeEx(r, &size) ? CreateEventW(nullptr, TRUE, FALSE, nullptr) : nullptr;
++	if (!stand_in) {
++		real_CloseHandle(r);
++		return real_CreateFileW(name, access, share, sa, disposition, flags, tmpl);
++	}
++	VFile* f = new VFile{ name, share, size.QuadPart, 0, -1 };
++
++	// the new handle takes an idle slot, so the read that follows needs no reopen
++	AcquireSRWLockExclusive(&lock);
++	(*files)[stand_in] = f;
++	LONG n = (LONG)files->size();
++	if (n > peak)
++		peak = n;
++	int s = -1;
++	for (int i = 0; i < POOL; i++) {
++		if (pool[i].users)
++			continue;
++		if (!pool[i].owner) {
++			s = i;
++			break;
++		}
++		if (s < 0 || pool[i].used < pool[s].used)
++			s = i;
++	}
++	if (s >= 0) {
++		if (pool[s].owner) {
++			real_CloseHandle(pool[s].real);
++			pool[s].owner->slot = -1;
++		}
++		pool[s].real = r;
++		pool[s].owner = f;
++		pool[s].used = ++clock_;
++		f->slot = s;
++		r = INVALID_HANDLE_VALUE;
++	}
++	LONG o = ++opens;
++	ReleaseSRWLockExclusive(&lock);
++	if (r != INVALID_HANDLE_VALUE)
++		real_CloseHandle(r);
++	if (o <= 3 || (o & 63) == 0)
++		log("%ld chunks opened, %ld held, peak %ld, %ld reopens, %ld maps refused", o, n, peak, reopens, maps);
++	SetLastError(ERROR_SUCCESS);
++	return stand_in;
++}
++
++BOOL WINAPI hook_ReadFile(HANDLE h, LPVOID buf, DWORD len, LPDWORD read, LPOVERLAPPED ov)
++{
++	VFile* f = find(h);
++	if (!f)
++		return real_ReadFile(h, buf, len, read, ov);
++
++	HANDLE temp;
++	int s = acquire(f, &temp);
++	if (s == -2) {
++		if (read)
++			*read = 0;
++		SetLastError(ERROR_TOO_MANY_OPEN_FILES);
++		return FALSE;
++	}
++	HANDLE r = s >= 0 ? pool[s].real : temp;
++
++	// a positional read, so threads sharing the pooled handle never race on its file pointer
++	OVERLAPPED mine = {};
++	LONGLONG at = ov ? ((LONGLONG)ov->OffsetHigh << 32 | ov->Offset) : f->pos;
++	if (!ov) {
++		mine.Offset = (DWORD)at;
++		mine.OffsetHigh = (DWORD)(at >> 32);
++	}
++	DWORD got = 0;
++	BOOL ok = real_ReadFile(r, buf, len, &got, ov ? ov : &mine);
++	DWORD err = GetLastError();
++	release(s, temp);
++
++	if (!ok && !ov && err == ERROR_HANDLE_EOF) {
++		// a plain synchronous read at the end returns success with nothing read
++		ok = TRUE;
++		err = ERROR_SUCCESS;
++	}
++	f->pos = at + got;
++	if (read)
++		*read = got;
++	SetLastError(err);
++	return ok;
++}
++
++DWORD WINAPI hook_SetFilePointer(HANDLE h, LONG lo, PLONG hi, DWORD method)
++{
++	VFile* f = find(h);
++	if (!f)
++		return real_SetFilePointer(h, lo, hi, method);
++
++	LONGLONG d = hi ? ((LONGLONG)*hi << 32 | (DWORD)lo) : (LONGLONG)lo;
++	LONGLONG base = method == FILE_BEGIN ? 0 : method == FILE_CURRENT ? f->pos : method == FILE_END ? f->size : -1;
++	if (base < 0 || base + d < 0) {
++		SetLastError(ERROR_NEGATIVE_SEEK);
++		return INVALID_SET_FILE_POINTER;
++	}
++	f->pos = base + d;
++	if (hi)
++		*hi = (LONG)(f->pos >> 32);
++	SetLastError(ERROR_SUCCESS);
++	return (DWORD)f->pos;
++}
++
++BOOL WINAPI hook_GetFileSizeEx(HANDLE h, PLARGE_INTEGER size)
++{
++	VFile* f = find(h);
++	if (!f)
++		return real_GetFileSizeEx(h, size);
++	size->QuadPart = f->size;
++	return TRUE;
++}
++
++BOOL WINAPI hook_CloseHandle(HANDLE h)
++{
++	if (!find(h))
++		return real_CloseHandle(h);
++
++	AcquireSRWLockExclusive(&lock);
++	auto it = files->find(h);
++	VFile* f = it == files->end() ? nullptr : it->second;
++	if (f) {
++		files->erase(it);
++		if (f->slot >= 0) {
++			Slot& s = pool[f->slot];
++			// a slot still in use by a read is left to that read; it closes on the next reuse
++			if (!s.users) {
++				real_CloseHandle(s.real);
++				s.real = INVALID_HANDLE_VALUE;
++				s.owner = nullptr;
++				s.used = 0;
++				f = (delete f, nullptr);
++			} else {
++				f->path.clear();
++			}
++		} else {
++			f = (delete f, nullptr);
++		}
++	}
++	ReleaseSRWLockExclusive(&lock);
++	return real_CloseHandle(h);
++}
++
++// Mapping a whole chunk would keep its file open for as long as the view lives; the engine's
++// memory-map path returns no map on failure and reads instead.
++HANDLE WINAPI hook_CreateFileMappingA(HANDLE h, LPSECURITY_ATTRIBUTES sa, DWORD protect, DWORD hi, DWORD lo, LPCSTR name)
++{
++	if (!find(h))
++		return real_CreateFileMappingA(h, sa, protect, hi, lo, name);
++	InterlockedIncrement(&maps);
++	SetLastError(ERROR_NOT_SUPPORTED);
++	return nullptr;
++}
++
++BOOL WINAPI hook_WriteFile(HANDLE h, LPCVOID buf, DWORD len, LPDWORD written, LPOVERLAPPED ov)
++{
++	if (!find(h))
++		return real_WriteFile(h, buf, len, written, ov);
++	if (written)
++		*written = 0;
++	SetLastError(ERROR_ACCESS_DENIED);
++	return FALSE;
++}
++
++BOOL WINAPI hook_FlushFileBuffers(HANDLE h)
++{
++	return find(h) ? TRUE : real_FlushFileBuffers(h);
++}
++
++BOOL WINAPI hook_SetFileTime(HANDLE h, const FILETIME* c, const FILETIME* a, const FILETIME* w)
++{
++	if (!find(h))
++		return real_SetFileTime(h, c, a, w);
++	SetLastError(ERROR_ACCESS_DENIED);
++	return FALSE;
++}
++
++BOOL WINAPI hook_DeviceIoControl(HANDLE h, DWORD code, LPVOID in, DWORD inlen, LPVOID out, DWORD outlen, LPDWORD ret,
++    LPOVERLAPPED ov)
++{
++	if (!find(h))
++		return real_DeviceIoControl(h, code, in, inlen, out, outlen, ret, ov);
++	SetLastError(ERROR_INVALID_FUNCTION);
++	return FALSE;
++}
++
++struct Hook {
++	const char* name;
++	void* hook;
++	void** real;
++};
++
++int patch_imports(HMODULE mod, const Hook* table, size_t count);
++
++#define HOOK(fn) { #fn, (void*)hook_##fn, (void**)&real_##fn }
++const Hook hooks[] = {
++	HOOK(CreateFileW), HOOK(ReadFile), HOOK(SetFilePointer), HOOK(GetFileSizeEx), HOOK(CloseHandle),
++	HOOK(CreateFileMappingA), HOOK(WriteFile), HOOK(FlushFileBuffers), HOOK(SetFileTime), HOOK(DeviceIoControl),
++};
++
++int patch_imports(HMODULE mod, const Hook* table, size_t count)
++{
++	auto base = (BYTE*)mod;
++	auto nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
++	IMAGE_DATA_DIRECTORY dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
++	if (!dir.VirtualAddress)
++		return 0;
++	int patched = 0;
++	for (auto imp = (IMAGE_IMPORT_DESCRIPTOR*)(base + dir.VirtualAddress); imp->Name; imp++) {
++		if (_stricmp((char*)(base + imp->Name), "KERNEL32.dll") != 0 || !imp->OriginalFirstThunk)
++			continue;
++		auto names = (IMAGE_THUNK_DATA*)(base + imp->OriginalFirstThunk);
++		auto slots = (IMAGE_THUNK_DATA*)(base + imp->FirstThunk);
++		for (; names->u1.AddressOfData; names++, slots++) {
++			if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal))
++				continue;
++			const char* fn = (char*)((IMAGE_IMPORT_BY_NAME*)(base + names->u1.AddressOfData))->Name;
++			for (const Hook* h = table; h < table + count; h++) {
++				if (strcmp(fn, h->name) != 0)
++					continue;
++				DWORD old;
++				if (!VirtualProtect(&slots->u1.Function, sizeof(void*), PAGE_READWRITE, &old))
++					break;
++				InterlockedExchangePointer((void**)&slots->u1.Function, h->hook);
++				VirtualProtect(&slots->u1.Function, sizeof(void*), old, &old);
++				patched++;
++				break;
++			}
++		}
++	}
++	return patched;
++}
++
++// Panorama's V8 (5.8) reserves its heap through v8_libbase.dll at addresses it picks at random. Most
++// of them are out of the range Wine hands out and fail at once, so V8 tries another and then lets
++// the system choose. Now and then one just below 64 GB is reserved, but committing memory there
++// is refused (access denied); V8 takes that for a full heap, collects garbage before its startup
++// snapshot is read and crashes (about one start in ten). Its reservations are placed by the system
++// instead, except where V8 re-reserves part of a block it has just released, to align it.
++decltype(&VirtualAlloc) real_VirtualAlloc;
++decltype(&VirtualFree) real_VirtualFree;
++decltype(&LoadLibraryExW) real_LoadLibraryExW;
++decltype(&LoadLibraryA) real_LoadLibraryA;
++decltype(&LoadLibraryW) real_LoadLibraryW;
++LONG v8_hints, v8_failures;
++
++SRWLOCK released_lock = SRWLOCK_INIT;
++struct Range {
++	uintptr_t base, size;
++} released[16];
++unsigned released_next;
++
++bool just_released(LPVOID addr)
++{
++	uintptr_t a = (uintptr_t)addr;
++	bool found = false;
++	AcquireSRWLockShared(&released_lock);
++	for (const Range& r : released)
++		if (r.size && a >= r.base && a - r.base < r.size)
++			found = true;
++	ReleaseSRWLockShared(&released_lock);
++	return found;
++}
++
++LPVOID WINAPI hook_VirtualAlloc(LPVOID addr, SIZE_T size, DWORD type, DWORD protect)
++{
++	if (addr && (type & MEM_RESERVE) && !just_released(addr)) {
++		addr = nullptr;
++		InterlockedIncrement(&v8_hints);
++	}
++	LPVOID p = real_VirtualAlloc(addr, size, type, protect);
++	if (!p) {
++		DWORD err = GetLastError();
++		if (InterlockedIncrement(&v8_failures) <= 20)
++			log("v8 VirtualAlloc(%p, %#zx, %#lx, %#lx) failed %lu (%ld hints dropped)", addr, size, type, protect, err,
++			    v8_hints);
++		SetLastError(err);
++	}
++	return p;
++}
++
++BOOL WINAPI hook_VirtualFree(LPVOID addr, SIZE_T size, DWORD type)
++{
++	// the whole reservation goes with MEM_RELEASE: measure it first
++	uintptr_t total = 0;
++	if (type == MEM_RELEASE) {
++		MEMORY_BASIC_INFORMATION mi;
++		for (uintptr_t at = (uintptr_t)addr; VirtualQuery((LPCVOID)at, &mi, sizeof(mi)) && mi.AllocationBase == addr;
++		     at += mi.RegionSize)
++			total += mi.RegionSize;
++	}
++	BOOL ok = real_VirtualFree(addr, size, type);
++	if (ok && total) {
++		AcquireSRWLockExclusive(&released_lock);
++		released[released_next++ % 16] = { (uintptr_t)addr, total };
++		ReleaseSRWLockExclusive(&released_lock);
++	} else if (!ok) {
++		DWORD err = GetLastError();
++		log("v8 VirtualFree(%p, %#zx, %#lx) failed %lu", addr, size, type, err);
++		SetLastError(err);
++	}
++	return ok;
++}
++
++#define HOOK2(fn) { #fn, (void*)hook_##fn, nullptr }
++const Hook v8_hooks[] = { HOOK2(VirtualAlloc), HOOK2(VirtualFree) };
++
++// client.dll brings v8.dll and v8_libbase.dll in with it, through tier0's or engine2's LoadLibrary
++void check_v8()
++{
++	static LONG done;
++	if (done)
++		return;
++	HMODULE base = GetModuleHandleW(L"v8_libbase.dll");
++	if (!base || InterlockedExchange(&done, 1))
++		return;
++	int n = patch_imports(base, v8_hooks, sizeof(v8_hooks) / sizeof(v8_hooks[0]));
++	log("v8 heap placement in v8_libbase.dll (%d imports)", n);
++}
++
++HMODULE WINAPI hook_LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags)
++{
++	HMODULE m = real_LoadLibraryExW(name, file, flags);
++	DWORD err = GetLastError();
++	check_v8();
++	SetLastError(err);
++	return m;
++}
++
++HMODULE WINAPI hook_LoadLibraryA(LPCSTR name)
++{
++	HMODULE m = real_LoadLibraryA(name);
++	DWORD err = GetLastError();
++	check_v8();
++	SetLastError(err);
++	return m;
++}
++
++HMODULE WINAPI hook_LoadLibraryW(LPCWSTR name)
++{
++	HMODULE m = real_LoadLibraryW(name);
++	DWORD err = GetLastError();
++	check_v8();
++	SetLastError(err);
++	return m;
++}
++
++const Hook loader_hooks[] = { HOOK2(LoadLibraryExW), HOOK2(LoadLibraryA), HOOK2(LoadLibraryW) };
++
++} // namespace
++
++void oc_vpk_handles_install()
++{
++	static bool done;
++	if (done)
++		return;
++	HMODULE fs = GetModuleHandleW(L"filesystem_stdio.dll");
++	HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
++	if (!fs || !k32)
++		return;
++	done = true;
++	for (const Hook& h : hooks)
++		*h.real = (void*)GetProcAddress(k32, h.name);
++	for (const Hook& h : hooks)
++		if (!*h.real)
++			return;
++	for (Slot& s : pool)
++		s = { nullptr, INVALID_HANDLE_VALUE, 0, 0 };
++	files = new std::unordered_map<HANDLE, VFile*>();
++	int n = patch_imports(fs, hooks, sizeof(hooks) / sizeof(hooks[0]));
++	log("archive handle pool of %d in filesystem_stdio.dll (%d imports)", POOL, n);
++
++	real_VirtualAlloc = &VirtualAlloc;
++	real_VirtualFree = &VirtualFree;
++	real_LoadLibraryExW = &LoadLibraryExW;
++	real_LoadLibraryA = &LoadLibraryA;
++	real_LoadLibraryW = &LoadLibraryW;
++	{
++		n = 0;
++		for (const wchar_t* mod : { L"tier0.dll", L"engine2.dll" })
++			if (HMODULE m = GetModuleHandleW(mod))
++				n += patch_imports(m, loader_hooks, sizeof(loader_hooks) / sizeof(loader_hooks[0]));
++		log("v8 heap placement armed (%d loader imports)", n);
++	}
++	check_v8();
++}
+diff --git a/OCOVR/windows.cpp b/OCOVR/windows.cpp
+index 29d757b..ca8ef0d 100644
+--- a/OCOVR/windows.cpp
++++ b/OCOVR/windows.cpp
+@@ -22,6 +22,8 @@
+ HMODULE openovr_module_id;
+ HMODULE chainedImplementation;
+ 
++void oc_vpk_handles_install(); // vpk_handles.cpp
++
+ BOOL APIENTRY DllMain(HMODULE hModule,
+     DWORD ul_reason_for_call,
+     LPVOID lpReserved)
+@@ -32,6 +34,7 @@ BOOL APIENTRY DllMain(HMODULE hModule,
+ #if defined(_DEBUG)
+ 		DbgSetModule(hModule);
+ #endif
++		oc_vpk_handles_install();
+ 	case DLL_THREAD_ATTACH:
+ 	case DLL_THREAD_DETACH:
+ 		break;
+diff --git a/OpenOVR/Compositor/compositor.h b/OpenOVR/Compositor/compositor.h
+index e83a16a..c3e469a 100644
+--- a/OpenOVR/Compositor/compositor.h
++++ b/OpenOVR/Compositor/compositor.h
+@@ -24,7 +24,7 @@ class Compositor {
+ public:
+ 	virtual ~Compositor();
+ 
+-	void Invoke(const vr::Texture_t* texture, const vr::VRTextureBounds_t* bounds, XrSwapchainSubImage& subImage, std::optional<XruEye> eye = std::nullopt, vr::EVRSubmitFlags submitFlags = vr::Submit_Default);
++	virtual void Invoke(const vr::Texture_t* texture, const vr::VRTextureBounds_t* bounds, XrSwapchainSubImage& subImage, std::optional<XruEye> eye = std::nullopt, vr::EVRSubmitFlags submitFlags = vr::Submit_Default);
+ 	bool CalculateViewport(const vr::VRTextureBounds_t* bounds, int32_t width, int32_t height, bool supportsInvert, XrRect2Di& viewport);
+ 
+ 	virtual void InvokeCubemap(const vr::Texture_t* textures) = 0;
+diff --git a/OpenOVR/Compositor/compositor_backend.h b/OpenOVR/Compositor/compositor_backend.h
+index 01bfe59..c0a8803 100644
+--- a/OpenOVR/Compositor/compositor_backend.h
++++ b/OpenOVR/Compositor/compositor_backend.h
+@@ -22,6 +22,9 @@
+ #if defined(SUPPORT_GL) || defined(SUPPORT_GLES)
+ #include "glcompositor.h"
+ #endif
++#if defined(SUPPORT_GL) && defined(SUPPORT_DX) && defined(SUPPORT_DX11)
++#include "glbridgecompositor.h"
++#endif
+ #ifdef SUPPORT_GLES
+ #include "glescompositor.h"
+ #endif
+diff --git a/OpenOVR/Compositor/dx11compositor.cpp b/OpenOVR/Compositor/dx11compositor.cpp
+index 2ed44d2..92472ec 100644
+--- a/OpenOVR/Compositor/dx11compositor.cpp
++++ b/OpenOVR/Compositor/dx11compositor.cpp
+@@ -350,7 +350,9 @@ void DX11Compositor::CopyToSwapchain(const vr::Texture_t* texture, const vr::VRT
+ 		context->RSGetState(&pRSState);
+ 		context->RSSetState(nullptr);
+ 
+-		D3D11_VIEWPORT viewport = CD3D11_VIEWPORT(src, swapchain_rtvs[currentIndex]);
++		D3D11_TEXTURE2D_DESC vpDesc;
++		src->GetDesc(&vpDesc);
++		D3D11_VIEWPORT viewport = { 0.0f, 0.0f, (float)vpDesc.Width, (float)vpDesc.Height, 0.0f, 1.0f };
+ 		context->RSSetViewports(1, &viewport);
+ 		D3D11_RECT rects[1];
+ 		rects[0].top = 0;
+diff --git a/OpenOVR/Compositor/glbridgecompositor.cpp b/OpenOVR/Compositor/glbridgecompositor.cpp
+new file mode 100644
+index 0000000..b9d693b
+--- /dev/null
++++ b/OpenOVR/Compositor/glbridgecompositor.cpp
+@@ -0,0 +1,195 @@
++#include "stdafx.h"
++
++#if defined(SUPPORT_GL) && defined(SUPPORT_DX) && defined(SUPPORT_DX11) && defined(_WIN32)
++
++#include "glbridgecompositor.h"
++
++#include <GL/gl.h>
++#include <cstring>
++
++#define GL_FRAMEBUFFER_READ_TARGET 0x8CA8 // GL_READ_FRAMEBUFFER
++#define GL_READ_FRAMEBUFFER_BINDING_ID 0x8CAA
++#define GL_COLOR_ATTACHMENT0_ID 0x8CE0
++#define GL_PIXEL_PACK_BUFFER_ID 0x88EB
++#define GL_PIXEL_PACK_BUFFER_BINDING_ID 0x88ED
++#define GL_STREAM_READ_ID 0x88E1
++#define GL_MAP_READ_BIT_ID 0x0001
++#define GL_PACK_ROW_LENGTH_ID 0x0D02
++
++typedef ptrdiff_t GLsizeiptrBridge;
++typedef ptrdiff_t GLintptrBridge;
++typedef void(APIENTRY* GenNames)(GLsizei n, GLuint* names);
++typedef void(APIENTRY* BindName)(GLenum target, GLuint name);
++typedef void(APIENTRY* FramebufferTexture2D)(GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level);
++typedef void(APIENTRY* BufferData)(GLenum target, GLsizeiptrBridge size, const void* data, GLenum usage);
++typedef void*(APIENTRY* MapBufferRange)(GLenum target, GLintptrBridge offset, GLsizeiptrBridge length, GLbitfield access);
++typedef GLboolean(APIENTRY* UnmapBuffer)(GLenum target);
++
++static GenNames genFramebuffers, genBuffers;
++static BindName bindFramebuffer, bindBuffer;
++static FramebufferTexture2D framebufferTexture2D;
++static BufferData bufferData;
++static MapBufferRange mapBufferRange;
++static UnmapBuffer unmapBuffer;
++
++template <typename T>
++static void load(T& function, const char* name)
++{
++	function = (T)(void*)wglGetProcAddress(name);
++	if (!function)
++		OOVR_ABORTF("Could not get function %s", name);
++}
++
++GLBridgeCompositor::GLBridgeCompositor(ID3D11Device* dev)
++    : device(dev)
++{
++	device->AddRef();
++	device->GetImmediateContext(&context);
++	if (!genFramebuffers) {
++		load(genFramebuffers, "glGenFramebuffers");
++		load(genBuffers, "glGenBuffers");
++		load(bindFramebuffer, "glBindFramebuffer");
++		load(bindBuffer, "glBindBuffer");
++		load(framebufferTexture2D, "glFramebufferTexture2D");
++		load(bufferData, "glBufferData");
++		load(mapBufferRange, "glMapBufferRange");
++		load(unmapBuffer, "glUnmapBuffer");
++	}
++	genFramebuffers(1, &fbo);
++	genBuffers(1, &pbo);
++	OOVR_LOG("OpenGL game on a runtime without an OpenGL binding: frames go through the CPU to D3D11");
++}
++
++GLBridgeCompositor::~GLBridgeCompositor()
++{
++	if (staging)
++		staging->Release();
++	if (context)
++		context->Release();
++	device->Release();
++}
++
++void GLBridgeCompositor::CheckCreateSwapChain(uint32_t width, uint32_t height)
++{
++	if (chain && createInfo.width == width && createInfo.height == height)
++		return;
++	if (chain) {
++		OOVR_FAILED_XR_ABORT(xrDestroySwapchain(chain));
++		chain = XR_NULL_HANDLE;
++	}
++	if (staging) {
++		staging->Release();
++		staging = nullptr;
++	}
++
++	createInfo = { XR_TYPE_SWAPCHAIN_CREATE_INFO };
++	createInfo.usageFlags = XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
++	// The bytes stay as the game stored them: an 8-bit game's are display values, as the runtime takes UNORM.
++	createInfo.format = DXGI_FORMAT_R8G8B8A8_UNORM;
++	createInfo.sampleCount = 1;
++	createInfo.width = width;
++	createInfo.height = height;
++	createInfo.faceCount = 1;
++	createInfo.arraySize = 1;
++	createInfo.mipCount = 1;
++	createInfoFormat = createInfo.format;
++	OOVR_FAILED_XR_ABORT(xrCreateSwapchain(xr_session.get(), &createInfo, &chain));
++
++	uint32_t count = 0;
++	OOVR_FAILED_XR_ABORT(xrEnumerateSwapchainImages(chain, 0, &count, nullptr));
++	images = std::vector<XrSwapchainImageD3D11KHR>(count, { XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR });
++	OOVR_FAILED_XR_ABORT(xrEnumerateSwapchainImages(chain, count, &count, (XrSwapchainImageBaseHeader*)images.data()));
++
++	D3D11_TEXTURE2D_DESC desc = {};
++	desc.Width = width;
++	desc.Height = height;
++	desc.MipLevels = 1;
++	desc.ArraySize = 1;
++	desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
++	desc.SampleDesc.Count = 1;
++	desc.Usage = D3D11_USAGE_STAGING;
++	desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
++	OOVR_FAILED_DX_ABORT(device->CreateTexture2D(&desc, nullptr, &staging));
++
++	GLint boundPack = 0;
++	glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING_ID, &boundPack);
++	bindBuffer(GL_PIXEL_PACK_BUFFER_ID, pbo);
++	bufferData(GL_PIXEL_PACK_BUFFER_ID, (GLsizeiptrBridge)width * height * 4, nullptr, GL_STREAM_READ_ID);
++	bindBuffer(GL_PIXEL_PACK_BUFFER_ID, boundPack);
++}
++
++void GLBridgeCompositor::Invoke(const vr::Texture_t* texture, const vr::VRTextureBounds_t* bounds, XrSwapchainSubImage& subImage,
++    std::optional<XruEye>, vr::EVRSubmitFlags)
++{
++	const auto src = (GLuint)(intptr_t)texture->handle;
++	GLint boundTexture = 0, width = 0, height = 0;
++	glGetIntegerv(GL_TEXTURE_BINDING_2D, &boundTexture);
++	glBindTexture(GL_TEXTURE_2D, src);
++	glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
++	glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &height);
++	glBindTexture(GL_TEXTURE_2D, boundTexture);
++
++	XrRect2Di region;
++	const bool topDown = CalculateViewport(bounds, width, height, false, region);
++	CheckCreateSwapChain(region.extent.width, region.extent.height);
++
++	XrSwapchainImageAcquireInfo acquireInfo{ XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
++	uint32_t index = 0;
++	OOVR_FAILED_XR_ABORT(xrAcquireSwapchainImage(chain, &acquireInfo, &index));
++	XrSwapchainImageWaitInfo waitInfo{ XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO };
++	waitInfo.timeout = 500000000;
++	XrResult waited;
++	do {
++		OOVR_FAILED_XR_ABORT(waited = xrWaitSwapchainImage(chain, &waitInfo));
++	} while (waited == XR_TIMEOUT_EXPIRED);
++
++	// The game's GL state goes back as it was: the frame goes on after Submit.
++	GLint boundRead = 0, boundPack = 0, packAlignment = 4, packRowLength = 0;
++	glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING_ID, &boundRead);
++	glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING_ID, &boundPack);
++	glGetIntegerv(GL_PACK_ALIGNMENT, &packAlignment);
++	glGetIntegerv(GL_PACK_ROW_LENGTH_ID, &packRowLength);
++
++	bindFramebuffer(GL_FRAMEBUFFER_READ_TARGET, fbo);
++	framebufferTexture2D(GL_FRAMEBUFFER_READ_TARGET, GL_COLOR_ATTACHMENT0_ID, GL_TEXTURE_2D, src, 0);
++	bindBuffer(GL_PIXEL_PACK_BUFFER_ID, pbo);
++	glPixelStorei(GL_PACK_ALIGNMENT, 1);
++	glPixelStorei(GL_PACK_ROW_LENGTH_ID, 0);
++	glReadPixels(region.offset.x, region.offset.y, region.extent.width, region.extent.height, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++
++	const size_t rowBytes = (size_t)region.extent.width * 4;
++	const auto* pixels = (const uint8_t*)mapBufferRange(GL_PIXEL_PACK_BUFFER_ID, 0, rowBytes * region.extent.height, GL_MAP_READ_BIT_ID);
++	D3D11_MAPPED_SUBRESOURCE mapped = {};
++	if (pixels && SUCCEEDED(context->Map(staging, 0, D3D11_MAP_WRITE, 0, &mapped))) {
++		// GL's first row is the bottom one unless the game's bounds say it drew top-down; D3D's is the top.
++		for (int y = 0; y < region.extent.height; y++) {
++			const int from = topDown ? y : region.extent.height - 1 - y;
++			memcpy((uint8_t*)mapped.pData + (size_t)y * mapped.RowPitch, pixels + (size_t)from * rowBytes, rowBytes);
++		}
++		context->Unmap(staging, 0);
++		context->CopyResource(images.at(index).texture, staging);
++	} else {
++		OOVR_LOG_ONCE("WARNING: OpenGL frame could not be read back");
++	}
++	if (pixels)
++		unmapBuffer(GL_PIXEL_PACK_BUFFER_ID);
++
++	glPixelStorei(GL_PACK_ALIGNMENT, packAlignment);
++	glPixelStorei(GL_PACK_ROW_LENGTH_ID, packRowLength);
++	bindBuffer(GL_PIXEL_PACK_BUFFER_ID, boundPack);
++	bindFramebuffer(GL_FRAMEBUFFER_READ_TARGET, boundRead);
++
++	XrSwapchainImageReleaseInfo releaseInfo{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
++	OOVR_FAILED_XR_ABORT(xrReleaseSwapchainImage(chain, &releaseInfo));
++
++	subImage.swapchain = chain;
++	subImage.imageArrayIndex = 0;
++	subImage.imageRect = { { 0, 0 }, { region.extent.width, region.extent.height } };
++}
++
++void GLBridgeCompositor::InvokeCubemap(const vr::Texture_t*)
++{
++	OOVR_LOG_ONCE("WARNING: OpenGL cubemap not supported");
++}
++
++#endif
+diff --git a/OpenOVR/Compositor/glbridgecompositor.h b/OpenOVR/Compositor/glbridgecompositor.h
+new file mode 100644
+index 0000000..636146d
+--- /dev/null
++++ b/OpenOVR/Compositor/glbridgecompositor.h
+@@ -0,0 +1,31 @@
++#pragma once
++
++#include "dxcompositor.h"
++
++#include <vector>
++
++// An OpenGL game on a runtime with no OpenGL binding (PS5XR takes D3D and Vulkan). The session stays on
++// OpenComposite's own D3D11 device, and each frame goes across by way of the CPU: the two APIs are separate
++// devices here and share no memory. glReadPixels into a pixel buffer, one row-flipping copy into a D3D11
++// staging texture, then a GPU copy into the swapchain image.
++class GLBridgeCompositor : public Compositor {
++public:
++	explicit GLBridgeCompositor(ID3D11Device* device);
++	~GLBridgeCompositor() override;
++
++	void Invoke(const vr::Texture_t* texture, const vr::VRTextureBounds_t* bounds, XrSwapchainSubImage& subImage,
++	    std::optional<XruEye> eye, vr::EVRSubmitFlags submitFlags) override;
++	void InvokeCubemap(const vr::Texture_t* textures) override;
++
++protected:
++	void CopyToSwapchain(const vr::Texture_t*, const vr::VRTextureBounds_t*, std::optional<XruEye>, vr::EVRSubmitFlags) override {}
++
++private:
++	void CheckCreateSwapChain(uint32_t width, uint32_t height);
++
++	ID3D11Device* device = nullptr;
++	ID3D11DeviceContext* context = nullptr;
++	ID3D11Texture2D* staging = nullptr;
++	std::vector<XrSwapchainImageD3D11KHR> images;
++	GLuint fbo = 0, pbo = 0;
++};
+diff --git a/OpenOVR/Misc/msvc_aggregate_returns.cpp b/OpenOVR/Misc/msvc_aggregate_returns.cpp
+new file mode 100644
+index 0000000..dd8e3ed
+--- /dev/null
++++ b/OpenOVR/Misc/msvc_aggregate_returns.cpp
+@@ -0,0 +1,48 @@
++#include "stdafx.h"
++
++#include "msvc_aggregate_returns.h"
++
++#if defined(__MINGW32__) && defined(__x86_64__)
++
++#include <cstring>
++
++#include "logging.h"
++
++static const int kThunkSlots = 256;
++static const int kThunkSize = 16;
++
++// Thunk k: swap `this` and the result pointer, then jump to slot k of the class's own vtable, which the patched
++// copy keeps three words before its first entry. Each thunk is at most 16 bytes, so they are 16 bytes apart.
++extern "C" const char oc_msvc_aggregate_return_thunks[];
++asm(".text\n"
++    ".p2align 4\n"
++    ".globl oc_msvc_aggregate_return_thunks\n"
++    "oc_msvc_aggregate_return_thunks:\n"
++    ".set oc_slot, 0\n"
++    ".rept 256\n"
++    ".p2align 4, 0xcc\n"
++    "\txchg %rcx, %rdx\n"
++    "\tmov (%rdx), %rax\n"
++    "\tmov -24(%rax), %rax\n"
++    "\tjmp *(oc_slot * 8)(%rax)\n"
++    ".set oc_slot, oc_slot + 1\n"
++    ".endr\n");
++
++void** oc_msvc_aggregate_return_vtable(void** vtable, size_t count, std::initializer_list<int> slots)
++{
++	// [0] the class's own vtable, for the thunks; [1] and [2] its offset-to-top and type info, so dynamic_cast
++	// and typeid still work; then the entries.
++	void** copy = new void*[count + 3];
++	copy[0] = vtable;
++	copy[1] = vtable[-2];
++	copy[2] = vtable[-1];
++	memcpy(copy + 3, vtable, count * sizeof(void*));
++	for (int slot : slots) {
++		if (slot < 0 || slot >= kThunkSlots || (size_t)slot >= count)
++			OOVR_ABORTF("No struct-return thunk for vtable slot %d", slot);
++		copy[3 + slot] = (void*)(oc_msvc_aggregate_return_thunks + kThunkSize * slot);
++	}
++	return copy + 3;
++}
++
++#endif
+diff --git a/OpenOVR/Misc/msvc_aggregate_returns.h b/OpenOVR/Misc/msvc_aggregate_returns.h
+new file mode 100644
+index 0000000..f134ace
+--- /dev/null
++++ b/OpenOVR/Misc/msvc_aggregate_returns.h
+@@ -0,0 +1,15 @@
++#pragma once
++
++#include <cstddef>
++#include <initializer_list>
++
++// A member function that returns a struct takes a hidden pointer to the result. MSVC passes it after `this`,
++// GCC (mingw) before it, so a game built with MSVC calling such a method on one of our interfaces passes
++// `this` where the method expects the result pointer: the result overwrites the interface's vtable pointer.
++// Every struct the OpenVR interfaces return this way is larger than 8 bytes, so GCC returns it through the
++// hidden pointer too, both return that pointer, and every other argument stays where it was: swapping the
++// first two arguments is all a call needs.
++//
++// Returns a copy of `vtable` (`count` entries) in which each slot in `slots` goes to a thunk that swaps
++// them and calls the original entry. The generated interface constructors install it under mingw.
++void** oc_msvc_aggregate_return_vtable(void** vtable, size_t count, std::initializer_list<int> slots);
+diff --git a/OpenOVR/Misc/xr_ext.h b/OpenOVR/Misc/xr_ext.h
+index fe27f69..c5c7a46 100644
+--- a/OpenOVR/Misc/xr_ext.h
++++ b/OpenOVR/Misc/xr_ext.h
+@@ -38,6 +38,7 @@
+ #include "../logging.h"
+ 
+ #include "../RuntimeExtensions/XR_MNDX_xdev_space.h"
++#include "../RuntimeExtensions/XR_META_performance_metrics.h"
+ #include <openxr/openxr_platform.h>
+ 
+ #include <vector>
+diff --git a/OpenOVR/Misc/xrutil.h b/OpenOVR/Misc/xrutil.h
+index 199570c..cc7cb9d 100644
+--- a/OpenOVR/Misc/xrutil.h
++++ b/OpenOVR/Misc/xrutil.h
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include <chrono>
++
+ #include "generated/interfaces/vrtypes.h"
+ #include <array>
+ #include <mutex>
+@@ -60,6 +62,10 @@ public:
+ 	// Set by XrBackend
+ 	XrTime nextPredictedFrameTime = 1;
+ 
++	// When xrWaitFrame last returned and its frame period, for GetFrameTimeRemaining
++	std::chrono::steady_clock::time_point frameWaitReturned;
++	XrDuration predictedDisplayPeriod = 0;
++
+ 	/**
+ 	 * The latest time we've observed from the runtime. This will be set before a frame is submitted, so for
+ 	 * stuff that needs a time (but it probably doesn't matter much) this can be used.
+diff --git a/OpenOVR/Reimpl/BaseApplications.cpp b/OpenOVR/Reimpl/BaseApplications.cpp
+index 614daca..cc3446f 100644
+--- a/OpenOVR/Reimpl/BaseApplications.cpp
++++ b/OpenOVR/Reimpl/BaseApplications.cpp
+@@ -33,31 +33,35 @@ uint32_t BaseApplications::GetApplicationCount()
+ }
+ EVRApplicationError BaseApplications::GetApplicationKeyByIndex(uint32_t unApplicationIndex, VR_OUT_STRING() char* pchAppKeyBuffer, uint32_t unAppKeyBufferLen)
+ {
+-	STUBBED();
++	if (pchAppKeyBuffer && unAppKeyBufferLen)
++		pchAppKeyBuffer[0] = 0;
++	STUB_ANSWER(VRApplicationError_UnknownApplication);
+ }
+ EVRApplicationError BaseApplications::GetApplicationKeyByProcessId(uint32_t unProcessId, VR_OUT_STRING() char* pchAppKeyBuffer, uint32_t unAppKeyBufferLen)
+ {
+-	STUBBED();
++	if (pchAppKeyBuffer && unAppKeyBufferLen)
++		pchAppKeyBuffer[0] = 0;
++	STUB_ANSWER(VRApplicationError_UnknownApplication);
+ }
+ EVRApplicationError BaseApplications::LaunchApplication(const char* pchAppKey)
+ {
+-	STUBBED();
++	STUB_ANSWER(VRApplicationError_UnknownApplication);
+ }
+ EVRApplicationError BaseApplications::LaunchTemplateApplication(const char* pchTemplateAppKey, const char* pchNewAppKey, VR_ARRAY_COUNT(unKeys) const AppOverrideKeys_t* pKeys, uint32_t unKeys)
+ {
+-	STUBBED();
++	STUB_ANSWER(VRApplicationError_UnknownApplication);
+ }
+ EVRApplicationError BaseApplications::LaunchApplicationFromMimeType(const char* pchMimeType, const char* pchArgs)
+ {
+-	STUBBED();
++	STUB_ANSWER(VRApplicationError_UnknownApplication);
+ }
+ EVRApplicationError BaseApplications::LaunchDashboardOverlay(const char* pchAppKey)
+ {
+-	STUBBED();
++	STUB_ANSWER(VRApplicationError_UnknownApplication);
+ }
+ bool BaseApplications::CancelApplicationLaunch(const char* pchAppKey)
+ {
+-	STUBBED();
++	STUB_ANSWER(false);
+ }
+ EVRApplicationError BaseApplications::IdentifyApplication(uint32_t unProcessId, const char* pchAppKey)
+ {
+@@ -66,79 +70,97 @@ EVRApplicationError BaseApplications::IdentifyApplication(uint32_t unProcessId,
+ }
+ uint32_t BaseApplications::GetApplicationProcessId(const char* pchAppKey)
+ {
+-	STUBBED();
++	STUB_ANSWER(0);
+ }
+ const char* BaseApplications::GetApplicationsErrorNameFromEnum(EVRApplicationError error)
+ {
+-	STUBBED();
++	STUB_ANSWER("Unknown");
+ }
+ uint32_t BaseApplications::GetApplicationPropertyString(const char* pchAppKey, EVRApplicationProperty eProperty, VR_OUT_STRING() char* pchPropertyValueBuffer, uint32_t unPropertyValueBufferLen, EVRApplicationError* peError)
+ {
+-	STUBBED();
++	if (pchPropertyValueBuffer && unPropertyValueBufferLen)
++		pchPropertyValueBuffer[0] = 0;
++	if (peError)
++		*peError = VRApplicationError_UnknownApplication;
++	STUB_ANSWER(0);
+ }
+ bool BaseApplications::GetApplicationPropertyBool(const char* pchAppKey, EVRApplicationProperty eProperty, EVRApplicationError* peError)
+ {
+-	STUBBED();
++	if (peError)
++		*peError = VRApplicationError_UnknownApplication;
++	STUB_ANSWER(false);
+ }
+ uint64_t BaseApplications::GetApplicationPropertyUint64(const char* pchAppKey, EVRApplicationProperty eProperty, EVRApplicationError* peError)
+ {
+-	STUBBED();
++	if (peError)
++		*peError = VRApplicationError_UnknownApplication;
++	STUB_ANSWER(0);
+ }
+ EVRApplicationError BaseApplications::SetApplicationAutoLaunch(const char* pchAppKey, bool bAutoLaunch)
+ {
+-	STUBBED();
++	STUB_ANSWER(VRApplicationError_None);
+ }
+ bool BaseApplications::GetApplicationAutoLaunch(const char* pchAppKey)
+ {
+-	STUBBED();
++	STUB_ANSWER(false);
+ }
+ EVRApplicationError BaseApplications::SetDefaultApplicationForMimeType(const char* pchAppKey, const char* pchMimeType)
+ {
+-	STUBBED();
++	STUB_ANSWER(VRApplicationError_None);
+ }
+ bool BaseApplications::GetDefaultApplicationForMimeType(const char* pchMimeType, VR_OUT_STRING() char* pchAppKeyBuffer, uint32_t unAppKeyBufferLen)
+ {
+-	STUBBED();
++	if (pchAppKeyBuffer && unAppKeyBufferLen)
++		pchAppKeyBuffer[0] = 0;
++	STUB_ANSWER(false);
+ }
+ bool BaseApplications::GetApplicationSupportedMimeTypes(const char* pchAppKey, VR_OUT_STRING() char* pchMimeTypesBuffer, uint32_t unMimeTypesBuffer)
+ {
+-	STUBBED();
++	if (pchMimeTypesBuffer && unMimeTypesBuffer)
++		pchMimeTypesBuffer[0] = 0;
++	STUB_ANSWER(false);
+ }
+ uint32_t BaseApplications::GetApplicationsThatSupportMimeType(const char* pchMimeType, VR_OUT_STRING() char* pchAppKeysThatSupportBuffer, uint32_t unAppKeysThatSupportBuffer)
+ {
+-	STUBBED();
++	if (pchAppKeysThatSupportBuffer && unAppKeysThatSupportBuffer)
++		pchAppKeysThatSupportBuffer[0] = 0;
++	STUB_ANSWER(0);
+ }
+ uint32_t BaseApplications::GetApplicationLaunchArguments(uint32_t unHandle, VR_OUT_STRING() char* pchArgs, uint32_t unArgs)
+ {
+-	STUBBED();
++	if (pchArgs && unArgs)
++		pchArgs[0] = 0;
++	STUB_ANSWER(0);
+ }
+ EVRApplicationError BaseApplications::GetStartingApplication(VR_OUT_STRING() char* pchAppKeyBuffer, uint32_t unAppKeyBufferLen)
+ {
+-	STUBBED();
++	if (pchAppKeyBuffer && unAppKeyBufferLen)
++		pchAppKeyBuffer[0] = 0;
++	STUB_ANSWER(VRApplicationError_UnknownApplication);
+ }
+ BaseApplications::EVRApplicationTransitionState BaseApplications::GetTransitionState()
+ {
+-	STUBBED();
++	STUB_ANSWER(VRApplicationTransition_None);
+ }
+ BaseApplications::EVRSceneApplicationState BaseApplications::GetSceneApplicationState()
+ {
+-	STUBBED();
++	STUB_ANSWER(EVRSceneApplicationState_None);
+ }
+ EVRApplicationError BaseApplications::PerformApplicationPrelaunchCheck(const char* pchAppKey)
+ {
+-	STUBBED();
++	STUB_ANSWER(VRApplicationError_UnknownApplication);
+ }
+ const char* BaseApplications::GetApplicationsTransitionStateNameFromEnum(EVRApplicationTransitionState state)
+ {
+-	STUBBED();
++	STUB_ANSWER("Unknown");
+ }
+ const char* BaseApplications::GetSceneApplicationStateNameFromEnum(BaseApplications::EVRSceneApplicationState state)
+ {
+-	STUBBED();
++	STUB_ANSWER("Unknown");
+ }
+ bool BaseApplications::IsQuitUserPromptRequested()
+ {
+-	STUBBED();
++	STUB_ANSWER(false);
+ }
+ EVRApplicationError BaseApplications::LaunchInternalProcess(const char* pchBinaryPath, const char* pchArguments, const char* pchWorkingDirectory)
+ {
+@@ -175,5 +197,5 @@ EVRApplicationError BaseApplications::LaunchInternalProcess(const char* pchBinar
+ }
+ uint32_t BaseApplications::GetCurrentSceneProcessId()
+ {
+-	STUBBED();
++	STUB_ANSWER(0);
+ }
+diff --git a/OpenOVR/Reimpl/BaseChaperone.cpp b/OpenOVR/Reimpl/BaseChaperone.cpp
+index 3303765..9bafc99 100644
+--- a/OpenOVR/Reimpl/BaseChaperone.cpp
++++ b/OpenOVR/Reimpl/BaseChaperone.cpp
+@@ -54,7 +54,7 @@ bool BaseChaperone::GetPlayAreaRect(HmdQuad_t* rect)
+ }
+ void BaseChaperone::ReloadInfo(void)
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ void BaseChaperone::SetSceneColor(HmdColor_t color)
+ {
+@@ -62,7 +62,11 @@ void BaseChaperone::SetSceneColor(HmdColor_t color)
+ }
+ void BaseChaperone::GetBoundsColor(HmdColor_t* pOutputColorArray, int nNumOutputColors, float flCollisionBoundsFadeDistance, HmdColor_t* pOutputCameraColor)
+ {
+-	STUBBED();
++	for (int i = 0; pOutputColorArray && i < nNumOutputColors; i++)
++		pOutputColorArray[i] = {};
++	if (pOutputCameraColor)
++		*pOutputCameraColor = {};
++	STUB_ANSWER();
+ }
+ bool BaseChaperone::AreBoundsVisible()
+ {
+diff --git a/OpenOVR/Reimpl/BaseChaperoneSetup.cpp b/OpenOVR/Reimpl/BaseChaperoneSetup.cpp
+index 42cc309..03ee1d8 100644
+--- a/OpenOVR/Reimpl/BaseChaperoneSetup.cpp
++++ b/OpenOVR/Reimpl/BaseChaperoneSetup.cpp
+@@ -11,23 +11,31 @@ using namespace vr;
+ 
+ bool BaseChaperoneSetup::CommitWorkingCopy(EChaperoneConfigFile configFile)
+ {
+-	STUBBED();
++	STUB_ANSWER(false);
+ }
+ void BaseChaperoneSetup::RevertWorkingCopy()
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ bool BaseChaperoneSetup::GetWorkingPlayAreaSize(float* pSizeX, float* pSizeZ)
+ {
+-	STUBBED();
++	if (pSizeX)
++		*pSizeX = {};
++	if (pSizeZ)
++		*pSizeZ = {};
++	STUB_ANSWER(false);
+ }
+ bool BaseChaperoneSetup::GetWorkingPlayAreaRect(HmdQuad_t* rect)
+ {
+-	STUBBED();
++	if (rect)
++		*rect = {};
++	STUB_ANSWER(false);
+ }
+ bool BaseChaperoneSetup::GetWorkingCollisionBoundsInfo(VR_OUT_ARRAY_COUNT(punQuadsCount) HmdQuad_t* pQuadsBuffer, uint32_t* punQuadsCount)
+ {
+-	STUBBED();
++	if (punQuadsCount)
++		*punQuadsCount = {};
++	STUB_ANSWER(false);
+ }
+ bool BaseChaperoneSetup::GetLiveCollisionBoundsInfo(VR_OUT_ARRAY_COUNT(punQuadsCount) HmdQuad_t* pQuadsBuffer, uint32_t* punQuadsCount)
+ {
+@@ -65,11 +73,15 @@ bool BaseChaperoneSetup::GetLiveCollisionBoundsInfo(VR_OUT_ARRAY_COUNT(punQuadsC
+ }
+ bool BaseChaperoneSetup::GetWorkingSeatedZeroPoseToRawTrackingPose(HmdMatrix34_t* pmatSeatedZeroPoseToRawTrackingPose)
+ {
+-	STUBBED();
++	if (pmatSeatedZeroPoseToRawTrackingPose)
++		*pmatSeatedZeroPoseToRawTrackingPose = {};
++	STUB_ANSWER(false);
+ }
+ bool BaseChaperoneSetup::GetWorkingStandingZeroPoseToRawTrackingPose(HmdMatrix34_t* pmatStandingZeroPoseToRawTrackingPose)
+ {
+-	STUBBED();
++	if (pmatStandingZeroPoseToRawTrackingPose)
++		*pmatStandingZeroPoseToRawTrackingPose = {};
++	STUB_ANSWER(false);
+ }
+ void BaseChaperoneSetup::SetWorkingPlayAreaSize(float sizeX, float sizeZ)
+ {
+@@ -77,61 +89,69 @@ void BaseChaperoneSetup::SetWorkingPlayAreaSize(float sizeX, float sizeZ)
+ }
+ void BaseChaperoneSetup::SetWorkingCollisionBoundsInfo(VR_ARRAY_COUNT(unQuadsCount) HmdQuad_t* pQuadsBuffer, uint32_t unQuadsCount)
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ void BaseChaperoneSetup::SetWorkingSeatedZeroPoseToRawTrackingPose(const HmdMatrix34_t* pMatSeatedZeroPoseToRawTrackingPose)
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ void BaseChaperoneSetup::SetWorkingStandingZeroPoseToRawTrackingPose(const HmdMatrix34_t* pMatStandingZeroPoseToRawTrackingPose)
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ void BaseChaperoneSetup::ReloadFromDisk(EChaperoneConfigFile configFile)
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ bool BaseChaperoneSetup::GetLiveSeatedZeroPoseToRawTrackingPose(HmdMatrix34_t* pmatSeatedZeroPoseToRawTrackingPose)
+ {
+-	STUBBED();
++	if (pmatSeatedZeroPoseToRawTrackingPose)
++		*pmatSeatedZeroPoseToRawTrackingPose = {};
++	STUB_ANSWER(false);
+ }
+ void BaseChaperoneSetup::SetWorkingCollisionBoundsTagsInfo(VR_ARRAY_COUNT(unTagCount) uint8_t* pTagsBuffer, uint32_t unTagCount)
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ bool BaseChaperoneSetup::GetLiveCollisionBoundsTagsInfo(VR_OUT_ARRAY_COUNT(punTagCount) uint8_t* pTagsBuffer, uint32_t* punTagCount)
+ {
+-	STUBBED();
++	if (punTagCount)
++		*punTagCount = {};
++	STUB_ANSWER(false);
+ }
+ bool BaseChaperoneSetup::SetWorkingPhysicalBoundsInfo(VR_ARRAY_COUNT(unQuadsCount) HmdQuad_t* pQuadsBuffer, uint32_t unQuadsCount)
+ {
+-	STUBBED();
++	STUB_ANSWER(false);
+ }
+ bool BaseChaperoneSetup::GetLivePhysicalBoundsInfo(VR_OUT_ARRAY_COUNT(punQuadsCount) HmdQuad_t* pQuadsBuffer, uint32_t* punQuadsCount)
+ {
+-	STUBBED();
++	if (punQuadsCount)
++		*punQuadsCount = {};
++	STUB_ANSWER(false);
+ }
+ bool BaseChaperoneSetup::ExportLiveToBuffer(VR_OUT_STRING() char* pBuffer, uint32_t* pnBufferLength)
+ {
+-	STUBBED();
++	if (pnBufferLength)
++		*pnBufferLength = {};
++	STUB_ANSWER(false);
+ }
+ bool BaseChaperoneSetup::ImportFromBufferToWorking(const char* pBuffer, uint32_t nImportFlags)
+ {
+-	STUBBED();
++	STUB_ANSWER(false);
+ }
+ void BaseChaperoneSetup::SetWorkingPerimeter(VR_ARRAY_COUNT(unPointCount) HmdVector2_t* pPointBuffer, uint32_t unPointCount)
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ void BaseChaperoneSetup::ShowWorkingSetPreview()
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ void BaseChaperoneSetup::HideWorkingSetPreview()
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ void BaseChaperoneSetup::RoomSetupStarting()
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+diff --git a/OpenOVR/Reimpl/BaseClientCore.cpp b/OpenOVR/Reimpl/BaseClientCore.cpp
+index 5f06605..1a6eeae 100644
+--- a/OpenOVR/Reimpl/BaseClientCore.cpp
++++ b/OpenOVR/Reimpl/BaseClientCore.cpp
+@@ -4,6 +4,7 @@
+ #include "steamvr_abi.h"
+ 
+ #include <codecvt>
++#include <filesystem>
+ #include <fstream>
+ #include <locale>
+ 
+@@ -18,7 +19,7 @@ using namespace vr;
+ static std::wstring_convert<std::codecvt_utf8<wchar_t>> CHAR_CONV;
+ 
+ #ifdef _WIN32
+-#define APISTR(str) (str)
++#define APISTR(str) (std::filesystem::path(str))
+ #else
+ #define APISTR(str) (CHAR_CONV.to_bytes(str))
+ #endif
+diff --git a/OpenOVR/Reimpl/BaseCompositor.cpp b/OpenOVR/Reimpl/BaseCompositor.cpp
+index da173a8..750a94a 100644
+--- a/OpenOVR/Reimpl/BaseCompositor.cpp
++++ b/OpenOVR/Reimpl/BaseCompositor.cpp
+@@ -26,6 +26,7 @@ using glm::vec4;
+ // FIXME find a nice way to clean this up
+ #ifdef SUPPORT_VK
+ #include "../../DrvOpenXR/pub/DrvOpenXR.h"
++#include "../../DrvOpenXR/XrBackend.h"
+ #endif
+ 
+ #include "BaseClientCore.h"
+@@ -188,6 +189,13 @@ std::unique_ptr<Compositor> BaseCompositor::CreateCompositorAPI(const vr::Textur
+ 	switch (texture->eType) {
+ #if defined(SUPPORT_GL)
+ 	case TextureType_OpenGL: {
++#if defined(SUPPORT_DX) && defined(SUPPORT_DX11) && defined(_WIN32)
++		if (!xr_ext->xrGetOpenGLGraphicsRequirementsKHR_Available()) {
++			const auto* binding = (const XrGraphicsBindingD3D11KHR*)((XrBackend*)BackendManager::Instance().GetBackendInstance())->GetCurrentGraphicsBinding();
++			comp = std::make_unique<GLBridgeCompositor>(binding->device);
++			break;
++		}
++#endif
+ 		// Double-cast to avoid a CLion warning
+ 		comp = std::make_unique<GLCompositor>((GLuint)(intptr_t)texture->handle);
+ 		break;
+@@ -348,12 +356,19 @@ uint32_t BaseCompositor::GetFrameTimings(vr::Compositor_FrameTiming* pTiming, ui
+ 
+ float BaseCompositor::GetFrameTimeRemaining()
+ {
+-	STUBBED();
++	// Seconds left in this frame's period, negative once it's missed. OpenXR's clock can't be read
++	// here, so this counts from when xrWaitFrame returned.
++	if (!xr_gbl || xr_gbl->predictedDisplayPeriod <= 0)
++		return 0.0f;
++	std::chrono::duration<float> elapsed = std::chrono::steady_clock::now() - xr_gbl->frameWaitReturned;
++	return (float)xr_gbl->predictedDisplayPeriod / 1e9f - elapsed.count();
+ }
+ 
+ void BaseCompositor::GetCumulativeStats(OOVR_Compositor_CumulativeStats* pStats, uint32_t nStatsSizeInBytes)
+ {
+-	STUBBED();
++	if (pStats)
++		memset(pStats, 0, nStatsSizeInBytes);
++	STUB_ANSWER();
+ }
+ 
+ void BaseCompositor::FadeToColor(float fSeconds, float fRed, float fGreen, float fBlue, float fAlpha, bool bBackground)
+@@ -405,27 +420,27 @@ void BaseCompositor::CompositorBringToFront()
+ 
+ void BaseCompositor::CompositorGoToBack()
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ 
+ void BaseCompositor::CompositorQuit()
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ 
+ bool BaseCompositor::IsFullscreen()
+ {
+-	STUBBED();
++	STUB_ANSWER(false);
+ }
+ 
+ uint32_t BaseCompositor::GetCurrentSceneFocusProcess()
+ {
+-	STUBBED();
++	STUB_ANSWER(0);
+ }
+ 
+ uint32_t BaseCompositor::GetLastFrameRenderer()
+ {
+-	STUBBED();
++	STUB_ANSWER(0);
+ }
+ 
+ bool BaseCompositor::CanRenderScene()
+@@ -435,22 +450,22 @@ bool BaseCompositor::CanRenderScene()
+ 
+ void BaseCompositor::ShowMirrorWindow()
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ 
+ void BaseCompositor::HideMirrorWindow()
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ 
+ bool BaseCompositor::IsMirrorWindowVisible()
+ {
+-	STUBBED();
++	STUB_ANSWER(false);
+ }
+ 
+ void BaseCompositor::CompositorDumpImages()
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ 
+ bool BaseCompositor::ShouldAppRenderWithLowResources()
+@@ -497,22 +512,26 @@ void BaseCompositor::ReleaseMirrorTextureD3D11(void* pD3D11ShaderResourceView)
+ 
+ ovr_enum_t BaseCompositor::GetMirrorTextureGL(EVREye eEye, glUInt_t* pglTextureId, glSharedTextureHandle_t* pglSharedTextureHandle)
+ {
+-	STUBBED();
++	if (pglTextureId)
++		*pglTextureId = {};
++	if (pglSharedTextureHandle)
++		*pglSharedTextureHandle = {};
++	STUB_ANSWER(VRCompositorError_RequestFailed);
+ }
+ 
+ bool BaseCompositor::ReleaseSharedGLTexture(glUInt_t glTextureId, glSharedTextureHandle_t glSharedTextureHandle)
+ {
+-	STUBBED();
++	STUB_ANSWER(false);
+ }
+ 
+ void BaseCompositor::LockGLSharedTextureForAccess(glSharedTextureHandle_t glSharedTextureHandle)
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ 
+ void BaseCompositor::UnlockGLSharedTextureForAccess(glSharedTextureHandle_t glSharedTextureHandle)
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ 
+ uint32_t BaseCompositor::GetVulkanInstanceExtensionsRequired(char* pchValue, uint32_t unBufferSize)
+@@ -555,12 +574,12 @@ ovr_enum_t BaseCompositor::SubmitExplicitTimingData()
+ 
+ bool BaseCompositor::IsMotionSmoothingSupported()
+ {
+-	STUBBED();
++	STUB_ANSWER(false);
+ }
+ 
+ bool BaseCompositor::IsMotionSmoothingEnabled()
+ {
+-	STUBBED();
++	STUB_ANSWER(false);
+ }
+ 
+ bool BaseCompositor::IsCurrentSceneFocusAppLoading()
+@@ -598,5 +617,7 @@ ovr_enum_t BaseCompositor::GetLastPosePredictionIDs(uint32_t* pRenderPosePredict
+ 
+ ovr_enum_t BaseCompositor::GetPosesForFrame(uint32_t unPosePredictionID, TrackedDevicePose_t* pPoseArray, uint32_t unPoseArrayCount)
+ {
+-	STUBBED();
++	for (uint32_t i = 0; pPoseArray && i < unPoseArrayCount; i++)
++		pPoseArray[i] = {};
++	STUB_ANSWER(VRCompositorError_RequestFailed);
+ }
+diff --git a/OpenOVR/Reimpl/BaseExtendedDisplay.cpp b/OpenOVR/Reimpl/BaseExtendedDisplay.cpp
+index 74b2363..6d0e778 100644
+--- a/OpenOVR/Reimpl/BaseExtendedDisplay.cpp
++++ b/OpenOVR/Reimpl/BaseExtendedDisplay.cpp
+@@ -16,10 +16,22 @@ void BaseExtendedDisplay::GetWindowBounds(int32_t* pnX, int32_t* pnY, uint32_t*
+ 
+ void BaseExtendedDisplay::GetEyeOutputViewport(vr::EVREye eEye, uint32_t* pnX, uint32_t* pnY, uint32_t* pnWidth, uint32_t* pnHeight)
+ {
+-	STUBBED();
++	if (pnX)
++		*pnX = {};
++	if (pnY)
++		*pnY = {};
++	if (pnWidth)
++		*pnWidth = {};
++	if (pnHeight)
++		*pnHeight = {};
++	STUB_ANSWER();
+ }
+ 
+ void BaseExtendedDisplay::GetDXGIOutputInfo(int32_t* pnAdapterIndex, int32_t* pnAdapterOutputIndex)
+ {
+-	STUBBED();
++	if (pnAdapterIndex)
++		*pnAdapterIndex = {};
++	if (pnAdapterOutputIndex)
++		*pnAdapterOutputIndex = {};
++	STUB_ANSWER();
+ }
+diff --git a/OpenOVR/Reimpl/BaseHeadsetView.cpp b/OpenOVR/Reimpl/BaseHeadsetView.cpp
+index c9793e3..bd98554 100644
+--- a/OpenOVR/Reimpl/BaseHeadsetView.cpp
++++ b/OpenOVR/Reimpl/BaseHeadsetView.cpp
+@@ -41,5 +41,9 @@ void BaseHeadsetView::SetHeadsetViewBlendRange(float flStartPct, float flEndPct)
+ 
+ void BaseHeadsetView::GetHeadsetViewBlendRange(float* pStartPct, float* pEndPct)
+ {
+-	STUBBED();
++	if (pStartPct)
++		*pStartPct = {};
++	if (pEndPct)
++		*pEndPct = {};
++	STUB_ANSWER();
+ }
+diff --git a/OpenOVR/Reimpl/BaseInput.cpp b/OpenOVR/Reimpl/BaseInput.cpp
+index 1091a21..ca00cd2 100644
+--- a/OpenOVR/Reimpl/BaseInput.cpp
++++ b/OpenOVR/Reimpl/BaseInput.cpp
+@@ -78,7 +78,7 @@ static bool ReadJson(const std::wstring& path, Json::Value& result)
+ #endif
+ 
+ #ifndef ANDROID
+-	std::ifstream in(real_path, std::ios::binary);
++	std::ifstream in(std::filesystem::path(real_path), std::ios::binary);
+ 	if (in) {
+ 		std::stringstream contents;
+ 		contents << in.rdbuf();
+@@ -827,7 +827,10 @@ void BaseInput::LoadBindingsSet(const InteractionProfile& profile, const std::st
+ 				}
+ 
+ 				if (srcJson["mode"].asString() == "dpad") {
+-					LoadDpadAction(profile, importBasePath, inputName, srcJson["parameters"]["sub_mode"].asString(), action, bindings, isKnuckles);
++					float deadzone = DpadBindingInfo::dpadDeadzoneRadius;
++					if (srcJson["parameters"].isMember("deadzone_pct"))
++						deadzone = std::stof(srcJson["parameters"]["deadzone_pct"].asString()) / 100.f;
++					LoadDpadAction(profile, importBasePath, inputName, srcJson["parameters"]["sub_mode"].asString(), action, bindings, isKnuckles, deadzone);
+ 					continue;
+ 				}
+ 
+@@ -1034,7 +1037,7 @@ void BaseInput::LoadBindingsSet(const InteractionProfile& profile, const std::st
+ 	OOVR_FAILED_XR_ABORT(xrSuggestInteractionProfileBindings(xr_instance, &suggestedBindings));
+ }
+ 
+-void BaseInput::LoadDpadAction(const InteractionProfile& profile, const std::string& importBasePath, const std::string& inputName, const std::string& subMode, Action* action, std::vector<XrActionSuggestedBinding>& bindings, bool isKnuckles)
++void BaseInput::LoadDpadAction(const InteractionProfile& profile, const std::string& importBasePath, const std::string& inputName, const std::string& subMode, Action* action, std::vector<XrActionSuggestedBinding>& bindings, bool isKnuckles, float deadzone)
+ {
+ 	// special case for dpad: we need to create additional inputs and read them ourselves
+ 	// verify that we actually have an input that can be used as an dpad for this profile
+@@ -1052,6 +1055,7 @@ void BaseInput::LoadDpadAction(const InteractionProfile& profile, const std::str
+ 	}
+ 	DpadBindingInfo dpad_info;
+ 	dpad_info.direction = dir_iter->second;
++	dpad_info.deadzone = deadzone;
+ 
+ 	if (subMode != "touch" && subMode != "click") {
+ 		OOVR_LOGF("WARNING: Unknown dpad sub mode %s given, skipping binding", subMode.c_str());
+@@ -1509,23 +1513,23 @@ XrResult BaseInput::getBooleanOrDpadData(const InteractionProfile* profile, Acti
+ 			bool within_bounds = false;
+ 			switch (dpad_info.direction) {
+ 			case DpadBindingInfo::Direction::CENTER: {
+-				within_bounds = (radius <= DpadBindingInfo::dpadDeadzoneRadius);
++				within_bounds = (radius <= dpad_info.deadzone);
+ 				break;
+ 			}
+ 			case DpadBindingInfo::Direction::NORTH: {
+-				within_bounds = (radius > DpadBindingInfo::dpadDeadzoneRadius) && (angle > DpadBindingInfo::angle45deg && angle <= DpadBindingInfo::angle135deg);
++				within_bounds = (radius > dpad_info.deadzone) && (angle > DpadBindingInfo::angle45deg && angle <= DpadBindingInfo::angle135deg);
+ 				break;
+ 			}
+ 			case DpadBindingInfo::Direction::WEST: {
+-				within_bounds = (radius > DpadBindingInfo::dpadDeadzoneRadius) && (angle > DpadBindingInfo::angle135deg || angle <= -DpadBindingInfo::angle135deg);
++				within_bounds = (radius > dpad_info.deadzone) && (angle > DpadBindingInfo::angle135deg || angle <= -DpadBindingInfo::angle135deg);
+ 				break;
+ 			}
+ 			case DpadBindingInfo::Direction::SOUTH: {
+-				within_bounds = (radius > DpadBindingInfo::dpadDeadzoneRadius) && (angle > -DpadBindingInfo::angle135deg && angle <= -DpadBindingInfo::angle45deg);
++				within_bounds = (radius > dpad_info.deadzone) && (angle > -DpadBindingInfo::angle135deg && angle <= -DpadBindingInfo::angle45deg);
+ 				break;
+ 			}
+ 			case DpadBindingInfo::Direction::EAST: {
+-				within_bounds = (radius > DpadBindingInfo::dpadDeadzoneRadius) && (angle > -DpadBindingInfo::angle45deg && angle <= DpadBindingInfo::angle45deg);
++				within_bounds = (radius > dpad_info.deadzone) && (angle > -DpadBindingInfo::angle45deg && angle <= DpadBindingInfo::angle45deg);
+ 				break;
+ 			}
+ 			}
+@@ -1973,11 +1977,13 @@ EVRInputError BaseInput::GetBoneCount(VRActionHandle_t action, uint32_t* pBoneCo
+ }
+ EVRInputError BaseInput::GetBoneHierarchy(VRActionHandle_t action, VR_ARRAY_COUNT(unIndexArayCount) BoneIndex_t* pParentIndices, uint32_t unIndexArayCount)
+ {
+-	STUBBED();
++	STUB_ANSWER(VRInputError_NoData);
+ }
+ EVRInputError BaseInput::GetBoneName(VRActionHandle_t action, BoneIndex_t nBoneIndex, VR_OUT_STRING() char* pchBoneName, uint32_t unNameBufferSize)
+ {
+-	STUBBED();
++	if (pchBoneName && unNameBufferSize)
++		pchBoneName[0] = 0;
++	STUB_ANSWER(VRInputError_NoData);
+ }
+ EVRInputError BaseInput::GetSkeletalReferenceTransforms(VRActionHandle_t actionHandle, EVRSkeletalTransformSpace eTransformSpace, EVRSkeletalReferencePose eReferencePose, VR_ARRAY_COUNT(unTransformArrayCount) VRBoneTransform_t* pTransformArray, uint32_t unTransformArrayCount)
+ {
+@@ -2239,24 +2245,30 @@ EVRInputError BaseInput::GetSkeletalBoneDataCompressed(VRActionHandle_t action,
+     EVRSkeletalMotionRange eMotionRange, VR_OUT_BUFFER_COUNT(unCompressedSize) void* pvCompressedData, uint32_t unCompressedSize,
+     uint32_t* punRequiredCompressedSize, VRInputValueHandle_t ulRestrictToDevice)
+ {
+-	STUBBED();
++	if (punRequiredCompressedSize)
++		*punRequiredCompressedSize = {};
++	STUB_ANSWER(VRInputError_NoData);
+ }
+ EVRInputError BaseInput::GetSkeletalBoneDataCompressed(VRActionHandle_t action, EVRSkeletalMotionRange eMotionRange,
+     VR_OUT_BUFFER_COUNT(unCompressedSize) void* pvCompressedData, uint32_t unCompressedSize, uint32_t* punRequiredCompressedSize)
+ {
+-	STUBBED();
++	if (punRequiredCompressedSize)
++		*punRequiredCompressedSize = {};
++	STUB_ANSWER(VRInputError_NoData);
+ }
+ EVRInputError BaseInput::DecompressSkeletalBoneData(void* pvCompressedBuffer, uint32_t unCompressedBufferSize,
+     EVRSkeletalTransformSpace* peTransformSpace, VR_ARRAY_COUNT(unTransformArrayCount) VRBoneTransform_t* pTransformArray,
+     uint32_t unTransformArrayCount)
+ {
+ 
+-	STUBBED();
++	if (peTransformSpace)
++		*peTransformSpace = {};
++	STUB_ANSWER(VRInputError_NoData);
+ }
+ EVRInputError BaseInput::DecompressSkeletalBoneData(const void* pvCompressedBuffer, uint32_t unCompressedBufferSize, EVRSkeletalTransformSpace eTransformSpace,
+     VR_ARRAY_COUNT(unTransformArrayCount) VRBoneTransform_t* pTransformArray, uint32_t unTransformArrayCount)
+ {
+-	STUBBED();
++	STUB_ANSWER(VRInputError_NoData);
+ }
+ 
+ EVRInputError BaseInput::TriggerHapticVibrationAction(VRActionHandle_t action, float fStartSecondsFromNow, float fDurationSeconds,
+@@ -2502,20 +2514,22 @@ EVRInputError BaseInput::GetActionBindingInfo(VRActionHandle_t actionHandle, OOV
+ 
+ EVRInputError BaseInput::ShowActionOrigins(VRActionSetHandle_t actionSetHandle, VRActionHandle_t ulActionHandle)
+ {
+-	STUBBED();
++	STUB_ANSWER(VRInputError_None);
+ }
+ EVRInputError BaseInput::ShowBindingsForActionSet(VR_ARRAY_COUNT(unSetCount) VRActiveActionSet_t* pSets, uint32_t unSizeOfVRSelectedActionSet_t,
+     uint32_t unSetCount, VRInputValueHandle_t originToHighlight)
+ {
+ 
+-	STUBBED();
++	STUB_ANSWER(VRInputError_None);
+ }
+ 
+ EVRInputError BaseInput::GetComponentStateForBinding(const char* pchRenderModelName, const char* pchComponentName,
+     const OOVR_InputBindingInfo_t* pOriginInfo, uint32_t unBindingInfoSize, uint32_t unBindingInfoCount,
+     vr::RenderModel_ComponentState_t* pComponentState)
+ {
+-	STUBBED();
++	if (pComponentState)
++		*pComponentState = {};
++	STUB_ANSWER(VRInputError_NoData);
+ }
+ 
+ bool BaseInput::IsUsingLegacyInput()
+@@ -2528,7 +2542,7 @@ bool BaseInput::IsUsingLegacyInput()
+ EVRInputError BaseInput::OpenBindingUI(const char* pchAppKey, VRActionSetHandle_t ulActionSetHandle,
+     VRInputValueHandle_t ulDeviceHandle, bool bShowOnDesktop)
+ {
+-	STUBBED();
++	STUB_ANSWER(VRInputError_None);
+ }
+ 
+ EVRInputError BaseInput::GetBindingVariant(vr::VRInputValueHandle_t ulDevicePath, char* pchVariantArray, uint32_t unVariantArraySize)
+@@ -2673,7 +2687,11 @@ bool BaseInput::GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDevi
+ 	// Read the buttons
+ 
+ 	bindButton(ctrl.system, XR_NULL_HANDLE, vr::k_EButton_System);
+-	bindButton(ctrl.btnA, ctrl.btnATouch, vr::k_EButton_A);
++	// Games with an action manifest (Half-Life: Alyx) still read the legacy state, and Source 2's
++	// fallback takes k_EButton_A on either hand as a snap turn: only report it to legacy games (fix by int_el)
++	if (!hasLoadedActions) {
++		bindButton(ctrl.btnA, ctrl.btnATouch, vr::k_EButton_A);
++	}
+ 	bindButton(ctrl.menu, ctrl.menuTouch, vr::k_EButton_ApplicationMenu);
+ 	bindButton(ctrl.stickBtn, ctrl.stickBtnTouch, vr::k_EButton_SteamVR_Touchpad);
+ 	bindButton(XR_NULL_HANDLE, ctrl.trackpadTouch, vr::k_EButton_SteamVR_Touchpad);
+diff --git a/OpenOVR/Reimpl/BaseInput.h b/OpenOVR/Reimpl/BaseInput.h
+index 09286c4..0715a2b 100644
+--- a/OpenOVR/Reimpl/BaseInput.h
++++ b/OpenOVR/Reimpl/BaseInput.h
+@@ -539,6 +539,10 @@ private:
+ 		// The direction for this binding.
+ 		Direction direction = Direction::NORTH;
+ 
++		// The binding's own deadzone (its deadzone_pct), else dpadDeadzoneRadius. Half-Life: Alyx turns
++		// with a 75% dpad on the stick: at 0.5 a thumb passing over a loose stick to a face button turned.
++		float deadzone = dpadDeadzoneRadius;
++
+ 		// Is a click required for this binding
+ 		// false implies that a touch is required instead
+ 		bool click = false;
+@@ -811,7 +815,7 @@ private:
+ 
+ 	void LoadBindingsSet(const InteractionProfile& profile, const std::string& bindingsPath);
+ 
+-	void LoadDpadAction(const InteractionProfile& profile, const std::string& importBasePath, const std::string& inputName, const std::string& subMode, Action* action, std::vector<XrActionSuggestedBinding>& bindings, bool isKnuckles);
++	void LoadDpadAction(const InteractionProfile& profile, const std::string& importBasePath, const std::string& inputName, const std::string& subMode, Action* action, std::vector<XrActionSuggestedBinding>& bindings, bool isKnuckles, float deadzone);
+ 	void LoadDClickAction(const InteractionProfile& profile, const std::string& importBasePath, Action* action, std::vector<XrActionSuggestedBinding>& bindings);
+ 
+ 	void CreateLegacyActions();
+diff --git a/OpenOVR/Reimpl/BaseOverlay.cpp b/OpenOVR/Reimpl/BaseOverlay.cpp
+index f095f4e..90ca37a 100644
+--- a/OpenOVR/Reimpl/BaseOverlay.cpp
++++ b/OpenOVR/Reimpl/BaseOverlay.cpp
+@@ -294,7 +294,11 @@ EVROverlayError BaseOverlay::SetOverlayName(VROverlayHandle_t ulOverlayHandle, c
+ }
+ EVROverlayError BaseOverlay::GetOverlayImageData(VROverlayHandle_t ulOverlayHandle, void* pvBuffer, uint32_t unBufferSize, uint32_t* punWidth, uint32_t* punHeight)
+ {
+-	STUBBED();
++	if (punWidth)
++		*punWidth = {};
++	if (punHeight)
++		*punHeight = {};
++	STUB_ANSWER(VROverlayError_RequestFailed);
+ }
+ const char* BaseOverlay::GetOverlayErrorNameFromEnum(EVROverlayError error)
+ {
+@@ -333,15 +337,15 @@ const char* BaseOverlay::GetOverlayErrorNameFromEnum(EVROverlayError error)
+ 	string msg = "Unknown overlay error code: " + to_string(error);
+ 	OOVR_LOG(msg.c_str());
+ 
+-	STUBBED();
++	STUB_ANSWER("Unknown");
+ }
+ EVROverlayError BaseOverlay::SetOverlayRenderingPid(VROverlayHandle_t ulOverlayHandle, uint32_t unPID)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+ uint32_t BaseOverlay::GetOverlayRenderingPid(VROverlayHandle_t ulOverlayHandle)
+ {
+-	STUBBED();
++	STUB_ANSWER(0);
+ }
+ EVROverlayError BaseOverlay::SetOverlayFlag(VROverlayHandle_t ulOverlayHandle, VROverlayFlags eOverlayFlag, bool bEnabled)
+ {
+@@ -425,7 +429,9 @@ EVROverlayError BaseOverlay::SetOverlaySortOrder(VROverlayHandle_t ulOverlayHand
+ }
+ EVROverlayError BaseOverlay::GetOverlaySortOrder(VROverlayHandle_t ulOverlayHandle, uint32_t* punSortOrder)
+ {
+-	STUBBED();
++	if (punSortOrder)
++		*punSortOrder = {};
++	STUB_ANSWER(VROverlayError_RequestFailed);
+ }
+ EVROverlayError BaseOverlay::SetOverlayWidthInMeters(VROverlayHandle_t ulOverlayHandle, float fWidthInMeters)
+ {
+@@ -445,11 +451,13 @@ EVROverlayError BaseOverlay::GetOverlayWidthInMeters(VROverlayHandle_t ulOverlay
+ }
+ EVROverlayError BaseOverlay::SetOverlayCurvature(VROverlayHandle_t ulOverlayHandle, float fCurvature)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+ EVROverlayError BaseOverlay::GetOverlayCurvature(VROverlayHandle_t ulOverlayHandle, float* pfCurvature)
+ {
+-	STUBBED();
++	if (pfCurvature)
++		*pfCurvature = {};
++	STUB_ANSWER(VROverlayError_RequestFailed);
+ }
+ EVROverlayError BaseOverlay::SetOverlayAutoCurveDistanceRangeInMeters(VROverlayHandle_t ulOverlayHandle, float fMinDistanceInMeters, float fMaxDistanceInMeters)
+ {
+@@ -509,11 +517,17 @@ uint32_t BaseOverlay::GetOverlayRenderModel(VROverlayHandle_t ulOverlayHandle, c
+ 	if (pError)
+ 		*pError = VROverlayError_None;
+ 
+-	STUBBED();
++	if (pchValue && unBufferSize)
++		pchValue[0] = 0;
++	if (pColor)
++		*pColor = {};
++	if (pError)
++		*pError = VROverlayError_RequestFailed;
++	STUB_ANSWER(0);
+ }
+ EVROverlayError BaseOverlay::SetOverlayRenderModel(VROverlayHandle_t ulOverlayHandle, const char* pchRenderModel, const HmdColor_t* pColor)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+ EVROverlayError BaseOverlay::GetOverlayTransformType(VROverlayHandle_t ulOverlayHandle, VROverlayTransformType* peTransformType)
+ {
+@@ -559,19 +573,31 @@ EVROverlayError BaseOverlay::SetOverlayTransformTrackedDeviceRelative(VROverlayH
+ }
+ EVROverlayError BaseOverlay::GetOverlayTransformTrackedDeviceRelative(VROverlayHandle_t ulOverlayHandle, TrackedDeviceIndex_t* punTrackedDevice, HmdMatrix34_t* pmatTrackedDeviceToOverlayTransform)
+ {
+-	STUBBED();
++	if (punTrackedDevice)
++		*punTrackedDevice = {};
++	if (pmatTrackedDeviceToOverlayTransform)
++		*pmatTrackedDeviceToOverlayTransform = {};
++	STUB_ANSWER(VROverlayError_RequestFailed);
+ }
+ EVROverlayError BaseOverlay::SetOverlayTransformTrackedDeviceComponent(VROverlayHandle_t ulOverlayHandle, TrackedDeviceIndex_t unDeviceIndex, const char* pchComponentName)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+ EVROverlayError BaseOverlay::GetOverlayTransformTrackedDeviceComponent(VROverlayHandle_t ulOverlayHandle, TrackedDeviceIndex_t* punDeviceIndex, char* pchComponentName, uint32_t unComponentNameSize)
+ {
+-	STUBBED();
++	if (punDeviceIndex)
++		*punDeviceIndex = {};
++	if (pchComponentName && unComponentNameSize)
++		pchComponentName[0] = 0;
++	STUB_ANSWER(VROverlayError_RequestFailed);
+ }
+ EVROverlayError BaseOverlay::GetOverlayTransformOverlayRelative(VROverlayHandle_t ulOverlayHandle, VROverlayHandle_t* ulOverlayHandleParent, HmdMatrix34_t* pmatParentOverlayToOverlayTransform)
+ {
+-	STUBBED();
++	if (ulOverlayHandleParent)
++		*ulOverlayHandleParent = {};
++	if (pmatParentOverlayToOverlayTransform)
++		*pmatParentOverlayToOverlayTransform = {};
++	STUB_ANSWER(VROverlayError_RequestFailed);
+ }
+ EVROverlayError BaseOverlay::SetOverlayTransformOverlayRelative(VROverlayHandle_t ulOverlayHandle, VROverlayHandle_t ulOverlayHandleParent, const HmdMatrix34_t* pmatParentOverlayToOverlayTransform)
+ {
+@@ -580,17 +606,19 @@ EVROverlayError BaseOverlay::SetOverlayTransformOverlayRelative(VROverlayHandle_
+ }
+ EVROverlayError BaseOverlay::SetOverlayTransformCursor(VROverlayHandle_t ulCursorOverlayHandle, const HmdVector2_t* pvHotspot)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+ EVROverlayError BaseOverlay::GetOverlayTransformCursor(VROverlayHandle_t ulOverlayHandle, HmdVector2_t* pvHotspot)
+ {
+-	STUBBED();
++	if (pvHotspot)
++		*pvHotspot = {};
++	STUB_ANSWER(VROverlayError_RequestFailed);
+ }
+ EVROverlayError BaseOverlay::SetOverlayTransformProjection(VROverlayHandle_t ulOverlayHandle,
+     ETrackingUniverseOrigin eTrackingOrigin, const HmdMatrix34_t* pmatTrackingOriginToOverlayTransform,
+     const OOVR_VROverlayProjection_t* pProjection, EVREye eEye)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+ EVROverlayError BaseOverlay::ShowOverlay(VROverlayHandle_t ulOverlayHandle)
+ {
+@@ -611,7 +639,9 @@ bool BaseOverlay::IsOverlayVisible(VROverlayHandle_t ulOverlayHandle)
+ }
+ EVROverlayError BaseOverlay::GetTransformForOverlayCoordinates(VROverlayHandle_t ulOverlayHandle, ETrackingUniverseOrigin eTrackingOrigin, HmdVector2_t coordinatesInOverlay, HmdMatrix34_t* pmatTransform)
+ {
+-	STUBBED();
++	if (pmatTransform)
++		*pmatTransform = {};
++	STUB_ANSWER(VROverlayError_RequestFailed);
+ }
+ bool BaseOverlay::PollNextOverlayEvent(VROverlayHandle_t ulOverlayHandle, VREvent_t* pEvent, uint32_t eventSize)
+ {
+@@ -668,59 +698,65 @@ EVROverlayError BaseOverlay::SetOverlayMouseScale(VROverlayHandle_t ulOverlayHan
+ }
+ bool BaseOverlay::ComputeOverlayIntersection(VROverlayHandle_t ulOverlayHandle, const OOVR_VROverlayIntersectionParams_t* pParams, OOVR_VROverlayIntersectionResults_t* pResults)
+ {
+-	STUBBED();
++	if (pResults)
++		*pResults = {};
++	STUB_ANSWER(false);
+ }
+ bool BaseOverlay::HandleControllerOverlayInteractionAsMouse(VROverlayHandle_t ulOverlayHandle, TrackedDeviceIndex_t unControllerDeviceIndex)
+ {
+-	STUBBED();
++	STUB_ANSWER(false);
+ }
+ bool BaseOverlay::IsHoverTargetOverlay(VROverlayHandle_t ulOverlayHandle)
+ {
+-	STUBBED();
++	STUB_ANSWER(false);
+ }
+ VROverlayHandle_t BaseOverlay::GetGamepadFocusOverlay()
+ {
+-	STUBBED();
++	STUB_ANSWER(vr::k_ulOverlayHandleInvalid);
+ }
+ EVROverlayError BaseOverlay::SetGamepadFocusOverlay(VROverlayHandle_t ulNewFocusOverlay)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+ EVROverlayError BaseOverlay::SetOverlayNeighbor(EOverlayDirection eDirection, VROverlayHandle_t ulFrom, VROverlayHandle_t ulTo)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+ EVROverlayError BaseOverlay::MoveGamepadFocusToNeighbor(EOverlayDirection eDirection, VROverlayHandle_t ulFrom)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_RequestFailed);
+ }
+ EVROverlayError BaseOverlay::SetOverlayDualAnalogTransform(VROverlayHandle_t ulOverlay, EDualAnalogWhich eWhich, const HmdVector2_t& vCenter, float fRadius)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+ EVROverlayError BaseOverlay::GetOverlayDualAnalogTransform(VROverlayHandle_t ulOverlay, EDualAnalogWhich eWhich, HmdVector2_t* pvCenter, float* pfRadius)
+ {
+-	STUBBED();
++	if (pvCenter)
++		*pvCenter = {};
++	if (pfRadius)
++		*pfRadius = {};
++	STUB_ANSWER(VROverlayError_RequestFailed);
+ }
+ EVROverlayError BaseOverlay::SetOverlayDualAnalogTransform(VROverlayHandle_t ulOverlay, EDualAnalogWhich eWhich, const HmdVector2_t* pvCenter, float fRadius)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+ EVROverlayError BaseOverlay::TriggerLaserMouseHapticVibration(VROverlayHandle_t ulOverlayHandle, float fDurationSeconds, float fFrequency, float fAmplitude)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+ EVROverlayError BaseOverlay::SetOverlayCursor(VROverlayHandle_t ulOverlayHandle, VROverlayHandle_t ulCursorHandle)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+ EVROverlayError BaseOverlay::SetOverlayCursorPositionOverride(VROverlayHandle_t ulOverlayHandle, const HmdVector2_t* pvCursor)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+ EVROverlayError BaseOverlay::ClearOverlayCursorPositionOverride(VROverlayHandle_t ulOverlayHandle)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+ EVROverlayError BaseOverlay::SetOverlayTexture(VROverlayHandle_t ulOverlayHandle, const Texture_t* pTexture)
+ {
+@@ -762,27 +798,49 @@ EVROverlayError BaseOverlay::ClearOverlayTexture(VROverlayHandle_t ulOverlayHand
+ }
+ EVROverlayError BaseOverlay::SetOverlayRaw(VROverlayHandle_t ulOverlayHandle, void* pvBuffer, uint32_t unWidth, uint32_t unHeight, uint32_t unDepth)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+ EVROverlayError BaseOverlay::SetOverlayFromFile(VROverlayHandle_t ulOverlayHandle, const char* pchFilePath)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+ EVROverlayError BaseOverlay::GetOverlayTexture(VROverlayHandle_t ulOverlayHandle, void** pNativeTextureHandle, void* pNativeTextureRef, uint32_t* pWidth, uint32_t* pHeight, uint32_t* pNativeFormat, ETextureType* pAPIType, EColorSpace* pColorSpace, VRTextureBounds_t* pTextureBounds)
+ {
+-	STUBBED();
++	if (pNativeTextureHandle)
++		*pNativeTextureHandle = {};
++	if (pWidth)
++		*pWidth = {};
++	if (pHeight)
++		*pHeight = {};
++	if (pNativeFormat)
++		*pNativeFormat = {};
++	if (pAPIType)
++		*pAPIType = {};
++	if (pColorSpace)
++		*pColorSpace = {};
++	if (pTextureBounds)
++		*pTextureBounds = {};
++	STUB_ANSWER(VROverlayError_RequestFailed);
+ }
+ EVROverlayError BaseOverlay::ReleaseNativeOverlayHandle(VROverlayHandle_t ulOverlayHandle, void* pNativeTextureHandle)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+ EVROverlayError BaseOverlay::GetOverlayTextureSize(VROverlayHandle_t ulOverlayHandle, uint32_t* pWidth, uint32_t* pHeight)
+ {
+-	STUBBED();
++	if (pWidth)
++		*pWidth = {};
++	if (pHeight)
++		*pHeight = {};
++	STUB_ANSWER(VROverlayError_RequestFailed);
+ }
+ EVROverlayError BaseOverlay::CreateDashboardOverlay(const char* pchOverlayKey, const char* pchOverlayFriendlyName, VROverlayHandle_t* pMainHandle, VROverlayHandle_t* pThumbnailHandle)
+ {
+-	STUBBED();
++	if (pMainHandle)
++		*pMainHandle = {};
++	if (pThumbnailHandle)
++		*pThumbnailHandle = {};
++	STUB_ANSWER(VROverlayError_RequestFailed);
+ }
+ bool BaseOverlay::IsDashboardVisible()
+ {
+@@ -792,23 +850,25 @@ bool BaseOverlay::IsDashboardVisible()
+ }
+ bool BaseOverlay::IsActiveDashboardOverlay(VROverlayHandle_t ulOverlayHandle)
+ {
+-	STUBBED();
++	STUB_ANSWER(false);
+ }
+ EVROverlayError BaseOverlay::SetDashboardOverlaySceneProcess(VROverlayHandle_t ulOverlayHandle, uint32_t unProcessId)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+ EVROverlayError BaseOverlay::GetDashboardOverlaySceneProcess(VROverlayHandle_t ulOverlayHandle, uint32_t* punProcessId)
+ {
+-	STUBBED();
++	if (punProcessId)
++		*punProcessId = {};
++	STUB_ANSWER(VROverlayError_RequestFailed);
+ }
+ void BaseOverlay::ShowDashboard(const char* pchOverlayToShow)
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ TrackedDeviceIndex_t BaseOverlay::GetPrimaryDashboardDevice()
+ {
+-	STUBBED();
++	STUB_ANSWER(vr::k_unTrackedDeviceIndexInvalid);
+ }
+ EVROverlayError BaseOverlay::ShowKeyboardWithDispatch(EGamepadTextInputMode eInputMode, EGamepadTextInputLineMode eLineInputMode,
+     const char* pchDescription, uint32_t unCharMax, const char* pchExistingText, bool bUseMinimalMode, uint64_t uUserValue,
+@@ -869,7 +929,7 @@ EVROverlayError BaseOverlay::ShowKeyboard(EGamepadTextInputMode eInputMode, EGam
+ EVROverlayError BaseOverlay::ShowKeyboard(EGamepadTextInputMode eInputMode, EGamepadTextInputLineMode eLineInputMode, uint32_t unFlags,
+     const char* pchDescription, uint32_t unCharMax, const char* pchExistingText, uint64_t uUserValue)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_RequestFailed);
+ }
+ EVROverlayError BaseOverlay::ShowKeyboardForOverlay(VROverlayHandle_t ulOverlayHandle,
+     EGamepadTextInputMode eInputMode, EGamepadTextInputLineMode eLineInputMode,
+@@ -889,7 +949,7 @@ EVROverlayError BaseOverlay::ShowKeyboardForOverlay(VROverlayHandle_t ulOverlayH
+     EGamepadTextInputLineMode eLineInputMode, uint32_t unFlags, const char* pchDescription, uint32_t unCharMax,
+     const char* pchExistingText, uint64_t uUserValue)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_RequestFailed);
+ }
+ uint32_t BaseOverlay::GetKeyboardText(char* pchText, uint32_t cchText)
+ {
+@@ -940,36 +1000,40 @@ void BaseOverlay::SetKeyboardTransformAbsolute(ETrackingUniverseOrigin eTracking
+ }
+ void BaseOverlay::SetKeyboardPositionForOverlay(VROverlayHandle_t ulOverlayHandle, HmdRect2_t avoidRect)
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ EVROverlayError BaseOverlay::SetOverlayIntersectionMask(VROverlayHandle_t ulOverlayHandle, OOVR_VROverlayIntersectionMaskPrimitive_t* pMaskPrimitives, uint32_t unNumMaskPrimitives, uint32_t unPrimitiveSize)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+ EVROverlayError BaseOverlay::GetOverlayFlags(VROverlayHandle_t ulOverlayHandle, uint32_t* pFlags)
+ {
+-	STUBBED();
++	if (pFlags)
++		*pFlags = {};
++	STUB_ANSWER(VROverlayError_RequestFailed);
+ }
+ BaseOverlay::VRMessageOverlayResponse BaseOverlay::ShowMessageOverlay(const char* pchText, const char* pchCaption, const char* pchButton0Text, const char* pchButton1Text, const char* pchButton2Text, const char* pchButton3Text)
+ {
+-	STUBBED();
++	STUB_ANSWER(VRMessageOverlayResponse_CouldntFindSystemOverlay);
+ }
+ void BaseOverlay::CloseMessageOverlay()
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ 
+ EVROverlayError BaseOverlay::SetOverlayPreCurvePitch(vr::VROverlayHandle_t ulOverlayHandle, float fRadians)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+ 
+ EVROverlayError BaseOverlay::GetOverlayPreCurvePitch(vr::VROverlayHandle_t ulOverlayHandle, float* pfRadians)
+ {
+-	STUBBED();
++	if (pfRadians)
++		*pfRadians = {};
++	STUB_ANSWER(VROverlayError_RequestFailed);
+ }
+ 
+ EVROverlayError BaseOverlay::WaitFrameSync(uint32_t nTimeoutMs)
+ {
+-	STUBBED();
++	STUB_ANSWER(VROverlayError_None);
+ }
+diff --git a/OpenOVR/Reimpl/BaseOverlayView.cpp b/OpenOVR/Reimpl/BaseOverlayView.cpp
+index 5003efb..6838340 100644
+--- a/OpenOVR/Reimpl/BaseOverlayView.cpp
++++ b/OpenOVR/Reimpl/BaseOverlayView.cpp
+@@ -23,7 +23,9 @@
+ vr::EVROverlayError BaseOverlayView::AcquireOverlayView(vr::VROverlayHandle_t ulOverlayHandle,
+     OOVR_VRNativeDevice_t* pNativeDevice, OOVR_VROverlayView_t* pOverlayView, uint32_t unOverlayViewSize)
+ {
+-	STUBBED();
++	if (pNativeDevice)
++		*pNativeDevice = {};
++	STUB_ANSWER(vr::VROverlayError_RequestFailed);
+ }
+ 
+ /** Release an acquired OverlayView_t
+@@ -42,11 +44,11 @@ vr::EVROverlayError BaseOverlayView::ReleaseOverlayView(OOVR_VROverlayView_t* pO
+ /** Posts an overlay event */
+ void BaseOverlayView::PostOverlayEvent(vr::VROverlayHandle_t ulOverlayHandle, const vr::VREvent_t* pvrEvent)
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ 
+ /** Determines whether this process is permitted to view an overlay's content. */
+ bool BaseOverlayView::IsViewingPermitted(vr::VROverlayHandle_t ulOverlayHandle)
+ {
+-	STUBBED();
++	STUB_ANSWER(false);
+ }
+diff --git a/OpenOVR/Reimpl/BaseRenderModels.cpp b/OpenOVR/Reimpl/BaseRenderModels.cpp
+index f19f598..2271627 100644
+--- a/OpenOVR/Reimpl/BaseRenderModels.cpp
++++ b/OpenOVR/Reimpl/BaseRenderModels.cpp
+@@ -312,7 +312,7 @@ void BaseRenderModels::FreeTexture(RenderModel_TextureMap_t* texture)
+ 
+ EVRRenderModelError BaseRenderModels::LoadTextureD3D11_Async(TextureID_t textureId, void* pD3D11Device, void** ppD3D11Texture2D)
+ {
+-	STUBBED();
++	STUB_ANSWER(VRRenderModelError_NotSupported);
+ }
+ 
+ EVRRenderModelError BaseRenderModels::LoadIntoTextureD3D11_Async(TextureID_t textureId, void* pDstTexture)
+@@ -376,7 +376,7 @@ EVRRenderModelError BaseRenderModels::LoadIntoTextureD3D11_Async(TextureID_t tex
+ 
+ void BaseRenderModels::FreeTextureD3D11(void* pD3D11Texture2D)
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ 
+ uint32_t BaseRenderModels::GetRenderModelName(uint32_t unRenderModelIndex, VR_OUT_STRING() char* pchRenderModelName, uint32_t unRenderModelNameLen)
+@@ -634,7 +634,7 @@ bool BaseRenderModels::TryGetComponentState(ITrackedDevice::TrackedDeviceType ha
+ 
+ bool BaseRenderModels::RenderModelHasComponent(const char* pchRenderModelName, const char* pchComponentName)
+ {
+-	STUBBED();
++	STUB_ANSWER(false);
+ }
+ 
+ uint32_t BaseRenderModels::GetRenderModelThumbnailURL(const char* pchRenderModelName, VR_OUT_STRING() char* pchThumbnailURL, uint32_t unThumbnailURLLen, EVRRenderModelError* peError)
+@@ -642,7 +642,11 @@ uint32_t BaseRenderModels::GetRenderModelThumbnailURL(const char* pchRenderModel
+ 	if (peError)
+ 		*peError = VRRenderModelError_None;
+ 
+-	STUBBED();
++	if (pchThumbnailURL && unThumbnailURLLen)
++		pchThumbnailURL[0] = 0;
++	if (peError)
++		*peError = VRRenderModelError_NotSupported;
++	STUB_ANSWER(0);
+ }
+ 
+ uint32_t BaseRenderModels::GetRenderModelOriginalPath(const char* pchRenderModelName, VR_OUT_STRING() char* pchOriginalPath, uint32_t unOriginalPathLen, EVRRenderModelError* peError)
+@@ -650,7 +654,11 @@ uint32_t BaseRenderModels::GetRenderModelOriginalPath(const char* pchRenderModel
+ 	if (peError)
+ 		*peError = VRRenderModelError_None;
+ 
+-	STUBBED();
++	if (pchOriginalPath && unOriginalPathLen)
++		pchOriginalPath[0] = 0;
++	if (peError)
++		*peError = VRRenderModelError_NotSupported;
++	STUB_ANSWER(0);
+ }
+ 
+ const char* BaseRenderModels::GetRenderModelErrorNameFromEnum(EVRRenderModelError error)
+diff --git a/OpenOVR/Reimpl/BaseSettings.cpp b/OpenOVR/Reimpl/BaseSettings.cpp
+index 9814616..8629439 100644
+--- a/OpenOVR/Reimpl/BaseSettings.cpp
++++ b/OpenOVR/Reimpl/BaseSettings.cpp
+@@ -59,7 +59,7 @@ const char* BaseSettings::GetSettingsErrorNameFromEnum(EVRSettingsError eError)
+ 		return "IPC Failed";
+ 	}
+ 	OOVR_LOG(to_string(eError).c_str());
+-	STUBBED_BASIC();
++	STUB_ANSWER("Unknown");
+ }
+ bool BaseSettings::Sync(bool bForce, EVRSettingsError* peError)
+ {
+@@ -317,12 +317,16 @@ void BaseSettings::RemoveSection(const char* pchSection, EVRSettingsError* peErr
+ 	if (peError)
+ 		*peError = VRSettingsError_None;
+ 
+-	STUBBED_BASIC();
++	if (peError)
++		*peError = {};
++	STUB_ANSWER();
+ }
+ void BaseSettings::RemoveKeyInSection(const char* pchSection, const char* pchSettingsKey, EVRSettingsError* peError)
+ {
+ 	if (peError)
+ 		*peError = VRSettingsError_None;
+ 
+-	STUBBED();
++	if (peError)
++		*peError = {};
++	STUB_ANSWER();
+ }
+diff --git a/OpenOVR/Reimpl/BaseSystem.cpp b/OpenOVR/Reimpl/BaseSystem.cpp
+index 60b5264..0f2f88b 100644
+--- a/OpenOVR/Reimpl/BaseSystem.cpp
++++ b/OpenOVR/Reimpl/BaseSystem.cpp
+@@ -130,7 +130,7 @@ bool BaseSystem::GetTimeSinceLastVsync(float* pfSecondsSinceLastVsync, uint64_t*
+ 
+ int32_t BaseSystem::GetD3D9AdapterIndex()
+ {
+-	STUBBED();
++	STUB_ANSWER(0);
+ }
+ 
+ void BaseSystem::GetDXGIOutputInfo(int32_t* adapterIndex)
+@@ -660,7 +660,7 @@ bool BaseSystem::PollNextEventWithPose(ETrackingUniverseOrigin eOrigin, VREvent_
+ 
+ const char* BaseSystem::GetEventTypeNameFromEnum(EVREventType eType)
+ {
+-	STUBBED();
++	STUB_ANSWER("Unknown");
+ }
+ 
+ HiddenAreaMesh_t BaseSystem::GetHiddenAreaMesh(EVREye eEye, EHiddenAreaMeshType type)
+@@ -782,12 +782,12 @@ const char* BaseSystem::GetControllerAxisTypeNameFromEnum(EVRControllerAxisType
+ 
+ bool BaseSystem::CaptureInputFocus()
+ {
+-	STUBBED();
++	STUB_ANSWER(false);
+ }
+ 
+ void BaseSystem::ReleaseInputFocus()
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ 
+ bool BaseSystem::IsInputFocusCapturedByAnotherProcess()
+@@ -797,12 +797,12 @@ bool BaseSystem::IsInputFocusCapturedByAnotherProcess()
+ 
+ uint32_t BaseSystem::DriverDebugRequest(vr::TrackedDeviceIndex_t unDeviceIndex, const char* pchRequest, char* pchResponseBuffer, uint32_t unResponseBufferSize)
+ {
+-	STUBBED();
++	STUB_ANSWER(0);
+ }
+ 
+ vr::EVRFirmwareError BaseSystem::PerformFirmwareUpdate(vr::TrackedDeviceIndex_t unDeviceIndex)
+ {
+-	STUBBED();
++	STUB_ANSWER(VRFirmwareError_Fail);
+ }
+ 
+ void BaseSystem::AcknowledgeQuit_Exiting()
+@@ -812,12 +812,14 @@ void BaseSystem::AcknowledgeQuit_Exiting()
+ 
+ void BaseSystem::AcknowledgeQuit_UserPrompt()
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ 
+ uint32_t BaseSystem::GetAppContainerFilePaths(VR_OUT_STRING() char* pchBuffer, uint32_t unBufferSize)
+ {
+-	STUBBED();
++	if (pchBuffer && unBufferSize)
++		pchBuffer[0] = 0;
++	STUB_ANSWER(0);
+ }
+ 
+ const char* BaseSystem::GetRuntimeVersion()
+@@ -839,12 +841,12 @@ HmdMatrix44_t BaseSystem::GetProjectionMatrix(EVREye eye, float znear, float zfa
+ 
+ void BaseSystem::PerformanceTestEnableCapture(bool bEnable)
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ 
+ void BaseSystem::PerformanceTestReportFidelityLevelChange(int nFidelityLevel)
+ {
+-	STUBBED();
++	STUB_ANSWER();
+ }
+ 
+ // Tracking origin stuff
+diff --git a/OpenOVR/Reimpl/CVRCompositor.cpp b/OpenOVR/Reimpl/CVRCompositor.cpp
+index dc0cab9..8d12d3d 100644
+--- a/OpenOVR/Reimpl/CVRCompositor.cpp
++++ b/OpenOVR/Reimpl/CVRCompositor.cpp
+@@ -32,10 +32,10 @@ IVRCompositor_015::EVRCompositorError CVRCompositor_015::RequestScreenshot(EVRSc
+     const char* pchDestinationFileName, const char* pchVRDestinationFileName)
+ {
+ 
+-	STUBBED();
++	STUB_ANSWER(IVRCompositor_015::VRCompositorError_RequestFailed);
+ }
+ 
+ EVRScreenshotType CVRCompositor_015::GetCurrentScreenshotType()
+ {
+-	STUBBED();
++	STUB_ANSWER(VRScreenshotType_None);
+ }
+diff --git a/OpenOVR/Reimpl/CVROverlay.cpp b/OpenOVR/Reimpl/CVROverlay.cpp
+index faeea0e..e632d4d 100644
+--- a/OpenOVR/Reimpl/CVROverlay.cpp
++++ b/OpenOVR/Reimpl/CVROverlay.cpp
+@@ -35,7 +35,19 @@ vr::EVROverlayError CVROverlay_011::GetOverlayTexture(vr::VROverlayHandle_t ulOv
+ {
+ 
+ 	// It should be fairly simple, but it's unlikely to be used so I can't be bothered implementing it now
+-	STUBBED();
++	if (pNativeTextureHandle)
++		*pNativeTextureHandle = {};
++	if (pWidth)
++		*pWidth = {};
++	if (pHeight)
++		*pHeight = {};
++	if (pNativeFormat)
++		*pNativeFormat = {};
++	if (pAPI)
++		*pAPI = {};
++	if (pColorSpace)
++		*pColorSpace = {};
++	STUB_ANSWER(vr::VROverlayError_RequestFailed);
+ }
+ 
+ vr::EVROverlayError CVROverlay_013::GetOverlayTexture(vr::VROverlayHandle_t ulOverlayHandle, void** pNativeTextureHandle,
+@@ -44,5 +56,17 @@ vr::EVROverlayError CVROverlay_013::GetOverlayTexture(vr::VROverlayHandle_t ulOv
+ {
+ 
+ 	// It should be fairly simple, but it's unlikely to be used so I can't be bothered implementing it now
+-	STUBBED();
++	if (pNativeTextureHandle)
++		*pNativeTextureHandle = {};
++	if (pWidth)
++		*pWidth = {};
++	if (pHeight)
++		*pHeight = {};
++	if (pNativeFormat)
++		*pNativeFormat = {};
++	if (pAPI)
++		*pAPI = {};
++	if (pColorSpace)
++		*pColorSpace = {};
++	STUB_ANSWER(vr::VROverlayError_RequestFailed);
+ }
+diff --git a/OpenOVR/logging.cpp b/OpenOVR/logging.cpp
+index 11b88c5..8c823f7 100644
+--- a/OpenOVR/logging.cpp
++++ b/OpenOVR/logging.cpp
+@@ -16,7 +16,7 @@
+ #ifdef _WIN32
+ #include <direct.h> // _mkdir
+ #endif
+-#ifdef __GLIBCXX__
++#if defined(__GLIBCXX__) && !defined(_WIN32)
+ #include <unistd.h>
+ #endif
+ 
+@@ -135,9 +135,15 @@ std::string GetEnv(const std::string& var)
+ #ifdef ANDROID
+ #include <android/log.h>
+ #else
+-static std::ofstream stream;
++// Built on first use: other files' static constructors log (Config reads its
++// file while it loads), and mingw may run them before this file's.
++static std::ofstream& log_stream()
++{
++	static std::ofstream stream;
++	return stream;
++}
+ 
+-#ifdef __GLIBCXX__
++#if defined(__GLIBCXX__) && !defined(_WIN32)
+ #include <ext/stdio_filebuf.h>
+ 
+ // We need stream_fd to be thread-safe and signal-safe.
+@@ -164,7 +170,7 @@ static FILE* cfile(std::ofstream& ofs)
+ 
+ static void init_stream()
+ {
+-	if (!stream.is_open()) {
++	if (!log_stream().is_open()) {
+ 		string outputFilePath = "opencomposite.log";
+ 
+ 		// Try and write to standard location
+@@ -188,16 +194,16 @@ static void init_stream()
+ 			outputFilePath = outputFolder + "/" + outputFilePath;
+ #endif
+ 
+-		stream.open(outputFilePath.c_str());
+-#ifdef __GLIBCXX__
+-		stream_fd.store(fileno(cfile(stream)), std::memory_order::seq_cst);
++		log_stream().open(outputFilePath.c_str());
++#if defined(__GLIBCXX__) && !defined(_WIN32)
++		stream_fd.store(fileno(cfile(log_stream())), std::memory_order::seq_cst);
+ #endif
+ 	}
+ }
+ 
+ void oovr_printf_safe(const char* format, ...)
+ {
+-#ifdef __GLIBCXX__
++#if defined(__GLIBCXX__) && !defined(_WIN32)
+ 	int fd = stream_fd.load(std::memory_order::seq_cst);
+ 	if (fd < 0) {
+ 		return;
+@@ -232,7 +238,7 @@ void oovr_printf_safe(const char* format, ...)
+ 
+ void oovr_flush_safe()
+ {
+-#ifdef __GLIBCXX__
++#if defined(__GLIBCXX__) && !defined(_WIN32)
+ 	int fd = stream_fd.load(std::memory_order::seq_cst);
+ 	if (fd < 0) {
+ 		return;
+@@ -253,7 +259,7 @@ void oovr_log_raw(const char* file, long line, const char* func, const char* msg
+ 	__android_log_print(ANDROID_LOG_INFO, "OpenComposite", "%s:%d \t %s", func, line, msg);
+ #else
+ 	init_stream();
+-	stream << "[" << format_time() << "] " << func << ":" << line << "\t- " << (msg ? msg : "NULL") << std::endl;
++	log_stream() << "[" << format_time() << "] " << func << ":" << line << "\t- " << (msg ? msg : "NULL") << std::endl;
+ 
+ 	// Write it to stdout
+ 	// TODO on Windows, write it into the debug log
+@@ -305,7 +311,7 @@ OC_NORETURN void oovr_abort_raw_va(const char* file, long line, const char* func
+ #ifdef ANDROID
+ 	__android_log_print(ANDROID_LOG_ERROR, "OpenComposite", "ERROR: %s:%d \t %s", func, line, buff);
+ #else
+-	stream << std::flush;
++	log_stream() << std::flush;
+ #endif
+ 
+ 	OOVR_MESSAGE(buff, title);
+diff --git a/OpenOVR/logging.h b/OpenOVR/logging.h
+index bf95c4a..0498bd5 100644
+--- a/OpenOVR/logging.h
++++ b/OpenOVR/logging.h
+@@ -36,7 +36,7 @@ std::string GetEnv(const std::string& var);
+ 	} while (0)
+ #define OOVR_ABORTF(msg, ...)                                                        \
+ 	do {                                                                             \
+-		oovr_abort_raw(__FILE__, __LINE__, __FUNCTION__, msg, nullptr, __VA_ARGS__); \
++		oovr_abort_raw(__FILE__, __LINE__, __FUNCTION__, msg, nullptr __VA_OPT__(,) __VA_ARGS__); \
+ 	} while (0)
+ 
+ /**
+@@ -54,7 +54,7 @@ std::string GetEnv(const std::string& var);
+ #define OOVR_SOFT_ABORTF(msg, ...)                                                                      \
+ 	do {                                                                                                \
+ 		static int soft_abort_hit_count = 0;                                                            \
+-		oovr_soft_abort_raw(__FILE__, __LINE__, __FUNCTION__, &soft_abort_hit_count, msg, __VA_ARGS__); \
++		oovr_soft_abort_raw(__FILE__, __LINE__, __FUNCTION__, &soft_abort_hit_count, msg __VA_OPT__(,) __VA_ARGS__); \
+ 	} while (0)
+ 
+ // Work on GCC since it needs some varargs, and the actual value doesn't matter
+@@ -146,3 +146,10 @@ void oovr_message_raw(const char* message, const char* title);
+ 		std::string str = "Hit stubbed file at " __FILE__ ":" + std::to_string(__LINE__) + " func " + std::string(__func__); \
+ 		OOVR_ABORT(str.c_str());                                                                                             \
+ 	} while (0)
++
++// A query or no-op with a harmless answer: log once and give it, so a game can't die on a query.
++#define STUB_ANSWER(...)                                 \
++	do {                                                 \
++		OOVR_LOG_ONCEF("Stub answered: %s", __func__);   \
++		return __VA_ARGS__;                              \
++	} while (0)
+diff --git a/RuntimeExtensions/XR_META_performance_metrics.h b/RuntimeExtensions/XR_META_performance_metrics.h
+new file mode 100644
+index 0000000..e19c1df
+--- /dev/null
++++ b/RuntimeExtensions/XR_META_performance_metrics.h
+@@ -0,0 +1,61 @@
++/*
++ * XR_META_performance_metrics, for OpenXR SDKs older than the extension
++ * (the bundled one): the types and functions as the OpenXR registry defines
++ * them (extension 233). Used for real frame timing in XrBackend.cpp.
++ */
++#ifndef XR_META_PERFORMANCE_METRICS_COMPAT_H
++#define XR_META_PERFORMANCE_METRICS_COMPAT_H 1
++
++#include <openxr/openxr.h>
++
++#ifndef XR_META_performance_metrics
++#define XR_META_performance_metrics 1
++#define XR_META_performance_metrics_SPEC_VERSION 2
++#define XR_META_PERFORMANCE_METRICS_EXTENSION_NAME "XR_META_performance_metrics"
++
++#define XR_TYPE_PERFORMANCE_METRICS_STATE_META ((XrStructureType)1000232001)
++#define XR_TYPE_PERFORMANCE_METRICS_COUNTER_META ((XrStructureType)1000232002)
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef enum XrPerformanceMetricsCounterUnitMETA {
++	XR_PERFORMANCE_METRICS_COUNTER_UNIT_GENERIC_META = 0,
++	XR_PERFORMANCE_METRICS_COUNTER_UNIT_PERCENTAGE_META = 1,
++	XR_PERFORMANCE_METRICS_COUNTER_UNIT_MILLISECONDS_META = 2,
++	XR_PERFORMANCE_METRICS_COUNTER_UNIT_BYTES_META = 3,
++	XR_PERFORMANCE_METRICS_COUNTER_UNIT_HERTZ_META = 4,
++	XR_PERFORMANCE_METRICS_COUNTER_UNIT_MAX_ENUM_META = 0x7FFFFFFF
++} XrPerformanceMetricsCounterUnitMETA;
++typedef XrFlags64 XrPerformanceMetricsCounterFlagsMETA;
++
++static const XrPerformanceMetricsCounterFlagsMETA XR_PERFORMANCE_METRICS_COUNTER_ANY_VALUE_VALID_BIT_META = 0x00000001;
++static const XrPerformanceMetricsCounterFlagsMETA XR_PERFORMANCE_METRICS_COUNTER_UINT_VALUE_VALID_BIT_META = 0x00000002;
++static const XrPerformanceMetricsCounterFlagsMETA XR_PERFORMANCE_METRICS_COUNTER_FLOAT_VALUE_VALID_BIT_META = 0x00000004;
++
++typedef struct XrPerformanceMetricsStateMETA {
++	XrStructureType type;
++	const void* XR_MAY_ALIAS next;
++	XrBool32 enabled;
++} XrPerformanceMetricsStateMETA;
++
++typedef struct XrPerformanceMetricsCounterMETA {
++	XrStructureType type;
++	const void* XR_MAY_ALIAS next;
++	XrPerformanceMetricsCounterFlagsMETA counterFlags;
++	XrPerformanceMetricsCounterUnitMETA counterUnit;
++	uint32_t uintValue;
++	float floatValue;
++} XrPerformanceMetricsCounterMETA;
++
++typedef XrResult(XRAPI_PTR* PFN_xrEnumeratePerformanceMetricsCounterPathsMETA)(XrInstance instance, uint32_t counterPathCapacityInput, uint32_t* counterPathCountOutput, XrPath* counterPaths);
++typedef XrResult(XRAPI_PTR* PFN_xrSetPerformanceMetricsStateMETA)(XrSession session, const XrPerformanceMetricsStateMETA* state);
++typedef XrResult(XRAPI_PTR* PFN_xrGetPerformanceMetricsStateMETA)(XrSession session, XrPerformanceMetricsStateMETA* state);
++typedef XrResult(XRAPI_PTR* PFN_xrQueryPerformanceMetricsCounterMETA)(XrSession session, XrPath counterPath, XrPerformanceMetricsCounterMETA* counter);
++
++#ifdef __cplusplus
++}
++#endif
++#endif
++#endif
+diff --git a/scripts/stubs.py b/scripts/stubs.py
+index f7edb8f..3c7ad1f 100644
+--- a/scripts/stubs.py
++++ b/scripts/stubs.py
+@@ -91,6 +91,7 @@ with open(output_dir / "stubs.gen.cpp", "w", newline='\n') as impl:
+     impl.write('#include "Reimpl/Interfaces.h"\n')
+     impl.write(f'#include "{bases_header_fn.name}"\n')
+     impl.write('#include "Misc/Config.h"\n')
++    impl.write('#include "Misc/msvc_aggregate_returns.h"\n')
+ 
+     for iface in interfaces:
+         codegen.write_stubs(impl, iface)
+diff --git a/scripts/stubs/codegen.py b/scripts/stubs/codegen.py
+index 39cebd4..f88cf33 100644
+--- a/scripts/stubs/codegen.py
++++ b/scripts/stubs/codegen.py
+@@ -7,6 +7,17 @@ from stubs.interface_spec import InterfaceSpec
+ cflag_spec = re.compile(r"\[(?P<name>\w+)\]\s*=\s*(?P<value>.*)")
+ 
+ 
++# Structs the interfaces return by value. MSVC passes the result pointer of such a method after `this`, GCC
++# before it; under mingw the constructors send these vtable slots through thunks that swap the two (see
++# OpenOVR/Misc/msvc_aggregate_returns.h). The thunks only work for structs larger than 8 bytes, which GCC also
++# returns through the pointer: a new struct return type has to be checked and added here.
++MSVC_AGGREGATE_RETURNS = {"HmdMatrix34_t", "HmdMatrix44_t", "HmdColor_t", "HiddenAreaMesh_t", "DistortionCoordinates_t"}
++
++
++def _returns_aggregate(return_type: str) -> bool:
++    return return_type.split("::")[-1].strip() in MSVC_AGGREGATE_RETURNS
++
++
+ def write_header(filename, iface):
+     header = open(filename, "w", newline='\n')
+     header.write("#pragma once\n")
+@@ -76,9 +87,22 @@ std::shared_ptr<{cls}> GetCreate{getter_name}() {{
+         cname = ver.proxy_class_name()
+         namespace = ver.namespace()
+ 
++        # The interface methods fill the vtable in declaration order, then _GetStatFuncList, Delete and the two
++        # entries of the destructor (CVRCommon's is virtual): the copy needs all of them, as Delete() deletes
++        # through it
++        aggregate_slots = [i for i, f in enumerate(ver.functions) if _returns_aggregate(f.return_type)]
++        ctor_body = ""
++        if aggregate_slots:
++            slots = ", ".join(str(i) for i in aggregate_slots)
++            ctor_body = ("\n#ifdef __MINGW32__\n"
++                         "\tstatic void** const vtable = oc_msvc_aggregate_return_vtable(*(void***)this, "
++                         f"{len(ver.functions) + 4}, {{ {slots} }});\n"
++                         "\t*(void***)this = vtable;\n"
++                         "#endif\n")
++
+         fi.write(f"""
+ // Misc for {cname}:
+-{cname}::{cname}() : base(GetCreate{ver.getter_name()}()) {{}}
++{cname}::{cname}() : base(GetCreate{ver.getter_name()}()) {{{ctor_body}}}
+ // Interface methods for {cname}:
+ """.lstrip())
+ 
+@@ -126,9 +150,11 @@ def _build_fntable(fi, ver: InterfaceDef):
+     fi.write(f"// FnTable for {cname}:\n")
+     fi.write(f"static {cname} *{inst_name} = NULL;\n")
+ 
+-    # Generate the stub functions
++    # Generate the stub functions. The call names the class, so it doesn't go through the vtable: under mingw
++    # that holds the MSVC struct-return thunks, and these stubs are GCC code calling with GCC's argument order
++    # (a C# game's SteamVR plugin calls through here; The Lab crashed in GetEyeToHeadTransform).
+     for func in ver.functions:
+-        call_stmt = f"return {inst_name}->{func.name}({func.args_names()});"
++        call_stmt = f"return {inst_name}->{cname}::{func.name}({func.args_names()});"
+ 
+         fi.write(
+             f"static {func.return_type} OPENVR_FNTABLE_CALLTYPE {func_name_template % func.name}({func.args_str()}) {{ {call_stmt} }}\n")

@@ -1,0 +1,1232 @@
+/* PS VR2 from inside the PS4 game: loads the PS5 VR stack (AgcDriver, Agc, Hmd2, VrTracker2), reads
+ * the head pose from VrTracker2, and hands every frame the game renders for PS VR to Hmd2's
+ * reprojection.
+ *
+ * VR mode follows the game: on (at the rate of the VR output mode it asked for, 120 or 90 Hz) once
+ * it hands over frames, off again when it stops (its 2D screens then show in the system's
+ * cinematic mode). At 120 Hz a game drawing 60 fps is shown at half rate, each frame twice.
+ * The game's eye textures go to Hmd2 as they are when they are a small fixed set of plain eye
+ * pictures; anything else (more textures, overlays, WideNear, 2D VR) is composed into eye buffers
+ * of our own first (compose.c).
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+#include "vr2.h"
+#include "gvr_stats.h"
+#include "hooks_decl.h"
+
+#define VR_QUEUE_FULL ((int)0x8A72001A)
+#define VR_MODE_120HZ 0x2000full
+#define VR_MODE_90HZ 0x2000cull
+
+struct layer_set {
+  void *layers;
+  u32 count, pad;
+};
+struct vo_buffer {
+  void *data, *metadata, *r0, *r1;
+};
+
+static int g_hmd = -1;
+static int g_vh = -1;
+static volatile u32 g_half_rate;
+
+int vr2_half_rate(void) { return g_half_rate; }
+
+/* ---------------------------------------------------------------- helpers */
+int vr2_override(int handle, const char *nid, void *fn) {
+  if (handle < 0)
+    return -1;
+  return agent_call(CMD_OVERRIDE, (u64)handle, (u64)nid, (u64)fn, 0, 3000, 4, 0);
+}
+
+/* The same for the module whose code holds addr, found by the injector in the kernel's list */
+int vr2_override_in(u64 addr, const char *nid, void *fn) {
+  return agent_call(CMD_OVERRIDE, ~0ull, (u64)nid, (u64)fn, addr, 3000, 4, 0);
+}
+
+void vr2_notify(const char *msg) {
+  agent_call(CMD_NOTIFY, (u64)msg, 0, 0, 0, 3000, 4, 0);
+}
+
+struct mod_info {
+  u64 size;
+  char name[256];
+  struct {
+    u64 addr;
+    u32 size;
+    s32 prot;
+  } seg[4];
+  u32 nseg;
+  u8 rest[0x160 - 0x14c];
+};
+
+/* The process's module handles: 0..1999 in order (sceKernelGetModuleInfo turns away the unused
+ * ones), then any handle sceKernelGetModuleList adds past them. GetModuleList alone lists fewer:
+ * libScePad and the PS5 VideoOut went missing and Hmd2 failed to start (10-31); the scan alone
+ * missed Astro Bot's AvPlayer (68 modules, none of them AvPlayer). */
+#define SCAN_HANDLES 2000
+static u32 module_handles(int *h, u32 max) {
+  static int listed[256];
+  u32 k = 0;
+  for (int i = 0; i < SCAN_HANDLES && k < max; i++)
+    h[k++] = i;
+  size_t n = 0;
+  if (sceKernelGetModuleList && sceKernelGetModuleList(listed, 256, &n) == 0)
+    for (size_t i = 0; i < n && i < 256 && k < max; i++)
+      if (listed[i] < 0 || listed[i] >= SCAN_HANDLES)
+        h[k++] = listed[i];
+  return k;
+}
+
+static struct mod_info *module_info(int h) {
+  static struct mod_info mi;
+  memset(&mi, 0, sizeof mi);
+  mi.size = sizeof mi;
+  return sceKernelGetModuleInfo(h, &mi) == 0 ? &mi : 0;
+}
+
+int vr2_find_module(const char *name) {
+  static int h[SCAN_HANDLES + 256];
+  size_t n = strlen(name) + 1;
+  u32 k = module_handles(h, SCAN_HANDLES + 256);
+  for (u32 i = 0; i < k; i++) {
+    struct mod_info *mi = module_info(h[i]);
+    if (mi && !memcmp(mi->name, name, n))
+      return h[i];
+  }
+  return -1;
+}
+
+/* Every loaded module whose name contains part, to the log (after a lookup that missed) */
+void vr2_log_modules(const char *part) {
+  static int h[SCAN_HANDLES + 256];
+  size_t n = strlen(part);
+  u32 k = module_handles(h, SCAN_HANDLES + 256), seen = 0;
+  for (u32 i = 0; i < k; i++) {
+    struct mod_info *mi = module_info(h[i]);
+    if (!mi)
+      continue;
+    seen++;
+    for (const char *p = mi->name; *p; p++)
+      if (!memcmp(p, part, n)) {
+        LOG("vr2: module 0x%x is %s", h[i], mi->name);
+        break;
+      }
+  }
+  LOG("vr2: %u modules looked at for \"%s\"", seen, part);
+}
+
+/* The loaded module that holds addr: its name and base (0 if none). */
+u64 vr2_module_of(u64 addr, const char **name) {
+  static int h[SCAN_HANDLES + 256];
+  u32 k = module_handles(h, SCAN_HANDLES + 256);
+  for (u32 i = 0; i < k; i++) {
+    struct mod_info *mi = module_info(h[i]);
+    if (!mi)
+      continue;
+    for (u32 s = 0; s < mi->nseg && s < 4; s++)
+      if (addr >= mi->seg[s].addr && addr < mi->seg[s].addr + mi->seg[s].size) {
+        *name = mi->name;
+        return mi->seg[0].addr;
+      }
+  }
+  *name = "?";
+  return 0;
+}
+
+u64 vr2_module_base(int handle) {
+  static struct mod_info mi;
+  memset(&mi, 0, sizeof mi);
+  mi.size = sizeof mi;
+  return handle >= 0 && sceKernelGetModuleInfo(handle, &mi) == 0 ? mi.seg[0].addr : 0;
+}
+
+/* CPU and GPU readable and writable direct memory of one memory type */
+void *vr2_dalloc_type(size_t size, size_t align, int type) {
+  size = (size + 0xffff) & ~(size_t)0xffff;
+  if (align < 0x10000)
+    align = 0x10000;
+  s64 off = 0;
+  void *va = 0;
+  if (sceKernelAllocateDirectMemory(0, (s64)sceKernelGetDirectMemorySize(), size, align, type,
+                                    &off) != 0 ||
+      sceKernelMapDirectMemory(&va, size, 0x33, 0, off, align) != 0)
+    return 0;
+  memset(va, 0, size);
+  return va;
+}
+
+/* A PS4 game may size its pools to all the direct memory it has, and the PS VR2 buffers then find
+ * none (Squadrons). When the agent comes in before the game's first memory call it takes its share
+ * at the top: the game is told that much less (GetDirectMemorySize). Our buffers are taken from
+ * the reserve's top down, and when one of the game's own allocations would fail the unused bottom
+ * of the reserve goes back 32 MB at a time until it fits (WipEout: a fixed 4736 MB block), so the
+ * game never runs short. */
+#define RESERVE_SIZE 0x14000000ul /* eye buffers, headset work and display, tracker, TV mirror */
+#define RESERVE_HIDE 0x2000000ul  /* kept free below it for the PS VR2 libraries' own allocations */
+#define RESERVE_STEP 0x2000000ul
+#define RESERVE_NEED 0xe000000ul  /* the least the reserve keeps: ~191 MB in use with compose (10-19) */
+static struct {
+  u8 *va;
+  s64 phys;      /* the reserve is phys..phys+size, mapped at va */
+  size_t size, used, total, given;
+  int hidden; /* above the game's size: the game is told its size as it is */
+  s64 spare, spare_end; /* hidden: the rest of that segment, for what the game can't fit */
+  s64 keep;             /* hidden: RESERVE_HIDE at the top of its range, freed as VR starts */
+} g_res;
+
+/* A PS4 game's direct memory container on this system holds 512 MB more than the size the game is
+ * told: the segment the kernel sets up for SISR. It follows the game's memory physically but has
+ * offsets of its own, so a game of 0x144e00000 has it at 0x4144e00000 (launch log: "SISR DMEM starts
+ * from"). Nothing allocates it, and a process in the container can, by asking for those offsets.
+ * The reserve is the top of it, beyond anything the game allocates or sizes, so the game keeps its
+ * whole size. The PS VR2 graphics driver still looks for free memory in the game's own range as it
+ * starts, so RESERVE_HIDE is held at the top of that range until then, and anything the game then
+ * can't fit there comes from the rest of the segment: to the game, a block like any other. */
+#define HIDDEN_DMEM 0x20000000ul
+#define HIDDEN_BASE 0x4000000000l
+static int reserve_hidden(size_t total, size_t size) {
+  s64 q[3], base = HIDDEN_BASE + (s64)total, top = base + (s64)HIDDEN_DMEM, at = base, phys = 0;
+  void *va = 0;
+  for (int i = 0; i < 8 && sceKernelDirectMemoryQuery(at, 1, q, sizeof q) == 0 && q[1] > at &&
+                  q[0] < top; i++) {
+    LOG("mem: in the extra segment: in use 0x%lx-0x%lx (%lu MB), type %ld", q[0], q[1],
+        (q[1] - q[0]) >> 20, q[2]);
+    at = q[1];
+  }
+  int rc = sceKernelAllocateDirectMemory(top - (s64)size, top, size, 0x200000, 0, &phys);
+  int mrc = rc == 0 ? sceKernelMapDirectMemory(&va, size, 0x33, 0, phys, 0x200000) : -1;
+  LOG("mem: %lu MB in the extra segment of the game's %lu MB: allocate -> 0x%x at 0x%lx, map -> 0x%x",
+      size >> 20, total >> 20, rc, phys, mrc);
+  if (rc != 0 || mrc != 0) {
+    if (rc == 0)
+      sceKernelReleaseDirectMemory(phys, size);
+    return -1;
+  }
+  g_res.va = va, g_res.phys = phys, g_res.size = size, g_res.total = total, g_res.hidden = 1;
+  g_res.spare = base, g_res.spare_end = phys;
+  s64 keep = 0; /* the top (the payload's narrowed questions keep it free), else anywhere */
+  int krc = sceKernelAllocateDirectMemory((s64)(total - RESERVE_HIDE), (s64)total, RESERVE_HIDE,
+                                          0x200000, 0, &keep);
+  if (krc != 0)
+    krc = sceKernelAllocateDirectMemory(0, (s64)total, RESERVE_HIDE, 0x200000, 0, &keep);
+  g_res.keep = krc == 0 ? keep : 0;
+  LOG("mem: %lu MB direct memory, %lu MB reserved at 0x%lx, mapped at 0x%lx, %lu MB spare; %lu MB "
+      "held for the PS VR2 libraries -> 0x%x at 0x%lx", total >> 20, size >> 20, phys, (u64)va,
+      (g_res.spare_end - g_res.spare) >> 20, RESERVE_HIDE >> 20, krc, krc == 0 ? keep : 0);
+  return 0;
+}
+
+void vr2_reserve(void) {
+  size_t total = sceKernelGetDirectMemorySize(), size = RESERVE_SIZE;
+  s64 phys = 0, fs = 0;
+  size_t free_sz = 0;
+  void *va = 0;
+  if (vr_profile() & PROFILE_NO_RESERVE) {
+    LOG("mem: %lu MB direct memory, no reserve (profile)", total >> 20);
+    return;
+  }
+  if (reserve_hidden(total, size) == 0)
+    return;
+  sceKernelAvailableDirectMemorySize(0, (s64)total, 0x10000, &fs, &free_sz);
+  /* Some games have all their direct memory set aside, allocated but not yet mapped, before any
+   * of their code runs. Squadrons sizes its use of it from the size it is told, so the top of that
+   * block can be taken back for the reserve; Tetris Effect uses all of it (GPU page fault), so
+   * this is only done for titles known to allow it (PROFILE_TAKE_BACK). */
+  s64 q[3];
+  s64 top = (s64)(total - size - RESERVE_HIDE);
+  if ((vr_profile() & PROFILE_TAKE_BACK) && free_sz < size && total > size + RESERVE_HIDE &&
+      sceKernelDirectMemoryQuery(top, 0, q, sizeof q) == 0 &&
+      q[0] <= top && q[1] == (s64)total && sceKernelReleaseDirectMemory(top, size + RESERVE_HIDE) == 0)
+    LOG("mem: %lu MB taken back from the top of a block allocated before the game started (0x%lx-0x%lx)",
+        (size + RESERVE_HIDE) >> 20, q[0], q[1]);
+  if (total < size + RESERVE_HIDE ||
+      sceKernelAllocateDirectMemory((s64)(total - size), (s64)total, size, 0x200000, 0, &phys) != 0 ||
+      phys != (s64)(total - size) || sceKernelMapDirectMemory(&va, size, 0x33, 0, phys, 0x200000) != 0) {
+    if (phys)
+      sceKernelReleaseDirectMemory(phys, size);
+    LOG("mem: %lu MB direct memory, largest free %lu MB: no room for a reserve", total >> 20,
+        free_sz >> 20);
+    s64 at = 0; /* start, end, memory type */
+    for (int i = 0; i < 12 && sceKernelDirectMemoryQuery(at, 1, q, sizeof q) == 0 && q[1] > at; i++) {
+      LOG("mem: in use 0x%lx-0x%lx (%lu MB), type %ld", q[0], q[1], (q[1] - q[0]) >> 20, q[2]);
+      at = q[1];
+    }
+    return;
+  }
+  g_res.va = va, g_res.phys = phys, g_res.size = size, g_res.total = total;
+  LOG("mem: %lu MB direct memory, largest free %lu MB; %lu MB reserved at 0x%lx, mapped at 0x%lx",
+      total >> 20, free_sz >> 20, size >> 20, phys, (u64)va);
+}
+
+/* the size the game is told: up to the room kept free below the reserve */
+static size_t reserve_reported(void) { return (size_t)g_res.phys - RESERVE_HIDE; }
+
+static void *reserve_take(size_t size, size_t align) {
+  if (!g_res.va || g_res.used + size > g_res.size)
+    return 0;
+  size_t at = (g_res.size - g_res.used - size) & ~(align - 1);
+  g_res.used = g_res.size - at;
+  memset(g_res.va + at, 0, size);
+  return g_res.va + at;
+}
+
+/* hands the next RESERVE_STEP of the reserve's unused bottom back; 1 when there was some */
+static int reserve_give_step(void) {
+  size_t unused = (g_res.size - g_res.used) & ~(size_t)0x1fffff, k = RESERVE_STEP;
+  if (!g_res.va || !unused)
+    return 0;
+  if (k > unused)
+    k = unused;
+  sceKernelMunmap(g_res.va, k);
+  sceKernelReleaseDirectMemory(g_res.phys, k);
+  g_res.va += k, g_res.phys += (s64)k, g_res.size -= k, g_res.given += k;
+  if (g_res.size == 0)
+    g_res.va = 0;
+  return 1;
+}
+
+/* A game's own allocation has to work on the first try, at its full size: WipEout's heap grows by
+ * one direct block, and when that fails it looks for a size that fits, then hands the block to
+ * libc free() and aborts (a heap error), a path that never runs on a stock system (11-01). So in
+ * the extra segment the spare below the reserve grows into the reserve's unused bottom, step by
+ * step down to RESERVE_NEED, and as a last resort the hold goes back to the game (the PS VR2 side
+ * then finds too little and leaves the game alone). */
+static int spare_grow(void) {
+  if (g_res.size < RESERVE_NEED + RESERVE_STEP || !reserve_give_step())
+    return 0;
+  g_res.spare_end = g_res.phys;
+  return 1;
+}
+
+static int keep_give(void) {
+  if (!g_res.keep)
+    return 0;
+  LOG("mem: the %lu MB held for the PS VR2 libraries goes to the game -> 0x%x", RESERVE_HIDE >> 20,
+      sceKernelReleaseDirectMemory(g_res.keep, RESERVE_HIDE));
+  g_res.keep = 0;
+  return 1;
+}
+
+size_t h_sceKernelGetDirectMemorySize(void) {
+  size_t real = CALL_ORIG(size_t(*)(void), sceKernelGetDirectMemorySize);
+  static u32 nq;
+  LOG_FIRST(nq, 4, "mem: the game asks for its direct memory size");
+  if (g_res.size && !g_res.hidden && real > g_res.size + RESERVE_HIDE)
+    return reserve_reported();
+  return real;
+}
+
+int h_sceKernelAllocateDirectMemory(s64 start, s64 end, size_t len, size_t align, int type,
+                                    s64 *phys) {
+  typedef int (*fn)(s64, s64, size_t, size_t, int, s64 *);
+  int rc = CALL_ORIG(fn, sceKernelAllocateDirectMemory, start, end, len, align, type, phys);
+  static u32 nalloc;
+  LOG_FIRST(nalloc, 48, "mem: game alloc %lu KB (0x%lx-0x%lx, align 0x%lx, type %d) -> 0x%x at 0x%lx",
+            len >> 10, start, end, align, type, rc, rc == 0 && phys ? *phys : 0);
+  if (rc == 0 || !g_res.size)
+    return rc;
+  if (g_res.hidden) {
+    size_t given0 = g_res.given;
+    do
+      rc = CALL_ORIG(fn, sceKernelAllocateDirectMemory, g_res.spare, g_res.spare_end, len, align,
+                     type, phys);
+    while (rc != 0 && spare_grow());
+    LOG("mem: the game's %lu MB allocation goes to the extra segment (%lu MB of the reserve added "
+        "to it, %lu MB left) -> 0x%x at 0x%lx", len >> 20, (g_res.given - given0) >> 20,
+        g_res.size >> 20, rc, rc == 0 && phys ? *phys : 0);
+    if (rc != 0 && keep_give())
+      rc = CALL_ORIG(fn, sceKernelAllocateDirectMemory, start, end, len, align, type, phys);
+    return rc;
+  }
+  size_t given0 = g_res.given;
+  while (rc != 0) {
+    s64 told = g_res.size ? (s64)reserve_reported() : 0;
+    if (!reserve_give_step())
+      break;
+    if (end == told) /* the size it was told: now a step more */
+      end = g_res.size ? (s64)reserve_reported() : (s64)g_res.total;
+    rc = CALL_ORIG(fn, sceKernelAllocateDirectMemory, start, end, len, align, type, phys);
+  }
+  LOG("mem: the game's %lu MB allocation needed %lu MB of the reserve back -> 0x%x (%lu MB left, "
+      "%lu in use)", len >> 20, (g_res.given - given0) >> 20, rc, g_res.size >> 20, g_res.used >> 20);
+  return rc;
+}
+
+/* A memory pool takes its direct memory here (sceKernelMemoryPoolExpand: search start and end,
+ * length, alignment, physical address out). Tetris Effect (UE4) has all 5376 MB of its direct
+ * memory in use at its entry point without having asked for its size (10-31): its pool is the
+ * likely taker, so the payload traps this too and the reserve is set aside before it. Like an
+ * allocation, a pool that can't fit beside the reserve gets the reserve back step by step. */
+int h_sceKernelMemoryPoolExpand(s64 start, s64 end, size_t len, size_t align, s64 *phys) {
+  typedef int (*fn)(s64, s64, size_t, size_t, s64 *);
+  int rc = CALL_ORIG(fn, sceKernelMemoryPoolExpand, start, end, len, align, phys);
+  static u32 n;
+  LOG_FIRST(n, 16, "mem: game pool expand %lu MB (0x%lx-0x%lx, align 0x%lx) -> 0x%x at 0x%lx",
+            len >> 20, start, end, align, rc, rc == 0 && phys ? *phys : 0);
+  if (rc == 0 || !g_res.size)
+    return rc;
+  if (g_res.hidden) {
+    size_t given0 = g_res.given;
+    do
+      rc = CALL_ORIG(fn, sceKernelMemoryPoolExpand, g_res.spare, g_res.spare_end, len, align, phys);
+    while (rc != 0 && spare_grow());
+    LOG("mem: the game's %lu MB pool goes to the extra segment (%lu MB of the reserve added to it, "
+        "%lu MB left) -> 0x%x at 0x%lx", len >> 20, (g_res.given - given0) >> 20, g_res.size >> 20,
+        rc, rc == 0 && phys ? *phys : 0);
+    if (rc != 0 && keep_give())
+      rc = CALL_ORIG(fn, sceKernelMemoryPoolExpand, start, end, len, align, phys);
+    return rc;
+  }
+  size_t given0 = g_res.given;
+  while (rc != 0 && reserve_give_step())
+    rc = CALL_ORIG(fn, sceKernelMemoryPoolExpand, start, end, len, align, phys);
+  LOG("mem: the game's %lu MB pool needed %lu MB of the reserve back -> 0x%x (%lu MB left)",
+      len >> 20, (g_res.given - given0) >> 20, rc, g_res.size >> 20);
+  return rc;
+}
+
+/* A7, Tetris Effect: which call of its allocator's start fails once the reserve is in (it aborts on
+ * any of them). They only log. The question the agent went in on is not seen here: it is made
+ * again from inside libkernel. */
+int h_sceKernelAvailableDirectMemorySize(s64 start, s64 end, size_t align, s64 *phys, size_t *size) {
+  typedef int (*fn)(s64, s64, size_t, s64 *, size_t *);
+  int rc = CALL_ORIG(fn, sceKernelAvailableDirectMemorySize, start, end, align, phys, size);
+  static u32 n;
+  LOG_FIRST(n, 16, "mem: game asks what is available (0x%lx-0x%lx, align 0x%lx) -> 0x%x: %lu MB at 0x%lx",
+            start, end, align, rc, rc == 0 && size ? *size >> 20 : 0, rc == 0 && phys ? *phys : 0);
+  return rc;
+}
+
+int h_sceKernelMemoryPoolReserve(void *addr, size_t len, size_t align, int flags, void **out) {
+  typedef int (*fn)(void *, size_t, size_t, int, void **);
+  int rc = CALL_ORIG(fn, sceKernelMemoryPoolReserve, addr, len, align, flags, out);
+  static u32 n;
+  LOG_FIRST(n, 16, "mem: game pool reserve %lu MB at 0x%lx (align 0x%lx, flags 0x%x) -> 0x%x at 0x%lx",
+            len >> 20, (u64)addr, align, flags, rc, rc == 0 && out ? (u64)*out : 0);
+  return rc;
+}
+
+/* ... from the reserve, else of the first type that is available */
+void *vr2_dalloc(size_t size, size_t align) {
+  static const int types[] = {0, 3, 10, 12};
+  size = (size + 0xffff) & ~(size_t)0xffff;
+  if (align < 0x10000)
+    align = 0x10000;
+  void *va = reserve_take(size, align);
+  if (va)
+    return va;
+  for (unsigned t = 0; t < sizeof types / sizeof types[0]; t++) {
+    va = vr2_dalloc_type(size, align, types[t]);
+    if (va)
+      return va;
+  }
+  /* flexible memory with GPU access, where the system allows it for a PS4 process */
+  size_t flex = 0;
+  sceKernelAvailableFlexibleMemorySize(&flex);
+  va = 0;
+  int frc = flex >= size ? sceKernelMapFlexibleMemory(&va, size, 0x33, 0) : -1;
+  static u32 nflex;
+  LOG_FIRST(nflex, 8, "vr2: flexible memory: %lu MB free, GPU map of 0x%lx -> 0x%x", flex >> 20,
+            size, frc);
+  if (frc == 0 && va) {
+    memset(va, 0, size);
+    return va;
+  }
+  s64 fs = 0;
+  size_t free_sz = 0;
+  sceKernelAvailableDirectMemorySize(0, (s64)sceKernelGetDirectMemorySize(), 0x10000, &fs, &free_sz);
+  LOG("vr2: out of direct memory (0x%lx bytes; reserve %lu of %lu MB used, largest free %lu KB)",
+      size, g_res.used >> 20, g_res.size >> 20, free_sz >> 10);
+  return 0;
+}
+
+/* ---------------------------------------------------------------- texture descriptors */
+u64 tsharp_base(const u32 *t) { return ((u64)t[0] | ((u64)(t[1] & 0xff) << 32)) << 8; }
+u32 tsharp_width(const u32 *t) { return (t[2] & 0x3fff) + 1; }
+u32 tsharp_height(const u32 *t) { return ((t[2] >> 14) & 0x3fff) + 1; }
+
+static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+/* Which pixels of a layer's texture show which field of view, from its uv mapping
+ * (u = tan * scale + offset, x right and y down). If the mapping fits the field of view the game
+ * was given (sceHmdGetFieldOfView), the window is the part of the texture that covers it (less
+ * than the whole texture under dynamic resolution); otherwise the game chose its own and the window
+ * is the whole texture (or this eye's half of a shared one). */
+/* The texture rows and columns an eye's view covers, and that view's tangents. A negative uv scale
+ * is a flipped texture (Unity draws its eyes upside down: scale_y < 0); the window is then the
+ * same pixels and the tangents come from both of its edges. */
+void vr_eye_window(const struct vr_layer *l, int eye, struct eye_window *o) {
+  const u32 *t = l->tsharp[eye];
+  u32 W = tsharp_width(t), H = tsharp_height(t);
+  const struct hmd_eye_uv *uv = &l->uv[eye];
+  float sx = uv->scale_x, ox = uv->offset_x, sy = uv->scale_y, oy = uv->offset_y;
+  if (sx == 0 || sy == 0) {
+    sx = sx == 0 ? 1 : sx, sy = sy == 0 ? 1 : sy;
+    static u32 n;
+    LOG_FIRST(n, 2, "vr2: unexpected uv scale %f %f", uv->scale_x, uv->scale_y);
+  }
+  const struct hmd_fov *f = vr_title_fov();
+  float L = eye ? f->tan_in : f->tan_out, R = eye ? f->tan_out : f->tan_in;
+  float ua = ox - L * sx, ub = ox + R * sx, va = oy - f->tan_top * sy, vb = oy + f->tan_bottom * sy;
+  float u0 = ua < ub ? ua : ub, u1 = ua < ub ? ub : ua, v0 = va < vb ? va : vb, v1 = va < vb ? vb : va;
+  int shared = !memcmp(l->tsharp[0], l->tsharp[1], 32);
+  float lo = 0.0f, hi = 1.0f;
+  if (shared) /* side by side: this eye's half holds its centre (u at tan 0) */
+    lo = ox < 0.5f ? 0.0f : 0.5f, hi = lo + 0.5f;
+  const float slack = 0.02f;
+  if (!(u0 >= lo - slack && u1 <= hi + slack && v0 >= -slack && v1 <= 1 + slack && u1 > u0)) {
+    u0 = lo, u1 = hi, v0 = 0.0f, v1 = 1.0f;
+  }
+  u0 = clampf(u0, lo, hi), u1 = clampf(u1, lo, hi), v0 = clampf(v0, 0, 1), v1 = clampf(v1, 0, 1);
+  u32 x0 = (u32)(u0 * (float)W + 0.5f), x1 = (u32)(u1 * (float)W + 0.5f);
+  u32 y0 = (u32)(v0 * (float)H + 0.5f), y1 = (u32)(v1 * (float)H + 0.5f);
+  if (x1 <= x0)
+    x1 = x0 + 1;
+  if (y1 <= y0)
+    y1 = y0 + 1;
+  o->x = x0, o->y = y0, o->w = x1 - x0, o->h = y1 - y0;
+  /* the window's edges in tangents (x right, y down), from the pixels it really covers */
+  float tx0 = ((float)x0 / (float)W - ox) / sx, tx1 = ((float)x1 / (float)W - ox) / sx;
+  float ty0 = ((float)y0 / (float)H - oy) / sy, ty1 = ((float)y1 / (float)H - oy) / sy;
+  o->left = -(tx0 < tx1 ? tx0 : tx1), o->right = tx0 < tx1 ? tx1 : tx0;
+  o->up = -(ty0 < ty1 ? ty0 : ty1), o->down = ty0 < ty1 ? ty1 : ty0;
+}
+
+/* ---------------------------------------------------------------- the PS5 libraries */
+/* They are PS5-only (ELF ABI version 2); the payload built version-3 fake-signed copies from this
+ * console's firmware. The injector copies each into the game's sandbox right before it loads and
+ * deletes it after (the sandbox has room for about 1.5 MB). */
+static int load_stack(void) {
+  static const char *const names[NLIBS] = {"libSceAgcDriver.sprx", "libSceAgc.sprx",
+                                           "libSceHmd2.sprx", "libSceVrTracker2.sprx"};
+  int h[NLIBS] = {-1, -1, -1, -1}, ok = 1;
+  char path[64];
+  for (int i = 0; i < NLIBS && ok; i++) {
+    agent_call(CMD_STAGE, (u64)i, 0, 0, 0, 3000, 4, 0);
+    agent_snprintf(path, sizeof path, "/tgovr/%s", names[i]);
+    int res = 0;
+    h[i] = sceKernelLoadStartModule(path, 0, 0, 0, 0, &res);
+    LOG("vr2: load %s -> 0x%x (start 0x%x)", names[i], h[i], res);
+    ok = h[i] >= 0;
+    agent_call(CMD_STAGE, (u64)i, 1, 0, 0, 3000, 4, 0);
+  }
+  u64 a[4];
+  for (int i = 0; i < 4; i++)
+    a[i] = i < NLIBS && h[i] >= 0 ? (u64)h[i] : 0;
+  agent_call(CMD_STUB, a[0], a[1], a[2], a[3], 3000, 4, 0);
+  if (!ok)
+    return -1;
+  ps5compat_install(h);
+  gen1_install(h);
+  agent_request(CMD_RESOLVE);
+  return sceHmd2Initialize && sceHmd2ReprojectionSetParam && sceVrTracker2GetResult &&
+                 sceVideoOutRegisterBuffers2
+             ? 0
+             : -1;
+}
+
+static int open_hmd(void) {
+  u8 init[16] = {0};
+  int rc = sceHmd2Initialize(init);
+  float fov[16];
+  memset(fov, 0, sizeof fov);
+  sceHmd2GetFieldOfViewWithoutHandle(fov);
+  if (g_vr.user_id < 0) {
+    s32 u = -1;
+    if (sceUserServiceGetInitialUser(&u) == 0)
+      g_vr.user_id = u;
+  }
+  g_hmd = sceHmd2Open(g_vr.user_id, 0, 0, 0);
+  u8 info[64];
+  memset(info, 0, sizeof info);
+  sceHmd2GetDeviceInformation(info);
+  LOG("vr2: Hmd2Initialize 0x%x, Hmd2Open 0x%x (status %u, worn %u, lens separation %u)", rc,
+      g_hmd, *(u32 *)info, info[20], info[21]);
+  /* The lenses are set to the player's eye distance, which the game should draw its eyes apart
+   * by. Games ask once, before PS VR2 is up, so it is kept for the next start. */
+  if (info[21] >= 50 && info[21] <= 80 && (u32)(g_vr.ipd * 1000.0f + 0.5f) != info[21]) {
+    agent_call(CMD_SAVE_IPD, (u64)info[21] * 1000, 0, 0, 0, 3000, 4, 0);
+    LOG("vr2: eye distance %u mm kept for the next start (this one draws at %f mm)", info[21],
+        g_vr.ipd * 1000.0f);
+  }
+  return g_hmd < 0 ? -1 : 0;
+}
+
+/* VR mode only switches on once PS VR2 is ready (Hmd2 status 0). Switched while the headset is
+ * off (status 2), the system puts its own "turn on PS VR2" screen over the game. The game runs on
+ * meanwhile. A status other than "off" that never turns ready gets 20 s. */
+static void wait_headset_ready(void) {
+  u8 info[64];
+  for (u32 i = 0; g_shared.cmd != CMD_QUIT; i++) {
+    memset(info, 0, sizeof info);
+    int rc = sceHmd2GetDeviceInformation(info);
+    u32 st = *(u32 *)info;
+    if (rc == 0 && st == 0) {
+      if (i)
+        LOG("vr2: headset ready after %u s", i / 2);
+      return;
+    }
+    if (i == 0)
+      LOG("vr2: headset not ready (status %u, rc 0x%x): VR mode waits for it", st, rc);
+    if (i == 2)
+      vr2_notify("TGOVR: turn on your PS VR2. The game goes to the headset as soon as it's on.");
+    if (st != 2 && i >= 40) {
+      LOG("vr2: headset status %u for 20 s, switching anyway", st);
+      return;
+    }
+    sceKernelUsleep(500000);
+  }
+}
+
+/* ---------------------------------------------------------------- output */
+static int reproj_init(void) {
+  struct size_align wb = sceHmd2ReprojectionQueryBufferSizeAlign();
+  struct size_align db = sceHmd2ReprojectionQueryDisplayBufferSizeAlign();
+  void *work = vr2_dalloc(wb.size, wb.align), *disp = vr2_dalloc(db.size, db.align);
+  if (!work || !disp)
+    return -1;
+  u8 rp[72];
+  memset(rp, 0, sizeof rp);
+  *(void **)(rp + 0x00) = work;
+  *(void **)(rp + 0x08) = disp;
+  /* the reprojection thread gets the game's own PS VR reprojection priority and CPUs (a PS4
+   * process may not use the cores a PS5 app would name) */
+  *(u32 *)(rp + 0x10) = g_vr.reproj_prio > 0 ? (u32)g_vr.reproj_prio : 256;
+  *(s32 *)(rp + 0x14) = g_vr.reproj_affinity ? (s32)g_vr.reproj_affinity : 0x30;
+  *(u32 *)(rp + 0x18) = 1;
+  /* No positional reprojection here: CotM sets mode 2, but with a PS4 game's layer (no foveation
+   * tables, the translated shader) mode 2 turned the right eye red and the left black with white
+   * flashes (headset, 10-31). Rotation-only, as before. */
+  int rc = sceHmd2ReprojectionInitialize(rp, 0);
+  LOG("vr2: ReprojectionInitialize -> 0x%x", rc);
+  if (rc != 0 || gen1_upload_shader() != 0)
+    return -1;
+  ps5compat_allow_vr_layout();
+  return 0;
+}
+
+static volatile u32 g_vr_mode; /* 0 off, else the Hmd2 mode */
+
+static int vr_mode_on(void) {
+  u64 mode = g_vr.refresh_code == 0x23 ? VR_MODE_90HZ : VR_MODE_120HZ;
+  if (g_vr_mode == mode)
+    return 0;
+  wait_headset_ready();
+  int rc = -1;
+  for (int tries = 0; tries < 30 && g_shared.cmd != CMD_QUIT; tries++) {
+    rc = sceHmd2ReprojectionEnableVrMode(mode);
+    if (rc == 0)
+      break;
+    LOG("vr2: EnableVrMode -> 0x%x, retrying", rc);
+    sceKernelUsleep(2000000);
+  }
+  if (rc != 0)
+    return -1;
+  g_vr_mode = (u32)mode;
+  g_vr.refresh_hz = mode == VR_MODE_90HZ ? 90 : 120;
+  if (g_vh < 0)
+    g_vh = sceVideoOutOpen(0xff, 32, 0, 0);
+  LOG("vr2: VR mode on, %u Hz, VR port 0x%x", g_vr.refresh_hz, g_vh);
+  return g_vh < 0 ? -1 : 0;
+}
+
+static void vr_mode_off(void) {
+  if (!g_vr_mode)
+    return;
+  int rc = sceHmd2ReprojectionDisableVrMode();
+  LOG("vr2: VR mode off (game left VR) -> 0x%x", rc);
+  g_vr_mode = 0;
+}
+
+/* ---------------------------------------------------------------- tracking */
+static volatile int g_tracker_ok;
+
+static int tracker_init(void) {
+  u32 qparam[8] = {0x20, 0}, qout[8] = {0};
+  if (sceVrTracker2QueryMemory(qparam, qout) != 0)
+    return -1;
+  void *twork = vr2_dalloc(qout[1], qout[2] > 0x10000 ? qout[2] : 0x10000);
+  if (!twork)
+    return -1;
+  const u64 mask = 0x30; /* CPUs 4 and 5, which a PS4 process may use */
+  u8 ip[0x48];
+  memset(ip, 0, sizeof ip);
+  *(u32 *)(ip + 0x00) = 0x48;
+  *(s32 *)(ip + 0x08) = 700;
+  *(s32 *)(ip + 0x0c) = 700;
+  *(u64 *)(ip + 0x10) = mask;
+  *(u64 *)(ip + 0x18) = mask;
+  *(void **)(ip + 0x20) = twork;
+  *(u32 *)(ip + 0x28) = qout[1];
+  *(u32 *)(ip + 0x2c) = qout[2];
+  int rc = sceVrTracker2Initialize(ip);
+  int rc2 = rc == 0 ? sceVrTracker2RegisterDevice(0, g_hmd) : -1;
+  LOG("vr2: VrTracker2 0x%x, headset 0x%x", rc, rc2);
+  if (rc != 0 || rc2 != 0)
+    return -1;
+  g_tracker_ok = 1;
+  return 0;
+}
+
+/* Head pose in VrTracker2 space at `time` (process time, us; 0 = now). Called by the game's
+ * tracker hooks (vr.c) on game threads. */
+int vr2_head_pose(u64 time, float pos[3], float quat[4]) {
+  if (!g_tracker_ok)
+    return 0;
+  u8 gp[0x20], res[0x400] __attribute__((aligned(16)));
+  memset(gp, 0, sizeof gp);
+  *(u32 *)(gp + 0x00) = 0x20;
+  *(s32 *)(gp + 0x04) = g_hmd;
+  /* no further ahead than Horizon Call of the Mountain asks: now + 24 ms (research/03 sec. 9) */
+  u64 limit = now_us() + 24000;
+  *(u64 *)(gp + 0x10) = time > limit ? limit : time;
+  if (sceVrTracker2GetResult(gp, res) != 0)
+    return 0;
+  /* Right after registration the tracker answers with fixed default poses, not the head; a
+   * tracked head changes on every sample: wait for 8 changing samples in a row. */
+  static float prev[7];
+  static volatile u32 changes, live;
+  if (!live) {
+    float now[7];
+    memcpy(now, res + 0x60, 12);
+    memcpy(now + 3, res + 0x70, 16);
+    float d = 0;
+    for (int i = 0; i < 7; i++)
+      d += (now[i] - prev[i]) * (now[i] - prev[i]);
+    memcpy(prev, now, sizeof prev);
+    changes = d > 1e-12f ? changes + 1 : 0;
+    if (changes < 8)
+      return 0;
+    live = 1;
+    LOG("vr2: head tracking live");
+  }
+  memcpy(pos, res + 0x60, 12);
+  memcpy(quat, res + 0x70, 16);
+  return 1;
+}
+
+/* ---------------------------------------------------------------- the VR port's buffers */
+/* VideoOut takes a VR port's buffers in one registration per set (one at a time is refused,
+ * 0x8029000a): the game's eye texture pairs are collected first and registered together (set 0);
+ * the composed buffers, if a game needs them, are a set of their own (set 1). */
+#define MAX_DIRECT 4
+#define NCOPY 2
+#define COPY_FIRST 8 /* the composed buffers' indexes on the VR port */
+static u8 g_layers[MAX_DIRECT + NCOPY][2][0x130] __attribute__((aligned(16)));
+static struct layer_set g_sets[MAX_DIRECT + NCOPY];
+static struct {
+  u64 base[MAX_DIRECT][2];
+  u32 tsharp[MAX_DIRECT][2][8];
+  u32 n, frames, registered, failed, too_many;
+} g_direct;
+static struct {
+  struct compose_target t[NCOPY];
+  u32 ready, failed, cur;
+} g_copy;
+/* PS VR's lens view as Hmd2 layer 1 of the composed buffers. Hmd2 gives an overlay layer (param
+ * +0x9c = 1) no render pose and leaves it out of reprojection (libSceHmd2 0xb1b1: pose, time and
+ * frame zeroed; 0xc978 / 0xcb38 skip the reprojection maths when the layer's flag at 0xaf0 is 0),
+ * so the rim stays fixed in the view, as PS VR's lens pass drew it after reprojection. Call of the
+ * Mountain sends a second layer the same way (priority 0, two eye textures, research/03 sec. 9). */
+static struct {
+  u32 tsharp[2][8], size;
+  float tan;
+  int on;
+} g_lens;
+
+static int register_many(int set, u32 start, u32 n, u32 slot0, const u32 (*tl)[8],
+                         const u32 (*tr)[8], u32 w, u32 h, const u32 (*mask)[8]) {
+  struct vo_buffer bufs[MAX_DIRECT];
+  memset(bufs, 0, sizeof bufs);
+  for (u32 i = 0; i < n; i++) {
+    u8 *l = g_layers[slot0 + i][0];
+    memset(g_layers[slot0 + i], 0, sizeof g_layers[0]);
+    *(u32 *)l = 0x10;
+    memcpy(l + 0x04, tl[i], 32);
+    memcpy(l + 0x24, tr[i], 32);
+    if (mask) {
+      u8 *m = g_layers[slot0 + i][1];
+      *(u32 *)m = 0x10;
+      memcpy(m + 0x04, mask[0], 32);
+      memcpy(m + 0x24, mask[1], 32);
+    }
+    g_sets[slot0 + i].layers = l;
+    g_sets[slot0 + i].count = mask ? 2 : 1;
+    bufs[i].data = &g_sets[slot0 + i];
+  }
+  u8 attr[80];
+  memset(attr, 0, sizeof attr);
+  sceVideoOutSetBufferAttribute2(attr, 0x8000000000000000ull, 0, w, h, 0, 0, 0);
+  int rc = sceVideoOutRegisterBuffers2(g_vh, set, (s32)start, bufs, (s32)n, attr, 0x10, 0);
+  LOG("vr2: VR port set %d: %u buffers from %u, %ux%u -> 0x%x (reserve: %lu of %lu MB used)", set, n,
+      start, w, h, rc, g_res.used >> 20, g_res.size >> 20);
+  return rc;
+}
+
+/* the game's eye texture pairs, as they come (plain Start frames only) */
+/* a frame that is just the game's eye pair: Start, or StartMultilayer with one eye-pair layer
+ * (Beat Saber) */
+/* A frame Hmd2 can take as it is: one eye layer, each eye in a texture of its own. Eyes side by
+ * side in one texture (Farpoint: 1920x1080, 960 each) are copied apart: Hmd2 samples past an eye's
+ * window as it reprojects, and there it read the other eye (a strip of it at the edge on turns). */
+static int plain_pair(const struct vr_frame *f) {
+  const struct hmd_eye_uv *uv = f->layer[0].uv;
+  return f->nlayers == 1 && f->layer[0].kind == LAYER_EYES &&
+         (f->source == SRC_START || f->source == SRC_MULTILAYER) && uv[0].scale_x > 0 &&
+         uv[0].scale_y > 0 && uv[1].scale_x > 0 && uv[1].scale_y > 0 && /* a flipped one is copied */
+         tsharp_base(f->layer[0].tsharp[0]) != tsharp_base(f->layer[0].tsharp[1]) &&
+         (vr_profile() & PROFILE_DIRECT); /* otherwise composed (compose.c) */
+}
+
+static void note_pair(const struct vr_frame *f) {
+  if (g_direct.registered || !plain_pair(f))
+    return;
+  const struct vr_layer *l = &f->layer[0];
+  if (tsharp_width(l->tsharp[0]) < 64)
+    return;
+  g_direct.frames++;
+  u64 b0 = tsharp_base(l->tsharp[0]), b1 = tsharp_base(l->tsharp[1]);
+  for (u32 i = 0; i < g_direct.n; i++)
+    if (g_direct.base[i][0] == b0 && g_direct.base[i][1] == b1)
+      return;
+  if (g_direct.n >= MAX_DIRECT) {
+    g_direct.too_many = 1;
+    return;
+  }
+  u32 i = g_direct.n++;
+  g_direct.base[i][0] = b0, g_direct.base[i][1] = b1;
+  memcpy(g_direct.tsharp[i][0], l->tsharp[0], 32);
+  memcpy(g_direct.tsharp[i][1], l->tsharp[1], 32);
+}
+
+/* Registers the pairs once enough frames have shown them all (60). 0 = ready, -1 = not yet,
+ * -2 = this game can't go the direct way. */
+static int direct_ready(void) {
+  if (g_direct.registered)
+    return 0;
+  if (g_direct.failed || g_direct.too_many || (vr_profile() & PROFILE_FORCE_COPY))
+    return -2;
+  static u32 calls;
+  if (g_direct.n == 0 && ++calls > 180)
+    return -2; /* its frames are never a plain eye pair: they get copied */
+  if (g_direct.n == 0 || g_direct.frames < 60)
+    return -1;
+  for (u32 i = 0; i < g_direct.n; i++) {
+    gen1_note_game_tsharp(g_direct.tsharp[i][0]);
+    gen1_note_game_tsharp(g_direct.tsharp[i][1]);
+  }
+  const u32 *t = g_direct.tsharp[0][0];
+  u32 tl[MAX_DIRECT][8], tr[MAX_DIRECT][8];
+  for (u32 i = 0; i < g_direct.n; i++) {
+    memcpy(tl[i], g_direct.tsharp[i][0], 32);
+    memcpy(tr[i], g_direct.tsharp[i][1], 32);
+  }
+  if (register_many(0, 0, g_direct.n, 0, (const u32(*)[8])tl, (const u32(*)[8])tr,
+                    tsharp_width(t), tsharp_height(t), 0) != 0) {
+    g_direct.failed = 1;
+    return -2;
+  }
+  g_direct.registered = 1;
+  LOG("vr2: the game's %u eye texture pairs go to the headset as they are", g_direct.n);
+  return 0;
+}
+
+/* the VR port buffer of a frame drawn into a registered pair, or -1 */
+static int direct_index(const struct vr_frame *f) {
+  if (!g_direct.registered || !plain_pair(f))
+    return -1;
+  const struct vr_layer *l = &f->layer[0];
+  u64 b0 = tsharp_base(l->tsharp[0]), b1 = tsharp_base(l->tsharp[1]);
+  for (u32 i = 0; i < g_direct.n; i++)
+    if (g_direct.base[i][0] == b0 && g_direct.base[i][1] == b1)
+      return (int)i;
+  static u32 n;
+  LOG_FIRST(n, 4, "vr2: a frame in an eye texture not registered (0x%lx): composed", b0);
+  return -1;
+}
+
+static int copy_ready(const struct vr_frame *f) {
+  if (g_copy.ready)
+    return 0;
+  if (g_copy.failed)
+    return -1;
+  /* sized for the base layer's whole texture (an eye's half of a shared one) */
+  const struct vr_layer *l = &f->layer[0];
+  u32 w = tsharp_width(l->tsharp[0]), h = tsharp_height(l->tsharp[0]);
+  if (!memcmp(l->tsharp[0], l->tsharp[1], 32) && l->kind != LAYER_SCREEN)
+    w = (w + 1) / 2;
+  if (w > 2048)
+    w = 2048;
+  if (h > 2048)
+    h = 2048;
+  if (w < 256)
+    w = 256;
+  if (h < 256)
+    h = 256;
+  u32 tl[NCOPY][8], tr[NCOPY][8];
+  if (compose_init(w, h, g_copy.t, NCOPY) != 0) {
+    g_copy.failed = 1; /* no memory: don't try on every frame */
+    return -1;
+  }
+  for (u32 i = 0; i < NCOPY; i++) {
+    memcpy(tl[i], g_copy.t[i].tsharp[0], 32);
+    memcpy(tr[i], g_copy.t[i].tsharp[1], 32);
+  }
+  int set = g_direct.registered ? 1 : 0;
+  g_lens.on = compose_lens_mask(g_lens.tsharp, &g_lens.size, &g_lens.tan) == 0;
+  if (g_lens.on && register_many(set, COPY_FIRST, NCOPY, MAX_DIRECT, (const u32(*)[8])tl,
+                                 (const u32(*)[8])tr, w, h, (const u32(*)[8])g_lens.tsharp) != 0) {
+    LOG("vr2: no lens view layer: composed buffers with one layer");
+    g_lens.on = 0;
+  }
+  if (!g_lens.on && register_many(set, COPY_FIRST, NCOPY, MAX_DIRECT, (const u32(*)[8])tl,
+                                  (const u32(*)[8])tr, w, h, 0) != 0) {
+    g_copy.failed = 1;
+    return -1;
+  }
+  g_copy.ready = 1;
+  return 0;
+}
+
+/* ---------------------------------------------------------------- the frame loop */
+static void watch_headset(u64 now) {
+  static u64 next_mount, settle_at;
+  static int mounted = -1;
+  if (now >= next_mount) {
+    u8 info[64];
+    memset(info, 0, sizeof info);
+    next_mount = now + 500000;
+    static u32 last_status = ~0u;
+    int irc = sceHmd2GetDeviceInformation(info);
+    if (*(u32 *)info != last_status) {
+      LOG("vr2: headset status %u (rc 0x%x, worn %u)", *(u32 *)info, irc, info[20]);
+      last_status = *(u32 *)info;
+    }
+    if (irc == 0 && (int)(info[20] != 0) != mounted) {
+      LOG("vr2: headset %s", mounted < 0 ? (info[20] ? "on" : "off")
+                                         : (info[20] ? "put on" : "taken off"));
+      settle_at = mounted == 0 && info[20] ? now + 2000000 : 0;
+      mounted = info[20] != 0;
+      g_vr.hmd_off = !mounted; /* the game pauses (system.c) */
+    }
+  }
+  /* PS VR2's attachment sensor: once the headset has been on for 2 s (strap done), the seat is
+   * where the player is. */
+  if (settle_at && now >= settle_at) {
+    settle_at = 0;
+    vr_request_recenter("headset put on");
+  }
+}
+
+/* 60 fps at 120 Hz: half rate. Decided from the game's frame rate over the last second. */
+static void pace(u64 now) {
+  static u64 since;
+  static u32 frames0, applied = ~0u;
+  if (!since) {
+    since = now, frames0 = g_vr.frames_in;
+    return;
+  }
+  if (now - since < 1000000 && applied != ~0u)
+    return;
+  u32 fps = (u32)((u64)(g_vr.frames_in - frames0) * 1000000 / (now - since + 1));
+  since = now, frames0 = g_vr.frames_in;
+  u32 half = g_vr.refresh_hz == 120 && fps < 85;
+  if (half != applied) {
+    int rc = sceHmd2ReprojectionSetRenderConfig(half, 0, 0);
+    LOG("vr2: the game draws %u fps at %u Hz: %s rate (0x%x)", fps, g_vr.refresh_hz,
+        half ? "half" : "full", rc);
+    applied = half;
+    g_half_rate = half;
+  }
+}
+
+/* the game's frame label: written on the GPU when its rendering is done (if it writes it there) */
+/* The game's label turns nonzero when its GPU has drawn the frame; Hmd2 shouldn't sample the eyes
+ * before. The wait is capped by the clock (a 100 us sleep lasts about 1 ms here, so 200 of them were
+ * 200 ms: Farpoint, whose labels aren't written by then, ran at 5 fps). A game whose labels never
+ * come in time isn't waited on after 30 misses in a row. */
+static void wait_label(const struct vr_frame *f) {
+  static u32 misses, off;
+  if (!f->label || f->label_at_start || off)
+    return;
+  u64 t0 = now_us();
+  while (!*f->label && now_us() - t0 < 12000)
+    sceKernelUsleep(100);
+  if (*f->label) {
+    misses = 0;
+    return;
+  }
+  if (++misses >= 30) {
+    off = 1;
+    LOG("vr2: the game's frame labels aren't written within 12 ms (30 in a row): frames go without waiting");
+  }
+}
+
+/* For the stats line: frames handed to Hmd2, Hmd2 errors, queue-full waits (1 ms each). */
+static struct {
+  u32 handed, err, qfull;
+} g_stat;
+
+/* Every 10 s, the stats line both tracks log (core/gvr_stats.h): refreshes and which frames they
+ * showed come from the flips (gen1.c). In half-rate mode every frame is meant to be shown twice,
+ * so one repeat per shown frame is the design, not counted. */
+static void stats_line(u64 now) {
+  static u64 t0;
+  static u32 r0, s0, a0, h0, e0, q0;
+  if (t0 && now - t0 < 10000000)
+    return;
+  u32 r, s, a;
+  gen1_flip_counts(&r, &s, &a);
+  if (t0) {
+    u32 shown = s - s0, again = a - a0, handed = g_stat.handed - h0;
+    if (g_half_rate)
+      again = again > shown ? again - shown : 0;
+    gvr_stats st;
+    gvr_stats_init(&st);
+    st.window_ms = (now - t0) / 1000;
+    st.refresh_hz = g_vr.refresh_hz;
+    st.refreshes = r - r0;
+    st.handed = handed;
+    st.again = again;
+    st.never = handed > shown ? handed - shown : 0;
+    st.qfull = g_stat.qfull - q0;
+    st.err = g_stat.err - e0;
+    char line[192];
+    gvr_stats_format(line, sizeof line, &st);
+    LOG("%s", line);
+  }
+  t0 = now, r0 = r, s0 = s, a0 = a, h0 = g_stat.handed, e0 = g_stat.err, q0 = g_stat.qfull;
+}
+
+static int submit_frame(u64 frame, int b, const struct vr_frame *f, const struct eye_window w[2],
+                        u32 tw[2], u32 th[2], int world_locked) {
+  static u8 lps[2][0x148] __attribute__((aligned(16)));
+  u8 *lp = lps[0];
+  int lens = g_lens.on && b >= COPY_FIRST;
+  struct {
+    void *layers;
+    s32 count, pad;
+    void *ext;
+  } param = {lps, lens ? 2 : 1, 0, 0};
+  int rc = sceHmd2ReprojectionBeginFrame(frame);
+  for (int tries = 0; rc == VR_QUEUE_FULL && tries < 40; tries++) {
+    g_stat.qfull++;
+    sceKernelUsleep(1000);
+    rc = sceHmd2ReprojectionBeginFrame(frame);
+  }
+  float pos[3], rot[4];
+  if (world_locked) {
+    /* a 2D VR screen stands still in front of the seat (the player's head when seated) */
+    static const struct pose seat = {{0.0f, 0.0f, 1.5f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+    vr_game_to_tracker(&seat, pos, rot);
+  } else {
+    vr_game_to_tracker(&f->render_pose, pos, rot);
+  }
+  /* Hmd2's layer type 0x10, as Horizon Call of the Mountain fills it */
+  memset(lp, 0, 0x148);
+  u32 *u = (u32 *)lp;
+  u[0x00 / 4] = 0x10;
+  u[0x08 / 4] = tw[0], u[0x0c / 4] = th[0], u[0x10 / 4] = tw[1], u[0x14 / 4] = th[1];
+  /* sampler: Call of the Mountain's base layer S# (clamp to edge, bilinear): what reprojection
+   * reveals past a picture's edge repeats that edge, as in Call of the Mountain */
+  u[0x18 / 4] = 0x92, u[0x1c / 4] = 0x00fff000, u[0x20 / 4] = 0x05500000;
+  u[0x28 / 4] = w[0].w, u[0x2c / 4] = w[0].h, u[0x30 / 4] = w[0].x, u[0x34 / 4] = w[0].y;
+  u[0x38 / 4] = w[1].w, u[0x3c / 4] = w[1].h, u[0x40 / 4] = w[1].x, u[0x44 / 4] = w[1].y;
+  float fl[4] = {w[0].left, w[0].right, w[0].up, w[0].down};
+  float fr[4] = {w[1].left, w[1].right, w[1].up, w[1].down};
+  memcpy(lp + 0x48, fl, 16);
+  memcpy(lp + 0x58, fr, 16);
+  memcpy(lp + 0x68, pos, 12);
+  memcpy(lp + 0x74, rot, 16);
+  *(u64 *)(lp + 0x88) = world_locked ? now_us() : f->render_time;
+  *(u64 *)(lp + 0x90) = frame;
+  u[0x98 / 4] = 100;
+  u[0xa0 / 4] = w[0].w, u[0xa4 / 4] = w[0].h, u[0xa8 / 4] = w[1].w, u[0xac / 4] = w[1].h;
+  if (lens) {
+    /* layer 1: PS VR's lens view, an overlay (priority 0, +0x9c = 1) over PS VR2's whole view */
+    u8 *m = lps[1];
+    memcpy(m, lp, 0x148);
+    u32 *o = (u32 *)m, n = g_lens.size;
+    o[0x04 / 4] = 1;
+    o[0x08 / 4] = o[0x0c / 4] = o[0x10 / 4] = o[0x14 / 4] = n;
+    o[0x28 / 4] = o[0x2c / 4] = n, o[0x30 / 4] = o[0x34 / 4] = 0;
+    o[0x38 / 4] = o[0x3c / 4] = n, o[0x40 / 4] = o[0x44 / 4] = 0;
+    float t[4] = {g_lens.tan, g_lens.tan, g_lens.tan, g_lens.tan};
+    memcpy(m + 0x48, t, 16);
+    memcpy(m + 0x58, t, 16);
+    o[0x98 / 4] = 0;
+    m[0x9c] = 1;
+    o[0xa0 / 4] = o[0xa4 / 4] = o[0xa8 / 4] = o[0xac / 4] = n;
+  }
+  int r1 = sceHmd2ReprojectionSetParam((u32)b, frame, &param, 0);
+  if (r1 && lens) {
+    LOG("vr2: frame %lu: Hmd2 refused the lens view layer (0x%x): pictures go without", frame, r1);
+    g_lens.on = 0;
+    param.count = 1;
+    r1 = sceHmd2ReprojectionSetParam((u32)b, frame, &param, 0);
+  }
+  int r2 = sceVideoOutSubmitFlip(g_vh, b, 2, (s64)frame);
+  static u32 errors;
+  if ((rc || r1 || r2) && errors++ < 20)
+    LOG("vr2: frame %lu: begin 0x%x, set 0x%x, flip 0x%x", frame, rc, r1, r2);
+  if (r1 || r2)
+    g_stat.err++;
+  else
+    g_stat.handed++;
+  if (frame < 3 || frame % 7200 == 0)
+    LOG("vr2: frame %lu buffer %d: L %ux%u+%u+%u fov %f %f %f %f, R %ux%u+%u+%u", frame, b, w[0].w,
+        w[0].h, w[0].x, w[0].y, w[0].left, w[0].right, w[0].up, w[0].down, w[1].w, w[1].h,
+        w[1].x, w[1].y);
+  return rc || r1 || r2 ? -1 : 0;
+}
+
+static void game_loop(void) {
+  u64 frame = 0;
+  u32 last = g_vr.frame_w;
+  LOG("vr2: game frames -> headset");
+  while (g_shared.cmd != CMD_QUIT) {
+    u64 now = now_us();
+    watch_headset(now);
+    sense_poll();
+    if (g_vr_mode)
+      stats_line(now);
+    static u64 audio_at;
+    if (!audio_at)
+      audio_at = now + 10000000;
+    else if (now >= audio_at && audio_at != 1) {
+      audio_at = 1;
+      hooks_log_audio();
+    }
+    /* the game left VR: the system's cinematic mode shows its 2D picture again. A game that ends
+     * its reprojection to start another one (between its 2D and 3D phases, Squadrons) gets 3 s
+     * to send a frame again, and one that pauses its frames while it loads 10 s, so the headset
+     * doesn't drop out of VR mode in between (it shows the last frame, as PS VR did). */
+    u64 lf = g_vr.last_frame_us, t = now_us(); /* now may be older than the game's last frame */
+    if (g_vr_mode && t > lf && t - lf > (g_vr.vr_active ? 10000000u : 3000000u))
+      vr_mode_off();
+    u32 w = g_vr.frame_w;
+    if (w == last) {
+      sceKernelUsleep(1000);
+      continue;
+    }
+    last = w;
+    struct vr_frame f = g_vr.frame[w & 3];
+    note_pair(&f);
+    if (!g_vr_mode && vr_mode_on() != 0) {
+      sceKernelUsleep(100000);
+      continue;
+    }
+    if (g_vr_mode)
+      pace(now);
+    if (tsharp_width(f.layer[0].tsharp[0]) < 64)
+      continue; /* a 1x1 black "paused" picture: the headset keeps the last frame */
+    wait_label(&f);
+    struct eye_window win[2];
+    u32 tw[2], th[2];
+    int dr = direct_ready();
+    if (dr == -1)
+      continue; /* still seeing which eye textures the game uses */
+    int b = dr == 0 ? direct_index(&f) : -1;
+    if (b >= 0) {
+      for (int e = 0; e < 2; e++) {
+        vr_eye_window(&f.layer[0], e, &win[e]);
+        tw[e] = tsharp_width(f.layer[0].tsharp[e]), th[e] = tsharp_height(f.layer[0].tsharp[e]);
+      }
+    } else {
+      if (copy_ready(&f) != 0) {
+        static u32 n;
+        LOG_FIRST(n, 2, "vr2: no buffers to compose into: frame dropped");
+        continue;
+      }
+      struct compose_target *t = &g_copy.t[g_copy.cur];
+      if (!gen1_queue_ready()) {
+        /* Hmd2 sets its GPU queue up (which composing runs on) at its first frame: the first
+         * frames go out blank (a game whose frames are all copied, Beat Saber) */
+        for (int e = 0; e < 2; e++) {
+          if (f.layer[0].kind == LAYER_SCREEN) { /* compose.c's virtual screen */
+            win[e].w = t->w, win[e].h = t->h;
+            win[e].left = win[e].right = 0.40f;
+            win[e].up = win[e].down = 0.40f * (float)t->h / (float)t->w;
+          } else {
+            vr_eye_window(&f.layer[0], e, &win[e]);
+          }
+          win[e].x = win[e].y = 0;
+          if (win[e].w > t->w)
+            win[e].w = t->w;
+          if (win[e].h > t->h)
+            win[e].h = t->h;
+        }
+        static u32 nb;
+        LOG_FIRST(nb, 1, "vr2: no GPU queue yet: a blank frame first");
+      } else if (compose_frame(&f, t, win) != 0) {
+        continue;
+      }
+      b = COPY_FIRST + (int)g_copy.cur;
+      g_copy.cur = (g_copy.cur + 1) % NCOPY;
+      tw[0] = tw[1] = t->w, th[0] = th[1] = t->h;
+    }
+    frame++;
+    submit_frame(frame, b, &f, win, tw, th, f.layer[0].kind == LAYER_SCREEN);
+  }
+  vr_mode_off();
+  LOG("vr2: %lu frames", frame);
+}
+
+static void *vr2_thread(void *arg) {
+  (void)arg;
+  ps5compat_mark_thread();
+  if (!g_gcn.dwords) {
+    LOG("vr2: no GCN reprojection shader (the payload could not build it)");
+    return 0;
+  }
+  /* The PS VR2 graphics driver needs some free direct memory of its own as it starts; without it
+   * it faults and takes the game down (Moss before the reserve, Tetris Effect). Such a game is
+   * left as it is. */
+  if (g_res.keep) {
+    LOG("mem: %lu MB freed for the PS VR2 libraries -> 0x%x", RESERVE_HIDE >> 20,
+        sceKernelReleaseDirectMemory(g_res.keep, RESERVE_HIDE));
+    g_res.keep = 0;
+  }
+  s64 fs = 0;
+  size_t free_sz = 0;
+  sceKernelAvailableDirectMemorySize(0, (s64)sceKernelGetDirectMemorySize(), 0x10000, &fs, &free_sz);
+  if ((!g_res.size || g_res.hidden) && free_sz < 0x800000) {
+    LOG("vr2: the game leaves %lu KB of direct memory: no room for PS VR2, the game is left alone",
+        free_sz >> 10);
+    vr2_notify("TGOVR: this game uses all of its memory, so there is no room for PS VR2 yet.");
+    return 0;
+  }
+  video_queues_make(); /* before the PS5 libraries: see video.c */
+  if (load_stack() != 0 || open_hmd() != 0) {
+    LOG("vr2: the PS VR2 libraries could not be started");
+    vr2_notify("TGOVR: the PS VR2 libraries didn't load in the game. Is kstuff loaded?");
+    return 0;
+  }
+  if (tracker_init() != 0)
+    LOG("vr2: no head tracking");
+  ps5compat_pad();
+  if (reproj_init() != 0) {
+    LOG("vr2: the headset output could not be started");
+    return 0;
+  }
+  mirror_start();
+  game_loop();
+  return 0;
+}
+
+static volatile u32 g_started;
+
+void vr2_start(void) {
+  if (__atomic_exchange_n(&g_started, 1, __ATOMIC_ACQ_REL))
+    return;
+  u8 attr[64], thr[16];
+  scePthreadAttrInit(attr);
+  scePthreadAttrSetstacksize(attr, 512 * 1024);
+  int rc = scePthreadCreate(thr, attr, vr2_thread, 0, "TGOVR");
+  scePthreadAttrDestroy(attr);
+  if (rc)
+    LOG("agent: VR thread -> 0x%x", rc);
+}
+
+/* The game set up its PS VR reprojection. PS VR2 comes up once its frames flow (agent_tick). */
+void vr2_preload(void) {}

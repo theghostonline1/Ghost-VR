@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 theghostonline
+// Ghost VR: every VR game for PS VR2 in one library. Ghost Play's splash, sounds and top bar over a
+// backdrop lit by the focused game, then Home, the Library, Search, Downloads and Settings.
+import {useCallback, useEffect, useRef, useState, useSyncExternalStore} from 'react';
+import {AppRegistry, View, AnimatePresence, Sound, useController} from '@ps5-react/core';
+import {Splash} from './splash.jsx';
+import {done as doneSound, useFeedback} from './sounds.js';
+import {Navigator, useNav} from './src/ui/nav.jsx';
+import {TopBar} from './src/ui/topbar.jsx';
+import {FocusBridge, focusKey} from './src/ui/focus.jsx';
+import {Backdrop} from './src/ui/backdrop.jsx';
+import {Toast, useToast} from './src/ui/kit.jsx';
+import {HomeScreen} from './src/screens/home.jsx';
+import {LibraryScreen} from './src/screens/library.jsx';
+import {SearchScreen} from './src/screens/search.jsx';
+import {DownloadsScreen} from './src/screens/downloads.jsx';
+import {DownloadSettingsScreen, SettingsScreen} from './src/screens/settings.jsx';
+import {GameScreen} from './src/screens/game.jsx';
+import {KeyboardScreen} from './src/screens/keyboard.jsx';
+import {AddScreen} from './src/screens/add.jsx';
+import {appEvents, showToast} from './src/app/events.js';
+import {getJobs, subscribeJobs} from './src/data/jobs.js';
+import {prefs} from './src/data/state.js';
+import {restoreSteam} from './src/data/steam.js';
+import {refreshWorks} from './src/data/works.js';
+import {installedGames, refreshInstalled} from './src/data/console.js';
+import {BetaScreen} from './src/screens/beta.jsx';
+import {BETA} from './src/version.js';
+import {refreshFixes} from './src/data/fixes.js';
+import {updateInBackground} from './src/data/update.js';
+
+const SCREENS = {
+  home: HomeScreen, library: LibraryScreen, search: SearchScreen, downloads: DownloadsScreen, settings: SettingsScreen,
+  game: GameScreen, keyboard: KeyboardScreen, add: AddScreen, downloadSettings: DownloadSettingsScreen, beta: BetaScreen,
+};
+
+// The beta notice, over Home on every start (screens/beta.jsx).
+function BetaNotice() {
+  const nav = useNav();
+  const shown = useRef(false);
+  useEffect(() => {
+    if (BETA && !shown.current) {
+      shown.current = true;
+      nav.push('beta');
+    }
+  }, [nav]);
+  return null;
+}
+
+// R3 opens a random game from this console; the touchpad goes to Search.
+function Shortcuts() {
+  const nav = useNav();
+  useController(action => {
+    if (action === 'touchpad') focusKey('tab:search');
+    else if (action === 'r3') {
+      const games = installedGames();
+      if (games.length) nav.push('game', {key: games[Math.floor(Math.random() * games.length)].k});
+    }
+  });
+  return null;
+}
+
+// A finished job chimes once, says so, and makes its game show up as on this console.
+function JobWatch() {
+  const jobs = useSyncExternalStore(subscribeJobs, getJobs);
+  const seen = useRef(new Set());
+  useEffect(() => {
+    for (const job of jobs) {
+      if (seen.current.has(job.id) || (job.state !== 'done' && job.state !== 'failed')) continue;
+      seen.current.add(job.id);
+      if (job.state === 'done') {
+        if (prefs.sounds) Sound.play(doneSound);
+        showToast(job.source === 'remove' ? `${job.name} is removed` : `${job.name} is ready`);
+        refreshInstalled();
+      } else if (job.error !== 'Cancelled') {
+        showToast(`${job.name}: ${job.error}`, {error: true});
+      }
+    }
+  }, [jobs]);
+  return null;
+}
+
+function Shell() {
+  const [toast, showToast] = useToast();
+  useFeedback();
+  useEffect(() => { refreshInstalled(); restoreSteam(); refreshWorks(); refreshFixes(); }, []);
+  // The app updates itself out of the way, a little after start (data/update.js).
+  useEffect(() => { const id = setTimeout(updateInBackground, 6000); return () => clearTimeout(id); }, []);
+  useEffect(() => appEvents.on('toast', ({message, error}) => showToast(message, {error})), [showToast]);
+  const chrome = useCallback((tab, select) => <TopBar tab={tab} onSelect={select} />, []);
+  return (
+    <View className="absolute inset-0">
+      <Backdrop />
+      <FocusBridge />
+      <Navigator screens={SCREENS} chrome={chrome}>
+        <Shortcuts />
+        <JobWatch />
+        <BetaNotice />
+      </Navigator>
+      <Toast toast={toast} />
+    </View>
+  );
+}
+
+function App() {
+  const [phase, setPhase] = useState('splash');
+  const done = useCallback(() => setPhase('main'), []);
+  return (
+    <View className="w-screen h-screen bg-ink">
+      <AnimatePresence mode="wait">
+        {phase === 'splash' ? <Splash key="splash" onDone={done} /> : <Shell key="main" />}
+      </AnimatePresence>
+    </View>
+  );
+}
+
+AppRegistry.registerComponent('ghost-vr', () => App);

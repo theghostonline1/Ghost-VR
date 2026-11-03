@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 theghostonline
+// The install queue: getting a game (Steam, a pasted link or a folder), putting its VR build in and
+// making its Home tile. One job runs at a time; the Downloads screen and the game page watch it.
+// Links and folders do the real work in install.js, in the desktop preview too. Steam's download runs
+// in the engine on the console; the preview has no engine and walks its steps on a timer instead.
+import {FileSystem, Power} from '@ps5-react/core';
+import {gameByKey} from '../catalog/index.js';
+import {ON_CONSOLE, addPreviewInstall, refreshInstalled} from './console.js';
+import {folderFor, runInstall, runRemove} from './install.js';
+import {DATA_DIR, note} from './state.js';
+import {downloadApp} from './steam.js';
+import {drives, preferredDrive} from './drives.js';
+
+export const STEPS = {
+  steam: ['download', 'verify', 'vr', 'tile'],
+  link: ['download', 'verify', 'unpack', 'vr', 'tile'],
+  folder: ['scan', 'vr', 'tile'],
+  vr: ['vr', 'tile'],
+  remove: ['remove'],
+};
+
+export const STEP_LABEL = {download: 'Download', verify: 'Verify', unpack: 'Unpack', scan: 'Check files',
+  vr: 'Install VR', tile: 'Make tile', remove: 'Remove'};
+
+let jobs = [];
+let nextId = 1;
+const listeners = new Set();
+const emit = () => { jobs = [...jobs]; for (const listener of listeners) listener(); };
+
+export const getJobs = () => jobs;
+export const subscribeJobs = listener => { listeners.add(listener); return () => listeners.delete(listener); };
+export const jobFor = key => jobs.find(job => job.key === key && job.state !== 'done' && job.state !== 'failed') || null;
+
+/** Queues a job: source is steam | link | folder | vr; detail carries the link or folder path. */
+export function enqueue(game, source, detail = {}) {
+  const existing = jobFor(game.k);
+  if (existing) return existing;
+  // A download goes to the drive chosen in Settings when it is queued.
+  if (source === 'steam' || source === 'link') detail = {base: preferredDrive(drives()).base, ...detail};
+  const job = {id: nextId++, key: game.k, name: game.n, type: game.t, source, detail, steps: STEPS[source],
+    step: 0, progress: 0, state: 'queued', error: null, startedAt: 0};
+  jobs.push(job);
+  emit();
+  pump();
+  return job;
+}
+
+export function cancel(id) {
+  const job = jobs.find(j => j.id === id);
+  if (!job || job.state === 'done') return;
+  job.state = 'failed';
+  job.error = 'Cancelled';
+  job.stop?.();
+  emit();
+  pump();
+}
+
+export function clearFinished() {
+  jobs = jobs.filter(job => job.state === 'queued' || job.state === 'running');
+  emit();
+}
+
+function pump() {
+  if (jobs.some(job => job.state === 'running')) return;
+  const job = jobs.find(j => j.state === 'queued');
+  Power.keepAwake(Boolean(job));   // a big download runs with nobody touching the controller
+  if (!job) return;
+  job.state = 'running';
+  job.startedAt = Date.now();
+  emit();
+  (job.source === 'steam' ? runSteam(job) : runReal(job)).then(() => {
+    if (job.state === 'running') job.state = 'done';
+  }, error => {
+    if (job.state === 'running') {
+      job.state = 'failed';
+      job.error = error?.message || String(error);
+      note(`job ${job.source} ${job.key}: ${job.error}`);
+    }
+  }).finally(() => { refreshInstalled(); emit(); pump(); });
+}
+
+// --- links and folders -----------------------------------------------------------------------
+
+const reporter = job => (step, progress, extra = {}) => {
+  job.step = Math.max(0, job.steps.indexOf(step));
+  job.progress = progress;
+  job.bytes = extra.bytes;
+  job.total = extra.total;
+  emit();
+};
+
+function runReal(job) {
+  const run = job.source === 'remove' ? runRemove : runInstall;
+  return run(job, gameByKey(job.key), reporter(job));
+}
+
+// --- Steam --------------------------------------------------------------------------------------
+
+/** The depots go where a link's game goes, then it's the same job as a folder from there on. */
+async function runSteamDownload(job) {
+  const game = gameByKey(job.key);
+  const base = job.detail.base || DATA_DIR;
+  const path = `${base}/pc/${folderFor(game)}`;
+  const report = reporter(job);
+  FileSystem.mkdir(`${base}/pc`, {recursive: true});
+  await downloadApp(job, job.detail.appid, path, report);
+  job.detail.path = job.detail.home = path;
+  return runInstall(job, game, report);
+}
+
+function runSteam(job) {
+  if (ON_CONSOLE) return runSteamDownload(job);
+  return new Promise(resolve => {
+    const total = job.source === 'steam' ? 4.2e9 : job.source === 'link' ? 2.6e9 : 0;
+    const tick = () => {
+      if (job.state !== 'running') { resolve(); return; }
+      const step = job.steps[job.step];
+      const rate = step === 'download' ? 0.035 : 0.12;
+      job.progress = Math.min(1, job.progress + rate);
+      if (step === 'download' && total) { job.total = total; job.bytes = Math.round(total * job.progress); }
+      if (job.progress >= 1) {
+        if (job.step === job.steps.length - 1) {
+          addPreviewInstall(job.key, {vr: job.type, source: job.source});
+          emit();
+          resolve();
+          return;
+        }
+        job.step += 1;
+        job.progress = 0;
+      }
+      emit();
+      setTimeout(tick, 120);
+    };
+    tick();
+  });
+}

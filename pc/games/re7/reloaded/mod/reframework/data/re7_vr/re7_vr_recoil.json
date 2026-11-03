@@ -1,0 +1,98 @@
+{
+    "apply_yaw_rotation": true,
+    "attack_duration": 0.005,
+    "auto_scale": 0.25,
+    "enabled": true,
+    "horizontal_spread": 0.0,
+    "intensity": 2.0,
+    "mult_exponent": 0.1,
+    "one_hand_heavy": 1.9,
+    "one_hand_light": 1.18,
+    "position_back_ratio": 0.0,
+    "position_intensity": 0.006,
+    "position_up_ratio": 1.0,
+    "randomness": 0.347,
+    "rotation_intensity": 0.01,
+    "spring_damping": 5.0,
+    "spring_settle_mult": 4.5,
+    "spring_stiffness": 50.0,
+    "stack_cap": 2.0,
+    "substep_dt": 0.008,
+    "suppress_camera_recoil": false,
+    "suppress_native_recoil": false,
+    "sustained_damping": 10.0,
+    "sustained_window": 0.125,
+    "two_hand_scale": 0.55,
+    "use_native_recoil": false,
+    "vertical_spread": 0.0,
+    "weapons": {
+        "wp1000_GasBurner_Item": {
+            "intensity": 1.5199999809265137,
+            "name": "Burner",
+            "type": "flamethrower"
+        },
+        "wp1010_Handgun_Item": {
+            "intensity": 1.22,
+            "name": "M19 Handgun",
+            "type": "handgun"
+        },
+        "wp1030_Shotgun_Item": {
+            "intensity": 2.549999952316284,
+            "name": "M21 Shotgun",
+            "type": "shotgun"
+        },
+        "wp1033_Shotgun_Item": {
+            "intensity": 2.55,
+            "name": "M21 Shotgun - End of Zoe",
+            "type": "shotgun"
+        },
+        "wp1110_PortableCannon_Item": {
+            "intensity": 2.450000047683716,
+            "name": "Grenade Launcher",
+            "type": "launcher"
+        },
+        "wp1140_Magnum_Item": {
+            "intensity": 2.9000000953674316,
+            "name": "44 MAG",
+            "type": "magnum"
+        },
+        "wp1160_MachineGun_Item": {
+            "intensity": 3.200000047683716,
+            "name": "P19 Machine Gun",
+            "type": "minigun"
+        },
+        "wp1210_Handgun_Item": {
+            "intensity": 1.2200000286102295,
+            "name": "G17 Handgun",
+            "type": "handgun"
+        },
+        "wp1230_PumpShotgun_Item": {
+            "intensity": 2.549999952316284,
+            "name": "M37 Shotgun",
+            "type": "shotgun"
+        },
+        "wp1240_MiaHandgun_Item": {
+            "intensity": 1.22,
+            "name": "MPM Handgun",
+            "type": "handgun"
+        },
+        "wp1330_ChrisShotgun_Item": {
+            "intensity": 2.549999952316284,
+            "name": "Thor's Hammer - AW Model-02",
+            "type": "shotgun"
+        },
+        "wp1340_ChrisHandgun_Item": {
+            "intensity": 1.22,
+            "name": "Samurai Edge - AW Model-01",
+            "type": "handgun"
+        },
+        "wp1340_ChrisHandgun_Reward_Item": {
+            "intensity": 1.22,
+            "name": "Albert-01R",
+            "type": "handgun"
+        }
+    },
+    "wrist_pitch_sign": -1.0,
+    "wrist_yaw_sign": 1.0,
+    "yaw_intensity": 0.171
+}

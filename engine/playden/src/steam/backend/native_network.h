@@ -1,0 +1,51 @@
+#pragma once
+
+#include <curl/curl.h>
+
+#include <atomic>
+#include <functional>
+#include <cstdint>
+#include <string>
+
+namespace playden::steam::internal {
+
+// Minimal single-threaded initialization for the title-scoped grant transport.
+// Does not run the watchdog-based nonblocking preflight. Steam/curl callers must
+// still call InitializeNativeNetwork after bootstrap to complete that check.
+bool InitializeNativeNetworkForBootstrap();
+
+// Initializes and semantically checks the process-wide native network runtime before curl global
+// initialization. The PS5 runtime is intentionally retained until process exit so this adapter
+// never terminates networking initialized or used by another subsystem.
+bool InitializeNativeNetwork();
+
+// Resolves the URL host through the bounded PS5 resolver and attaches the numeric address through
+// CURLOPT_RESOLVE. Host builds use curl's normal resolver and leave entries null.
+enum class NativeResolveError {
+  kNone,
+  kFailed,
+  kTimeout,
+  kCanceled,
+  // The DNS server answered an address no server listens on (0.0.0.0 or loopback): a blocking DNS
+  // server's answer. The entries list still holds it, for the log.
+  kUnusableAddress,
+};
+
+// True for a resolved IPv4 address in dotted form that can't reach a server: 0.0.0.0 or 127.0.0.0/8.
+bool UnusableResolvedAddress(const std::string& numeric);
+
+// Ghost VR: one line per native network step (the nonblocking check, each lookup's result) for the
+// app's steam.log. No host names or addresses.
+void SetNetworkLog(std::function<void(const std::string&)> log);
+void NetworkLog(const std::string& line);
+
+// Ghost VR: PS5 React's curl is not Playden's patched build, so each connection is made nonblocking
+// here, with PS5 React's own socket callback. Host builds set nothing.
+bool PrepareNativeSocket(CURL* easy);
+
+NativeResolveError AttachNativeResolution(CURL* easy, const std::string& url,
+                                          std::uint32_t timeout_ms,
+                                          const std::atomic<bool>& cancel,
+                                          curl_slist** entries);
+
+}  // namespace playden::steam::internal

@@ -1,0 +1,12 @@
+build/
+*.o
+*.elf
+agent/nids_gen.h
+agent/hooks.inc
+agent/defaults.inc
+.DS_Store
+__pycache__/
+# decrypted / decompiled firmware: never commit
+research/libs/
+research/dump/
+research/decomp/

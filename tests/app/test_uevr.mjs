@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 theghostonline
+// The UEVR install step on node's file system: which build and profile it fetches for a game, and what
+// ends up beside the game. Downloads and unpacking are stand-ins that make each zip's known contents.
+import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
+  writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {basename, dirname, join} from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const source = join(here, '../../app/ghost-vr/src/data');
+const temp = mkdtempSync(join(tmpdir(), 'gv-uevr-'));
+let failed = 0;
+const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
+const list = path => readdirSync(path).map(name => {
+  const info = statSync(join(path, name));
+  return {name, isDirectory: info.isDirectory(), size: info.size};
+});
+const text = path => readFileSync(path, 'utf8');
+const task = work => ({done: Promise.resolve().then(work), cancel() {}, subscribe: () => () => {}});
+const put = (root, files) => {
+  for (const [rel, body] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, rel)), {recursive: true});
+    writeFileSync(join(root, rel), body);
+  }
+};
+
+// What each zip holds, by file name.
+const BUILD = {'UEVRBackend.dll': 'x', 'UEVRBackend.pdb': 'x', 'openvr_api.dll': 'x', 'openxr_loader.dll': 'loader', 'LuaVR.dll': 'x'};
+const ZIPS = {
+  'uevr.zip': BUILD,
+  'Racer-Win64-Shipping.zip': {'config.txt': 'racer', 'scripts/cockpit.lua': 'lua'},
+  'Nested-Win64-Shipping.zip': {'Nested-Win64-Shipping/cameras.txt': 'nested'},
+  'NotAProfile.zip': {'readme.md': 'hello'},
+  'uevr-loader.zip': {'version.dll': 'loader'},
+};
+const asked = [];
+globalThis.__gvData = join(temp, 'data');
+globalThis.__gvNotes = [];
+globalThis.__gvFs = {
+  readDir: list, exists: existsSync, rename: renameSync, chmod: chmodSync,
+  mkdir: (path, options) => mkdirSync(path, options),
+  remove: path => rmSync(path, {recursive: true, force: true}),
+  removeTree: path => rmSync(path, {recursive: true, force: true}),
+  readFile: text,
+  writeFile: (path, body) => writeFileSync(path, body),
+};
+globalThis.__gvArchives = {extract: ({sources, destination}) => task(() => {
+  mkdirSync(destination, {recursive: true});
+  put(destination, ZIPS[basename(sources[0])] || {});
+})};
+globalThis.__gvDownloads = {enqueue: ({url, destination}) => task(() => {
+  asked.push(url);
+  if (url.includes('Missing')) throw new Error('HTTP 404');
+  mkdirSync(dirname(destination), {recursive: true});
+  writeFileSync(destination, 'zip');
+})};
+globalThis.__gvHttp = {request: async url => {
+  asked.push(url);
+  const repo = /repos\/(.+?)\/releases/.exec(url)[1];
+  const tag = /tags\/(.+)$/.exec(url)?.[1] || `${repo.split('/')[1]}-latest`;
+  const names = [...Object.keys(ZIPS), 'Missing.zip'];
+  return {ok: true, json: async () => ({tag_name: tag,
+    assets: names.map(name => ({name, size: 3, browser_download_url: `https://github.com/${repo}/${tag}/${name}`}))})};
+}};
+const PACKS = {
+  'steam:1': {profile: {repo: 'someone/racer', tag: 'v2', asset: 'Racer-Win64-Shipping.zip'}, backend: {repo: 'fork/UEVR', tag: 'racerfix', asset: 'uevr.zip'}},
+  'steam:2': {archive: 'Nested-Win64-Shipping.zip'},
+  'steam:4': {profile: {repo: 'someone/bad', asset: 'NotAProfile.zip'}},
+  'steam:5': {profile: {repo: 'someone/gone', asset: 'Missing.zip'}},
+};
+
+const stubs = join(temp, 'stubs');
+mkdirSync(stubs);
+const url = name => pathToFileURL(join(stubs, name)).href;
+writeFileSync(join(stubs, 'core.mjs'), `export const FileSystem = globalThis.__gvFs, Archives = globalThis.__gvArchives,
+  Downloads = globalThis.__gvDownloads, Http = globalThis.__gvHttp, Platform = {OS: 'test'};`);
+writeFileSync(join(stubs, 'state.mjs'), 'export const DATA_DIR = globalThis.__gvData, note = text => globalThis.__gvNotes.push(text);');
+writeFileSync(join(stubs, 'tiles.mjs'), "export const publishTile = async () => 'FAKE79009', removeTile = async () => {};");
+writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = async () => ({});');
+writeFileSync(join(stubs, 'entry.mjs'), 'export const gameData = () => ({});');
+writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false});');
+writeFileSync(join(stubs, 'mods.mjs'), text(join(source, 'mods.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;').replace("import RECIPES from './modrecipes.json';", 'const RECIPES = {};'));
+// The real uevr.js, with its JSON as the test's (the app's bundler resolves the bare import).
+writeFileSync(join(stubs, 'uevr.mjs'), text(join(source, 'uevr.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;')
+  .replace("import PACKS from './uevrpacks.json';", `const PACKS = ${JSON.stringify(PACKS)};`));
+writeFileSync(join(stubs, 'install.mjs'), text(join(source, 'install.js'))
+  .replace("'@ps5-react/core'", `'${url('core.mjs')}'`)
+  .replace("'./state.js'", `'${url('state.mjs')}'`)
+  .replace("'./tiles.js'", `'${url('tiles.mjs')}'`)
+  .replace("'./engine.js'", `'${url('engine.mjs')}'`)
+  .replace("'./entry.js'", `'${url('entry.mjs')}'`)
+  .replace("'./steam.js'", `'${url('steam.mjs')}'`)
+  .replace("'./uevr.js'", `'${url('uevr.mjs')}'`)
+  .replace("'./mods.js'", `'${url('mods.mjs')}'`)
+  .replace("'./detect.js'", `'${pathToFileURL(join(source, 'detect.js')).href}'`)
+  .replace("'./realvr.js'", `'${pathToFileURL(join(source, 'realvr.js')).href}'`));
+const {runInstall, restoreFolder} = await import(url('install.mjs'));
+
+const BIN = 'Racer/Binaries/Win64';
+const install = async (id, source_ = 'folder') => {
+  const path = join(temp, 'games', String(id));
+  if (!existsSync(path)) put(path, {[`${BIN}/Racer-Win64-Shipping.exe`]: 'exe', 'Engine/x': 'x'});
+  asked.length = 0;
+  const job = {source: source_, state: 'running', detail: {path}};
+  const record = await runInstall(job, {k: `steam:${id}`, n: 'Racer', t: 'uevr', i: {}}, () => {});
+  return {path, record, home: join(path, BIN)};
+};
+
+// A pack with its own build, both pinned to a release.
+let {path, record, home} = await install(1);
+expect('the program is the Shipping one', record.exe === `${BIN}/Racer-Win64-Shipping.exe` && record.method === 'uevr');
+expect('profile asked for at its tag', asked.some(u => u.endsWith('/repos/someone/racer/releases/tags/v2')));
+expect('build asked for at its tag', asked.some(u => u.endsWith('/repos/fork/UEVR/releases/tags/racerfix')));
+expect('no nightly for a pack with a build', !asked.some(u => u.includes('UEVR-nightly')));
+expect('version is the build', record.version === 'racerfix');
+expect('profile beside the program', text(join(home, 'uevr-profile/config.txt')) === 'racer' && existsSync(join(home, 'uevr-profile/scripts/cockpit.lua')));
+expect('build in uevr/, no OpenVR, no symbols', existsSync(join(home, 'uevr/UEVRBackend.dll')) && !existsSync(join(home, 'uevr/openvr_api.dll')) && !existsSync(join(home, 'uevr/UEVRBackend.pdb')));
+expect('loader and OpenXR beside the program', existsSync(join(home, 'version.dll')) && existsSync(join(home, 'openxr_loader.dll')));
+expect('no stage left', !existsSync(join(path, '.ghostvr-stage')));
+writeFileSync(join(home, 'uevr-profile/config.txt'), 'edited');
+({record} = await install(1));
+expect('a second install fetches nothing', asked.length === 0);
+expect('and leaves the profile', text(join(home, 'uevr-profile/config.txt')) === 'edited');
+expect('the second record still lists it', record.files.some(file => file.path === `${BIN}/uevr-profile`));
+await install(1, 'vr');
+expect('Reinstall VR fetches the profile again', text(join(home, 'uevr-profile/config.txt')) === 'racer');
+restoreFolder(path);
+expect('removal takes profile and parts', !existsSync(join(home, 'uevr-profile')) && !existsSync(join(home, 'uevr')) && !existsSync(join(home, 'version.dll')));
+expect('removal keeps the game', existsSync(join(home, 'Racer-Win64-Shipping.exe')));
+
+// A profile from uevr-profiles.com, a zip of one folder, on the nightly.
+({home} = await install(2));
+expect('archive from the profile site', asked.some(u => u === 'https://firebasestorage.googleapis.com/v0/b/uevrprofiles.appspot.com/o/profiles%2FNested-Win64-Shipping.zip?alt=media'));
+expect('its one folder is opened', text(join(home, 'uevr-profile/cameras.txt')) === 'nested');
+expect('no pack build means the nightly', asked.some(u => u.endsWith('/repos/praydog/UEVR-nightly/releases/latest')));
+
+// No pack at all.
+({home} = await install(3));
+expect('no profile for a game with none', !existsSync(join(home, 'uevr-profile')) && existsSync(join(home, 'uevr/UEVRBackend.dll')));
+
+// A zip that isn't a profile, and a download that fails: the game still installs.
+({home} = await install(4));
+expect('a zip with no profile in it is left out', !existsSync(join(home, 'uevr-profile')) && existsSync(join(home, 'uevr/UEVRBackend.dll')));
+expect('and noted', globalThis.__gvNotes.some(note => note.includes('steam:4')));
+expect('no stage left by it', !existsSync(join(temp, 'games/4/.ghostvr-stage')));
+({home} = await install(5));
+expect('a failed profile download costs only the profile', existsSync(join(home, 'uevr/UEVRBackend.dll')) && globalThis.__gvNotes.some(note => note.includes('steam:5')));
+
+rmSync(temp, {recursive: true, force: true});
+console.log(failed ? `uevr: ${failed} FAILED` : 'uevr: all passed');
+process.exit(failed ? 1 : 0);

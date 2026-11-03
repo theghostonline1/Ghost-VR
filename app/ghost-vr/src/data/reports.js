@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 theghostonline
+// A report of a game that didn't work, sent with the logs of the run that went wrong. Ghost VR collects
+// them itself, so a report is never only "it doesn't work"; theghostonline.dev refuses one without them
+// (tools/compat_server.py) and lists it publicly with them at /gvr.
+//   PC game   the tile's newest run from prospero-win's session logs, its entry.ini and ps5xr.ini, the
+//             logs its VR method writes (UEVR, REFramework, OpenComposite, BepInEx), the game's own
+//             (Unity's Player.log, Unreal's Saved/Logs), the files in its folder, its install record
+//             and the app's own log
+//   PS4 game  TGOVR's agent.log from this game's last launch, with TGOVR's firmware and build lines
+//   both      context.txt: app, fixes, firmware, console model, game and runtime
+// Together they're what fixing a game has needed so far, so a report rarely needs a question back.
+import {DeviceInfo, FileSystem, Http} from '@ps5-react/core';
+import {installInfo} from './console.js';
+import {consoleId} from './works.js';
+import {VERSION as APP_VERSION} from '../version.js';
+import {fixesVersion} from './fixes.js';
+
+const SERVER = 'https://theghostonline.dev/gvr/v1';
+export const REPORTS_PAGE = 'theghostonline.dev/gvr';
+const SESSION_LOGS = '/data/prospero-win/logs';
+const PREFIXES = '/data/prospero-win/prefixes';
+const AGENT_LOG = '/data/tgovr/agent.log';
+const engine = globalThis.__ghostvr?.tail ? globalThis.__ghostvr : null;
+
+export const PROBLEMS = [
+  {key: 'start', label: 'Doesn’t start, or goes back to Home'},
+  {key: 'black', label: 'Nothing in the headset'},
+  {key: 'picture', label: 'Wrong picture in the headset'},
+  {key: 'controls', label: 'Controllers don’t work'},
+  {key: 'crash', label: 'Crashes or freezes while playing'},
+  {key: 'tweak', label: 'Plays, but needs a tweak'},
+];
+
+const tail = (path, bytes = 1024 * 1024) => {
+  if (engine) return engine.tail(path, bytes);
+  try { return FileSystem.readFile(path).slice(-bytes); } catch { return null; }
+};
+const list = path => { try { return FileSystem.readDir(path) || []; } catch { return []; } };
+const at = line => Number(/ t=([\d.]+)/.exec(line)?.[1] || 0);
+// A run's clock only moves forward, a little at a time (stats every 10 s); an older run's leftover lines
+// go back in time, or jump ahead when they come from before the console last started.
+const sameRun = (before, after) => !at(after) || !at(before) || (at(after) >= at(before) - 1 && at(after) - at(before) < 900);
+
+/** The tile's newest run in the session-log ring: each run writes over the file from its start, so an
+ * older run's lines follow it in the same file. */
+function sessionRun(tile) {
+  let best = null;
+  for (let n = 0; n < 8; n++) {
+    const text = tail(`${SESSION_LOGS}/session-${n}.log`);
+    if (!text) continue;
+    const lines = text.split('\n');
+    const entry = lines.findIndex(line => line.includes(`/games/${tile}/entry.ini`));
+    if (entry < 0 || (best && at(lines[entry]) <= best.time)) continue;
+    let start = entry;
+    while (start > 0 && sameRun(lines[start - 1], lines[start])) start--;
+    let end = entry + 1;
+    while (end < lines.length && sameRun(lines[end - 1], lines[end])) end++;
+    best = {time: at(lines[entry]), text: lines.slice(start, end).join('\n')};
+  }
+  return best?.text || null;
+}
+
+/** Unity's own log for the tile's Wine profile, when the game wrote one. */
+function unityLog(entryIni) {
+  const profile = /^profile = (.+)$/m.exec(entryIni || '')?.[1]?.trim();
+  if (!profile) return null;
+  const low = `${PREFIXES}/${profile}/drive_c/users/prospero/AppData/LocalLow`;
+  for (const company of list(low)) {
+    for (const game of list(`${low}/${company.name}`)) {
+      const text = tail(`${low}/${company.name}/${game.name}/Player.log`, 512 * 1024);
+      if (text) return text;
+    }
+  }
+  return null;
+}
+
+/** TGOVR's log from this game's last launch, when the last PS VR game it saw was this one, after the
+ * lines that say which firmware profile and build it started with. */
+function agentRun(titleId) {
+  const lines = (tail(AGENT_LOG) || '').split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('PS VR game:')) continue;
+    if (!lines[i].includes(titleId)) return null;
+    const head = [];
+    for (let j = i - 1; j >= 0 && head.length < 2; j--) {
+      if (/tgovr: (firmware |resident, agent)/.test(lines[j]) && !head.some(line => line.split(',')[0] === lines[j].split(',')[0])) head.unshift(lines[j]);
+    }
+    return [...head, ...lines.slice(i)].join('\n');
+  }
+  return null;
+}
+
+const EXTRA = 256 * 1024;   // each extra log; the server takes 3 MB a report
+const iniValue = (ini, key) => new RegExp(`^${key} = (.+)$`, 'm').exec(ini || '')?.[1]?.trim() || '';
+const parentOf = path => path.slice(0, Math.max(path.lastIndexOf('/'), 0)) || path;
+const stemOf = path => path.split('/').pop().replace(/\.exe$/i, '');
+
+/** Names and sizes of the files in a folder and one level below, so a missing or extra DLL shows. */
+function listing(dir, depth = 1, prefix = '', out = []) {
+  for (const entry of list(dir)) {
+    if (out.length >= 400) break;
+    out.push(`${prefix}${entry.name}${entry.isDirectory ? '/' : ` ${entry.size ?? ''}`}`);
+    if (entry.isDirectory && depth > 0) listing(`${dir}/${entry.name}`, depth - 1, `${prefix}${entry.name}/`, out);
+  }
+  return out;
+}
+
+/** The newest file named like `pattern` in a folder's subfolders `<any>/<sub>`. */
+function newestIn(root, sub, pattern) {
+  let best = null;
+  for (const group of list(root)) {
+    for (const file of list(`${root}/${group.name}/${sub}`)) {
+      if (pattern.test(file.name) && (!best || (file.modified || 0) > best.modified)) {
+        best = {path: `${root}/${group.name}/${sub}/${file.name}`, modified: file.modified || 0};
+      }
+    }
+  }
+  return best?.path || null;
+}
+
+/** What the run was made of: versions, firmware and the game. */
+function context(game, extra = []) {
+  let device = {};
+  try { device = DeviceInfo.get() || {}; } catch { /* the preview has none */ }
+  return [`app ${APP_VERSION}`, `fixes ${fixesVersion()}`, `firmware ${device.firmware || '?'}`, `model ${device.model || '?'}`,
+    `game ${game.k} ${game.n} (${game.t})`, ...extra].join('\n');
+}
+
+/** A PC game's logs beside its session log. */
+function pcLogs(entry) {
+  const logs = {};
+  const add = (name, path, bytes = EXTRA) => {
+    const text = path && tail(path, bytes);
+    if (text) logs[name] = text;
+  };
+  const profile = iniValue(entry, 'profile');
+  const dir = iniValue(entry, 'dir');
+  const exe = iniValue(entry, 'exe');
+  const exeDir = exe ? parentOf(`${dir}/${exe}`) : dir;
+  const user = profile ? `${PREFIXES}/${profile}/drive_c/users/prospero` : null;
+  const runtime = iniValue(entry, 'runtime');
+  if (runtime) add('ps5xr.ini', `/data/ghostvr/runtime/${runtime}/pcvr/ps5xr.ini`, 64 * 1024);
+  if (dir) {
+    add('reframework.log', `${exeDir}/re2_framework_log.txt`);
+    add('bepinex.log', `${exeDir}/BepInEx/LogOutput.log`);
+    add('install.json', `${dir}/ghostvr.json`, 64 * 1024);
+    const deep = exeDir !== dir && exeDir.startsWith(`${dir}/`);
+    const files = [...listing(dir), ...(deep ? listing(exeDir, 0, `${exeDir.slice(dir.length + 1)}/`) : [])];
+    if (files.length) logs['files.txt'] = files.join('\n');
+  }
+  if (user) {
+    add('uevr.log', exe ? `${user}/AppData/Roaming/UnrealVRMod/${stemOf(exe)}/log.txt` : null);
+    add('opencomposite.log', `${user}/AppData/Local/OpenComposite/logs/opencomposite.log`);
+    if (!logs['opencomposite.log']) add('opencomposite.log', `${exeDir}/opencomposite.log`);
+    add('unreal.log', newestIn(`${user}/AppData/Local`, 'Saved/Logs', /\.log$/i));
+  }
+  add('app.log', '/data/ghostvr/app.log', 64 * 1024);
+  return logs;
+}
+
+/** The logs a report of this game sends, or why there are none: {logs, missing}. */
+export function collectLogs(game) {
+  const info = installInfo(game);
+  if (!info) return {logs: null, missing: 'Install it and play it once first: the report sends that run’s log.'};
+  if (game.t === 'psvr') {
+    const agent = agentRun(info.id);
+    return agent ? {logs: {'agent.log': agent, 'context.txt': context(game, [`title ${info.id}`])}}
+      : {logs: null, missing: 'Play it once with TGOVR running first: the report sends TGOVR’s log of that run.'};
+  }
+  const tile = info.tile;
+  const run = tile && sessionRun(tile);
+  if (!run) return {logs: null, missing: 'Start it once from its tile first: the report sends the log of that run.'};
+  const logs = {'session.log': run};
+  const entry = tail(`/data/ghostvr/games/${tile}/entry.ini`, 64 * 1024);
+  if (entry) logs['entry.ini'] = entry;
+  const unity = unityLog(entry);
+  if (unity) logs['Player.log'] = unity;
+  Object.assign(logs, pcLogs(entry));
+  logs['context.txt'] = context(game, [`tile ${tile}`, `method ${iniValue(entry, 'method')}`, `runtime ${iniValue(entry, 'runtime')}`,
+    `runtime release ${tail(`/data/ghostvr/runtime/${iniValue(entry, 'runtime')}/.ghostvr-runtime`, 256) || 'dev'}`]);
+  return {logs};
+}
+
+/** Sends the report; resolves with its number on the list. */
+export async function sendReport(game, problem, logs) {
+  const body = JSON.stringify({key: game.k, name: game.n, type: game.t, problem, console: consoleId(), app: APP_VERSION,
+    fixes: fixesVersion(), logs});
+  const response = await Http.request(`${SERVER}/report`, {method: 'POST', body, maxBytes: 64 * 1024,
+    headers: {'Content-Type': 'application/json'}});
+  let reply = {};
+  try { reply = response.json(); } catch { /* not JSON */ }
+  if (!response.ok) throw new Error(reply.error ? `The report wasn’t taken: ${reply.error}.` : 'Couldn’t reach theghostonline.dev. Try again later.');
+  return reply.id;
+}

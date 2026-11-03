@@ -1,0 +1,434 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 theghostonline
+// A game's page: its hero art across the screen, what it is (VR type, store, whether it works, what
+// it needs), how Ghost VR runs it, and what can be done now. A PS4 or PS5 game on the console plays
+// (a PS5 game starts as itself, with no tile). A PC game is fetched from Steam, a folder or a pasted
+// link; Ghost VR puts its VR build in and makes it a Home tile, then it plays from there. A game with
+// several versions (PS5, PC, PS4) opens on the one this console has, and lists the others. Square
+// adds it to Favourites.
+import {useCallback, useEffect, useMemo, useState, useSyncExternalStore} from 'react';
+import {View, Text, FocusScope, ScrollView} from '@ps5-react/core';
+import {Button, COLOR, IconButton, ProgressRing, px, size} from '../ui/kit.jsx';
+import {Badges, TypeBadge, EacMark} from '../ui/badges.jsx';
+import {lightFor} from '../ui/backdrop.jsx';
+import {useNav} from '../ui/nav.jsx';
+import {Hints} from '../../ui.jsx';
+import {familyOf, gameByKey, isConsoleGame, statusOf} from '../catalog/index.js';
+import {TYPES, WHY, typeOf} from '../theme.js';
+import {installInfo, installedVersion, subscribeInstalled, usesEac} from '../data/console.js';
+import {uevrPack} from '../data/uevr.js';
+import {STEP_LABEL, enqueue, cancel, getJobs, subscribeJobs} from '../data/jobs.js';
+import {launch} from '../data/launch.js';
+import {isFavourite, note, prefs, setPref, subscribe, toggleFavourite} from '../data/state.js';
+import {steamState, subscribeSteam} from '../data/steam.js';
+import {sendWorks, sentWorks, subscribeWorks} from '../data/works.js';
+import {drives, preferredDrive} from '../data/drives.js';
+import {PROBLEMS, REPORTS_PAGE, collectLogs, sendReport} from '../data/reports.js';
+import {showToast} from '../app/events.js';
+import {factsOf} from './home.jsx';
+import {launch as launchSound, playLaunch} from '../../sounds.js';
+
+const LEFT = 56;
+
+// How Ghost VR runs each type, in a sentence or two.
+const HOW = {
+  psvr: 'Plays the PS4 game itself. TGOVR turns its PS VR picture and controls into PS VR2 and Sense.',
+  ps5vr: 'A PS5 game made for PS VR2, so Ghost VR adds nothing. Play starts the game itself from here; it needs no Home tile.',
+  openvr: 'A SteamVR game. Ghost VR puts OpenComposite in, so it talks to PS VR2 instead of SteamVR.',
+  openxr: 'An OpenXR game. It talks to PS VR2 through Ghost VR’s runtime as it is.',
+  uevr: 'An Unreal Engine game made for flat screens. Ghost VR adds UEVR, which the Flat2VR community’s VR profiles run on.',
+  refw: 'An RE Engine game made for flat screens. Ghost VR adds REFramework, which has the VR mode.',
+  realvr: 'A flat game with Luke Ross’s R.E.A.L. VR mod. The mod is yours to bring, in the game’s folder.',
+  mod: 'A flat game with a community VR mod. Ghost VR fetches the mod from its maker’s release page and puts it beside the game.',
+  other: 'Ghost VR doesn’t run this kind of game yet.',
+};
+
+const OTHER_HOW = {
+  viveport: 'A Viveport game. Add your own copy and Ghost VR runs it like a SteamVR game.',
+  libovr: 'This game only speaks the Oculus SDK, which Ghost VR can’t run yet.',
+  quest: 'A Quest game. These need the Quest emulator, which isn’t part of Ghost VR yet.',
+  mod: 'This game needs a community VR mod that Ghost VR doesn’t install. Add the game with the mod in place to try it.',
+};
+
+// How a game is started and what to try when it doesn't work, by how Ghost VR runs it.
+const PC_PLAY = [
+  'Start it from its tile on Home, or with Play here: Ghost VR closes and the game starts.',
+  'The first start sets the game up and can take a minute or two. Later starts are quicker.',
+  'Put the headset on and turn both Sense controllers on before the game reaches its menu.',
+];
+const PC_FIX = [
+  'Back on Home straight away: press Reinstall VR here, then start it again.',
+  'Nothing in the headset: wear the headset when the game starts, then start it again.',
+  'Controllers do nothing: turn both Sense controllers on, then start the game again.',
+  'Still not right: Report a problem. It sends the log of the last run so it can be fixed.',
+];
+const PC_EXTRA = {
+  uevr: 'UEVR joins the game once it has started. Give the menu a few seconds to come up in the headset.',
+  realvr: 'R.E.A.L. VR’s files have to be in the game’s folder before you add it.',
+};
+const GUIDE = {
+  psvr: {
+    play: [
+      'Load TGOVR once after the console starts, before any PS VR game.',
+      'Start the game from Home or with Play in VR, then put the headset on: the game waits until it is worn.',
+      'Use the controller the game asks for. Sense controllers stand in for PS Move.',
+    ],
+    fix: [
+      'Back on Home: close the game, check TGOVR is still loaded, then start it again.',
+      'Nothing in the headset: wear it and give the game a few seconds after its logo.',
+      'Buttons ignored: put the headset on properly. A PS VR2 notice can hold the controller.',
+      'Still not right: Report a problem. It sends TGOVR’s log of this run so it can be fixed.',
+    ],
+  },
+  ps5vr: {
+    play: ['Press Play here or start it from Home. It is a PS VR2 game, so it runs as it is.'],
+    fix: ['Ghost VR adds nothing to PS VR2 games, so a problem here is the game’s own.'],
+  },
+};
+// A PS VR game that found its DualShock 4 by the light bar, through the PS Camera.
+const HANDS = 'Hand tracking: where PS VR’s camera followed the DualShock 4’s light bar, the PS VR2 headset’s own cameras follow your hands and put the controller in them.';
+const HANDS_PLAY = 'When the game shows the controller in VR, hold it in both hands in front of you: the headset finds your hands and the controller follows them.';
+const guideFor = game => (GUIDE[game.t] && game.f?.includes('h')
+  ? {...GUIDE[game.t], play: [...GUIDE[game.t].play, HANDS_PLAY]}
+  : GUIDE[game.t]) || (game.t === 'other' ? null
+  : {play: PC_EXTRA[game.t] ? [...PC_PLAY, PC_EXTRA[game.t]] : PC_PLAY, fix: PC_FIX});
+
+const PLATFORM = {psvr: 'PS4', ps5vr: 'PS5'};
+
+function useVersion(subscribeFn) {
+  const [version, setVersion] = useState(0);
+  useEffect(() => subscribeFn(() => setVersion(v => v + 1)), [subscribeFn]);
+  return version;
+}
+
+function JobPanel({job, color}) {
+  const step = job.steps[job.step];
+  const whole = (job.step + job.progress) / job.steps.length;
+  return (
+    <View className="flex-row items-center gap-[18px] h-[84px] px-[18px] rounded-2xl bg-panel/90 border border-line w-[620px]">
+      <ProgressRing fraction={whole} color={color} size={60}>
+        <Text className="font-heavy text-[14px] text-snow">{`${Math.round(whole * 100)}%`}</Text>
+      </ProgressRing>
+      <View className="flex-1 gap-[6px]">
+        <Text className="font-heavy text-[17px] text-snow">{job.state === 'queued' ? 'Waiting' : STEP_LABEL[step]}</Text>
+        <View className="flex-row gap-[6px]">
+          {job.steps.map((s, i) => (
+            <View key={s} className="h-[22px] px-[8px] justify-center rounded-full"
+              style={{backgroundColor: i < job.step ? `${color}55` : i === job.step ? color : '#ffffff14'}}>
+              <Text className="font-semi text-[11px] text-white">{STEP_LABEL[s]}</Text>
+            </View>
+          ))}
+        </View>
+      </View>
+      {job.total ? <Text className="font-semi text-[13px] text-muted">{`${size(job.bytes)} of ${size(job.total)}`}</Text> : null}
+    </View>
+  );
+}
+
+/** A dialog over the page: a title in the game's colour and its own focus. */
+function Dialog({focusKey, title, color, onClose, children}) {
+  return (
+    <View className="absolute inset-0 items-center justify-center bg-ink/80">
+      <FocusScope autoFocus trap focusKey={focusKey} onBack={() => { onClose(); return true; }}>
+        <View className="gap-[14px] p-[28px] rounded-2xl bg-panel border border-line w-[620px]">
+          <View className="flex-row items-center gap-[10px]">
+            <View className="w-[4px] h-[20px] rounded-full" style={{backgroundColor: color}} />
+            <Text className="font-heavy text-[22px] text-snow">{title}</Text>
+          </View>
+          {children}
+        </View>
+      </FocusScope>
+    </View>
+  );
+}
+
+/** A report of what went wrong, sent with the logs of the run (data/reports.js): first what happened,
+ * then the logs that go with it. */
+function ReportDialog({game, color, onClose}) {
+  const [problem, setProblem] = useState(null);
+  const [sending, setSending] = useState(false);
+  const {logs, missing} = useMemo(() => collectLogs(game), [game]);
+  const send = useCallback(async () => {
+    if (sending) return;
+    setSending(true);
+    try {
+      await sendReport(game, problem.key, logs);
+      showToast(`Report sent. It’s on ${REPORTS_PAGE} with its logs.`);
+      onClose();
+    } catch (error) {
+      setSending(false);
+      showToast(error.message, {error: true});
+    }
+  }, [game, problem, logs, onClose, sending]);
+  if (missing) {
+    return (
+      <Dialog focusKey="report-dialog" title="No log to send yet" color={color} onClose={onClose}>
+        <Text className="font-inter text-[16px] leading-[24px] text-soft">{missing}</Text>
+        <View className="flex-row"><Button focusKey="report-close" icon="close" label="Close" autoFocus onPress={onClose} /></View>
+      </Dialog>
+    );
+  }
+  if (!problem) {
+    return (
+      <Dialog focusKey="report-dialog" title="What went wrong?" color={color} onClose={onClose}>
+        <Text className="font-inter text-[15px] leading-[22px] text-soft">Pick the one closest to what you saw.</Text>
+        <View className="gap-[8px]">
+          {PROBLEMS.map((item, i) => (
+            <Button key={item.key} focusKey={`problem-${item.key}`} icon="chevron" label={item.label} autoFocus={i === 0}
+              onPress={() => setProblem(item)} />
+          ))}
+        </View>
+      </Dialog>
+    );
+  }
+  return (
+    <Dialog focusKey="report-send" title={problem.label} color={color} onClose={() => setProblem(null)}>
+      <Text className="font-inter text-[16px] leading-[24px] text-soft">
+        {`The report goes on ${REPORTS_PAGE} for everyone to see, with these logs from the last run. Network addresses are taken out.`}
+      </Text>
+      <View className="flex-row flex-wrap gap-[8px]">
+        {Object.keys(logs).map(name => (
+          <View key={name} className="h-[30px] px-[12px] justify-center rounded-full bg-raised border border-line">
+            <Text className="font-semi text-[13px] text-soft">{name}</Text>
+          </View>
+        ))}
+      </View>
+      <View className="h-[4px]" />
+      <View className="flex-row gap-[12px]">
+        <Button focusKey="report-back" icon="back" label="Back" onPress={() => setProblem(null)} />
+        <Button focusKey="report-confirm" primary color={color} icon="share" label={sending ? 'Sending…' : 'Send the report'}
+          autoFocus onPress={send} disabled={sending} />
+      </View>
+    </Dialog>
+  );
+}
+
+/** Numbered steps under a small heading. */
+function Steps({title, steps, color}) {
+  return (
+    <View className="flex-1 gap-[10px]">
+      <Text className="font-heavy text-[13px] text-muted tracking-[1.5px]">{title}</Text>
+      {steps.map((step, i) => (
+        <View key={step} className="flex-row gap-[10px]">
+          <View className="w-[22px] h-[22px] rounded-full items-center justify-center" style={{backgroundColor: `${color}2e`}}>
+            <Text className="font-heavy text-[12px]" style={{color}}>{String(i + 1)}</Text>
+          </View>
+          <Text className="flex-1 font-inter text-[14px] leading-[20px] text-soft">{step}</Text>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+/** Report a problem, below the guide whether the guide shows or not. */
+function ReportRow({onReport}) {
+  return (
+    <View className="flex-row items-center gap-[14px] w-[740px]">
+      <Button focusKey="act-report" icon="warning" label="Report a problem" onPress={onReport} />
+      <Text className="flex-1 font-mid text-[13px] text-muted">{`Sends this game’s last log to ${REPORTS_PAGE}, where reports and fixes are kept.`}</Text>
+    </View>
+  );
+}
+
+/** How the game runs, how to start it and what to try when it doesn't work. The ? button on the page
+ * shows or hides it, and the choice stays for every game. */
+function PlayGuide({game, color, how, where}) {
+  const guide = guideFor(game);
+  return (
+    <View className="gap-[16px] p-[22px] rounded-2xl bg-panel/85 border border-line w-[740px]">
+      <View className="flex-row items-center gap-[10px]">
+        <View className="w-[4px] h-[18px] rounded-full" style={{backgroundColor: color}} />
+        <Text className="font-heavy text-[16px] text-snow">Playing it</Text>
+      </View>
+      <Text className="font-inter text-[14px] leading-[21px] text-muted">{where ? `${how} ${where}` : how}</Text>
+      {guide ? (
+        <View className="flex-row gap-[24px]">
+          <Steps title="HOW TO PLAY" steps={guide.play} color={color} />
+          <Steps title="IF IT DOESN’T WORK" steps={guide.fix} color={COLOR.warn} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/** The warning before It works: one press puts the game in everyone's Works now, so it has to be true. */
+function WorksDialog({game, color, onClose}) {
+  const [sending, setSending] = useState(false);
+  const confirm = useCallback(async () => {
+    if (sending) return;
+    setSending(true);
+    try {
+      await sendWorks(game);
+      showToast(`Thanks. ${game.n} now shows as working for everyone.`);
+      onClose();
+    } catch (error) {
+      setSending(false);
+      showToast(error.message, {error: true});
+    }
+  }, [game, onClose, sending]);
+  return (
+    <Dialog focusKey="works-dialog" title="Does it really work?" color={color} onClose={onClose}>
+      <Text className="font-inter text-[16px] leading-[24px] text-soft">
+        {`This puts ${game.n} in Works now for everyone who uses Ghost VR, and other players will get it expecting it to play.`}
+      </Text>
+      <Text className="font-inter text-[16px] leading-[24px] text-soft">
+        Only confirm if it plays properly in the headset: picture, tracking and controls, from start to playing.
+      </Text>
+      <View className="h-[4px]" />
+      <View className="flex-row gap-[12px]">
+        <Button focusKey="works-cancel" icon="close" label="Not yet" autoFocus onPress={onClose} />
+        <Button focusKey="works-confirm" primary color={color} icon="check" label={sending ? 'Sending…' : 'It works, show everyone'}
+          onPress={confirm} disabled={sending} />
+      </View>
+    </Dialog>
+  );
+}
+
+/** Where Get from Steam and Paste a link put the game, set in Settings > Downloads. */
+function DownloadsTo() {
+  const drive = preferredDrive(drives());
+  const free = drive.total ? `, ${size(drive.free)} free` : '';
+  return <Text className="font-mid text-[14px] text-muted">{`Downloads to ${drive.label}${free}. Change it in Settings › Downloads.`}</Text>;
+}
+
+export function GameScreen({params, hide, covered}) {
+  const nav = useNav();
+  const requested = gameByKey(params.key);
+  const game = params.exact ? requested : installedVersion(requested) || requested;
+  const jobs = useSyncExternalStore(subscribeJobs, getJobs);
+  useVersion(subscribeInstalled);
+  useVersion(subscribe);
+  useVersion(subscribeWorks);
+  const steam = useSyncExternalStore(subscribeSteam, steamState);
+  const [asking, setAsking] = useState(false);
+  const closeAsking = useCallback(() => setAsking(false), []);
+  const [reporting, setReporting] = useState(false);
+  const closeReporting = useCallback(() => setReporting(false), []);
+  useEffect(() => { if (game && !covered) lightFor(game); }, [game, covered]);
+  useEffect(() => { note(`game page ${params.key}`); }, [params.key]);
+
+  const job = jobs.find(j => j.key === game?.k && (j.state === 'queued' || j.state === 'running')) || null;
+  const failed = jobs.filter(j => j.key === game?.k && j.state === 'failed').pop() || null;
+
+  const [sure, setSure] = useState(false);
+  const play = useCallback(async () => {
+    try {
+      await launch(game);
+      playLaunch(launchSound);
+      showToast(`Starting ${game.n}`);
+    } catch (error) {
+      showToast(error.message, {error: true});
+    }
+  }, [game]);
+  const onAction = useCallback(action => {
+    if (action === 'square' && game) {
+      showToast(toggleFavourite(game.k) ? `${game.n} is in Favourites` : `${game.n} left Favourites`);
+      return true;
+    }
+    return false;
+  }, [game]);
+
+  if (!game) return null;
+  const type = typeOf(game);
+  const info = installInfo(game);
+  const status = statusOf(game);
+  const facts = factsOf(game);
+  const pc = !isConsoleGame(game);
+  const parked = status === 'parked' && game.w !== 'viveport';
+  const appid = game.i?.steam;
+  const other = (game.m || []).filter(m => TYPES[m] && m !== game.t);
+
+  const buttons = [];
+  if (job) {
+    buttons.push(<Button key="cancel" focusKey="act-cancel" icon="close" label="Stop" onPress={() => cancel(job.id)} autoFocus />);
+  } else if (info) {
+    buttons.push(<Button key="play" focusKey="act-play" primary color={type.color} icon="play" label={game.t === 'psvr' ? 'Play in VR' : 'Play'} onPress={play} autoFocus />);
+    if (pc) {
+      buttons.push(<Button key="vr" focusKey="act-vr" icon="refresh" label="Reinstall VR" onPress={() => enqueue(game, 'vr', {path: info.path})} />);
+      buttons.push(<Button key="remove" focusKey="act-remove" icon="close" label={sure ? 'Press again to remove' : 'Remove'}
+        onPress={() => {
+          if (!sure) { setSure(true); return; }
+          setSure(false);
+          enqueue(game, 'remove', {path: info.path, tile: info.tile, source: info.source});
+        }} onBlur={() => setSure(false)} />);
+    }
+  } else if (pc && !parked) {
+    if (appid && game.t !== 'realvr') {
+      buttons.push(steam.signedIn
+        ? <Button key="steam" focusKey="act-steam" primary color={type.color} icon="download" label="Get from Steam" autoFocus onPress={() => enqueue(game, 'steam', {appid})} />
+        : <Button key="steam" focusKey="act-steam" primary color={type.color} icon="person" label="Sign in to Steam" autoFocus onPress={() => nav.push('add', {key: game.k, mode: 'steam'})} />);
+    }
+    buttons.push(<Button key="folder" focusKey="act-folder" icon="folder" label="Add from a folder" autoFocus={!buttons.length} onPress={() => nav.push('add', {key: game.k, mode: 'folder'})} />);
+    buttons.push(<Button key="link" focusKey="act-link" icon="link" label="Paste a link" onPress={() => nav.push('add', {key: game.k, mode: 'link'})} />);
+  }
+  // Played here and not a PS VR2 game (those work on their own): the player can say it works.
+  if (info && !job && game.t !== 'ps5vr' && !sentWorks(game.k)) {
+    buttons.push(<Button key="works" focusKey="act-works" icon="check" label="It works" onPress={() => setAsking(true)} />);
+  }
+  for (const version of familyOf(game).filter(other => other !== game)) {
+    buttons.push(<Button key={version.k} focusKey={`act-${version.k}`} icon={installInfo(version) ? 'ps5' : 'layers'}
+      label={`${PLATFORM[version.t] || 'PC'} version`} onPress={() => nav.replace('game', {key: version.k, exact: true})} />);
+  }
+  buttons.push(<IconButton key="fav" focusKey="act-fav" icon="star" lit={isFavourite(game.k) ? COLOR.gold : null} autoFocus={!buttons.length}
+    onPress={() => showToast(toggleFavourite(game.k) ? `${game.n} is in Favourites` : `${game.n} left Favourites`)} />);
+  buttons.push(<IconButton key="guide" focusKey="act-guide" icon="question" lit={prefs.guide ? type.color : null}
+    onPress={() => setPref('guide', !prefs.guide)} />);
+
+  const how = game.t === 'other' ? OTHER_HOW[game.w] || HOW.other
+    : game.t === 'uevr' && uevrPack(game) ? `${HOW.uevr} This game’s profile comes with the install.` : HOW[game.t];
+  const ids = game.i?.ps4 || game.i?.ps5 || [];
+  const where = !pc
+    ? info ? `On this console as ${info.id}.` : `Not on this console. Install the ${game.t === 'ps5vr' ? 'PS5' : 'PS4'} game (${ids.slice(0, 3).join(', ') || 'no title ID'}) and it shows up here.`
+    : info ? `On this console${info.tile ? ` with its own Home tile (${info.tile})` : ''}.` : null;
+
+  return (
+    <FocusScope autoFocus restoreFocus focusKey={`game-${game.k}`} inert={covered} onAction={onAction}
+      onBack={() => { nav.pop(); return true; }}>
+      <View className={hide ? 'hidden' : 'absolute inset-0'}>
+        <ScrollView className="absolute inset-0">
+          <View style={{marginLeft: px(LEFT), width: px(760)}}>
+          {/* Focus anywhere up here brings the page back to its top, title and all. */}
+          <View scrollAnchor className="gap-[16px]" style={{paddingTop: px(96)}}>
+            <Badges game={game} here={Boolean(info)} size="lg"
+              extra={other.map(m => <TypeBadge key={m} game={{t: m}} size="lg" />)} />
+            <Text numberOfLines={2} className="font-heavy text-[44px] leading-[50px] text-snow tracking-[-0.5px]">{game.n}</Text>
+            {facts ? <Text numberOfLines={1} className="font-mid text-[16px] text-soft">{facts}</Text> : null}
+            {game.w ? <Text className="font-mid text-[15px] text-warn">{WHY[game.w]}</Text> : null}
+            {usesEac(game) ? (
+              <View className="flex-row items-center gap-[10px]">
+                <EacMark size="lg" />
+                <Text className="font-mid text-[15px] text-warn">Can’t run: this version uses Easy Anti-Cheat.</Text>
+              </View>
+            ) : null}
+            {game.drm ? <Text className="font-mid text-[15px] text-warn">{`Has ${game.drm}. Add your own copy.`}</Text> : null}
+            {game.x?.length ? <Text numberOfLines={2} className="font-mid text-[15px] text-soft">
+              {`VR mod: ${game.x.map(([name, author]) => (author ? `${name} by ${author}` : name)).join(', ')}`}
+            </Text> : null}
+            {game.f?.includes('h') ? <Text numberOfLines={3} className="font-semi text-[15px]" style={{color: type.color}}>{HANDS}</Text> : null}
+            <View className="h-[6px]" />
+            {job ? <JobPanel job={job} color={type.color} /> : null}
+            {!job && failed && failed.error !== 'Cancelled' ? (
+              <Text numberOfLines={2} className="font-semi text-[15px] text-bad">{`Last try stopped: ${failed.error}`}</Text>
+            ) : null}
+            <FocusScope focusKey="game-actions" wrap>
+              <View className="flex-row flex-wrap gap-[12px]">{buttons}</View>
+            </FocusScope>
+            {pc && !info && !job && !parked ? <DownloadsTo /> : null}
+          </View>
+          <View className="gap-[16px]" style={{marginTop: px(26)}}>
+            {prefs.guide ? <PlayGuide game={game} color={type.color} how={how} where={where} /> : null}
+            {info && game.t !== 'ps5vr' && game.t !== 'other' ? <ReportRow onReport={() => setReporting(true)} /> : null}
+            <View className="h-[120px]" />
+          </View>
+          </View>
+        </ScrollView>
+        <View className="absolute right-[56px] bottom-[18px]">
+          <Hints items={[['cross', 'Select'], ['square', 'Favourite'], ['circle', 'Back']]} />
+        </View>
+        {asking ? <WorksDialog game={game} color={type.color} onClose={closeAsking} /> : null}
+        {reporting ? <ReportDialog game={game} color={type.color} onClose={closeReporting} /> : null}
+      </View>
+    </FocusScope>
+  );
+}
+

@@ -1,0 +1,20 @@
+# RE7 VR Reloaded (Andyalpa, Nexus Mods RE7 mod 309) beside the game. The title
+# sets it up on every start from mod/ (v1.0.3, the parts below), or from the
+# player's own copy in pcvr/RE7-Reloaded. One rule per line:
+#   take PATH  part of the mod's folder that goes beside the game (kept in step)
+#   skip PATH  left out
+#   keep PATH  only put there when missing: the mod saves its settings in these
+# The mod's own REFramework build (dinput8.dll), its OpenXR loader and its
+# upscaler (DLSS/FSR2 DLLs) stay out: the port runs its own REFramework.
+take reframework
+# Adaptive triggers start re7_psvr2_bridge.exe, a second process, to reach the
+# PC's PSVR2 Toolkit driver. A PS5 title can't start processes, and the driver
+# isn't there.
+skip reframework/plugins/re7_psvr2_triggers.dll
+skip reframework/plugins/psvr2_triggers
+# The settings overlay is an extra OpenXR layer, and PS5XR shows only the
+# game's own layer. Every setting is also in REFramework's menu. assets/ holds
+# the overlay's guide pictures (54 MB).
+skip reframework/plugins/re7_vr_settings_overlay.dll
+skip reframework/plugins/assets
+keep reframework/data

@@ -1,0 +1,30 @@
+{
+ "tag": "v0.9.0-beta",
+ "base": "https://theghostonline.dev/theghostonline/Ghost-VR/releases/download/v0.9.0-beta",
+ "runtimes": {
+  "pw020": [
+   {
+    "name": "runtime-pw020-1.zip",
+    "bytes": 199774228,
+    "sha256": "25c59520e0af9ef38b7e7fdd79ffe79d487b9014cfb874dbb33ce54f3de40a77"
+   },
+   {
+    "name": "runtime-pw020-2.zip",
+    "bytes": 84954086,
+    "sha256": "9f7636e2f3aa7ad0db2c4ccf041ed14c872b0b647b9a085c0fb1672238194517"
+   }
+  ],
+  "kit012": [
+   {
+    "name": "runtime-kit012-1.zip",
+    "bytes": 199821409,
+    "sha256": "ee7ec76d80653fa52a1dd10c025f3c9933b047ceaa9a66017527b6614be461cd"
+   },
+   {
+    "name": "runtime-kit012-2.zip",
+    "bytes": 95885571,
+    "sha256": "41df4874e2a25bf7651733815cb5f91dd586e87fceb497a798cf820c8cb7af79"
+   }
+  ]
+ }
+}

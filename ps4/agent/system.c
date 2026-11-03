@@ -1,0 +1,871 @@
+/* The VR-relevant parts of the shared system libraries: sysmodule loads, the main video output's VR
+ * mode and its 120 / 90 Hz pacing, the social screen's TV picture, audio routing, the DualShock 4's
+ * motion and buttons, system events (view reset) and status.
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+#include "vr2.h"
+#include "hooks_decl.h"
+
+#define VBL_USER_ID 0x7a5b
+#define VBL_START_USER_ID 0x7a5c
+#define FLIP_USER_ID 0x7a5d
+#define EVFILT_USER_ (-11)
+#define EVFILT_VIDEO_OUT_ (-13)
+
+/* The queues with a vblank event of the main port. A game can have several (Tetris Effect has two)
+ * and each needs the VR refresh: a queue left out waits for ever. */
+#define VBL_N 8
+#define VBL_IN_VR 2 /* moved: 0 on the TV, 1 moved to the VR refresh, VBL_IN_VR added in VR mode */
+static struct {
+  void *eq, *udata;
+  s32 vo;
+  volatile s32 moved;
+  u64 last; /* vbl_count of the last event handed over on this queue */
+} g_vbl[VBL_N];
+
+static void *vblank_thread(void *arg);
+static int vbl_slot(void *eq, s32 vo);
+static s32 g_main_port = -1; /* the game's main video port (bus 0) */
+static int once(volatile u32 *flag) { return __atomic_exchange_n(flag, 1, __ATOMIC_ACQ_REL) == 0; }
+
+/* Starts the agent's threads once there is something for them to do (also after a hot swap,
+ * where the game set its events up with the previous agent). Called from frequent hooks. */
+void agent_tick(void) {
+  static volatile u32 vblank_started;
+  if ((g_vr.end_eq || g_vr.start_eq || g_vr.vbl_eq || g_vr.flip_eq) && !vblank_started &&
+      once(&vblank_started)) {
+    u8 attr[64], thr[16];
+    scePthreadAttrInit(attr);
+    scePthreadAttrSetstacksize(attr, 256 * 1024);
+    int rc = scePthreadCreate(thr, attr, vblank_thread, 0, "TGOVR vblank");
+    scePthreadAttrDestroy(attr);
+    LOG("agent: vblank thread -> 0x%x", rc);
+  }
+  /* PS VR2 once the game has been handing over VR frames for a while (about 2 s; loading the PS5
+   * libraries while a game is still starting up took the console down once) */
+  static volatile u32 vr2_once;
+  if (g_vr.vr2_started != VR2_BUILD && g_vr.frames_in > 120 && once(&vr2_once)) {
+    g_vr.vr2_started = VR2_BUILD;
+    vr2_start();
+  }
+}
+
+/* ---------------------------------------------------------------- refresh events */
+/* The PS VR reprojection's start and end-of-refresh events, which games pace on, and the main
+ * port's vblank on the same queue. Once PS VR2 shows the game they follow the headset's own
+ * refreshes (each flip Hmd2 makes); before that, and if a refresh is late, a clock at the rate of
+ * the VR mode the game chose. A clock of its own would drift from the headset's. */
+static void *vblank_thread(void *arg) {
+  (void)arg;
+  u64 next_ns = now_us() * 1000, last_sync = 0, last_report = now_us();
+  u32 seen = gen1_refreshes(), locked = 0, switches = 0;
+  while (g_shared.cmd != CMD_QUIT) {
+    u32 hz = g_vr.refresh_code == 0x23 ? 90 : 120;
+    u64 period_ns = hz == 90 ? 1001000000ull / 90 : 1001000000ull / 120;
+    u32 period_us = (u32)(period_ns / 1000);
+    if (locked && last_sync + period_us - 1300 > now_us())
+      sceKernelUsleep((u32)(last_sync + period_us - 1300 - now_us()));
+    u64 t0 = now_us();
+    int synced = 0;
+    for (u64 t = t0; t - t0 < (locked ? 6000 : 1000); t = now_us()) {
+      u32 r = gen1_refreshes();
+      if (r != seen) {
+        seen = r, synced = 1;
+        break;
+      }
+      sceKernelUsleep(locked ? 200 : 500);
+    }
+    if (synced != (int)locked) {
+      locked = synced;
+      if (switches++ < 16)
+        LOG("vblank: %s", locked ? "on the headset's refreshes" : "on the clock");
+    }
+    if (synced) {
+      last_sync = now_us();
+      next_ns = last_sync * 1000;
+    } else {
+      next_ns += period_ns;
+      u64 t = now_us(), next = next_ns / 1000;
+      if (next > t)
+        sceKernelUsleep((u32)(next - t));
+      else if (t - next > 100000)
+        next_ns = t * 1000;
+    }
+    u32 k = __atomic_fetch_add(&g_vr.vblanks, 1, __ATOMIC_RELAXED);
+    if (now_us() - last_report > 60000000) {
+      last_report = now_us();
+      LOG("status: %u refreshes, %u frames from the game, %u tracker reads", k + 1,
+          g_vr.frames_in, g_vr.tracker_reads);
+      defaults_report();
+    }
+    if (g_vr.start_eq)
+      sceKernelTriggerUserEvent(g_vr.start_eq, g_vr.start_id, 0);
+    {
+      /* At half rate a frame is shown for two refreshes, then the newest one the game handed over
+       * (reporting each frame as shown at once lets a 60 fps game run a frame per refresh). */
+      static u32 shown_for, shown_w;
+      u32 w = g_vr.frame_w, hold = vr2_half_rate() ? 2 : 1;
+      if (++shown_for >= hold && w != shown_w) {
+        shown_w = w;
+        g_vr.vbl_flip_arg = g_vr.frame[w & 3].flip_arg;
+        shown_for = 0;
+      }
+      /* Sony's reprojection pass flips the game's display buffer on every refresh that has a frame,
+       * a frame shown again included, so games count flips as refreshes: WipEout waits for two per
+       * frame. flip_arg says nothing about a new frame: WipEout's is the buffer index, 0 first. */
+      if (shown_w && g_vr.flip_eq && g_vr.vr_active) {
+        g_vr.flip_count++;
+        sceKernelTriggerUserEvent(g_vr.flip_eq, FLIP_USER_ID, 0);
+      }
+    }
+    /* the game's callbacks around each reprojection pass (hmd.c) */
+    if (g_vr.reproj_cb[0] && g_vr.vr_active) {
+      u64 rec[2][9];
+      memset(rec, 0, sizeof rec);
+      void (*before)(void *) = g_vr.reproj_cb[0], (*after)(void *) = g_vr.reproj_cb[1];
+      rec[0][0] = rec[1][0] = now_us();
+      rec[0][3] = (u64)g_vr.reproj_cb_user[0], rec[1][3] = (u64)g_vr.reproj_cb_user[1];
+      if (before && after) {
+        before(rec[0]);
+        after(rec[1]);
+      }
+    }
+    if (g_vr.vbl_eq) {
+      u32 lo, hi;
+      __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+      g_vr.vbl_tsc = ((u64)hi << 32) | lo;
+      g_vr.vbl_time = now_us();
+      g_vr.vbl_count++;
+      for (int i = 0; i < VBL_N; i++)
+        if (g_vbl[i].moved)
+          sceKernelTriggerUserEvent(g_vbl[i].eq, VBL_USER_ID, 0);
+    }
+    if (g_vr.end_eq) {
+      int rc = sceKernelTriggerUserEvent(g_vr.end_eq, g_vr.end_id, 0);
+      if (rc != 0) {
+        /* the real library adds the user event to the game's queue itself */
+        int a = sceKernelAddUserEvent(g_vr.end_eq, g_vr.end_id);
+        int rc2 = sceKernelTriggerUserEvent(g_vr.end_eq, g_vr.end_id, 0);
+        static u32 n;
+        LOG_FIRST(n, 4, "vblank: trigger -> 0x%x, AddUserEvent -> 0x%x, trigger -> 0x%x", rc, a,
+                  rc2);
+      }
+    }
+  }
+  return 0;
+}
+
+/* ---------------------------------------------------------------- main port */
+/* The game paces its renderer on vblank events of its main port (on the queue it gave the PS VR
+ * reprojection) and on that port's flip status: with PS VR the reprojection flipped it every
+ * refresh with each frame's flip_arg. Here it is the 60 Hz TV and nothing flips it, which would
+ * hold the game to 30 fps. Its vblank event there is replaced by a user event raised every VR
+ * refresh, handed to the game as a VideoOut event, and the port's flip status counts them. */
+s32 h_sceVideoOutAddVblankEvent(void *eq, s32 vo, void *udata) {
+  if (eq && (eq == g_vr.end_eq || eq == g_vr.start_eq || vo == g_vr.vr_mode_vo)) {
+    s32 rc = sceKernelAddUserEventEdge(eq, VBL_USER_ID);
+    int k = vbl_slot(eq, vo);
+    if (k >= 0) {
+      g_vbl[k].udata = udata;
+      if (!g_vbl[k].moved)
+        g_vbl[k].moved = VBL_IN_VR;
+    }
+    g_vr.vbl_eq = eq;
+    g_vr.main_vo = vo;
+    LOG("videoout: AddVblankEvent(eq %p, port 0x%x) in VR -> VR refresh user event (0x%x)", eq, vo,
+        rc);
+    agent_tick();
+    return 0;
+  }
+  s32 rc = CALL_ORIG(s32(*)(void *, s32, void *), sceVideoOutAddVblankEvent, eq, vo, udata);
+  if (rc == 0 && eq && vo == g_main_port) {
+    int k = vbl_slot(eq, vo);
+    if (k >= 0) {
+      g_vbl[k].udata = udata;
+      LOG("videoout: AddVblankEvent(eq %p, port 0x%x) before VR: follows the VR refresh in VR mode",
+          eq, vo);
+    }
+  }
+  return rc;
+}
+
+/* A vblank event added on the main port before it went to VR mode (Unreal titles add theirs right
+ * after sceVideoOutOpen and pace on it: Farpoint, Batman, Moss, Tetris Effect wait for a vblank and
+ * once more if sceVideoOutGetEventCount is odd, one frame per two vblanks). On PS VR the port's
+ * vblanks followed its 119.88 Hz VR mode, so that was 60 fps; left on the 60 Hz TV it is 30. When
+ * the port goes to VR mode the TV's vblank event leaves the queue and the VR refresh event takes its
+ * place, and the other way round when it goes back to 2D. */
+static int vbl_slot(void *eq, s32 vo) {
+  for (int i = 0; i < VBL_N; i++)
+    if (!g_vbl[i].eq || (g_vbl[i].eq == eq && g_vbl[i].vo == vo)) {
+      g_vbl[i].vo = vo;
+      g_vbl[i].eq = eq;
+      return i;
+    }
+  LOG("videoout: more than %d vblank queues, eq %p gets no VR refresh", VBL_N, eq);
+  return -1;
+}
+
+/* The queue's entry if the VR refresh goes to it, or -1 */
+static int vbl_queue(void *eq) {
+  for (int i = 0; g_vr.vbl_eq && i < VBL_N; i++)
+    if (g_vbl[i].eq == eq && g_vbl[i].moved)
+      return i;
+  return -1;
+}
+
+static void vbl_follow_vr(s32 vo, int vr) {
+  for (int i = 0; i < VBL_N; i++) {
+    if (!g_vbl[i].eq || g_vbl[i].vo != vo || g_vbl[i].moved == vr || g_vbl[i].moved == VBL_IN_VR)
+      continue;
+    s32 a, b;
+    if (vr) {
+      a = sceVideoOutDeleteVblankEvent(g_vbl[i].eq, vo);
+      b = sceKernelAddUserEventEdge(g_vbl[i].eq, VBL_USER_ID);
+      g_vr.vbl_eq = g_vbl[i].eq;
+      g_vr.main_vo = vo;
+    } else {
+      a = sceKernelDeleteUserEvent(g_vbl[i].eq, VBL_USER_ID);
+      b = CALL_ORIG(s32(*)(void *, s32, void *), sceVideoOutAddVblankEvent, g_vbl[i].eq, vo,
+                    g_vbl[i].udata);
+    }
+    g_vbl[i].last = 0;
+    g_vbl[i].moved = vr;
+    LOG("videoout: vblank event on eq %p, port 0x%x -> %s (0x%x 0x%x)", g_vbl[i].eq, vo,
+        vr ? "VR refresh" : "TV again", a, b);
+  }
+  if (vr) {
+    agent_tick();
+    return;
+  }
+  g_vr.vbl_eq = 0;
+  for (int i = 0; i < VBL_N; i++)
+    if (g_vbl[i].moved)
+      g_vr.vbl_eq = g_vbl[i].eq;
+}
+
+/* Where the game waits: per queue, calls, time inside and timeouts, logged every 10 s while it
+ * runs in VR (a game held on a wait that never ends shows here, as Farpoint's did). */
+#define WQ_N 8
+static struct {
+  void *eq;
+  u32 calls, timeouts, timo_us;
+  u64 waited_us;
+} g_wq[WQ_N];
+
+static void wait_report(u64 now) {
+  static u64 last;
+  if (!last)
+    last = now;
+  if (now - last < 10000000)
+    return;
+  last = now;
+  for (int i = 0; i < WQ_N; i++)
+    if (g_wq[i].eq && g_wq[i].calls) {
+      LOG("wait: queue %p: %u waits, %lu ms inside, %u timeouts (timeout %u us)%s", g_wq[i].eq,
+          g_wq[i].calls, (unsigned long)(g_wq[i].waited_us / 1000), g_wq[i].timeouts, g_wq[i].timo_us,
+          g_wq[i].eq == g_vr.flip_eq ? " [flip]" : vbl_queue(g_wq[i].eq) >= 0 ? " [vblank]" : "");
+      g_wq[i].calls = g_wq[i].timeouts = 0;
+      g_wq[i].waited_us = 0;
+    }
+}
+
+s32 h_sceKernelWaitEqueue(void *eq, u8 *ev, s32 num, s32 *out, u32 *timo) {
+  u64 t0 = now_us();
+  u32 tv = timo ? *timo : 0;
+  s32 rc = CALL_ORIG(s32(*)(void *, u8 *, s32, s32 *, u32 *), sceKernelWaitEqueue, eq, ev, num, out,
+                     timo);
+  if (g_vr.vr_active) {
+    u64 t1 = now_us();
+    int k = -1;
+    for (int i = 0; i < WQ_N && k < 0; i++)
+      if (g_wq[i].eq == eq || !g_wq[i].eq)
+        k = i;
+    if (k >= 0) {
+      g_wq[k].eq = eq;
+      g_wq[k].calls++;
+      g_wq[k].waited_us += t1 - t0;
+      g_wq[k].timo_us = tv;
+      if (rc != 0)
+        g_wq[k].timeouts++;
+    }
+    wait_report(t1);
+  }
+  int v = rc == 0 && eq ? vbl_queue(eq) : -1;
+  if (rc == 0 && eq && (v >= 0 || eq == g_vr.flip_eq) && ev && out)
+    for (s32 i = 0; i < *out; i++) {
+      u8 *e = ev + (u64)i * 32; /* struct kevent: ident, filter, flags, fflags, data, udata */
+      if (*(s16 *)(e + 8) != EVFILT_USER_)
+        continue;
+      /* As the console's own events reach a PS4 process (13.60 libSceVideoOut): the event in
+       * ident bits 48-63 (6 flip, 7 vblank; sceVideoOutGetEventId), data bits 12-15 the number of
+       * refreshes the event stands for (sceVideoOutGetEventCount), data >> 16 its value. */
+      if (*(u64 *)e == VBL_USER_ID && v >= 0) {
+        u64 c = g_vr.vbl_count, last = g_vbl[v].last, n = last && c > last ? c - last : 1;
+        g_vbl[v].last = c;
+        *(u64 *)e = 7ull << 48; /* SCE_VIDEO_OUT_EVENT_VBLANK */
+        *(s16 *)(e + 8) = EVFILT_VIDEO_OUT_;
+        *(u64 *)(e + 16) = (c << 16) | ((n > 15 ? 15 : n) << 12);
+        *(u64 *)(e + 24) = (u64)g_vbl[v].udata;
+      } else if (*(u64 *)e == FLIP_USER_ID && eq == g_vr.flip_eq) {
+        /* SCE_VIDEO_OUT_EVENT_FLIP; data: time 12 bits, count 4, the frame's flip_arg above */
+        *(u64 *)e = 6ull << 48;
+        *(s16 *)(e + 8) = EVFILT_VIDEO_OUT_;
+        *(u64 *)(e + 16) = ((u64)g_vr.vbl_flip_arg << 16) | (1u << 12);
+        *(u64 *)(e + 24) = g_vr.flip_udata;
+      }
+    }
+  return rc;
+}
+
+/* The game's flip event: with PS VR the reprojection flipped the game's display buffers on this
+ * port with each frame's flip_arg, and games pace on that event (Farpoint: 5 fps on its timeouts
+ * without it). Here nothing flips that port, so a user event on the same queue stands in, raised
+ * as each frame is shown on the headset (vblank_thread) and reported as the flip (WaitEqueue). */
+s32 h_sceVideoOutAddFlipEvent(void *eq, s32 vo, void *udata) {
+  s32 rc = CALL_ORIG(s32(*)(void *, s32, void *), sceVideoOutAddFlipEvent, eq, vo, udata);
+  if (rc == 0 && eq) {
+    s32 u = sceKernelAddUserEventEdge(eq, FLIP_USER_ID);
+    g_vr.flip_vo = vo;
+    g_vr.flip_udata = (u64)udata;
+    g_vr.flip_eq = eq;
+    LOG("videoout: AddFlipEvent(eq %p, port 0x%x) -> 0x%x; raised as frames are shown (0x%x)", eq, vo,
+        rc, u);
+    agent_tick();
+  }
+  return rc;
+}
+
+/* SceVideoOutFlipStatus: count, processTime, tsc, flipArg, submitTsc, reserved, gcQueueNum,
+ * flipPendingNum, currentBuffer */
+s32 h_sceVideoOutGetFlipStatus(s32 vo, u64 *st) {
+  if (st && g_vr.vr_active && g_vr.flip_eq && vo == g_vr.flip_vo && !(g_vr.vbl_eq && vo == g_vr.main_vo)) {
+    memset(st, 0, 0x40);
+    st[0] = g_vr.flip_count;
+    st[1] = now_us();
+    st[3] = (u64)g_vr.vbl_flip_arg;
+    return 0;
+  }
+  if (g_vr.vbl_eq && vo == g_vr.main_vo && st && g_vr.vr_active) {
+    memset(st, 0, 0x40);
+    st[0] = g_vr.vbl_count;
+    st[1] = g_vr.vbl_time;
+    st[2] = g_vr.vbl_tsc;
+    st[3] = (u64)g_vr.vbl_flip_arg;
+    st[4] = g_vr.vbl_tsc;
+    return 0;
+  }
+  return CALL_ORIG(s32(*)(s32, u64 *), sceVideoOutGetFlipStatus, vo, st);
+}
+
+/* SceVideoOutVblankStatus: count, processTime, tsc, flags */
+s32 h_sceVideoOutGetVblankStatus(s32 vo, u64 *st) {
+  s32 rc = CALL_ORIG(s32(*)(s32, u64 *), sceVideoOutGetVblankStatus, vo, st);
+  if (rc == 0 && st && g_vr.vbl_eq && vo == g_vr.main_vo && g_vr.vr_active) {
+    st[0] = g_vr.vbl_count;
+    st[1] = g_vr.vbl_time;
+    st[2] = g_vr.vbl_tsc;
+  }
+  return rc;
+}
+
+#define BUS_MAIN 0
+#define BUS_SOCIAL 5
+static struct {
+  s32 port;
+  u32 attr[10];
+  void *buf[16];
+  volatile s32 last_index;
+  volatile u64 last_flip_us;
+} g_social = {.port = -1, .last_index = -1};
+
+s32 h_sceVideoOutOpen(s32 user, s32 bus, s32 index, const void *param) {
+  s32 rc = CALL_ORIG(s32(*)(s32, s32, s32, const void *), sceVideoOutOpen, user, bus, index, param);
+  LOG("videoout: Open(user %d, bus %d, index %d, %p) -> 0x%x", user, bus, index, param, rc);
+  if (bus == BUS_MAIN && rc > 0)
+    g_main_port = rc; /* the latest: a game may open and close it more than once (Squadrons) */
+  if (bus == BUS_SOCIAL && rc > 0)
+    g_social.port = rc;
+  return rc;
+}
+
+s32 hooks_register_buffers(s32 port, s32 start, void *const *addrs, s32 n, const void *attr) {
+  return CALL_ORIG(s32(*)(s32, s32, void *const *, s32, const void *), sceVideoOutRegisterBuffers,
+                   port, start, addrs, n, attr);
+}
+
+s32 h_sceVideoOutRegisterBuffers(s32 h, s32 start, void *const *addrs, s32 n, const u32 *attr) {
+  s32 rc = CALL_ORIG(s32(*)(s32, s32, void *const *, s32, const u32 *), sceVideoOutRegisterBuffers,
+                     h, start, addrs, n, attr);
+  LOG("videoout: RegisterBuffers(0x%x, start %d, n %d, %p) -> 0x%x", h, start, n,
+      n > 0 ? addrs[0] : 0, rc);
+  if (attr)
+    LOG("  attr %08x %08x %08x %08x %08x %08x %08x %08x", attr[0], attr[1], attr[2], attr[3],
+        attr[4], attr[5], attr[6], attr[7]);
+  if (rc >= 0 && h == g_main_port) {
+    for (s32 i = 0; i < n && i < 8; i++)
+      if (start + i >= 0 && start + i < 16)
+        g_vr.vo_buffers[start + i] = addrs[i];
+    if (start + n - 1 > g_vr.main_last_index)
+      g_vr.main_last_index = start + n - 1;
+    mirror_note_port(h, attr);
+  }
+  if (rc >= 0 && h == g_social.port && attr) {
+    memcpy(g_social.attr, attr, sizeof g_social.attr);
+    for (s32 i = 0; i < n; i++)
+      if (start + i >= 0 && start + i < 16)
+        g_social.buf[start + i] = addrs[i];
+  }
+  return rc;
+}
+
+/* the social screen's latest picture (TV-only, from a game in separate mode): 0 = none recent */
+int social_frame(void **addr, const u32 **attr) {
+  s32 i = g_social.last_index;
+  if (i < 0 || i >= 16 || !g_social.buf[i] || now_us() - g_social.last_flip_us > 300000)
+    return 0;
+  *addr = g_social.buf[i];
+  *attr = g_social.attr;
+  return 1;
+}
+
+s32 h_sceVideoOutSubmitFlip(s32 vo, s32 index, u32 mode, s64 arg) {
+  if (vo == g_social.port && g_social.port >= 0) {
+    g_social.last_index = index;
+    g_social.last_flip_us = now_us();
+  }
+  /* A game in separate mode flips its own TV picture on its main port (Squadrons): the mirror then
+   * stays off the TV. Its blank flips there would blank the mirror's picture, so they are dropped
+   * while the mirror runs. */
+  if (vo == g_main_port && index >= 0)
+    g_vr.game_tv_flip_us = now_us();
+  if (vo == g_main_port && index < 0 && now_us() - g_vr.mirror_flip_us < 300000)
+    return 0;
+  s32 rc = CALL_ORIG(s32(*)(s32, s32, u32, s64), sceVideoOutSubmitFlip, vo, index, mode, arg);
+  if (vo == g_main_port && g_vr.refresh_code)
+    hmd_distortion_flipped(arg);
+  static u32 n;
+  LOG_FIRST(n, 12, "videoout: game flip(port 0x%x, buffer %d, mode %u, arg %ld) -> 0x%x", vo, index,
+            mode, arg, rc);
+  return rc;
+}
+
+s32 h_sceVideoOutSetBufferAttribute(u32 *attr, u32 fmt, u32 tiling, u32 aspect, u32 w, u32 h,
+                                    u32 pitch) {
+  LOG("videoout: SetBufferAttribute(fmt 0x%x, tiling %u, aspect %u, %ux%u pitch %u)", fmt, tiling,
+      aspect, w, h, pitch);
+  return CALL_ORIG(s32(*)(u32 *, u32, u32, u32, u32, u32, u32), sceVideoOutSetBufferAttribute, attr,
+                   fmt, tiling, aspect, w, h, pitch);
+}
+
+s32 h_sceVideoOutGetDeviceCapabilityInfo_(s32 h, u64 *info) {
+  s32 rc = CALL_ORIG(s32(*)(s32, u64 *), sceVideoOutGetDeviceCapabilityInfo_, h, info);
+  static u32 n;
+  if (info) {
+    LOG_FIRST(n, 4, "videoout: GetDeviceCapabilityInfo(0x%x) -> 0x%x cap 0x%lx, adding VR", h, rc,
+              info[0]);
+    info[0] |= 0x20;
+  }
+  return 0;
+}
+
+/* The game asks for a PS VR output mode (119.88 Hz, refresh code 0x0d, or 89.91 Hz, 0x23) on its
+ * main port. Passed through, the system sees a PS VR mode with no PS VR attached and suspends the
+ * game, so it is only pretended; the headset runs at that rate instead (vr2.c). */
+static int is_vr_refresh(u8 code) { return code == 0x0d || code == 0x23; }
+
+s32 h_sceVideoOutConfigureOutputMode_(s32 h, u32 a1, const void *mode, const void *opt) {
+  const u8 *m = mode;
+  if (m && is_vr_refresh(m[8])) {
+    LOG("videoout: ConfigureOutputMode(0x%x, %u) %s VR mode: pretended", h, a1,
+        m[8] == 0x23 ? "89.91 Hz" : "119.88 Hz");
+    g_vr.vr_mode_vo = h;
+    g_vr.refresh_code = m[8];
+    vbl_follow_vr(h, 1);
+    return 0;
+  }
+  /* An HDR output mode (colorimetry byte 6, 0xff = any) on the TV makes the switch to VR mode
+   * fail (Squadrons: 0x80290019, output mode unavailable): the TV stays SDR, as on PS VR. */
+  if (m && m[6] != 0xff && m[6] != 0) {
+    LOG("videoout: ConfigureOutputMode(0x%x, %u) colorimetry 0x%x (HDR): kept SDR for VR", h, a1,
+        m[6]);
+    return 0;
+  }
+  s32 rc = CALL_ORIG(s32(*)(s32, u32, const void *, const void *), sceVideoOutConfigureOutputMode_,
+                     h, a1, mode, opt);
+  if (m) {
+    LOG("videoout: ConfigureOutputMode(0x%x, %u) mode %02x %02x %02x %02x %02x %02x %02x %02x "
+        "%02x %02x %02x %02x -> 0x%x",
+        h, a1, m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], rc);
+    if (h == g_vr.vr_mode_vo && !is_vr_refresh(m[8])) {
+      g_vr.vr_mode_vo = 0; /* back to 2D */
+      vbl_follow_vr(h, 0);
+    }
+  }
+  return rc;
+}
+
+s32 h_sceVideoOutModeSetAny_(void *mode, u32 size) {
+  s32 rc = CALL_ORIG(s32(*)(void *, u32), sceVideoOutModeSetAny_, mode, size);
+  LOG("videoout: ModeSetAny(%p, %u) -> 0x%x", mode, size, rc);
+  return rc;
+}
+
+s32 h_sceVideoOutGetResolutionStatus(s32 h, u32 *st) {
+  s32 rc = CALL_ORIG(s32(*)(s32, u32 *), sceVideoOutGetResolutionStatus, h, st);
+  static u32 n;
+  if (st && rc == 0 && h == g_vr.vr_mode_vo && g_vr.vr_mode_vo)
+    *(u64 *)(st + 4) = g_vr.refresh_code; /* refreshRate: what the VR mode would give */
+  if (st)
+    LOG_FIRST(n, 6, "videoout: GetResolutionStatus(0x%x) -> 0x%x %ux%u refresh 0x%x", h, rc, st[0],
+              st[1], st[4]);
+  return rc;
+}
+
+/* ---------------------------------------------------------------- compute queues */
+/* A PS4 game maps its own GPU compute queues (pipe 0-6, queue 0-7) and on PS VR left free the one
+ * it named for the reprojection (sceHmdReprojectionInitialize's pipe and queue). PS VR2 needs fixed
+ * ones: Hmd2 submits on pipe 1 queue 0 (Agc queue 0x28 = 0x20 + 8 * pipe + queue) and TGOVR's
+ * decoder queues sit on pipe 2 queues 0 and 1 (video.c). A game queue mapped on one of those holds
+ * it, and every Hmd2 submission there is refused: DOOM VFR, kernel status 0x5c (0x8a6d0103), a
+ * black headset. Such a queue is mapped on a free one instead; the game only sees the handle. */
+#define CQ_PIPES 7
+#define CQ_QUEUES 8
+static u8 g_cq_used[CQ_PIPES][CQ_QUEUES]; /* mapped by the game, where it asked or where it was moved */
+
+static int cq_psvr2(u32 p, u32 q) { return (p == 1 && q == 0) || (p == 2 && q < 2); }
+
+static s32 cq_map(const char *what, u32 pipe, u32 queue, void *ring, u32 dw, void *rptr, u32 prio,
+                  int with_prio) {
+  u32 p = pipe, q = queue;
+  s32 rc = -1;
+  for (int i = CQ_PIPES * CQ_QUEUES; i >= 0; i--) {
+    if (i < CQ_PIPES * CQ_QUEUES) { /* the request is PS VR2's or taken: the free ones, top down */
+      p = (u32)i / CQ_QUEUES, q = (u32)i % CQ_QUEUES;
+      if (cq_psvr2(p, q) || g_cq_used[p][q])
+        continue;
+    } else if (pipe < CQ_PIPES && queue < CQ_QUEUES && (cq_psvr2(pipe, queue) || g_cq_used[pipe][queue])) {
+      continue;
+    }
+    rc = with_prio ? CALL_ORIG(s32(*)(u32, u32, void *, u32, void *, u32),
+                               sceGnmMapComputeQueueWithPriority, p, q, ring, dw, rptr, prio)
+                   : CALL_ORIG(s32(*)(u32, u32, void *, u32, void *), sceGnmMapComputeQueue, p, q,
+                               ring, dw, rptr);
+    if (rc >= 0 || i == CQ_PIPES * CQ_QUEUES)
+      break;
+  }
+  if (rc >= 0 && p < CQ_PIPES && q < CQ_QUEUES)
+    g_cq_used[p][q] = 1;
+  if (p == pipe && q == queue)
+    LOG("gnm: %s(pipe %u, queue %u, %u dwords) -> 0x%x", what, pipe, queue, dw, rc);
+  else
+    LOG("gnm: %s(pipe %u, queue %u, %u dwords): PS VR2 needs that queue, mapped on pipe %u queue %u "
+        "-> 0x%x", what, pipe, queue, dw, p, q, rc);
+  return rc;
+}
+
+s32 h_sceGnmMapComputeQueue(u32 pipe, u32 queue, void *ring, u32 dw, void *rptr) {
+  return cq_map("MapComputeQueue", pipe, queue, ring, dw, rptr, 0, 0);
+}
+
+s32 h_sceGnmMapComputeQueueWithPriority(u32 pipe, u32 queue, void *ring, u32 dw, void *rptr,
+                                        u32 prio) {
+  return cq_map("MapComputeQueueWithPriority", pipe, queue, ring, dw, rptr, prio, 1);
+}
+
+/* ---------------------------------------------------------------- sysmodule */
+s32 h_sceSysmoduleLoadModule(u16 id) {
+  /* Some games load the same module again and again (Rush of Blood, 0x1e, all the time): once it
+   * is in, a repeat changes nothing, and waiting for a re-patch each time stalled the game. */
+  static u8 loaded[0x10000 / 8];
+  s32 rc = CALL_ORIG(s32(*)(u16), sceSysmoduleLoadModule, id);
+  if (rc == 0 && (loaded[id >> 3] & (1u << (id & 7))))
+    return rc;
+  if (rc == 0)
+    loaded[id >> 3] |= (u8)(1u << (id & 7));
+  LOG("sysmodule: LoadModule(0x%x) -> 0x%x", id, rc);
+  /* Loading a module binds the game's imports from it, over our hooks: have the injector re-point
+   * them before the game can call the real functions. */
+  __atomic_store_n(&g_shared.repatch, 1, __ATOMIC_RELEASE);
+  for (int i = 0; i < 400 && __atomic_load_n(&g_shared.repatch, __ATOMIC_ACQUIRE); i++)
+    sceKernelUsleep(5000);
+  LOG("sysmodule: re-patch %s", g_shared.repatch ? "timed out" : "done");
+  return rc;
+}
+
+s32 h_sceSysmoduleIsLoaded(u16 id) {
+  s32 rc = CALL_ORIG(s32(*)(u16), sceSysmoduleIsLoaded, id);
+  static u32 n;
+  LOG_FIRST(n, 20, "sysmodule: IsLoaded(0x%x) -> 0x%x", id, rc);
+  return rc;
+}
+
+/* A game PRX loaded later (an engine plugin) gets its imports hooked like the eboot's. */
+s32 h_sceKernelLoadStartModule(const char *path, u64 argc, const void *argv, u32 flags,
+                               void *opt, s32 *res) {
+  s32 h = CALL_ORIG(s32(*)(const char *, u64, const void *, u32, void *, s32 *),
+                    sceKernelLoadStartModule, path, argc, argv, flags, opt, res);
+  LOG("kernel: LoadStartModule(%s) -> 0x%x", path ? path : "?", h);
+  if (h >= 0) {
+    __atomic_store_n(&g_shared.repatch, 2, __ATOMIC_RELEASE); /* 2: rescan the modules too */
+    for (int i = 0; i < 400 && __atomic_load_n(&g_shared.repatch, __ATOMIC_ACQUIRE); i++)
+      sceKernelUsleep(5000);
+  }
+  return h;
+}
+
+/* ---------------------------------------------------------------- pad */
+/* The tracked DualShock 4: the first controller the game reads. Its samples feed the controller's
+ * orientation and the view gestures (vr.c). */
+static s32 g_player = -1;
+
+/* What the game gets from each pad it reads (the Aim included): its first read, errors, and the
+ * first button changes with the connected flag and count, so "no input" can be told apart from
+ * input the game ignores. */
+static void pad_trace(s32 handle, const char *what, s32 rc, const u8 *d) {
+  static struct {
+    s32 h;
+    u32 reads, buttons, changes;
+  } t[4];
+  static u32 errors;
+  int k = -1;
+  for (int i = 0; i < 4 && k < 0; i++)
+    if (t[i].h == handle || !t[i].reads)
+      k = i;
+  if (rc < 0) {
+    if (errors++ < 8)
+      LOG("pad: %s(0x%x) -> 0x%x", what, handle, rc);
+    return;
+  }
+  if (k < 0 || !d)
+    return;
+  u32 b = *(const u32 *)d;
+  if (!t[k].reads++) {
+    t[k].h = handle;
+    LOG("pad: %s(0x%x) first read: buttons 0x%x connected %u count %u%s", what, handle, b, d[0x4c],
+        d[0x68], aim_handle(handle) ? " (the Aim)" : handle == g_player ? " (tracked pad)" : "");
+  } else if (b != t[k].buttons && t[k].changes++ < 40) {
+    LOG("pad: 0x%x buttons 0x%x connected %u count %u", handle, b, d[0x4c], d[0x68]);
+  }
+  t[k].buttons = b;
+}
+
+s32 h_scePadRead(s32 handle, u8 *data, s32 num) {
+  s32 got;
+  if (aim_read(handle, data, num, &got)) {
+    pad_trace(handle, "Read", got, got > 0 ? data + (u64)(got - 1) * 0x78 : 0);
+    return got;
+  }
+  s32 n = CALL_ORIG(s32(*)(s32, u8 *, s32), scePadRead, handle, data, num);
+  if (g_player < 0 && n > 0)
+    g_player = handle;
+  for (s32 i = 0; data && handle == g_player && i < n; i++)
+    vr_pad_read(data + (u64)i * 0x78);
+  pad_trace(handle, "Read", n, n > 0 && data ? data + (u64)(n - 1) * 0x78 : 0);
+  return n;
+}
+
+s32 h_scePadReadState(s32 handle, u8 *data) {
+  s32 got;
+  if (aim_read(handle, data, 1, &got)) {
+    pad_trace(handle, "ReadState", 0, data);
+    return 0;
+  }
+  s32 rc = CALL_ORIG(s32(*)(s32, u8 *), scePadReadState, handle, data);
+  if (g_player < 0 && rc == 0)
+    g_player = handle;
+  if (rc == 0 && data && handle == g_player)
+    vr_pad_read(data);
+  pad_trace(handle, "ReadState", rc, rc == 0 ? data : 0);
+  return rc;
+}
+
+/* A Move is there when a Sense controller is (a game then offers its Move controls). */
+s32 h_scePadIsMoveConnected(s32 user, s32 index) {
+  return sense_connected(index ? 0 : 1);
+}
+
+/* ---------------------------------------------------------------- system service */
+/* With PS VR2 in VR mode the system reports this PS4 title as running in the background (status
+ * byte 5), and games pause on that. The system-UI-overlay flag (byte 4) still pauses them, so the
+ * PS menu works; with the headset off the player's head it is set, as a console's own screen over
+ * the game would. */
+s32 h_sceSystemServiceGetStatus(u8 *st) {
+  s32 rc = CALL_ORIG(s32(*)(u8 *), sceSystemServiceGetStatus, st);
+  if (rc == 0 && st && g_vr.vr2_started)
+    st[5] = 0;
+  if (rc == 0 && st && g_vr.hmd_off && g_vr.vr_active)
+    st[4] = 1;
+  /* games only ask for events while the status counts some (eventNum, +0) */
+  if (rc == 0 && st && vr_reset_event(0))
+    *(s32 *)st += 1;
+  static u32 last = 0xffffffff, changes;
+  if (rc == 0 && st && (u32)(st[4] | st[5] << 8) != last && changes++ < 20) {
+    last = st[4] | st[5] << 8;
+    LOG("system: status as the game sees it: UI overlay %u, background %u", st[4], st[5]);
+  }
+  return rc;
+}
+
+#define SYSTEM_EVENT_RESET_VR_POSITION 0x1000000a
+s32 h_sceSystemServiceReceiveEvent(u8 *ev) {
+  if (ev && vr_reset_event(1)) {
+    memset(ev, 0, 4 + 8192); /* SceSystemServiceEvent: type, 8 KiB of parameters */
+    *(u32 *)ev = SYSTEM_EVENT_RESET_VR_POSITION;
+    LOG("system: ResetVrPosition -> game");
+    return 0;
+  }
+  return CALL_ORIG(s32(*)(u8 *), sceSystemServiceReceiveEvent, ev);
+}
+
+s32 h_sceSystemServiceSetOutOfVrPlayAreaFlag(s32 f) { return 0; }
+s32 h_sceSystemServiceSetOutOfVrPlayZoneWarning(s32 f) { return 0; }
+
+s32 h_sceUserServiceGetParentalMorpheus(s32 user, u8 *restricted) {
+  if (restricted)
+    *restricted = 0;
+  return 0;
+}
+
+/* ---------------------------------------------------------------- audio */
+/* With PS VR the wearer heard the main port, the TV the AUX port (type 127, a mix for whoever
+ * watches), and the BGM port (type 1) went to both. PS VR2 games keep the TV quiet, so the AUX
+ * port plays silence and the BGM port opens as a main port, which the system sends to the
+ * headset's earphones only. A port's type is in bits 16-23 of its handle. */
+#define AUDIO_MAIN 0
+#define AUDIO_BGM 1
+#define AUDIO_AUX 127
+static struct {
+  s32 handle, type;
+} g_audio[16];
+static volatile u32 g_naudio, g_aux_silenced;
+static const u8 g_silence[2048 * 8 * 4]; /* the longest buffer: 2048 samples of 8 floats */
+
+static int is_aux(s32 h) { return h >= 0 && ((h >> 16) & 0xff) == AUDIO_AUX; }
+
+s32 h_sceAudioOutOpen(s32 user, s32 type, s32 index, u32 len, u32 freq, u32 param) {
+  s32 h = -1;
+  if (type == AUDIO_BGM)
+    h = CALL_ORIG(s32(*)(s32, s32, s32, u32, u32, u32), sceAudioOutOpen, user, AUDIO_MAIN, index,
+                  len, freq, param);
+  int moved = h >= 0;
+  if (h < 0)
+    h = CALL_ORIG(s32(*)(s32, s32, s32, u32, u32, u32), sceAudioOutOpen, user, type, index, len,
+                  freq, param);
+  LOG("audio: Open(user 0x%x, type %d, len %u, %u Hz, format 0x%x) -> 0x%x%s", user, type, len,
+      freq, param, h,
+      moved ? " (as a main port: earphones only)"
+            : type == AUDIO_AUX && h >= 0 ? " (TV mix: played as silence)" : "");
+  u32 n = g_naudio;
+  if (h >= 0 && n < 16) {
+    g_audio[n].handle = h, g_audio[n].type = type;
+    g_naudio = n + 1;
+  }
+  return h;
+}
+
+s32 h_sceAudioOutOutput(s32 h, const void *buf) {
+  if (buf && is_aux(h)) {
+    buf = g_silence;
+    __atomic_fetch_add(&g_aux_silenced, 1, __ATOMIC_RELAXED);
+  }
+  return CALL_ORIG(s32(*)(s32, const void *), sceAudioOutOutput, h, buf);
+}
+
+struct audio_out_param {
+  s32 handle;
+  const void *ptr;
+};
+
+s32 h_sceAudioOutOutputs(const struct audio_out_param *p, u32 num) {
+  struct audio_out_param q[25];
+  if (p && num <= 25) {
+    for (u32 i = 0; i < num; i++) {
+      q[i] = p[i];
+      if (q[i].ptr && is_aux(q[i].handle)) {
+        q[i].ptr = g_silence;
+        __atomic_fetch_add(&g_aux_silenced, 1, __ATOMIC_RELAXED);
+      }
+    }
+    p = q;
+  }
+  return CALL_ORIG(s32(*)(const struct audio_out_param *, u32), sceAudioOutOutputs, p, num);
+}
+
+s32 h_sceAudioOutSetMorpheusParam(s32 h, const void *p) { return 0; }
+s32 h_sceAudioOutSetMorpheusWorkingMode(s32 h, s32 mode) { return 0; }
+
+void hooks_log_audio(void) {
+  for (u32 i = 0; i < g_naudio; i++) {
+    u8 st[32];
+    memset(st, 0, sizeof st);
+    s32 rc = sceAudioOutGetPortState ? sceAudioOutGetPortState(g_audio[i].handle, st) : -1;
+    LOG("audio: port type %d (0x%x): state 0x%x output 0x%x channels %u volume %d reroutes %u",
+        g_audio[i].type, g_audio[i].handle, rc, *(u16 *)st, st[2], *(s16 *)(st + 4),
+        *(u16 *)(st + 6));
+  }
+  LOG("audio: %u TV mix buffers played as silence", g_aux_silenced);
+}
+
+/* ---------------------------------------------------------------- social screen */
+/* A game in separate mode sends the TV a picture of its own (bus 5); it reaches the TV through the
+ * main port (mirror.c). The mode calls themselves succeed. */
+s32 h_sceSocialScreenInitialize(void) { return 0; }
+s32 h_sceSocialScreenTerminate(void) { return 0; }
+s32 h_sceSocialScreenSetMode(s32 mode) {
+  LOG("social: SetMode(%d)", mode);
+  return 0;
+}
+s32 h_sceSocialScreenInitializeSeparateModeParameter(void *p) {
+  if (p)
+    memset(p, 0, 0x20);
+  return 0;
+}
+s32 h_sceSocialScreenConfigureSeparateMode(const void *p) { return 0; }
+s32 h_sceSocialScreenOpenSeparateMode(const void *p) {
+  LOG("social: OpenSeparateMode: the game's TV picture goes to the TV");
+  return 0;
+}
+s32 h_sceSocialScreenCloseSeparateMode(void) { return 0; }
+s32 h_sceSocialScreenGetIgnoreSeparateMode(u8 *v) {
+  if (v)
+    *v = 0;
+  return 0;
+}
+s32 h_sceSocialScreenSetIgnoreSeparateMode(u8 v) { return 0; }
+s32 h_sceSocialScreenReserveHighFrameRateVideoCaptureRequest(void) { return 0; }
+
+static volatile u32 g_ssd_status;
+s32 h_sceSocialScreenDialogInitialize(void) {
+  g_ssd_status = CDLG_STATUS_INITIALIZED;
+  return 0;
+}
+s32 h_sceSocialScreenDialogOpen(const void *p) {
+  g_ssd_status = CDLG_STATUS_FINISHED;
+  return 0;
+}
+s32 h_sceSocialScreenDialogUpdateStatus(void) { return CDLG_STATUS_FINISHED; }
+s32 h_sceSocialScreenDialogGetStatus(void) { return g_ssd_status ? CDLG_STATUS_FINISHED : 0; }
+s32 h_sceSocialScreenDialogGetResult(s32 *r) {
+  if (r)
+    memset(r, 0, 8);
+  return 0;
+}
+s32 h_sceSocialScreenDialogClose(void) { return 0; }
+s32 h_sceSocialScreenDialogTerminate(void) {
+  g_ssd_status = 0;
+  return 0;
+}
+
+/* ---------------------------------------------------------------- pass-throughs with a log */
+#define PASS(name)                                                                               \
+  s64 h_##name(s64 a, s64 b, s64 c, s64 d, s64 e, s64 f) {                                       \
+    s64 rc = ((s64(*)(s64, s64, s64, s64, s64, s64))orig_##name)(a, b, c, d, e, f);              \
+    static u32 n;                                                                                \
+    LOG_FIRST(n, 8, #name "(0x%lx, 0x%lx, 0x%lx, 0x%lx) -> 0x%x", a, b, c, d, (u32)rc);         \
+    return rc;                                                                                   \
+  }
+PASS(sceAudioInOpen)
+PASS(sceAudioInHqOpen)
+PASS(scePadSetTiltCorrectionState)
+PASS(scePadSetAngularVelocityDeadbandState)
+PASS(scePadSetVrTrackingMode)

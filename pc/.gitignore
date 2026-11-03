@@ -1,0 +1,10 @@
+refs/
+dl/
+out/
+prospero-win-v020/
+wineopenxr/out-*/
+nullmedia/out/
+.DS_Store
+/dl
+/refs
+/prospero-win-v020

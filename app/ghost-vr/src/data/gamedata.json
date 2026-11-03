@@ -1,0 +1,21 @@
+{
+  "steam:418370": {
+    "profile": "re7",
+    "exe": "re7.exe",
+    "dlc_prefix": "re_dlc_stm_",
+    "addon": {
+      "dir": "pcvr/RE7-Reloaded",
+      "mark": "reframework/autorun/re7_vr_reload.lua",
+      "name": "RE7 VR Reloaded",
+      "kit": "re7-reloaded"
+    }
+  },
+  "steam:546560": {
+    "profile": "hla",
+    "exe": "game/bin/win64/hlvr.exe",
+    "steam_dir": "game/bin/win64",
+    "opencomposite": ["renderCustomHands = off"],
+    "args": "-vr -novid -condebug -w 1280 -h 720 +vr_fidelity_level_auto 0 +vr_fidelity_level 3 +vr_msaa 2 +hlvr_pause_after_realmap 0 +hlvr_pause_after_loadsavegame 0",
+    "env": ["PW_PS5XR_REFRESH=60", "PW_PS5XR_GRIP_PITCH=32.0", "PW_PS5XR_AIM_PITCH=32.0"]
+  }
+}

@@ -1,0 +1,949 @@
+/*
+ * PS5XR's compositor on the host GPU (MoltenVK) with the null PS VR2: every
+ * layer type the layer pass composes (PLAN B3), checked pixel by pixel against
+ * a reference written from the OpenXR definitions in double precision.
+ *
+ * The runtime runs as it does inside wineopenxr.prx (hosted, XR_KHR_vulkan_enable:
+ * the app makes the VkInstance/VkDevice and hands over vkGetInstanceProcAddr).
+ * Each frame's output buffer (what Hmd2 would read: RGBA8, both eyes side by
+ * side, display-encoded) is compared with the reference wherever the reference
+ * is certain; pixels within a pixel of a layer or texture edge are skipped.
+ */
+#define XR_USE_GRAPHICS_API_VULKAN
+#include <vulkan/vulkan.h>
+#include <openxr/openxr.h>
+#include <openxr/openxr_platform.h>
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "ps5xr_host.h"
+#include "psvr2_null.h"
+
+static int failures;
+#define CHECK(c, ...)                                                                                                \
+    do {                                                                                                             \
+        if (!(c)) {                                                                                                  \
+            printf("FAIL %s:%d: ", __FILE__, __LINE__);                                                              \
+            printf(__VA_ARGS__);                                                                                     \
+            printf("\n");                                                                                            \
+            failures++;                                                                                              \
+        }                                                                                                            \
+    } while (0)
+#define XR(call)                                                                                                     \
+    do {                                                                                                             \
+        XrResult r_ = (call);                                                                                        \
+        if (XR_FAILED(r_)) {                                                                                         \
+            printf("FAIL %s:%d: %s -> %d\n", __FILE__, __LINE__, #call, r_);                                         \
+            exit(1);                                                                                                 \
+        }                                                                                                            \
+    } while (0)
+#define VK(call)                                                                                                     \
+    do {                                                                                                             \
+        VkResult r_ = (call);                                                                                        \
+        if (r_ != VK_SUCCESS) {                                                                                      \
+            printf("FAIL %s:%d: %s -> %d\n", __FILE__, __LINE__, #call, r_);                                         \
+            exit(1);                                                                                                 \
+        }                                                                                                            \
+    } while (0)
+
+/* -- Vulkan -------------------------------------------------------------------------- */
+static VkInstance vki;
+static VkPhysicalDevice vkp;
+static VkDevice vkd;
+static VkQueue vkq;
+static uint32_t qfam;
+static VkCommandPool pool;
+
+static void vk_init(void)
+{
+    const char *iext[] = {"VK_KHR_portability_enumeration", "VK_KHR_get_physical_device_properties2"};
+    VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.apiVersion = VK_API_VERSION_1_1;
+    VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    ici.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    ici.pApplicationInfo = &app;
+    ici.enabledExtensionCount = 2;
+    ici.ppEnabledExtensionNames = iext;
+    const char *layer = "VK_LAYER_KHRONOS_validation";
+    if (getenv("GVR_VALIDATION")) {
+        ici.enabledLayerCount = 1;
+        ici.ppEnabledLayerNames = &layer;
+    }
+    VK(vkCreateInstance(&ici, NULL, &vki));
+}
+
+static void vk_device(VkPhysicalDevice phys)
+{
+    vkp = phys;
+    uint32_t n = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(vkp, &n, NULL);
+    VkQueueFamilyProperties qf[16];
+    n = n > 16 ? 16 : n;
+    vkGetPhysicalDeviceQueueFamilyProperties(vkp, &n, qf);
+    qfam = UINT32_MAX;
+    for (uint32_t i = 0; i < n && qfam == UINT32_MAX; i++)
+        if ((qf[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) ==
+            (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT))
+            qfam = i;
+    float prio = 1;
+    VkDeviceQueueCreateInfo qi = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    qi.queueFamilyIndex = qfam;
+    qi.queueCount = 1;
+    qi.pQueuePriorities = &prio;
+    uint32_t en = 0;
+    vkEnumerateDeviceExtensionProperties(vkp, NULL, &en, NULL);
+    VkExtensionProperties *ep = calloc(en, sizeof *ep);
+    vkEnumerateDeviceExtensionProperties(vkp, NULL, &en, ep);
+    const char *dext[1];
+    uint32_t dn = 0;
+    for (uint32_t i = 0; i < en; i++)
+        if (!strcmp(ep[i].extensionName, "VK_KHR_portability_subset"))
+            dext[dn++] = "VK_KHR_portability_subset";
+    free(ep);
+    VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    dci.queueCreateInfoCount = 1;
+    dci.pQueueCreateInfos = &qi;
+    dci.enabledExtensionCount = dn;
+    dci.ppEnabledExtensionNames = dext;
+    VK(vkCreateDevice(vkp, &dci, NULL, &vkd));
+    vkGetDeviceQueue(vkd, qfam, 0, &vkq);
+    VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    pi.queueFamilyIndex = qfam;
+    VK(vkCreateCommandPool(vkd, &pi, NULL, &pool));
+}
+
+static uint32_t mem_type(uint32_t bits, VkMemoryPropertyFlags want)
+{
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(vkp, &mp);
+    for (uint32_t i = 0; i < mp.memoryTypeCount; i++)
+        if ((bits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want)
+            return i;
+    printf("FAIL: no memory type\n");
+    exit(1);
+}
+
+/* Fills one layer of a swapchain image (resting in COLOR_ATTACHMENT_OPTIMAL, as the runtime keeps
+ * them) from w x h texels of 4 bytes, or of 8 bytes (half floats) when half is set. */
+static void upload(VkImage img, uint32_t layer, uint32_t w, uint32_t h, const void *texels, size_t texel_size)
+{
+    const VkDeviceSize size = (VkDeviceSize)w * h * texel_size;
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = size;
+    bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    VkBuffer buf;
+    VK(vkCreateBuffer(vkd, &bi, NULL, &buf));
+    VkMemoryRequirements mr;
+    vkGetBufferMemoryRequirements(vkd, buf, &mr);
+    VkMemoryAllocateInfo ma = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ma.allocationSize = mr.size;
+    ma.memoryTypeIndex =
+        mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    VkDeviceMemory mem;
+    VK(vkAllocateMemory(vkd, &ma, NULL, &mem));
+    VK(vkBindBufferMemory(vkd, buf, mem, 0));
+    void *p;
+    VK(vkMapMemory(vkd, mem, 0, size, 0, &p));
+    memcpy(p, texels, size);
+    VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    ai.commandPool = pool;
+    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ai.commandBufferCount = 1;
+    VkCommandBuffer cb;
+    VK(vkAllocateCommandBuffers(vkd, &ai, &cb));
+    VkCommandBufferBeginInfo cbi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    vkBeginCommandBuffer(cb, &cbi);
+    VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = img;
+    b.subresourceRange = (VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL,
+                         1, &b);
+    VkBufferImageCopy c = {0};
+    c.imageSubresource = (VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
+    c.imageExtent = (VkExtent3D){w, h, 1};
+    vkCmdCopyBufferToImage(cb, buf, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+    b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL,
+                         1, &b);
+    vkEndCommandBuffer(cb);
+    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cb;
+    VK(vkQueueSubmit(vkq, 1, &si, VK_NULL_HANDLE));
+    VK(vkQueueWaitIdle(vkq));
+    vkFreeCommandBuffers(vkd, pool, 1, &cb);
+    vkDestroyBuffer(vkd, buf, NULL);
+    vkFreeMemory(vkd, mem, NULL);
+}
+
+/* -- OpenXR ---------------------------------------------------------------------------- */
+static XrInstance xi;
+static XrSystemId sys;
+static XrSession ss;
+static XrSpace view_space, stage_space;
+static uint32_t eye_w, eye_h;
+
+#define FN(name) PFN_##name name##_p
+#define GET(name) XR(xrGetInstanceProcAddr(xi, #name, (PFN_xrVoidFunction *)&name##_p))
+static FN(xrGetVulkanGraphicsDeviceKHR);
+static FN(xrGetVulkanGraphicsRequirementsKHR);
+static PFN_xrSetVulkanLoaderPS5XR set_loader;
+
+static void xr_init(void)
+{
+    const char *ext[] = {XR_KHR_VULKAN_ENABLE_EXTENSION_NAME, XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME,
+                         XR_KHR_COMPOSITION_LAYER_COLOR_SCALE_BIAS_EXTENSION_NAME,
+                         XR_META_PERFORMANCE_METRICS_EXTENSION_NAME};
+    XrInstanceCreateInfo ci = {XR_TYPE_INSTANCE_CREATE_INFO};
+    strcpy(ci.applicationInfo.applicationName, "ghostvr layer test");
+    ci.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 1, 0);
+    ci.enabledExtensionCount = 4;
+    ci.enabledExtensionNames = ext;
+    XR(xrCreateInstance(&ci, &xi));
+    GET(xrGetVulkanGraphicsDeviceKHR);
+    GET(xrGetVulkanGraphicsRequirementsKHR);
+    XR(xrGetInstanceProcAddr(xi, PS5XR_SET_VULKAN_LOADER_NAME, (PFN_xrVoidFunction *)&set_loader));
+    XR(set_loader(xi, vkGetInstanceProcAddr));
+    XrSystemGetInfo gi = {XR_TYPE_SYSTEM_GET_INFO};
+    gi.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+    XR(xrGetSystem(xi, &gi, &sys));
+    XrGraphicsRequirementsVulkanKHR req = {XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN_KHR};
+    XR(xrGetVulkanGraphicsRequirementsKHR_p(xi, sys, &req));
+    VkPhysicalDevice phys;
+    XR(xrGetVulkanGraphicsDeviceKHR_p(xi, sys, vki, &phys));
+    vk_device(phys);
+    XrGraphicsBindingVulkanKHR gb = {XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR};
+    gb.instance = vki;
+    gb.physicalDevice = vkp;
+    gb.device = vkd;
+    gb.queueFamilyIndex = qfam;
+    XrSessionCreateInfo sci = {XR_TYPE_SESSION_CREATE_INFO, &gb};
+    sci.systemId = sys;
+    XR(xrCreateSession(xi, &sci, &ss));
+    XrEventDataBuffer ev = {XR_TYPE_EVENT_DATA_BUFFER};
+    while (xrPollEvent(xi, &ev) == XR_SUCCESS)
+        ev.type = XR_TYPE_EVENT_DATA_BUFFER;
+    XrSessionBeginInfo bi = {XR_TYPE_SESSION_BEGIN_INFO};
+    bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    XR(xrBeginSession(ss, &bi));
+    XrReferenceSpaceCreateInfo rs = {XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+    rs.poseInReferenceSpace.orientation.w = 1;
+    rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+    XR(xrCreateReferenceSpace(ss, &rs, &view_space));
+    rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
+    XR(xrCreateReferenceSpace(ss, &rs, &stage_space));
+    /* core in OpenXR 1.1: no extension enabled here, as Unity's plugin does */
+    rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR_EXT;
+    XrSpace floor_space;
+    XR(xrCreateReferenceSpace(ss, &rs, &floor_space));
+    uint32_t space_types = 0;
+    XR(xrEnumerateReferenceSpaces(ss, 0, &space_types, NULL));
+    if (space_types != 4) {
+        fprintf(stderr, "xrEnumerateReferenceSpaces: %u types, not 4\n", space_types);
+        exit(1);
+    }
+    XrViewConfigurationView vv[2] = {{XR_TYPE_VIEW_CONFIGURATION_VIEW}, {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
+    uint32_t n;
+    XR(xrEnumerateViewConfigurationViews(xi, sys, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 2, &n, vv));
+    eye_w = vv[0].recommendedImageRectWidth;
+    eye_h = vv[0].recommendedImageRectHeight;
+}
+
+typedef struct {
+    XrSwapchain h;
+    VkImage img[3];
+    uint32_t n, w, h_, layers;
+} swapchain;
+
+static swapchain make_swapchain(VkFormat f, uint32_t w, uint32_t h, uint32_t layers, int is_static)
+{
+    swapchain s = {0};
+    XrSwapchainCreateInfo ci = {XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    ci.createFlags = is_static ? XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT : 0;
+    ci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT |
+                    XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+    ci.format = f;
+    ci.sampleCount = 1;
+    ci.width = w;
+    ci.height = h;
+    ci.faceCount = 1;
+    ci.arraySize = layers;
+    ci.mipCount = 1;
+    XR(xrCreateSwapchain(ss, &ci, &s.h));
+    XrSwapchainImageVulkanKHR im[3] = {{XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR},
+                                       {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR},
+                                       {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR}};
+    XR(xrEnumerateSwapchainImages(s.h, 3, &s.n, (XrSwapchainImageBaseHeader *)im));
+    for (uint32_t i = 0; i < s.n; i++)
+        s.img[i] = im[i].image;
+    s.w = w;
+    s.h_ = h;
+    s.layers = layers;
+    return s;
+}
+
+/* The texture a test layer shows: one colour, or four quadrants (top-left, top-right,
+ * bottom-left, bottom-right), as 8-bit values; for half-float swapchains, linear values. */
+typedef struct {
+    double c[4][4];
+    int quadrants;
+} texture;
+
+static uint16_t half(double v)
+{
+    /* Positive normal values and zero only. */
+    if (v <= 0)
+        return 0;
+    int e;
+    double m = frexp(v, &e); /* v = m * 2^e, m in [0.5, 1) */
+    return (uint16_t)(((e + 14) << 10) | ((int)lround((m * 2 - 1) * 1024) & 0x3ff));
+}
+
+/* Acquires the next image of `s`, fills every layer i with tex[i], releases it. */
+static void draw(swapchain *s, const texture *tex, VkFormat f)
+{
+    uint32_t idx;
+    XR(xrAcquireSwapchainImage(s->h, NULL, &idx));
+    XrSwapchainImageWaitInfo wi = {XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    wi.timeout = XR_INFINITE_DURATION;
+    XR(xrWaitSwapchainImage(s->h, &wi));
+    const int is_half = f == VK_FORMAT_R16G16B16A16_SFLOAT, bgra = f == VK_FORMAT_B8G8R8A8_UNORM;
+    const size_t ts = is_half ? 8 : 4;
+    uint8_t *px = malloc((size_t)s->w * s->h_ * ts);
+    for (uint32_t l = 0; l < s->layers; l++) {
+        for (uint32_t y = 0; y < s->h_; y++)
+            for (uint32_t x = 0; x < s->w; x++) {
+                const double *c = tex[l].c[tex[l].quadrants ? (y >= s->h_ / 2) * 2 + (x >= s->w / 2) : 0];
+                uint8_t *o = px + ((size_t)y * s->w + x) * ts;
+                if (is_half)
+                    for (int k = 0; k < 4; k++)
+                        ((uint16_t *)o)[k] = half(c[k]);
+                else
+                    for (int k = 0; k < 4; k++)
+                        o[k] = (uint8_t)c[bgra && k < 3 ? 2 - k : k];
+            }
+        upload(s->img[idx], l, s->w, s->h_, px, ts);
+    }
+    free(px);
+    XrSwapchainImageReleaseInfo ri = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    XR(xrReleaseSwapchainImage(s->h, &ri));
+}
+
+/* -- frames ------------------------------------------------------------------------------ */
+static XrTime frame_time;
+static XrView views_in[2]; /* the views located for the frame, in the space asked for */
+
+static void begin(XrSpace space)
+{
+    XrFrameWaitInfo wi = {XR_TYPE_FRAME_WAIT_INFO};
+    XrFrameState st = {XR_TYPE_FRAME_STATE};
+    XR(xrWaitFrame(ss, &wi, &st));
+    XrFrameBeginInfo bi = {XR_TYPE_FRAME_BEGIN_INFO};
+    XR(xrBeginFrame(ss, &bi));
+    frame_time = st.predictedDisplayTime;
+    XrViewLocateInfo li = {XR_TYPE_VIEW_LOCATE_INFO};
+    li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    li.displayTime = frame_time;
+    li.space = space;
+    XrViewState vs = {XR_TYPE_VIEW_STATE};
+    uint32_t n;
+    views_in[0].type = views_in[1].type = XR_TYPE_VIEW;
+    XR(xrLocateViews(ss, &li, &vs, 2, &n, views_in));
+}
+
+/* Ends the frame with `layers` and returns the output buffer the null headset got. */
+static const uint8_t *end(const XrCompositionLayerBaseHeader *const *layers, uint32_t count)
+{
+    const int before = g_null.submits;
+    XrFrameEndInfo ei = {XR_TYPE_FRAME_END_INFO};
+    ei.displayTime = frame_time;
+    ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+    ei.layerCount = count;
+    ei.layers = layers;
+    XR(xrEndFrame(ss, &ei));
+    CHECK(g_null.submits == before + 1, "frame not submitted");
+    return g_null.submits == before + 1 ? g_null.buffers[g_null.last_buf] : NULL;
+}
+
+/* -- reference ------------------------------------------------------------------------------ */
+typedef struct { double x, y, z; } v3;
+static v3 v_add(v3 a, v3 b) { return (v3){a.x + b.x, a.y + b.y, a.z + b.z}; }
+static v3 v_sub(v3 a, v3 b) { return (v3){a.x - b.x, a.y - b.y, a.z - b.z}; }
+static v3 v_scale(v3 a, double s) { return (v3){a.x * s, a.y * s, a.z * s}; }
+
+/* q (x, y, z, w) applied to v, and its inverse. */
+static v3 q_rot(const XrQuaternionf *q, v3 v, int inverse)
+{
+    const double s = inverse ? -1 : 1;
+    const v3 u = {s * q->x, s * q->y, s * q->z};
+    const double w = q->w;
+    const v3 t = v_scale((v3){u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x}, 2);
+    return v_add(v_add(v, v_scale(t, w)), (v3){u.y * t.z - u.z * t.y, u.z * t.x - u.x * t.z, u.x * t.y - u.y * t.x});
+}
+
+static v3 v_of(XrVector3f v) { return (v3){v.x, v.y, v.z}; }
+
+enum { R_QUAD, R_CYLINDER, R_PROJECTION };
+
+typedef struct {
+    int type;
+    XrPosef pose;             /* in the frame's space; projection: per eye in views[] */
+    XrView views[2];
+    double w, h;              /* quad */
+    double radius, angle, aspect; /* cylinder; radius 0 = infinite */
+    texture tex;
+    double tw, th;            /* texels across the sub-image (for edges inside a quadrant texture) */
+    int linear;               /* texture values are linear light (half float); else display bytes */
+    XrCompositionLayerFlags flags;
+    int vis;                  /* XrEyeVisibility */
+    double scale[4], bias[4];
+} ref_layer;
+
+static double to_lin(double c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
+static double to_enc(double c)
+{
+    c = c < 0 ? 0 : c > 1 ? 1 : c;
+    return c < 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055;
+}
+
+/* The texture coordinate the ray o + t d (frame space) hits on layer L for eye e; 0 = miss. */
+static int ref_hit(const ref_layer *L, int e, v3 o, v3 d, double st[2])
+{
+    const XrPosef *P = L->type == R_PROJECTION ? &L->views[e].pose : &L->pose;
+    o = q_rot(&P->orientation, v_sub(o, v_of(P->position)), 1);
+    d = q_rot(&P->orientation, d, 1);
+    if (L->type == R_QUAD) {
+        if (d.z >= 0 || o.z <= 0)
+            return 0;
+        const v3 q = v_add(o, v_scale(d, -o.z / d.z));
+        st[0] = q.x / L->w + 0.5;
+        st[1] = 0.5 - q.y / L->h;
+    } else if (L->type == R_CYLINDER) {
+        v3 on;
+        double y;
+        if (L->radius == 0) {
+            on = d;
+            y = d.y / sqrt(d.x * d.x + d.z * d.z);
+        } else {
+            const double a = d.x * d.x + d.z * d.z, b = o.x * d.x + o.z * d.z,
+                         c = o.x * o.x + o.z * o.z - L->radius * L->radius, disc = b * b - a * c;
+            if (a == 0 || disc < 0)
+                return 0;
+            const double t = (-b + sqrt(disc)) / a;
+            if (t < 0)
+                return 0;
+            on = v_add(o, v_scale(d, t));
+            y = on.y / L->radius;
+        }
+        st[0] = atan2(on.x, -on.z) / L->angle + 0.5;
+        st[1] = 0.5 - y / (L->angle / L->aspect);
+    } else {
+        if (d.z >= 0)
+            return 0;
+        const XrFovf *f = &L->views[e].fov;
+        const double tx = d.x / -d.z, ty = d.y / -d.z;
+        const double l = tan(-f->angleLeft), r = tan(f->angleRight), u = tan(f->angleUp), dn = tan(-f->angleDown);
+        st[0] = (tx + l) / (l + r);
+        st[1] = (u - ty) / (u + dn);
+    }
+    return st[0] >= 0 && st[0] <= 1 && st[1] >= 0 && st[1] <= 1;
+}
+
+/* The ray of output pixel (x, y) of eye e: the output views and tangents are views[e]. */
+static void ref_ray(const XrView *views, int e, double x, double y, v3 *o, v3 *d)
+{
+    const XrFovf *f = &views[e].fov;
+    const double l = tan(-f->angleLeft), r = tan(f->angleRight), u = tan(f->angleUp), dn = tan(-f->angleDown);
+    const double fx = x / eye_w, fy = y / eye_h;
+    v3 v = {-l + fx * (l + r), u - fy * (u + dn), -1};
+    v = v_scale(v, 1 / sqrt(v.x * v.x + v.y * v.y + v.z * v.z));
+    *o = v_of(views[e].pose.position);
+    *d = q_rot(&views[e].pose.orientation, v, 0);
+}
+
+/* Which texel colour layer L shows at pixel (x, y): 1 = certain (*c), 0 = certainly not covered,
+ * -1 = near an edge (the pixel and the points a pixel away disagree). */
+static int ref_sample(const ref_layer *L, const XrView *views, int e, uint32_t x, uint32_t y, const double **c)
+{
+    int got = -2, quad = -2;
+    static const double off[5][2] = {{0.5, 0.5}, {-0.5, 0.5}, {1.5, 0.5}, {0.5, -0.5}, {0.5, 1.5}};
+    for (int k = 0; k < 5; k++) {
+        v3 o, d;
+        double st[2];
+        ref_ray(views, e, x + off[k][0], y + off[k][1], &o, &d);
+        const int h = ref_hit(L, e, o, d, st);
+        const int q = h && L->tex.quadrants ? (st[1] >= 0.5) * 2 + (st[0] >= 0.5) : 0;
+        if (got == -2) {
+            got = h;
+            quad = q;
+            /* Bilinear taps reach half a texel across a quadrant edge. */
+            if (h && L->tex.quadrants && (fabs(st[0] - 0.5) * L->tw < 1 || fabs(st[1] - 0.5) * L->th < 1))
+                return -1;
+        } else if (got != h || quad != q) {
+            return -1;
+        }
+    }
+    *c = L->tex.c[quad];
+    return got;
+}
+
+/* Every certain pixel of the output against the base colours and the layers; returns the number
+ * of mismatches (more than `tol` per channel), printing the first few. */
+static int compare(const char *name, const uint8_t *out, const XrView *views, const double base[2][4],
+                   const ref_layer *layers, int count, int tol, long *covered)
+{
+    int bad = 0;
+    long cov = 0, skipped = 0;
+    for (int e = 0; e < 2; e++)
+        for (uint32_t y = 0; y < eye_h; y++)
+            for (uint32_t x = 0; x < eye_w; x++) {
+                double rgb[3] = {to_lin(base[e][0] / 255), to_lin(base[e][1] / 255), to_lin(base[e][2] / 255)};
+                double a = base[e][3] / 255;
+                int sure = 1, hit_any = 0;
+                for (int i = 0; i < count && sure; i++) {
+                    const ref_layer *L = &layers[i];
+                    if ((L->vis == XR_EYE_VISIBILITY_LEFT && e) || (L->vis == XR_EYE_VISIBILITY_RIGHT && !e))
+                        continue;
+                    const double *t;
+                    const int h = ref_sample(L, views, e, x, y, &t);
+                    if (h < 0)
+                        sure = 0;
+                    if (h <= 0)
+                        continue;
+                    hit_any = 1;
+                    double c[4];
+                    for (int k = 0; k < 3; k++)
+                        c[k] = L->linear ? t[k] : to_lin(t[k] / 255);
+                    c[3] = L->linear ? t[3] : t[3] / 255;
+                    if (!(L->flags & XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT))
+                        c[3] = 1;
+                    for (int k = 0; k < 4; k++) {
+                        c[k] = c[k] * L->scale[k] + L->bias[k];
+                        c[k] = c[k] < 0 ? 0 : c[k] > 1 ? 1 : c[k];
+                    }
+                    for (int k = 0; k < 3; k++)
+                        rgb[k] = (L->flags & XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT)
+                                     ? rgb[k] + (c[k] - rgb[k]) * c[3]
+                                     : c[k] + rgb[k] * (1 - c[3]);
+                    a = c[3] + a * (1 - c[3]);
+                }
+                if (!sure) {
+                    skipped++;
+                    continue;
+                }
+                cov += hit_any;
+                const uint8_t *p = out + ((size_t)y * eye_w * 2 + (size_t)e * eye_w + x) * 4;
+                double want[4] = {to_enc(rgb[0]) * 255, to_enc(rgb[1]) * 255, to_enc(rgb[2]) * 255, a * 255};
+                int ok = 1;
+                for (int k = 0; k < 4; k++)
+                    ok &= fabs(p[k] - want[k]) <= tol + 0.5;
+                if (!hit_any)
+                    for (int k = 0; k < 4; k++)
+                        ok &= p[k] == (uint8_t)lround(want[k]); /* untouched pixels stay bit-exact */
+                if (!ok && bad++ < 4)
+                    printf("  %s: eye %d (%u, %u) is %u %u %u %u, want %.1f %.1f %.1f %.1f\n", name, e, x, y, p[0],
+                           p[1], p[2], p[3], want[0], want[1], want[2], want[3]);
+            }
+    printf("%-34s %s (%ld layer pixels, %ld edge pixels skipped, %d wrong)\n", name, bad ? "FAIL" : "ok", cov,
+           skipped, bad);
+    if (covered)
+        *covered = cov;
+    failures += bad != 0;
+    return bad;
+}
+
+static const uint8_t *pixel(const uint8_t *out, int e, uint32_t x, uint32_t y)
+{
+    return out + ((size_t)y * eye_w * 2 + (size_t)e * eye_w + x) * 4;
+}
+
+/* -- tests --------------------------------------------------------------------------------- */
+static swapchain proj, proj2, red, quads, srgb, bgra, flt;
+static XrCompositionLayerProjectionView pv[2], pv2[2];
+static XrCompositionLayerProjection layer_proj, layer_proj2;
+static const double base_rgba[2][4] = {{40, 80, 120, 255}, {200, 100, 50, 255}};
+static const double black[2][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}};
+
+static XrSwapchainSubImage whole(const swapchain *s, uint32_t layer)
+{
+    XrSwapchainSubImage si = {s->h, {{0, 0}, {(int32_t)s->w, (int32_t)s->h_}}, layer};
+    return si;
+}
+
+/* Begins a frame in `space` with the projection layer drawn and its views located there. */
+static void frame_with_projection(XrSpace space)
+{
+    begin(space);
+    texture t[2] = {{{{40, 80, 120, 255}}}, {{{200, 100, 50, 255}}}};
+    draw(&proj, t, VK_FORMAT_R8G8B8A8_UNORM);
+    layer_proj = (XrCompositionLayerProjection){XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    layer_proj.space = space;
+    layer_proj.viewCount = 2;
+    layer_proj.views = pv;
+    for (int e = 0; e < 2; e++) {
+        pv[e] = (XrCompositionLayerProjectionView){XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+        pv[e].pose = views_in[e].pose;
+        pv[e].fov = views_in[e].fov;
+        pv[e].subImage = whole(&proj, (uint32_t)e);
+    }
+}
+
+/* Fills every layer of `s` with vertical stripes one texel wide, white on even columns. */
+static void draw_stripes(swapchain *s)
+{
+    uint32_t idx;
+    XR(xrAcquireSwapchainImage(s->h, NULL, &idx));
+    XrSwapchainImageWaitInfo wi = {XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    wi.timeout = XR_INFINITE_DURATION;
+    XR(xrWaitSwapchainImage(s->h, &wi));
+    uint8_t *px = malloc((size_t)s->w * s->h_ * 4);
+    for (uint32_t y = 0; y < s->h_; y++)
+        for (uint32_t x = 0; x < s->w; x++)
+            memset(px + ((size_t)y * s->w + x) * 4, x & 1 ? 0 : 255, 4);
+    for (uint32_t l = 0; l < s->layers; l++)
+        upload(s->img[idx], l, s->w, s->h_, px, 4);
+    free(px);
+    XrSwapchainImageReleaseInfo ri = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    XR(xrReleaseSwapchainImage(s->h, &ri));
+}
+
+/* The stripes as a bilinear sampler reads them at u texels across a texture w texels wide. */
+static double stripe_at(double u, uint32_t w)
+{
+    u = u < 0.5 ? 0.5 : u > w - 0.5 ? w - 0.5 : u;
+    const double t = u - 0.5, f = t - floor(t);
+    const long i = (long)floor(t);
+    const double a = i & 1 ? 0 : 1, b = (i + 1) & 1 ? 0 : 1;
+    return a * (1 - f) + b * f;
+}
+
+static ref_layer ref_quad(XrPosef pose, double w, double h, const texture *t, XrCompositionLayerFlags flags)
+{
+    ref_layer r = {R_QUAD};
+    r.pose = pose;
+    r.w = w;
+    r.h = h;
+    r.tex = *t;
+    r.tw = r.th = 64;
+    r.flags = flags;
+    for (int k = 0; k < 4; k++)
+        r.scale[k] = 1;
+    return r;
+}
+
+static XrCompositionLayerQuad xr_quad(XrSpace space, const ref_layer *r, XrSwapchainSubImage si)
+{
+    XrCompositionLayerQuad q = {XR_TYPE_COMPOSITION_LAYER_QUAD};
+    q.layerFlags = r->flags;
+    q.space = space;
+    q.eyeVisibility = (XrEyeVisibility)r->vis;
+    q.subImage = si;
+    q.pose = r->pose;
+    q.size = (XrExtent2Df){(float)r->w, (float)r->h};
+    return q;
+}
+
+static XrPosef pose_at(double x, double y, double z, double yaw_deg, double pitch_deg)
+{
+    const double h = yaw_deg * M_PI / 360, p = pitch_deg * M_PI / 360;
+    /* yaw about Y, then pitch about X */
+    const double qy[4] = {0, sin(h), 0, cos(h)}, qx[4] = {sin(p), 0, 0, cos(p)};
+    XrPosef r;
+    r.orientation.x = (float)(qy[3] * qx[0] + qy[0] * qx[3] + qy[1] * qx[2] - qy[2] * qx[1]);
+    r.orientation.y = (float)(qy[3] * qx[1] - qy[0] * qx[2] + qy[1] * qx[3] + qy[2] * qx[0]);
+    r.orientation.z = (float)(qy[3] * qx[2] + qy[0] * qx[1] - qy[1] * qx[0] + qy[2] * qx[3]);
+    r.orientation.w = (float)(qy[3] * qx[3] - qy[0] * qx[0] - qy[1] * qx[1] - qy[2] * qx[2]);
+    r.position = (XrVector3f){(float)x, (float)y, (float)z};
+    return r;
+}
+
+int main(void)
+{
+    vk_init();
+    xr_init();
+    printf("eye %ux%u, output buffers at %p\n", eye_w, eye_h, g_null.buffers[0]);
+    proj = make_swapchain(VK_FORMAT_R8G8B8A8_UNORM, eye_w, eye_h, 2, 0);
+    red = make_swapchain(VK_FORMAT_R8G8B8A8_UNORM, 64, 32, 3, 1);
+    quads = make_swapchain(VK_FORMAT_R8G8B8A8_UNORM, 128, 64, 1, 1);
+    srgb = make_swapchain(VK_FORMAT_R8G8B8A8_SRGB, 32, 32, 1, 1);
+    bgra = make_swapchain(VK_FORMAT_B8G8R8A8_UNORM, 32, 32, 1, 1);
+    flt = make_swapchain(VK_FORMAT_R16G16B16A16_SFLOAT, 32, 32, 1, 1);
+    proj2 = make_swapchain(VK_FORMAT_R8G8B8A8_UNORM, eye_w / 2, eye_h / 2, 2, 0);
+    /* Static swapchains: drawn once, shown in every frame after. Layer 0 opaque red, layer 1
+     * premultiplied half red, layer 2 unpremultiplied half red. */
+    const texture reds[3] = {{{{255, 0, 0, 255}}}, {{{128, 0, 0, 128}}}, {{{255, 0, 0, 128}}}};
+    draw(&red, reds, VK_FORMAT_R8G8B8A8_UNORM);
+    const texture quad4 = {{{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 255, 255}}, 1};
+    draw(&quads, &quad4, VK_FORMAT_R8G8B8A8_UNORM);
+    /* sRGB stores the encoding of linear 0.5 (188); the float image holds linear values. */
+    const texture t_srgb = {{{188, 188, 188, 255}}}, t_bgra = {{{255, 0, 0, 255}}},
+                  t_flt = {{{0.25, 0.5, 1.0, 1.0}}};
+    draw(&srgb, &t_srgb, VK_FORMAT_R8G8B8A8_SRGB);
+    draw(&bgra, &t_bgra, VK_FORMAT_B8G8R8A8_UNORM);
+    draw(&flt, &t_flt, VK_FORMAT_R16G16B16A16_SFLOAT);
+
+    const XrCompositionLayerBaseHeader *L[4];
+    const uint8_t *out;
+
+    /* 1. The projection layer alone: copied, bit-exact; Hmd2 gets its tangents. */
+    frame_with_projection(stage_space);
+    L[0] = (void *)&layer_proj;
+    out = end(L, 1);
+    compare("projection only", out, views_in, base_rgba, NULL, 0, 0, NULL);
+    CHECK(fabsf(g_null.last_tan[0][0] - tanf(-views_in[0].fov.angleLeft)) < 1e-5f, "left tangent");
+
+    /* 2. An opaque quad 1 m ahead in view space: where the hand calculation puts it. */
+    frame_with_projection(view_space);
+    ref_layer r = ref_quad(pose_at(0, 0, -1, 0, 0), 0.4, 0.2, &reds[0], 0);
+    XrCompositionLayerQuad q = xr_quad(view_space, &r, whole(&red, 0));
+    L[0] = (void *)&layer_proj;
+    L[1] = (void *)&q;
+    out = end(L, 2);
+    compare("opaque quad (view space)", out, views_in, base_rgba, &r, 1, 0, NULL);
+    {
+        /* Left eye: tangents out 1.8418 (left), in 0.9472 (right), 1.329 up and down; the quad's
+         * centre is 0.0315 m right of the eye, so its pixel is (0.0315 + 1.8418) / 2.789 of the width. */
+        const uint32_t cx = (uint32_t)((0.0315 + 1.8418) / 2.789 * eye_w), cy = eye_h / 2;
+        const uint32_t hx = (uint32_t)(0.2 / 2.789 * eye_w), hy = (uint32_t)(0.1 / 2.658 * eye_h);
+        CHECK(!memcmp(pixel(out, 0, cx, cy), (uint8_t[]){255, 0, 0, 255}, 4), "quad centre");
+        CHECK(!memcmp(pixel(out, 0, cx - hx + 3, cy), (uint8_t[]){255, 0, 0, 255}, 4), "quad left edge inside");
+        CHECK(!memcmp(pixel(out, 0, cx - hx - 3, cy), (uint8_t[]){40, 80, 120, 255}, 4), "quad left edge outside");
+        CHECK(!memcmp(pixel(out, 0, cx, cy - hy + 3), (uint8_t[]){255, 0, 0, 255}, 4), "quad top inside");
+        CHECK(!memcmp(pixel(out, 0, cx, cy - hy - 3), (uint8_t[]){40, 80, 120, 255}, 4), "quad top outside");
+    }
+
+    /* 3. The quadrant texture, turned and tilted in stage space, premultiplied blend: which way
+     * up and which way round the texture lands. */
+    frame_with_projection(stage_space);
+    r = ref_quad(pose_at(0.1, 1.5, -1.2, 20, 10), 0.6, 0.4, &quad4, XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT);
+    r.tw = 128;
+    q = xr_quad(stage_space, &r, whole(&quads, 0));
+    L[1] = (void *)&q;
+    out = end(L, 2);
+    compare("quadrant quad (stage, turned)", out, views_in, base_rgba, &r, 1, 0, NULL);
+
+    /* 4. Premultiplied half red in the left eye only; unpremultiplied half red in both. */
+    frame_with_projection(view_space);
+    ref_layer r2[2];
+    r2[0] = ref_quad(pose_at(-0.15, 0, -1, 0, 0), 0.25, 0.25, &reds[1], XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT);
+    r2[0].vis = XR_EYE_VISIBILITY_LEFT;
+    r2[1] = ref_quad(pose_at(-0.05, 0.05, -1, 0, 0), 0.25, 0.25, &reds[2],
+                     XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT | XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT);
+    XrCompositionLayerQuad q2[2] = {xr_quad(view_space, &r2[0], whole(&red, 1)), xr_quad(view_space, &r2[1], whole(&red, 2))};
+    L[1] = (void *)&q2[0];
+    L[2] = (void *)&q2[1];
+    out = end(L, 3);
+    compare("blends + eye visibility", out, views_in, base_rgba, r2, 2, 1, NULL);
+
+    /* 5. Colour scale and bias. */
+    frame_with_projection(view_space);
+    r = ref_quad(pose_at(0, -0.1, -0.8, 0, 0), 0.3, 0.2, &reds[0], 0);
+    const double sc[4] = {0.5, 0.5, 0.5, 1}, bi[4] = {0, 0, 0.25, 0};
+    memcpy(r.scale, sc, sizeof sc);
+    memcpy(r.bias, bi, sizeof bi);
+    q = xr_quad(view_space, &r, whole(&red, 0));
+    XrCompositionLayerColorScaleBiasKHR csb = {XR_TYPE_COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR};
+    csb.colorScale = (XrColor4f){0.5f, 0.5f, 0.5f, 1};
+    csb.colorBias = (XrColor4f){0, 0, 0.25f, 0};
+    q.next = &csb;
+    L[1] = (void *)&q;
+    out = end(L, 2);
+    compare("colour scale and bias", out, views_in, base_rgba, &r, 1, 1, NULL);
+
+    /* 6. Cylinders: radius 1 m around the head, and one infinitely far. */
+    for (int inf = 0; inf < 2; inf++) {
+        frame_with_projection(view_space);
+        r = (ref_layer){R_CYLINDER};
+        r.pose = pose_at(0, 0, 0, inf ? 25 : 0, 0);
+        r.radius = inf ? 0 : 1;
+        r.angle = inf ? 0.8 : 1.2;
+        r.aspect = inf ? 1.5 : 2;
+        r.tex = quad4;
+        r.tw = 128;
+        r.th = 64;
+        for (int k = 0; k < 4; k++)
+            r.scale[k] = 1;
+        XrCompositionLayerCylinderKHR cy = {XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR};
+        cy.space = view_space;
+        cy.subImage = whole(&quads, 0);
+        cy.pose = r.pose;
+        cy.radius = inf ? INFINITY : 1.0f;
+        cy.centralAngle = (float)r.angle;
+        cy.aspectRatio = (float)r.aspect;
+        L[1] = (void *)&cy;
+        out = end(L, 2);
+        compare(inf ? "cylinder (infinite radius)" : "cylinder (1 m)", out, views_in, base_rgba, &r, 1, 0, NULL);
+    }
+
+    /* 7. A second projection layer, half the size, unpremultiplied blue at half alpha. */
+    frame_with_projection(view_space);
+    const texture blue_half[2] = {{{{0, 0, 255, 128}}}, {{{0, 0, 255, 128}}}};
+    draw(&proj2, blue_half, VK_FORMAT_R8G8B8A8_UNORM);
+    layer_proj2 = (XrCompositionLayerProjection){XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    layer_proj2.layerFlags =
+        XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT | XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
+    layer_proj2.space = view_space;
+    layer_proj2.viewCount = 2;
+    layer_proj2.views = pv2;
+    r = (ref_layer){R_PROJECTION};
+    r.tex = blue_half[0];
+    r.flags = layer_proj2.layerFlags;
+    for (int k = 0; k < 4; k++)
+        r.scale[k] = 1;
+    for (int e = 0; e < 2; e++) {
+        /* A narrower view turned 10 degrees left of the eye's. */
+        pv2[e] = (XrCompositionLayerProjectionView){XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+        pv2[e].pose = views_in[e].pose;
+        const XrPosef turn = pose_at(0, 0, 0, 10, 0);
+        pv2[e].pose.orientation = turn.orientation;
+        pv2[e].fov = (XrFovf){-0.5f, 0.5f, 0.4f, -0.4f};
+        pv2[e].subImage = whole(&proj2, (uint32_t)e);
+        r.views[e].pose = pv2[e].pose;
+        r.views[e].fov = pv2[e].fov;
+    }
+    L[1] = (void *)&layer_proj2;
+    out = end(L, 2);
+    compare("second projection layer", out, views_in, base_rgba, &r, 1, 1, NULL);
+
+    /* 8. Only a quad (a loading screen): black around it, the headset's own views. */
+    begin(view_space);
+    r = ref_quad(pose_at(0, 0, -2, 0, 0), 1.0, 0.5, &quad4, 0);
+    r.tw = 128;
+    q = xr_quad(view_space, &r, whole(&quads, 0));
+    L[0] = (void *)&q;
+    out = end(L, 1);
+    compare("quad without projection", out, views_in, black, &r, 1, 0, NULL);
+    CHECK(fabsf(g_null.last_tan[0][0] - 1.8418f) < 1e-4f && fabsf(g_null.last_tan[0][2] - 1.329f) < 1e-4f,
+          "headset tangents for a frame without projection");
+
+    /* 9. Formats: sRGB (decoded by the view), BGRA (swizzled by the view), half float (linear). */
+    frame_with_projection(view_space);
+    L[0] = (void *)&layer_proj;
+    ref_layer rf[3] = {ref_quad(pose_at(-0.3, 0, -1, 0, 0), 0.2, 0.2, &t_srgb, 0),
+                       ref_quad(pose_at(0, 0, -1, 0, 0), 0.2, 0.2, &t_bgra, 0),
+                       ref_quad(pose_at(0.3, 0, -1, 0, 0), 0.2, 0.2, &t_flt, 0)};
+    rf[2].linear = 1;
+    XrCompositionLayerQuad qf[3] = {xr_quad(view_space, &rf[0], whole(&srgb, 0)),
+                                    xr_quad(view_space, &rf[1], whole(&bgra, 0)),
+                                    xr_quad(view_space, &rf[2], whole(&flt, 0))};
+    L[1] = (void *)&qf[0];
+    L[2] = (void *)&qf[1];
+    L[3] = (void *)&qf[2];
+    out = end(L, 4);
+    compare("sRGB / BGRA / half-float quads", out, views_in, base_rgba, rf, 3, 1, NULL);
+
+    /* 10. A quad behind the head and one facing away: nothing drawn. */
+    frame_with_projection(view_space);
+    ref_layer rb[2] = {ref_quad(pose_at(0, 0, 1, 0, 0), 0.5, 0.5, &reds[0], 0),
+                       ref_quad(pose_at(0, 0, -1, 180, 0), 0.5, 0.5, &reds[0], 0)};
+    XrCompositionLayerQuad qb[2] = {xr_quad(view_space, &rb[0], whole(&red, 0)), xr_quad(view_space, &rb[1], whole(&red, 0))};
+    L[1] = (void *)&qb[0];
+    L[2] = (void *)&qb[1];
+    out = end(L, 3);
+    long cov = -1;
+    compare("quads behind and facing away", out, views_in, base_rgba, rb, 2, 0, &cov);
+    CHECK(cov == 0, "nothing should be covered (%ld)", cov);
+
+    /* 11. A sub-image: the right half of the quadrant texture (green over white). */
+    frame_with_projection(view_space);
+    const texture right_half = {{{0, 255, 0, 255}, {0, 255, 0, 255}, {255, 255, 255, 255}, {255, 255, 255, 255}}, 1};
+    r = ref_quad(pose_at(0, 0, -1, 0, 0), 0.3, 0.3, &right_half, 0);
+    XrSwapchainSubImage half_si = {quads.h, {{64, 0}, {64, 64}}, 0};
+    q = xr_quad(view_space, &r, half_si);
+    L[1] = (void *)&q;
+    out = end(L, 2);
+    compare("sub-image (right half)", out, views_in, base_rgba, &r, 1, 0, NULL);
+
+    /* 12. Frame times (XR_META_performance_metrics, PLAN B6): GPU timestamps around the app's frame. */
+    {
+        PFN_xrEnumeratePerformanceMetricsCounterPathsMETA paths_of;
+        PFN_xrSetPerformanceMetricsStateMETA set_state;
+        PFN_xrQueryPerformanceMetricsCounterMETA query;
+        XR(xrGetInstanceProcAddr(xi, "xrEnumeratePerformanceMetricsCounterPathsMETA", (PFN_xrVoidFunction *)&paths_of));
+        XR(xrGetInstanceProcAddr(xi, "xrSetPerformanceMetricsStateMETA", (PFN_xrVoidFunction *)&set_state));
+        XR(xrGetInstanceProcAddr(xi, "xrQueryPerformanceMetricsCounterMETA", (PFN_xrVoidFunction *)&query));
+        XrPath paths[8];
+        uint32_t n = 0;
+        XR(paths_of(xi, 8, &n, paths));
+        CHECK(n == 5, "%u counters", n);
+        XrPerformanceMetricsCounterMETA c = {XR_TYPE_PERFORMANCE_METRICS_COUNTER_META};
+        CHECK(query(ss, paths[1], &c) == XR_ERROR_VALIDATION_FAILURE, "a query before enabling");
+        XrPerformanceMetricsStateMETA st = {XR_TYPE_PERFORMANCE_METRICS_STATE_META, NULL, XR_TRUE};
+        XR(set_state(ss, &st));
+        g_null.late = 5;
+        frame_with_projection(view_space);
+        L[0] = (void *)&layer_proj;
+        end(L, 1);
+        g_null.late = 7;
+        frame_with_projection(view_space);
+        end(L, 1);
+        float v[4];
+        for (int i = 0; i < 4; i++) {
+            c = (XrPerformanceMetricsCounterMETA){XR_TYPE_PERFORMANCE_METRICS_COUNTER_META};
+            XR(query(ss, paths[i], &c));
+            CHECK((c.counterFlags & XR_PERFORMANCE_METRICS_COUNTER_FLOAT_VALUE_VALID_BIT_META) &&
+                      c.counterUnit == XR_PERFORMANCE_METRICS_COUNTER_UNIT_MILLISECONDS_META,
+                  "counter %d flags %#llx", i, (unsigned long long)c.counterFlags);
+            v[i] = c.floatValue;
+        }
+        c = (XrPerformanceMetricsCounterMETA){XR_TYPE_PERFORMANCE_METRICS_COUNTER_META};
+        XR(query(ss, paths[4], &c));
+        printf("frame times: app CPU %.2f ms GPU %.3f ms, compositor CPU %.2f ms GPU %.3f ms, dropped %u\n", v[0],
+               v[1], v[2], v[3], c.uintValue);
+        CHECK(v[0] > 0 && v[1] > 0 && v[2] > 0 && v[3] > 0, "every frame time measured");
+        CHECK(c.uintValue == 2, "dropped %u, want 2", c.uintValue);
+        CHECK(g_null.gpu_us > 0, "stats line GPU time");
+        XrPath other;
+        XR(xrStringToPath(xi, "/perfmetrics_meta/device/gpu_utilization", &other));
+        CHECK(query(ss, other, &c) == XR_ERROR_PATH_UNSUPPORTED, "an unsupported counter");
+    }
+
+    /* 13. A base bigger than the eye (a game's own supersampling, as The Lab's 1.4x): filtered down.
+     * Every texel counts, so stripes one texel wide stay close to their mean, where a blit beats. */
+    {
+        swapchain big = make_swapchain(VK_FORMAT_R8G8B8A8_UNORM, eye_w * 7 / 5, eye_h * 7 / 5, 2, 0);
+        begin(stage_space);
+        draw_stripes(&big);
+        layer_proj = (XrCompositionLayerProjection){XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+        layer_proj.space = stage_space;
+        layer_proj.viewCount = 2;
+        layer_proj.views = pv;
+        for (int e = 0; e < 2; e++) {
+            pv[e] = (XrCompositionLayerProjectionView){XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+            pv[e].pose = views_in[e].pose;
+            pv[e].fov = views_in[e].fov;
+            pv[e].subImage = whole(&big, (uint32_t)e);
+        }
+        L[0] = (void *)&layer_proj;
+        out = end(L, 1);
+        const double ratio = (double)big.w / eye_w;
+        int worst = 0, lo = 255, hi = 0;
+        for (int e = 0; e < 2; e++)
+            for (uint32_t x = 0; x < eye_w; x++) {
+                const double centre = (x + 0.5) * ratio, reach = 0.25 * ratio;
+                const double mean = (to_lin(stripe_at(centre - reach, big.w)) + to_lin(stripe_at(centre + reach, big.w))) / 2;
+                const int want = (int)lround(to_enc(mean) * 255), got = pixel(out, e, x, eye_h / 2)[0];
+                worst = abs(want - got) > worst ? abs(want - got) : worst;
+                lo = got < lo ? got : lo;
+                hi = got > hi ? got : hi;
+            }
+        printf("filtered down 1.4x: stripes read %d..%d, worst %d from the reference\n", lo, hi, worst);
+        CHECK(worst <= 2, "filtered base off the reference by %d", worst);
+        CHECK(pixel(out, 0, eye_w / 2, eye_h / 2)[3] == 255, "filtered base opaque");
+    }
+
+    XR(xrRequestExitSession(ss));
+    printf("%s: %d failure(s)\n", failures ? "FAIL" : "ok", failures);
+    return failures != 0;
+}

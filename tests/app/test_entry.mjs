@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 theghostonline
+// entry.ini and param.json for each VR class, against COMPAT.md's class defaults.
+import {readFileSync, writeFileSync, mkdtempSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join, dirname} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+// entry.js imports gamedata.json bare, which the app's bundler resolves: give node the same.
+const here = dirname(fileURLToPath(import.meta.url));
+const source = join(here, '../../app/ghost-vr/src/data');
+const temp = mkdtempSync(join(tmpdir(), 'gv-entry-'));
+const data = readFileSync(join(source, 'gamedata.json'), 'utf8');
+const code = readFileSync(join(source, 'entry.js'), 'utf8').replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;')
+  .replace("import GAME_DATA from './gamedata.json';", `const GAME_DATA = ${data};`);
+writeFileSync(join(temp, 'entry.mjs'), code);
+const {makeEntry, entryIni, paramJson} = await import(join(temp, 'entry.mjs'));
+
+let failed = 0;
+const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
+const has = (ini, line) => ini.split('\n').includes(line);
+const entry = (game, method, exe) => makeEntry(game, {dir: '/data/pcvr/Game', exe, method, tile: 'FAKE79003'});
+
+const re7 = entry({k: 'steam:418370', n: 'Resident Evil 7 Biohazard', i: {steam: 418370}}, 'refw', 're7.exe');
+const ini7 = entryIni(re7);
+expect('every game: headless swapchain', has(ini7, 'MESA_VK_WSI_HEADLESS_SWAPCHAIN=true'));
+expect('every game: memory overcommit', has(ini7, 'DXVK_CONFIG=dxvk.allowMemoryOvercommit=True'));
+expect('REFramework: TAA setting', has(ini7, 're2_fw_config.txt VR_ForceAntiAliasing=false'));
+expect('REFramework: no DXVK_NO_VR', !ini7.includes('DXVK_NO_VR'));
+expect('REFramework: dinput8 override', ini7.includes('dinput8=n,b'));
+expect('RE7 keeps its prefix and saves', has(ini7, 'profile = re7'));
+expect('RE7 add-on is data', has(ini7, 'kit = re7-reloaded') && has(ini7, 'mark = reframework/autorun/re7_vr_reload.lua'));
+expect('REFramework: movies override (class)', ini7.includes('mfreadwrite=n'));
+// Requiem has no per-game data: everything it needs comes from the class
+const re9 = entryIni(entry({k: 'steam:3764200', n: 'Resident Evil Requiem', i: {steam: 3764200}}, 'refw', 're9.exe'));
+expect('Requiem: class only', re9.includes('dinput8=n,b;mfreadwrite=n') && has(re9, 'runtime = pw020') &&
+  has(re9, 're2_fw_config.txt VR_ForceAntiAliasing=false') && has(re9, 'profile = fake79003'));
+expect('RE7 DLC prefix', has(ini7, 'dlc_prefix = re_dlc_stm_'));
+expect('REFramework stays on its first Wine', has(ini7, 'runtime = pw020'));
+
+const hla = entry({k: 'steam:546560', n: 'Half-Life: Alyx', i: {steam: 546560}}, 'openvr', 'game/bin/win64/hlvr.exe');
+const iniH = entryIni(hla);
+expect('OpenComposite: DXVK_NO_VR', has(iniH, 'DXVK_NO_VR=1'));
+expect('OpenComposite: override', iniH.includes('openvr_api=n'));
+expect('HL:A options are data', iniH.includes('args = -vr -novid'));
+expect('HL:A Steam folder', has(iniH, 'steam_dir = game/bin/win64'));
+expect('HL:A on the newer Wine', has(iniH, 'runtime = kit012'));
+
+const plain = entry({k: 'steam:450390', n: 'The Lab\nInjected = x', i: {steam: 450390}}, 'openvr', 'TheLab.exe');
+const iniP = entryIni(plain);
+expect('a new game gets its own prefix', has(iniP, 'profile = fake79003'));
+expect('no line breaks reach the file', !iniP.includes('\nInjected'));
+expect('no add-on section', !iniP.includes('[addon]'));
+expect('xr class has no OpenComposite env', !entryIni(entry({k: 'x', n: 'X', i: {}}, 'openxr', 'x.exe')).includes('DXVK_NO_VR'));
+const iniR = entryIni(entry({k: 'steam:1245620', n: 'ELDEN RING', i: {steam: 1245620}}, 'realvr', 'Game/eldenring.exe'));
+expect('R.E.A.L. VR: its OpenVR to OpenComposite', has(iniR, 'DXVK_NO_VR=1') && iniR.includes('openvr_api=n'));
+expect('R.E.A.L. VR: its dxgi.dll loads (dxgi=n)', iniR.includes('dxgi=n'));
+expect('uevr loader override', entryIni(entry({k: 'x', n: 'X', i: {}}, 'uevr', 'x.exe')).includes('version=n,b'));
+
+const param = JSON.parse(paramJson({n: 'Half-Life: Alyx'}, 'FAKE79003'));
+expect('param title', param.titleId === 'FAKE79003' && param.conceptId === '79003');
+expect('param PS VR2 attributes', param.attribute === 0x62000000 && param.attribute3 === 0x4080c40);
+expect('param content id shape', /^UP9000-FAKE79003_00-[0-9A-Z]{16}$/.test(param.contentId));
+expect('param name', param.localizedParameters['en-US'].titleName === 'Half-Life: Alyx');
+
+// A community mod: its recipe's overrides and arguments come with the install record.
+const modEntry = makeEntry({k: 'steam:681280', n: 'Descenders', i: {steam: 681280}},
+  {dir: '/data/pcvr/Descenders', exe: 'Descenders.exe', method: 'mod', tile: 'FAKE79004', overrides: 'winhttp=n,b', args: '-vrmode OpenVR'});
+expect('mod: OpenComposite and the recipe overrides', modEntry.overrides.endsWith(';openvr_api=n;winhttp=n,b'));
+expect('mod: recipe arguments', modEntry.args === '-vrmode OpenVR' && entryIni(modEntry).includes('method = mod'));
+console.log(failed ? `${failed} failed` : 'entry: all passed');
+process.exit(failed ? 1 : 0);

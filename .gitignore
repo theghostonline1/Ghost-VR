@@ -1,0 +1,17 @@
+refs/
+research/demand/files/
+build/
+*.o
+*.elf
+*.prx
+*.sprx
+dumps/
+.DS_Store
+__pycache__/
+ps4/tools/dmemwatch.elf
+ps4/tools/dmemtrace.elf
+tools/catalog/.cache/
+engine/out/
+app/ghost-vr/data/kit/
+pc/out/
+tests/local.env

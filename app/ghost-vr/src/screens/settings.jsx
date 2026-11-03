@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 theghostonline
+// Settings: the Steam account, how the app sounds and feels (sounds, vibration, background motion,
+// the controller's light), where downloads go (its own page, as Playden's Games storage), and About.
+import {memo, useCallback, useEffect, useState, useSyncExternalStore} from 'react';
+import {View, Text, Image, FocusScope, ScrollView} from '@ps5-react/core';
+import {COLOR, Icon, Switch, px, size} from '../ui/kit.jsx';
+import {useNav} from '../ui/nav.jsx';
+import {focusKey} from '../ui/focus.jsx';
+import {Hints} from '../../ui.jsx';
+import {GAMES, BUILT} from '../catalog/index.js';
+import {getState, setPref, subscribe} from '../data/state.js';
+import {chooseDrive, drives, preferredDrive} from '../data/drives.js';
+import {signOutSteam, steamState, subscribeSteam} from '../data/steam.js';
+import {showToast} from '../app/events.js';
+import donateQr from '../../assets/donate-qr.png';
+import {VERSION_LABEL} from '../version.js';
+import {fixesVersion} from '../data/fixes.js';
+
+const LEFT = 56, WIDTH = 820;
+
+const Row = memo(function Row({icon, label, detail, on, selected, onPress, focusKey: key, autoFocus}) {
+  const [focused, setFocused] = useState(false);
+  return (
+    <View focusKey={key} autoFocus={autoFocus} onPress={onPress} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+      className="flex-row items-center h-[64px] px-[20px] gap-[16px] rounded-2xl bg-panel/90 border-2 border-line focused:border-snow focused:bg-raised"
+      style={{width: px(WIDTH)}}>
+      <Icon name={icon} size={22} color={focused ? COLOR.snow : COLOR.accent} />
+      <View className="flex-1 gap-[2px]">
+        <Text className="font-semi text-[16px] text-snow">{label}</Text>
+        {detail ? <Text numberOfLines={1} className="font-mid text-[13px] text-muted">{detail}</Text> : null}
+      </View>
+      {on != null ? <Switch on={on} /> : selected != null ? (selected ? <Icon name="check" size={20} color={COLOR.accent} /> : null)
+        : <Icon name="chevron" size={18} color={COLOR.muted} />}
+    </View>
+  );
+});
+
+function Heading({children}) {
+  return <Text className="font-heavy text-[14px] text-muted tracking-[2px] mt-[14px] mb-[2px]">{children}</Text>;
+}
+
+const freeText = drive => (drive.total ? `${size(drive.free)} free of ${size(drive.total)}` : 'Free space unknown');
+
+/** Settings > Downloads: the drive new games download to, each with its free space. */
+export function DownloadSettingsScreen({hide, covered}) {
+  const nav = useNav();
+  useSyncExternalStore(subscribe, getState);   // a new choice draws its check mark
+  const list = drives();
+  const current = preferredDrive(list);
+  return (
+    <FocusScope autoFocus trap restoreFocus focusKey="settings-downloads" inert={covered} onBack={() => { nav.pop(); return true; }}>
+      <View className={hide ? 'hidden' : 'absolute inset-0 bg-ink/80'}>
+        <View className="absolute gap-[12px]" style={{left: px(LEFT + 60), top: px(96)}}>
+          <Text className="font-heavy text-[26px] text-snow">Downloads</Text>
+          <Text className="font-inter text-[16px] leading-[24px] text-soft" style={{width: px(WIDTH)}}>
+            Where games from Steam and from links go. A game plays from the drive it’s on; games already here stay where they are.
+          </Text>
+          <Heading>DOWNLOAD TO</Heading>
+          {list.map(drive => (
+            <Row key={drive.key} icon="drive" label={drive.label} detail={freeText(drive)} selected={drive.key === current.key}
+              focusKey={`drive-${drive.key}`} autoFocus={drive.key === current.key}
+              onPress={() => { chooseDrive(drive); showToast(`New games download to ${drive.label}`); }} />
+          ))}
+          {list.length === 1 ? <Text className="font-mid text-[14px] text-muted">An M.2 drive shows up here once the console has one.</Text> : null}
+        </View>
+        <View className="absolute right-[56px] bottom-[18px]">
+          <Hints items={[['cross', 'Select'], ['circle', 'Back']]} />
+        </View>
+      </View>
+    </FocusScope>
+  );
+}
+
+export function SettingsScreen({hide, covered}) {
+  const nav = useNav();
+  const state = useSyncExternalStore(subscribe, getState);
+  const steam = useSyncExternalStore(subscribeSteam, steamState);
+  const [target, setTarget] = useState(null);
+  useEffect(() => { if (!hide && !covered) setTarget(preferredDrive(drives())); }, [hide, covered, state.prefs.installTo]);
+  const toggle = useCallback(key => setPref(key, !state.prefs[key]), [state.prefs]);
+  const {prefs} = state;
+  return (
+    <FocusScope restoreFocus focusKey="screen-settings" inert={covered} onBack={() => { focusKey('tab:settings'); return true; }}>
+      <View className={hide ? 'hidden' : 'absolute inset-0'}>
+        <ScrollView className="absolute bottom-0" style={{top: px(96), left: px(LEFT), right: 0}}>
+          <View className="gap-[10px] pb-[160px]">
+            <Heading>STEAM</Heading>
+            {steam.signedIn ? (
+              <Row icon="person" label={`Signed in as ${steam.account}`} detail="Press to sign out of Steam on this console"
+                focusKey="set-steam" onPress={() => { signOutSteam(); showToast('Signed out of Steam'); }} />
+            ) : (
+              <Row icon="person" label="Sign in to Steam" detail="With the Steam app on your phone" focusKey="set-steam"
+                onPress={() => nav.push('add', {mode: 'steam'})} />
+            )}
+            <Heading>FEEL</Heading>
+            <Row icon="audio" label="Sounds" detail="A tick on every move, a chime when a game is ready" on={prefs.sounds}
+              focusKey="set-sounds" onPress={() => toggle('sounds')} />
+            <Row icon="phone" label="Vibration" detail="The controller taps as you move around" on={prefs.vibration}
+              focusKey="set-vibration" onPress={() => toggle('vibration')} />
+            <Row icon="layers" label="Background motion" detail="The glow behind the games drifts when you move" on={prefs.motion}
+              focusKey="set-motion" onPress={() => toggle('motion')} />
+            <Row icon="moon" label="Controller light" detail="The light bar takes the colour of the game you’re on" on={prefs.lightBar}
+              focusKey="set-light" onPress={() => toggle('lightBar')} />
+            <Heading>DOWNLOADS</Heading>
+            <Row icon="download" label="Download to" detail={target ? `${target.label} · ${freeText(target)}` : ''}
+              focusKey="set-downloads" onPress={() => nav.push('downloadSettings')} />
+            <Heading>ABOUT</Heading>
+            <Row icon="info" label="About this beta" detail="What works, what doesn’t yet, and how to tell us"
+              focusKey="set-beta" onPress={() => nav.push('beta')} />
+            {/* Both cards take focus so the list scrolls down to them. */}
+            <View focusKey="set-about" onPress={() => {}} className="gap-[8px] p-[20px] rounded-2xl bg-panel/90 border-2 border-line focused:border-snow"
+              style={{width: px(WIDTH)}}>
+              <Text className="font-heavy text-[18px] text-snow">{`Ghost VR ${VERSION_LABEL}`}</Text>
+              <Text className="font-inter text-[14px] text-soft">{`${String(GAMES.length).replace(/\B(?=(\d{3})+(?!\d))/g, ',')} VR games in the list, updated ${BUILT}.`}</Text>
+              <Text className="font-inter text-[14px] text-soft">{`Community fixes: ${fixesVersion()}`}</Text>
+            </View>
+            <View focusKey="set-donate" onPress={() => {}}
+              className="flex-row items-center gap-[24px] p-[20px] rounded-2xl bg-panel/90 border-2 border-line focused:border-snow"
+              style={{width: px(WIDTH)}}>
+              <Image source={donateQr} className="w-[88px] h-[88px]" />
+              <View className="flex-1 gap-[6px]">
+                <Text className="font-heavy text-[18px] text-snow">Buy Me a Coffee</Text>
+                <Text className="font-inter text-[14px] text-soft">If Ghost VR got a game into your headset, scan this with your phone.</Text>
+                <Text className="font-semi text-[13px] text-muted">buymeacoffee.com/theghostonline</Text>
+              </View>
+            </View>
+          </View>
+        </ScrollView>
+        <View className="absolute left-0 bottom-0 w-screen h-[80px] bg-gradient-to-t from-ink to-transparent" />
+        <View className="absolute right-[56px] bottom-[18px]">
+          <Hints items={[['cross', 'Change'], ['shoulders', 'Tabs']]} />
+        </View>
+      </View>
+    </FocusScope>
+  );
+}

@@ -1,0 +1,132 @@
+# Ghost VR
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-Support_this_project-8466FF?style=for-the-badge&logo=buymeacoffee&logoColor=white)](https://buymeacoffee.com/theghostonline) [![Ko-fi](https://img.shields.io/badge/Ko--fi-8466FF?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/theghostonline) [![Discord](https://img.shields.io/badge/Discord-%23ghost--vr-8466FF?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/EDgef9yqbF)
+
+Play PS4 PS VR games and PC VR games on **PlayStation VR2**, on a jailbroken PS5.
+One app with your whole VR library: install, play and say what works, all from the console.
+
+> **This is a beta.** I've decided to release an early build of Ghost VR so games can be
+> tested. Quite a few games already work, and a beta makes it much faster to log errors.
+> Please assume a game that hasn't been tested may not work straight away. If you want
+> most games to be playable, please wait for the main release. Thank you very much to the
+> whole community for your understanding 🙂
+
+## What works
+
+Tested on my console:
+
+- **PS4 PS VR games, through TGOVR:** Superhot VR, Batman: Arkham VR, Star Wars: Squadrons,
+  Farpoint, DOOM VFR, Moss, Beat Saber, Tetris Effect, Astro Bot Rescue Mission,
+  Until Dawn: Rush of Blood, The Playroom VR. Head tracking, Sense controllers in place of
+  Move and Aim, and hand tracking for games that follow the DualShock 4's light bar.
+- **PC VR games:** Half-Life: Alyx, Beat Saber, Pistol Whip, The Lab, Google Earth VR.
+- **Flat PC games in VR:** Stray (UEVR), Resident Evil 7 and Resident Evil 2 (REFramework).
+
+Everything else in the library hasn't been tried yet. That's what the beta is for.
+
+Not yet:
+
+- Easy Anti-Cheat games. They're marked in the library and never run.
+- Oculus Store, Quest and Viveport games.
+- 32-bit games and Windows Vulkan games.
+- Flat2VR packs and VR mods are in the library but haven't been tested.
+- Games with a known blocker say so on their page (Resident Evil Requiem, WipEout).
+
+If a game is cracked, the crack may be why it doesn't work. A legit copy may work.
+
+## Requirements
+
+- A jailbroken PS5 with kstuff, an ELF loader on port 9021 (Payload Manager or elfldr) and
+  ShadowMount+ (it installs the app and each PC game's Home tile)
+- PS VR2 and its Sense controllers, set up
+- Firmware: tested on **13.60**. PS4 games should also run on 13.42, 13.20, 13.00, 12.40,
+  12.20, 11.60, 11.40, 10.60, 10.20, 10.01, 9.00, 8.40, 7.61 and 5.50. PC games on other
+  firmware haven't been tried yet.
+- For PC games, the game itself: from your Steam account, a folder on the console or a link
+
+## Install
+
+1. Download `Ghost-VR-PPSA99480.zip` and `tgovr.elf` from the
+   [latest release](https://theghostonline.dev/theghostonline/Ghost-VR/releases).
+2. Unzip the app and copy the `PPSA99480` folder to `/data/homebrew/`. ShadowMount+ installs
+   it as a "Ghost VR Beta" tile.
+3. Upload `tgovr.elf` to Payload Manager as `tgovr` and add it to autoload, so it's running
+   after every console start. PS4 games need it. You can also send it to port 9021 once
+   after each start.
+4. Open Ghost VR. The first PC game you install downloads the PC runtime it needs (about 300 MB)
+   once.
+
+## Using it
+
+| | |
+|---|---|
+| Play | PS4 games from the app or Home, with TGOVR running. PC games from their own Home tile |
+| It works | On the game's page, once it really plays in VR. It shows as working for everyone |
+| Report a problem | On the game's page after playing it once. It sends that run's log |
+| Reports | [theghostonline.dev/gvr](https://theghostonline.dev/gvr/), every game players have marked or reported |
+| The beta notice | Settings > About this beta |
+
+## Updates
+
+Ghost VR updates itself. When a new release is out, it downloads it in the background and
+you get it the next time you open the app. If TGOVR is in Payload Manager as `tgovr`, it's
+updated too and loads with the next console start.
+
+Fixes for single games come even quicker, see below.
+
+## Add a fix
+
+Got a game working with a tweak? Add it and everyone gets it the next time they open the app,
+no update needed. Fixes are data, in `app/ghost-vr/src/data/`:
+
+- `gamedata.json`: a game's launch details (exe, arguments, DLL overrides, environment),
+  keyed by its store id, like `steam:546560`
+- `modrecipes.json`: a community VR mod, installed from its maker's GitHub release
+- `uevrpacks.json`: a UEVR game's profile and, if it needs one, its own UEVR build
+
+Open a pull request with the change and the report it fixes. Once it's merged the app picks
+it up on its next start. A merged fix gets you the Contributor role on Discord.
+
+## Your firmware
+
+If TGOVR doesn't support your firmware yet, it says so and saves the files it needs in
+`/data/tgovr/firmware-X.YY`. Send them over on Discord and your firmware gets added.
+
+## Building
+
+It builds on a Mac (Apple silicon) against the
+[PS5 payload SDK](https://github.com/ps5-payload-dev/sdk). The app runs on
+[PS5 React](https://github.com/half144/ps5-react).
+
+    make -C ps4                                   # tgovr.elf
+    pc/deps.sh && pc/build.sh shell && pc/build.sh runtime pw020 && pc/build.sh runtime kit012
+    engine/build_tool.sh && engine/build_kit.sh && engine/build_app.py
+    tests/run.sh
+
+## Support
+
+If Ghost VR got a game into your headset, you can buy me a coffee.
+
+<a href="https://buymeacoffee.com/theghostonline"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-violet.png" alt="Buy Me a Coffee" height="50"></a> <a href="https://ko-fi.com/theghostonline"><img src="https://theghostonline.dev/assets/img/kofi-button.png" alt="Support on Ko-fi" height="50"></a>
+
+Can't donate? Testing games and pressing It works or Report a problem helps the most.
+Every release gets posted on Discord, and it's the quickest place to get help:
+[#ghost-vr](https://discord.gg/EDgef9yqbF).
+
+## Credits
+
+The app runs on PS5 React, created by half144 and PS5 React contributors
+(https://github.com/half144/ps5-react).
+
+Third-party components and their licences are in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [LICENSES](LICENSES).
+
+## License
+
+GPL-3.0-or-later, see [LICENSE](LICENSE).
+
+## Disclaimer
+
+Homebrew. Not affiliated with or endorsed by Sony. You need your own copies of the games;
+nothing from them, and nothing of Sony's, is included. The PS VR2 libraries TGOVR uses are
+built on your console from its own firmware.

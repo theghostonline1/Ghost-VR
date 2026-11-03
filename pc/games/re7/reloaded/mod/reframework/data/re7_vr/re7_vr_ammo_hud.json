@@ -1,0 +1,18 @@
+{
+    "display": "weapon",
+    "force_open_interval_s": 1.25,
+    "hide_vhs_window": true,
+    "keep_open": true,
+    "mode": "manual",
+    "native_rot_mode": "None",
+    "off_forward": 0.30000001192092896,
+    "off_right": -0.03400000184774399,
+    "off_up": -0.2199999988079071,
+    "poll_s": 0.35,
+    "rot_pitch": 89.19999694824219,
+    "rot_roll": -72.80000305175781,
+    "rot_yaw": -9.0,
+    "scale": 0.041999999433755875,
+    "set_vr_mode": false,
+    "set_world_view": false
+}
