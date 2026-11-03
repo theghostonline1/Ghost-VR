@@ -4,7 +4,7 @@
 // globalThis.__ghostvr on the console, in the bridge form Ghost Play uses:
 //   start(verb, requestText) -> id     sends gv-tool.elf with the request to the payload loader
 //   poll(id) -> json | null            {lines: [...], done: bool}, the answer lines since last time
-//   call(name, jsonArgs) -> json       Steam, in this process (gv_steam.hpp)
+//   call(name, jsonArgs) -> json       Steam and the showcase upload, in this process (gv_steam.hpp, gv_showcase.hpp)
 //   tail(path, maxBytes) -> text|null  the end of a file, for a problem report's logs (readFile stops at 8 MiB)
 // Linked into PS5 React's own host with --wrap on its host API install (engine/build_app.py), so the
 // rest of the eboot is PS5 React's, unchanged. The tool is in the app's resources, data/kit.
@@ -20,6 +20,7 @@
 #include <unistd.h>
 #include <vector>
 
+#include "gv_showcase.hpp"
 #include "gv_steam.hpp"
 #include "host_api.hpp"
 #include "payload_loader.hpp"
@@ -125,7 +126,9 @@ JSValue js_poll(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
 JSValue js_call(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   const char *name = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
   const char *args = argc > 1 ? JS_ToCString(ctx, argv[1]) : nullptr;
-  const std::string reply = name ? gv_steam::call(name, args ? args : "{}") : "{\"error\":\"No call named\"}";
+  const std::string reply = !name ? "{\"error\":\"No call named\"}"
+      : std::string(name).rfind("showcase.", 0) == 0 ? gv_showcase::call(name, args ? args : "{}")
+      : gv_steam::call(name, args ? args : "{}");
   if (args) JS_FreeCString(ctx, args);
   if (name) JS_FreeCString(ctx, name);
   return JS_NewStringLen(ctx, reply.data(), reply.size());
@@ -159,7 +162,10 @@ void WRAP_INSTALL(JSContext *ctx) {
   REAL_INSTALL(ctx);
   // The title leaves its sandbox at start, so /app0 is a name only PS5 React's resolver knows.
   char ca[1024];
-  if (host::resolve_path("/app0/data/kit/cacert.pem", ca, sizeof ca)) gv_steam::configure("/data/ghostvr/steam", ca);
+  if (host::resolve_path("/app0/data/kit/cacert.pem", ca, sizeof ca)) {
+    gv_steam::configure("/data/ghostvr/steam", ca);
+    gv_showcase::configure(ca);
+  }
   JSValue ghost = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, ghost, "start", JS_NewCFunction(ctx, js_start, "start", 1));
   JS_SetPropertyStr(ctx, ghost, "poll", JS_NewCFunction(ctx, js_poll, "poll", 1));

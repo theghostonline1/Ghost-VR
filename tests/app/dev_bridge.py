@@ -4,13 +4,15 @@
 """The console's side of Ghost VR for the desktop preview.
 
   127.0.0.1:9787   runs engine/out/gv-tool as the app's __ghostvr would send it to the payload loader;
-                   the app's logical paths (/download0, /app0) become the preview's real folders
+                   the app's logical paths (/download0, /app0) become the preview's real folders.
+                   Also the showcase's native side: /upload sends a clip in parts as gv_showcase.cpp
+                   does, /thumb/<name> serves the clip thumbnails gv-tool wrote
   127.0.0.1:10101  a stand-in for ShadowMountPlus's API: remembers manual sources, turns them ready on
                    a scan, and logs every call to <sandbox>/download0/ghostvr/smp-calls.log
 
   dev_bridge.py [--ps5-react DIR] [--smp-refuses]   (refuse registrations, to test a failed tile)
 """
-import argparse, json, os, subprocess, threading
+import argparse, json, os, re, subprocess, threading, time, urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -78,6 +80,82 @@ class Tool(Reply):
         self.send(reply)
 
 
+uploads = {}
+
+
+def send_parts(up):
+    """gv_showcase.cpp's worker: parts from `sent`, the server's `received` after each, retries."""
+    failures = 0
+    with open(up['path'], 'rb') as f:
+        while not up['stop'] and up['sent'] < up['total']:
+            f.seek(up['sent'])
+            part = f.read(min(up['chunk'], up['total'] - up['sent']))
+            req = urllib.request.Request(f"{up['url']}?offset={up['sent']}", data=part, method='PUT',
+                                         headers={'X-Token': up['token'], 'Content-Type': 'application/octet-stream'})
+            try:
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    up['sent'] = json.loads(r.read())['received']
+                    failures = 0
+                    continue
+            except urllib.error.HTTPError as e:
+                body = json.loads(e.read() or b'{}')
+                if e.code == 409 and 'received' in body:
+                    up['sent'] = body['received']
+                    continue
+                if 400 <= e.code < 500 and e.code != 429:
+                    up['error'] = f"The server refused the clip: {body.get('error', e.code)}"
+                    break
+            except OSError:
+                pass
+            failures += 1
+            if failures >= 8:
+                up['error'] = 'Can’t reach the server'
+                break
+            time.sleep(failures)
+    if up['stop'] and not up['error']:
+        up['error'] = 'Cancelled'
+    up['done'] = True
+
+
+class Showcase(Reply):
+    def do_POST(self):
+        if self.path == '/upload':
+            args = json.loads(self.body())
+            with lock:
+                serial[0] += 1
+                number = serial[0]
+            uploads[number] = up = {'path': args['path'], 'url': args['url'], 'token': args['token'], 'sent': args['offset'],
+                                    'total': args['bytes'], 'chunk': args['chunk'], 'stop': False, 'done': False, 'error': ''}
+            threading.Thread(target=send_parts, args=(up,), daemon=True).start()
+            return self.send({'id': number})
+        m = re.fullmatch(r'/upload/(\d+)/stop', self.path)
+        if m and int(m.group(1)) in uploads:
+            uploads[int(m.group(1))]['stop'] = True
+            return self.send({})
+        return Tool.do_POST(self)
+
+    def do_GET(self):
+        m = re.fullmatch(r'/upload/(\d+)', self.path)
+        if m:
+            up = uploads.get(int(m.group(1)), {'done': True, 'error': 'no such upload'})
+            if up['error']:
+                return self.send({'error': up['error']})
+            return self.send({'done': True} if up['done'] else {'done': False, 'sent': up['sent'], 'total': up['total']})
+        m = re.fullmatch(r'/thumb/([A-Z0-9_-]+\.jpg)', self.path)
+        if m:
+            path = os.path.join(SANDBOX, 'download0', 'ghostvr', 'cache', 'clips', m.group(1))
+            if not os.path.exists(path):
+                return self.send({}, 404)
+            data = open(path, 'rb').read()
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/jpeg')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        return Tool.do_GET(self)
+
+
 manual, scanned = [], []
 
 
@@ -103,4 +181,4 @@ class ShadowMount(Reply):
 
 threading.Thread(target=ThreadingHTTPServer(('127.0.0.1', 10101), ShadowMount).serve_forever, daemon=True).start()
 print('dev bridge on 9787 and 10101', flush=True)
-ThreadingHTTPServer(('127.0.0.1', 9787), Tool).serve_forever()
+ThreadingHTTPServer(('127.0.0.1', 9787), Showcase).serve_forever()

@@ -353,6 +353,17 @@ def icon_question(size):
     return m.resize((size, size), Image.Resampling.BOX)
 
 
+def icon_video(size):
+    """A video camera from the side: a rounded body and the lens hood opening to the right, with a gap
+    between them, and the record dot cut out of the body."""
+    m, u = _icon_canvas(size)
+    d = ImageDraw.Draw(m)
+    d.rounded_rectangle((1.6 * u, 6.0 * u, 15.6 * u, 18.0 * u), radius=2.6 * u, fill=255)
+    d.polygon([(17.2 * u, 10.6 * u), (22.6 * u, 6.8 * u), (22.6 * u, 17.2 * u), (17.2 * u, 13.4 * u)], fill=255)
+    d.ellipse((4.2 * u, 8.6 * u, 7.4 * u, 11.8 * u), fill=0)
+    return m.resize((size, size), Image.Resampling.BOX)
+
+
 def mask_png(mask):
     out = Image.new("RGBA", mask.size, (255, 255, 255, 0))
     out.putalpha(mask)
@@ -468,7 +479,7 @@ def main():
     mark(SMALL_MARK, style).save(assets / "mark-small.png")
 
     grid_floor().save(assets / "grid-floor.png")
-    for name, fn in (("vr2", icon_vr2), ("ps5", icon_ps5), ("question", icon_question)):
+    for name, fn in (("vr2", icon_vr2), ("ps5", icon_ps5), ("question", icon_question), ("video", icon_video)):
         mask_png(fn(36)).save(assets / "i" / f"{name}.png")
         mask_png(fn(60)).save(assets / "ib" / f"{name}.png")
     logotype("PS4", 48).save(assets / "logo-ps4.png")

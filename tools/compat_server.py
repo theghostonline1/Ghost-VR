@@ -4,7 +4,7 @@
 """What players say about each game, sent from Ghost VR on the console: the games that work and the
 ones that need fixing, with the logs of the run that went wrong.
 
-usage: compat_server.py --data <folder> [--port 8791] [--fixes-repo <Forgejo repo URL>]
+usage: compat_server.py --data <folder> [--port 8791] [--fixes-repo <Forgejo repo URL>] [--discord <bot.json>]
        compat_server.py --data <folder> --takeback <key> [--console <hash prefix>]   take a false Works back
        compat_server.py --data <folder> --works <key>                                 who said it works (hashes)
 
@@ -18,11 +18,25 @@ usage: compat_server.py --data <folder> [--port 8791] [--fixes-repo <Forgejo rep
                                                  community fixes as merged on the public repo's main branch
   GET  /gvr/v1/health
 
+  Showcase (clips players send from the app, posted on Discord once the owner approves them):
+  POST   /gvr/v1/showcase                        JSON {key, name, type, title, clip, bytes, seconds, console, app}
+                                                 -> {id, token, chunk}
+  PUT    /gvr/v1/showcase/<id>/data?offset=N     X-Token; the next part of the file (at most `chunk` bytes)
+  POST   /gvr/v1/showcase/<id>/done              X-Token; the whole file is here, it goes to review
+  GET    /gvr/v1/showcase/<id>                   X-Token; {state, received, page}
+  DELETE /gvr/v1/showcase/<id>                   X-Token; removed from here and from Discord
+  GET    /gvr/showcase/<id>                      the clip's page (what Discord embeds)
+  GET    /gvr/showcase/<id>.webm|.mp4            the clip itself, with ranges
+
 The app's It works button is trusted as it is. A report has to carry the log that the game's kind of
 run writes (a PC game's session log from the start of the run, a PS4 game's TGOVR log from its launch)
 and one of the listed problems, so it can be acted on. `console` is a random id the app makes once,
 stored only as a hash. Addresses and e-mail addresses are taken out of the logs; nothing about the
 sender is stored or logged.
+
+A clip is kept here first and only then announced: a post in the private review channel that mentions
+the owner, with ✅ and ❌ on it. ✅ from the owner posts it in the public showcase channel, ❌ deletes it.
+Every Discord call is retried until it works, so a clip is never lost between the two.
 
 The fixes file is built here, from the public repo's main branch on this server's own Forgejo, so the
 app makes one request and gets one version (the commit) that reports then carry. Only merged data gets
@@ -33,17 +47,20 @@ import gzip
 import hashlib
 import html
 import json
+import os
 import re
+import secrets
 import sqlite3
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 RATE_WINDOW = 3600
-RATE_MAX = {'works': 30, 'report': 10}   # per client per hour
+RATE_MAX = {'works': 30, 'report': 10, 'showcase': 20}   # per client per hour
 KEY = re.compile(r'(steam|ps4|ps5|vive|meta|quest|mod):[\w.-]{1,80}')   # the catalog's keys
 CONSOLE = re.compile(r'[0-9a-f]{32}')
 LOG_NAME = re.compile(r'[\w.-]{1,40}')
@@ -66,6 +83,19 @@ NEEDS = {kind: ('session.log', 'tile entry:') for kind in PC}
 NEEDS['psvr'] = ('agent.log', 'PS VR game:')
 TYPE_NAMES = {'psvr': 'PS4 · PS VR', 'openvr': 'PC · SteamVR', 'openxr': 'PC · OpenXR', 'uevr': 'PC · UEVR',
               'refw': 'PC · REFramework', 'realvr': 'PC · R.E.A.L. VR', 'mod': 'PC · VR mod', 'other': 'PC'}
+
+SHOWCASE_MAX = 600 * 1024 * 1024
+SHOWCASE_SECONDS = 15 * 60
+SHOWCASE_BUDGET = 4 * 1024 ** 3   # clips on disk, waiting or posted; the disk has about 6 GB free
+SHOWCASE_PER_DAY = 6              # per console
+SHOWCASE_CHUNK = 8 * 1024 * 1024
+SHOWCASE_STALE = 24 * 3600        # an upload that stops for this long is dropped
+SHOWCASE_TYPES = set(NEEDS)
+SITE = 'https://theghostonline.dev'
+TITLE = re.compile(r'(CUSA|PPSA|FAKE)\d{5}')       # PS4, PS5 and Ghost VR's PC tiles
+CLIP = re.compile(r'\d{8}_\d{6}_\d{8}\.(webm|mp4)')   # as the PS5 names a clip
+SHOW_ID = re.compile(r'[0-9a-f]{16}')
+MAGIC = {'webm': (0, b'\x1a\x45\xdf\xa3'), 'mp4': (4, b'ftyp')}
 
 IPV4 = re.compile(r'\b(?!127\.0\.0\.1\b)(?:\d{1,3}\.){3}\d{1,3}\b')
 EMAIL = re.compile(r'[\w.+-]+@[\w-]+\.[\w.-]+')
@@ -90,6 +120,9 @@ class Store:
                             'problem TEXT, app TEXT, console TEXT, added INTEGER, logs TEXT)')
             if 'fixes' not in [row[1] for row in self.db.execute('PRAGMA table_info(reports)')]:
                 self.db.execute('ALTER TABLE reports ADD COLUMN fixes TEXT')
+            self.db.execute('CREATE TABLE IF NOT EXISTS showcase (id TEXT PRIMARY KEY, token TEXT, console TEXT, '
+                            'key TEXT, name TEXT, type TEXT, title TEXT, clip TEXT, bytes INTEGER, seconds REAL, '
+                            'app TEXT, added INTEGER, state TEXT, review_msg TEXT, public_msg TEXT)')
             self.db.commit()
 
     def add_works(self, key, console, name, kind):
@@ -261,7 +294,288 @@ class Fixes:
             time.sleep(FIX_EVERY)
 
 
-def make_handler(store, limits, fixes):
+class Showcase:
+    """The clips: a row each in compat.db and the file in <data>/showcase. States: uploading, review (on
+    disk, waiting for the owner), approved (✅, to be posted), public, removing (to be taken off Discord
+    and deleted), removed."""
+    FIELDS = ('id', 'token', 'console', 'key', 'name', 'type', 'title', 'clip', 'bytes', 'seconds', 'app', 'added',
+              'state', 'review_msg', 'public_msg')
+
+    def __init__(self, store, budget=SHOWCASE_BUDGET):
+        self.store = store
+        self.folder = store.folder / 'showcase'
+        self.folder.mkdir(exist_ok=True)
+        self.budget = budget
+        self.lock = threading.Lock()   # one writer per file at a time
+
+    def _rows(self, where='', args=()):
+        with self.store.lock:
+            rows = self.store.db.execute(f'SELECT {", ".join(self.FIELDS)} FROM showcase {where}', args).fetchall()
+        return [dict(zip(self.FIELDS, row)) for row in rows]
+
+    def get(self, sid):
+        rows = self._rows('WHERE id = ?', (sid,))
+        return rows[0] if rows else None
+
+    def with_state(self, *states):
+        return self._rows(f'WHERE state IN ({",".join("?" * len(states))}) ORDER BY added', states)
+
+    def set(self, sid, **fields):
+        with self.store.lock:
+            self.store.db.execute(f'UPDATE showcase SET {", ".join(f"{k} = ?" for k in fields)} WHERE id = ?',
+                                  (*fields.values(), sid))
+            self.store.db.commit()
+
+    def path(self, row):
+        return self.folder / f'{row["id"]}.{row["clip"].rsplit(".", 1)[1]}'
+
+    def received(self, row):
+        try:
+            return self.path(row).stat().st_size
+        except OSError:
+            return 0
+
+    def used(self):
+        return sum(r['bytes'] for r in self._rows("WHERE state NOT IN ('removed')"))
+
+    def authorised(self, row, token):
+        return row and row['state'] != 'removed' and secrets.compare_digest(row['token'], _hash(token or ''))
+
+    def start(self, body):
+        """(id, token) for a new upload, or (None, reason)."""
+        if not isinstance(body, dict):
+            return None, 'not a clip'
+        key, kind, title, clip = (str(body.get(k, '')) for k in ('key', 'type', 'title', 'clip'))
+        console = body.get('console')
+        if not KEY.fullmatch(key):
+            return None, 'unknown game'
+        if kind not in SHOWCASE_TYPES:
+            return None, 'Ghost VR doesn’t take clips for this kind of game'
+        if not TITLE.fullmatch(title) or not CLIP.fullmatch(clip):
+            return None, 'that isn’t a clip the PS5 recorded in a game'
+        if not isinstance(console, str) or not CONSOLE.fullmatch(console):
+            return None, 'console required'
+        size, seconds = body.get('bytes'), body.get('seconds')
+        if not isinstance(size, int) or not 0 < size <= SHOWCASE_MAX:
+            return None, f'clips can be up to {SHOWCASE_MAX >> 20} MB'
+        if not isinstance(seconds, (int, float)) or not 0 < seconds <= SHOWCASE_SECONDS:
+            return None, f'clips can be up to {SHOWCASE_SECONDS // 60} minutes'
+        mine = self._rows("WHERE console = ? AND state != 'removed'", (_hash(console),))
+        if any(r['title'] == title and r['clip'] == clip for r in mine):
+            return None, 'this clip was sent already'
+        if sum(1 for r in mine if r['added'] > time.time() - 86400) >= SHOWCASE_PER_DAY:
+            return None, f'{SHOWCASE_PER_DAY} clips a day per console, try again tomorrow'
+        if self.used() + size > self.budget:
+            return None, 'the showcase is full for now, try again later'
+        sid, token = secrets.token_hex(8), secrets.token_hex(16)
+        row = {'id': sid, 'token': _hash(token), 'console': _hash(console), 'key': key, 'name': str(body.get('name', ''))[:120],
+               'type': kind, 'title': title, 'clip': clip, 'bytes': size, 'seconds': float(seconds),
+               'app': str(body.get('app', ''))[:20], 'added': int(time.time()), 'state': 'uploading',
+               'review_msg': None, 'public_msg': None}
+        with self.store.lock:
+            self.store.db.execute(f'INSERT INTO showcase VALUES ({",".join("?" * len(self.FIELDS))})',
+                                  tuple(row[f] for f in self.FIELDS))
+            self.store.db.commit()
+        self.path(row).touch()
+        return sid, token
+
+    def write(self, row, offset, data):
+        """Adds a part at `offset`; a part sent again after a lost answer is taken as already there.
+        Returns (bytes received, error)."""
+        with self.lock:
+            have = self.received(row)
+            if offset == have:
+                if have + len(data) > row['bytes']:
+                    return have, 'more than the clip’s size'
+                with open(self.path(row), 'ab') as f:
+                    f.write(data)
+                    f.flush()
+                    os.fsync(f.fileno())
+                return have + len(data), None
+            if offset + len(data) <= have:
+                return have, None
+            return have, f'expected the part at {have}'
+
+    def finish(self, row):
+        """Moves a complete upload to review, or says why not."""
+        if row['state'] != 'uploading':
+            return None
+        if self.received(row) != row['bytes']:
+            return f'{self.received(row)} of {row["bytes"]} bytes are here'
+        at, magic = MAGIC[row['clip'].rsplit('.', 1)[1]]
+        with open(self.path(row), 'rb') as f:
+            head = f.read(16)
+        if head[at:at + len(magic)] != magic:
+            self.remove_file(row)
+            self.set(row['id'], state='removed')
+            return 'that file isn’t a video'
+        self.set(row['id'], state='review')
+        return None
+
+    def remove_file(self, row):
+        try:
+            self.path(row).unlink()
+        except FileNotFoundError:
+            pass
+
+    def drop_stale(self):
+        for row in self.with_state('uploading'):
+            if row['added'] < time.time() - SHOWCASE_STALE:
+                self.remove_file(row)
+                self.set(row['id'], state='removed')
+                print(f'showcase {row["id"]} dropped: the upload stopped', flush=True)
+
+
+class Discord:
+    """The bot's REST calls. Rate limits and server errors are waited out; anything else raises."""
+    def __init__(self, conf, api='https://discord.com/api/v10'):
+        self.token, self.api = conf['token'], api.rstrip('/')
+        self.review, self.public, self.owner = conf['review'], conf['public'], conf['owner']
+        self.tickets = conf.get('tickets')
+
+    def call(self, method, path, body=None):
+        for attempt in range(5):
+            req = urllib.request.Request(self.api + path, method=method,
+                                         data=json.dumps(body).encode() if body is not None else None,
+                                         headers={'Authorization': f'Bot {self.token}', 'Content-Type': 'application/json',
+                                                  'User-Agent': 'DiscordBot (https://theghostonline.dev, 1)'})
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    data = r.read()
+                    return json.loads(data) if data else None
+            except urllib.error.HTTPError as e:
+                text = e.read()[:300]
+                if e.code == 429:
+                    time.sleep(float(json.loads(text or b'{}').get('retry_after', 2)) + 0.5)
+                elif e.code >= 500:
+                    time.sleep(2 * (attempt + 1))
+                else:
+                    raise DiscordError(e.code, text)
+        raise DiscordError(0, b'gave up after retries')
+
+
+class DiscordError(Exception):
+    def __init__(self, code, text):
+        super().__init__(f'{code} {text.decode(errors="replace")}')
+        self.code = code
+
+
+def length(seconds):
+    return f'{int(seconds) // 60}:{int(seconds) % 60:02d}'
+
+
+def clip_page(row):
+    return f'{SITE}/gvr/showcase/{row["id"]}'
+
+
+def clip_file(row):
+    return f'{SITE}/gvr/showcase/{row["id"]}.{row["clip"].rsplit(".", 1)[1]}'
+
+
+class Announcer:
+    """Takes clips from review to public on Discord. Each step is saved before the next, so a restart or a
+    failed call picks up where it stopped on the next pass."""
+    def __init__(self, showcase, discord, every=20):
+        self.showcase, self.discord, self.every = showcase, discord, every
+
+    def review_text(self, row):
+        used = self.showcase.used() >> 20
+        return (f'<@{self.discord.owner}> New Ghost VR clip to check: **{row["name"] or row["key"]}** '
+                f'({TYPE_NAMES.get(row["type"], row["type"])}, {row["title"]}), {length(row["seconds"])}, '
+                f'{row["bytes"] >> 20} MB, app {row["app"] or "?"}\n{clip_file(row)}\n'
+                f'React ✅ to post it in <#{self.discord.public}>, ❌ to delete it. '
+                f'Showcase space: {used} of {self.showcase.budget >> 20} MB.')
+
+    def reacted(self, msg, emoji):
+        users = self.discord.call('GET', f'/channels/{self.discord.review}/messages/{msg}/reactions/'
+                                  f'{urllib.parse.quote(emoji)}?limit=100')
+        return any(u['id'] == self.discord.owner for u in users or [])
+
+    def note(self, row, text):
+        try:
+            self.discord.call('PATCH', f'/channels/{self.discord.review}/messages/{row["review_msg"]}',
+                              {'content': text, 'allowed_mentions': {'parse': []}})
+        except DiscordError as error:
+            if error.code != 404:
+                raise
+
+    def step(self, row):
+        d, sid = self.discord, row['id']
+        if row['state'] == 'review':
+            if not row['review_msg']:
+                msg = d.call('POST', f'/channels/{d.review}/messages',
+                             {'content': self.review_text(row), 'allowed_mentions': {'users': [d.owner]}})
+                self.showcase.set(sid, review_msg=msg['id'])
+                for emoji in ('✅', '❌'):
+                    d.call('PUT', f'/channels/{d.review}/messages/{msg["id"]}/reactions/{urllib.parse.quote(emoji)}/@me')
+                print(f'showcase {sid} in review', flush=True)
+                return
+            try:
+                if self.reacted(row['review_msg'], '❌'):
+                    self.showcase.set(sid, state='removing')
+                elif self.reacted(row['review_msg'], '✅'):
+                    self.showcase.set(sid, state='approved')
+            except DiscordError as error:
+                if error.code != 404:
+                    raise
+                # The review post is gone: post it again rather than lose the clip.
+                self.showcase.set(sid, review_msg=None)
+        elif row['state'] == 'approved':
+            if not row['public_msg']:
+                msg = d.call('POST', f'/channels/{d.public}/messages',
+                             {'content': f'**{row["name"] or row["key"]}** on PS VR2 with Ghost VR '
+                                         f'({TYPE_NAMES.get(row["type"], row["type"])}), {length(row["seconds"])}\n'
+                                         f'{clip_page(row)}', 'allowed_mentions': {'parse': []}})
+                self.showcase.set(sid, public_msg=msg['id'])
+            self.showcase.set(sid, state='public')
+            self.note(self.showcase.get(sid), f'✅ Posted in <#{d.public}>: {row["name"] or row["key"]}, {clip_page(row)}')
+            print(f'showcase {sid} public', flush=True)
+        elif row['state'] == 'removing':
+            for channel, msg in ((d.public, row['public_msg']), (d.review, row['review_msg'])):
+                if msg:
+                    try:
+                        d.call('DELETE', f'/channels/{channel}/messages/{msg}')
+                    except DiscordError as error:
+                        if error.code != 404:
+                            raise
+            self.showcase.remove_file(row)
+            self.showcase.set(sid, state='removed')
+            print(f'showcase {sid} removed', flush=True)
+
+    def tickets(self):
+        """Private support threads only show for the owner once they're in them: add the owner to each."""
+        d = self.discord
+        if not d.tickets:
+            return
+        guild = d.call('GET', f'/channels/{d.tickets}')['guild_id']
+        for thread in d.call('GET', f'/guilds/{guild}/threads/active')['threads']:
+            if thread.get('parent_id') == d.tickets and thread['id'] not in self.joined:
+                try:
+                    d.call('GET', f'/channels/{thread["id"]}/thread-members/{d.owner}')
+                except DiscordError as error:
+                    if error.code != 404:
+                        raise
+                    d.call('PUT', f'/channels/{thread["id"]}/thread-members/{d.owner}')
+                    print(f'tickets: owner added to {thread["id"]}', flush=True)
+                self.joined.add(thread['id'])
+
+    def run(self):
+        self.joined = set()
+        while True:
+            self.showcase.drop_stale()
+            for row in self.showcase.with_state('review', 'approved', 'removing'):
+                try:
+                    self.step(row)
+                except Exception as error:   # tried again next pass
+                    print(f'showcase {row["id"]} {row["state"]}: {error}', flush=True)
+            try:
+                self.tickets()
+            except Exception as error:
+                print(f'tickets: {error}', flush=True)
+            time.sleep(self.every)
+
+
+def make_handler(store, limits, fixes, showcase):
     class Handler(BaseHTTPRequestHandler):
         server_version = 'gvr-compat'
         sys_version = ''
@@ -288,7 +602,7 @@ def make_handler(store, limits, fixes):
             q = dict(urllib.parse.parse_qsl(u.query))
             if u.path == '/gvr/v1/health':
                 return self.send(200, {'ok': True})
-            if self.command == 'GET':
+            if self.command in ('GET', 'HEAD'):
                 if u.path in ('/gvr', '/gvr/'):
                     return self.send(200, page(store, fixes), 'text/html')
                 if u.path == '/gvr/v1/works.json':
@@ -297,6 +611,21 @@ def make_handler(store, limits, fixes):
                     return self.send(200, fixes.get())
                 if u.path == '/gvr/v1/reports.json':
                     return self.send(200, {'schema': 1, 'problems': PROBLEMS, 'reports': store.reports()})
+                m = re.fullmatch(r'/gvr/showcase/([0-9a-f]{16})(?:\.(webm|mp4))?', u.path)
+                if m:
+                    row = showcase.get(m.group(1))
+                    if not row or row['state'] not in ('review', 'approved', 'public'):
+                        return self.send(404, 'That clip isn’t here.', 'text/plain; charset=utf-8')
+                    if m.group(2):
+                        return self.video(showcase.path(row), m.group(2))
+                    return self.send(200, clip_html(row), 'text/html')
+                m = re.fullmatch(r'/gvr/v1/showcase/([0-9a-f]{16})', u.path)
+                if m:
+                    row = showcase.get(m.group(1))
+                    if not showcase.authorised(row, self.headers.get('X-Token')):
+                        return self.send(404, {'ok': False, 'error': 'no such clip'})
+                    return self.send(200, {'ok': True, 'state': row['state'], 'received': showcase.received(row),
+                                           'page': clip_page(row) if row['state'] == 'public' else ''})
                 m = re.fullmatch(r'/gvr/v1/reports/(\d+)/([\w.-]+)', u.path)
                 if m:
                     text = store.log(int(m.group(1)), m.group(2))
@@ -314,6 +643,8 @@ def make_handler(store, limits, fixes):
                 if added:
                     print(f'works {key}', flush=True)
                 return self.send(200, {'ok': True, 'added': added})
+            if u.path.startswith('/gvr/v1/showcase'):
+                return self.showcase_route(u, q)
             if u.path == '/gvr/v1/report':
                 length = int(self.headers.get('Content-Length') or 0)
                 if not 0 < length <= MAX_BODY:
@@ -324,6 +655,8 @@ def make_handler(store, limits, fixes):
                     return self.send(400, {'ok': False, 'error': 'not a report'})
                 report, logs = check_report(body)
                 if report is None:
+                    # Said in the journal too: a refused report must never vanish without a trace.
+                    print(f'report refused: {logs} ({str(body.get("key", ""))[:60] if isinstance(body, dict) else ""})', flush=True)
                     return self.send(422, {'ok': False, 'error': logs})
                 if not limits.allow(self.client(), 'report'):
                     return self.send(429, {'ok': False, 'error': 'too many at once, try later'})
@@ -334,9 +667,121 @@ def make_handler(store, limits, fixes):
                 return self.send(200, {'ok': True, 'id': rid})
             return self.send(404, {'ok': False, 'error': 'unknown endpoint'})
 
-        do_GET = do_POST = route
+        def refuse(self, code, error, what='showcase'):
+            print(f'{what} refused: {error}', flush=True)
+            return self.send(code, {'ok': False, 'error': error})
+
+        def showcase_route(self, u, q):
+            length = int(self.headers.get('Content-Length') or 0)
+            if u.path == '/gvr/v1/showcase' and self.command == 'POST':
+                if not 0 < length <= 64 * 1024:
+                    return self.refuse(413, 'not a clip')
+                try:
+                    body = json.loads(self.rfile.read(length))
+                except ValueError:
+                    return self.refuse(400, 'not a clip')
+                if not limits.allow(self.client(), 'showcase'):
+                    return self.refuse(429, 'too many at once, try later')
+                sid, token = showcase.start(body)
+                if sid is None:
+                    return self.refuse(422, token)
+                print(f'showcase {sid} started {body["key"]} {body["title"]} {body["bytes"] >> 20} MB', flush=True)
+                return self.send(200, {'ok': True, 'id': sid, 'token': token, 'chunk': SHOWCASE_CHUNK})
+            m = re.fullmatch(r'/gvr/v1/showcase/([0-9a-f]{16})(/data|/done)?', u.path)
+            row = showcase.get(m.group(1)) if m else None
+            if not m or not showcase.authorised(row, self.headers.get('X-Token')):
+                return self.refuse(404, 'no such clip')
+            if m.group(2) == '/data' and self.command == 'PUT':
+                if row['state'] != 'uploading':
+                    return self.refuse(409, 'this clip is already sent')
+                if not 0 < length <= SHOWCASE_CHUNK or not q.get('offset', '').isdigit():
+                    return self.refuse(400, 'a part needs an offset and at most 8 MB')
+                data = self.rfile.read(length)
+                if len(data) != length:
+                    return self.refuse(400, 'the part was cut off')
+                have, error = showcase.write(row, int(q['offset']), data)
+                if error:
+                    return self.send(409, {'ok': False, 'error': error, 'received': have})
+                return self.send(200, {'ok': True, 'received': have})
+            if m.group(2) == '/done' and self.command == 'POST':
+                error = showcase.finish(row)
+                if error:
+                    return self.refuse(409, error)
+                print(f'showcase {row["id"]} complete, waiting for review', flush=True)
+                return self.send(200, {'ok': True, 'state': showcase.get(row['id'])['state']})
+            if not m.group(2) and self.command == 'DELETE':
+                showcase.remove_file(row)
+                showcase.set(row['id'], state='removing')
+                print(f'showcase {row["id"]} removed by its sender', flush=True)
+                return self.send(200, {'ok': True, 'state': 'removing'})
+            return self.refuse(404, 'unknown endpoint')
+
+        def video(self, path, ext):
+            """The clip, whole or a range of it, as browsers and Discord's player ask."""
+            try:
+                size = path.stat().st_size
+            except OSError:
+                return self.send(404, {'ok': False, 'error': 'no such clip'})
+            start, end = 0, size - 1
+            m = re.fullmatch(r'bytes=(\d*)-(\d*)', self.headers.get('Range', '').strip())
+            if m and (m.group(1) or m.group(2)):
+                if m.group(1):
+                    start = int(m.group(1))
+                    end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+                else:
+                    start = max(0, size - int(m.group(2)))
+                if start > end or start >= size:
+                    self.send_response(416)
+                    self.send_header('Content-Range', f'bytes */{size}')
+                    self.end_headers()
+                    return
+            self.send_response(206 if m and (m.group(1) or m.group(2)) else 200)
+            self.send_header('Content-Type', f'video/{ext}')
+            self.send_header('Accept-Ranges', 'bytes')
+            self.send_header('Content-Length', str(end - start + 1))
+            if m and (m.group(1) or m.group(2)):
+                self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+            self.send_header('Cache-Control', 'public, max-age=3600')
+            self.end_headers()
+            if self.command == 'HEAD':
+                return
+            with open(path, 'rb') as f:
+                f.seek(start)
+                left = end - start + 1
+                try:
+                    while left:
+                        block = f.read(min(1 << 20, left))
+                        if not block:
+                            break
+                        self.wfile.write(block)
+                        left -= len(block)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass   # a player that has what it needs hangs up mid-file; that's normal
+
+        do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = route
 
     return Handler
+
+
+def clip_html(row):
+    """The clip's own page, with the tags Discord reads to play it in the post."""
+    name = html.escape(row['name'] or row['key'])
+    kind = html.escape(TYPE_NAMES.get(row['type'], ''))
+    ext = row['clip'].rsplit('.', 1)[1]
+    src = html.escape(clip_file(row))
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{name} in Ghost VR</title>
+<meta property="og:site_name" content="theghostonline"><meta property="og:title" content="{name} on PS VR2 with Ghost VR">
+<meta property="og:description" content="{kind}, {length(row['seconds'])}. Played on a PS5 with Ghost VR.">
+<meta property="og:type" content="video.other"><meta property="og:url" content="{html.escape(clip_page(row))}">
+<meta property="og:video" content="{src}"><meta property="og:video:secure_url" content="{src}">
+<meta property="og:video:type" content="video/{ext}"><meta property="og:video:width" content="1920"><meta property="og:video:height" content="1080">
+<meta name="theme-color" content="#8466ff">
+<style>body{{margin:0;background:#0d0c16;color:#f4f2fa;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}}
+main{{max-width:1100px;margin:0 auto;padding:32px 16px}}h1{{font-size:26px;margin:0 0 4px}}p{{color:#b9b4d6;margin:0 0 18px}}
+video{{width:100%;border-radius:14px;background:#000}}a{{color:#8466ff}}</style></head><body><main>
+<h1>{name}</h1><p>{kind}, {length(row['seconds'])}. Played on a PS5 with <a href="{SITE}/theghostonline/Ghost-VR">Ghost VR</a>.</p>
+<video src="{src}" controls playsinline preload="metadata"></video></main></body></html>"""
 
 
 def report_item(report):
@@ -413,6 +858,10 @@ def main():
     ap.add_argument('--takeback')
     ap.add_argument('--console', default='')
     ap.add_argument('--works')
+    ap.add_argument('--discord', help='JSON {token, review, public, owner, tickets}: the bot and its channels')
+    ap.add_argument('--discord-api', default='https://discord.com/api/v10')
+    ap.add_argument('--showcase-every', type=float, default=20)
+    ap.add_argument('--showcase-budget', type=int, default=SHOWCASE_BUDGET)
     a = ap.parse_args()
     store = Store(a.data)
     if a.works:
@@ -425,8 +874,20 @@ def main():
         return
     fixes = Fixes(a.data, a.fixes_repo)
     threading.Thread(target=fixes.run, daemon=True).start()
-    print(f'serving {len(store.works())} working games, {len(store.reports())} reports on 127.0.0.1:{a.port}', flush=True)
-    ThreadingHTTPServer(('127.0.0.1', a.port), make_handler(store, Limits(), fixes)).serve_forever()
+    showcase = Showcase(store, a.showcase_budget)
+    conf = None
+    try:
+        conf = json.loads(Path(a.discord).read_text()) if a.discord else None
+    except (OSError, ValueError) as error:   # works and reports go on; clips wait in review until it's fixed
+        print(f'showcase: can’t read {a.discord}: {error}', flush=True)
+    if conf:
+        announcer = Announcer(showcase, Discord(conf, a.discord_api), a.showcase_every)
+        threading.Thread(target=announcer.run, daemon=True).start()
+    else:
+        print('showcase: no Discord settings, clips wait in review', flush=True)
+    print(f'serving {len(store.works())} working games, {len(store.reports())} reports, '
+          f'{len(showcase.with_state("review", "approved", "public"))} clips on 127.0.0.1:{a.port}', flush=True)
+    ThreadingHTTPServer(('127.0.0.1', a.port), make_handler(store, Limits(), fixes, showcase)).serve_forever()
 
 
 if __name__ == '__main__':

@@ -7,14 +7,22 @@ set -euo pipefail
 cd "$(dirname "$0")"
 what=${1:-all}
 mkdir -p out
+# jxrlib's decoder, for clip thumbnails (its own flags, as its Makefile has them)
+jxr=third_party/jxrlib
+jxr_src=($jxr/image/sys/{adapthuff,image,strcodec,strPredQuant,strTransform,perfTimerANSI}.c
+         $jxr/image/decode/{decode,postprocess,segdec,strdec,strInvTransform,strPredQuantDec,JXRTranscode}.c
+         $jxr/image/encode/{encode,segenc,strenc,strFwdTransform,strPredQuantEnc}.c
+         $jxr/jxrgluelib/{JXRGlue,JXRMeta,JXRGluePFC,JXRGlueJxr}.c)
+jxr_flags=(-I$jxr -I$jxr/common/include -I$jxr/image/sys -I$jxr/jxrgluelib -D__ANSI__ -DDISABLE_PERF_MEASUREMENT
+           -include $jxr/prelude.h)
 if [[ $what != ps5 ]]; then
-    cc -std=gnu11 -O2 -Wall -Wextra -Ithird_party -w gv_tool.c -o out/gv-tool
+    cc -std=gnu11 -O2 -Wall -Wextra -Ithird_party "${jxr_flags[@]}" -w gv_tool.c "${jxr_src[@]}" -o out/gv-tool
 fi
 if [[ $what != mac ]]; then
     sdk=${PS5_PAYLOAD_SDK:-$HOME/ps5sdk/opt/ps5-payload-sdk}
     export LLVM_CONFIG=${LLVM_CONFIG:-/opt/homebrew/opt/llvm@18/bin/llvm-config}
     export PS5_CLANG=${PS5_CLANG:-/opt/homebrew/opt/llvm@18/bin/clang}
-    "$sdk/bin/prospero-clang" -std=gnu11 -O2 -DGV_CONSOLE=1 -Ithird_party -w gv_tool.c \
+    "$sdk/bin/prospero-clang" -std=gnu11 -O2 -DGV_CONSOLE=1 -Ithird_party "${jxr_flags[@]}" -w gv_tool.c "${jxr_src[@]}" \
         -lkernel_sys -lSceUserService -lSceSystemService -lSceAppInstUtil -o out/gv-tool.elf
     "$sdk/bin/prospero-strip" out/gv-tool.elf 2>/dev/null || true
 fi

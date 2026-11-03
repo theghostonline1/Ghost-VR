@@ -3,8 +3,11 @@
 # Copyright (C) 2026 theghostonline
 """tools/compat_server.py against a fake Forgejo: a VR mod report is taken, the fixes file is built
 from main and carries the commit, a reported game with fix data shows "Fix added", and a false Works
-can be taken back by one console or whole."""
-import json, subprocess, sys, tempfile, threading, time, urllib.request
+can be taken back by one console or whole. A showcase clip goes up in parts (one sent twice), waits in the
+private review post that mentions the owner, goes public on the owner's ✅, plays in ranges and is taken
+off Discord and the disk when its sender removes it; a file that isn't a video and a second copy are
+refused; the owner is added to a new private support thread."""
+import json, re, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -29,23 +32,91 @@ class Forgejo(BaseHTTPRequestHandler):
         self.send_response(200); self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
 
 
-def call(url, data=None):
-    req = urllib.request.Request(url, data=data, method='POST' if data is not None else 'GET',
-                                 headers={'Content-Type': 'application/json'})
+OWNER, REVIEW, PUBLIC, TICKETS = '1001', '2001', '2002', '2003'
+
+
+class FakeDiscord(BaseHTTPRequestHandler):
+    """Just enough of Discord's REST API: messages, reactions, private threads."""
+    messages, reactions, added = {}, {}, []
+    owner_reacts = set()
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code, body=None):
+        data = json.dumps(body).encode() if body is not None else b''
+        self.send_response(code); self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
+
+    def handle_any(self):
+        path = urllib.parse.unquote(self.path.split('?')[0]).removeprefix('/api')
+        body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'null')
+        m = re.fullmatch(r'/channels/(\d+)/messages(?:/(\d+))?(?:/reactions/(.+?)(/@me)?)?', path)
+        if m:
+            channel, msg, emoji, me = m.groups()
+            if self.command == 'POST' and not msg:
+                mid = str(5000 + len(self.messages))
+                self.messages[mid] = {'channel': channel, **body}
+                return self.reply(200, {'id': mid})
+            if msg not in self.messages:
+                return self.reply(404, {'message': 'Unknown Message'})
+            if emoji and me:
+                self.reactions.setdefault(msg, set()).add(emoji)
+                return self.reply(204)
+            if emoji:
+                return self.reply(200, [{'id': OWNER}] if (msg, emoji) in self.owner_reacts else [{'id': '9'}])
+            if self.command == 'PATCH':
+                self.messages[msg].update(body)
+                return self.reply(200, {'id': msg})
+            if self.command == 'DELETE':
+                del self.messages[msg]
+                return self.reply(204)
+        if path == f'/channels/{TICKETS}':
+            return self.reply(200, {'id': TICKETS, 'guild_id': '7'})
+        if path == '/guilds/7/threads/active':
+            return self.reply(200, {'threads': [{'id': '3001', 'parent_id': TICKETS}, {'id': '3002', 'parent_id': '1'}]})
+        m = re.fullmatch(r'/channels/(\d+)/thread-members/(\d+)', path)
+        if m:
+            if self.command == 'PUT':
+                self.added.append(m.group(1))
+                return self.reply(204)
+            return self.reply(404, {'message': 'Unknown Member'})
+        return self.reply(404, {'message': 'unknown ' + path})
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = handle_any
+
+
+def call(url, data=None, method=None, headers=None, raw=False):
+    req = urllib.request.Request(url, data=data, method=method or ('POST' if data is not None else 'GET'),
+                                 headers={'Content-Type': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=5) as r:
-            return r.status, r.read().decode()
+            return r.status, r.read() if raw else r.read().decode()
     except urllib.error.HTTPError as e:
-        return e.code, e.read().decode()
+        return e.code, e.read() if raw else e.read().decode()
+
+
+def until(test, seconds=5):
+    end = time.time() + seconds
+    while time.time() < end:
+        if test():
+            return True
+        time.sleep(0.05)
+    return False
 
 
 def main():
     fake = ThreadingHTTPServer(('127.0.0.1', 0), Forgejo)
     threading.Thread(target=fake.serve_forever, daemon=True).start()
+    discord = ThreadingHTTPServer(('127.0.0.1', 0), FakeDiscord)
+    threading.Thread(target=discord.serve_forever, daemon=True).start()
     data = tempfile.mkdtemp(prefix='gvr-compat-')
+    conf = Path(data) / 'discord.json'
+    conf.write_text(json.dumps({'token': 't', 'review': REVIEW, 'public': PUBLIC, 'owner': OWNER, 'tickets': TICKETS}))
     port = 18791
     server = subprocess.Popen([sys.executable, '-I', str(ROOT / 'tools/compat_server.py'), '--data', data, '--port', str(port),
-                               '--fixes-repo', f'http://127.0.0.1:{fake.server_port}/theghostonline/Ghost-VR'],
+                               '--fixes-repo', f'http://127.0.0.1:{fake.server_port}/theghostonline/Ghost-VR',
+                               '--discord', str(conf), '--discord-api', f'http://127.0.0.1:{discord.server_port}/api',
+                               '--showcase-every', '0.1'],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     base = f'http://127.0.0.1:{port}/gvr'
     failed = 0
@@ -86,11 +157,61 @@ def main():
         expect('one console taken back', one.strip() == '1 removed' and works.get('steam:450390') == 1)
         subprocess.run(cli + ['--takeback', 'steam:450390'], capture_output=True, text=True)
         expect('the whole game taken back', 'steam:450390' not in json.loads(call(f'{base}/v1/works.json')[1])['games'])
+        showcase(base, data, expect)
     finally:
         server.terminate()
         fake.shutdown()
+        discord.shutdown()
+        out = server.communicate(timeout=5)[0]
+        expect('refusals are in the server’s output', 'showcase refused: this clip was sent already' in out
+               and 'report refused:' in out)
     print(f'compat server: {failed} failed' if failed else 'compat server: all passed')
     return 1 if failed else 0
+
+
+def showcase(base, data, expect):
+    clip = {'key': 'steam:2', 'name': 'Racer', 'type': 'uevr', 'title': 'FAKE79003', 'clip': '20261103_135803_00059342.webm',
+            'bytes': 10, 'seconds': 83.5, 'console': 'c' * 32, 'app': '0.9.2'}
+    code, _ = call(f'{base}/v1/showcase', json.dumps({**clip, 'title': 'NPXS40087'}).encode())
+    expect('a clip from a system app is refused', code == 422)
+    code, body = call(f'{base}/v1/showcase', json.dumps(clip).encode())
+    started = json.loads(body)
+    expect('a clip upload starts', code == 200 and started['chunk'] == 8 * 1024 * 1024)
+    sid, auth = started['id'], {'X-Token': started['token']}
+    part = lambda offset, data: call(f'{base}/v1/showcase/{sid}/data?offset={offset}', data, 'PUT', auth)
+    first = b'\x1a\x45\xdf\xa3' + b'abcd'
+    expect('the first part is taken', json.loads(part(0, first)[1])['received'] == 8)
+    expect('a part sent again is taken as there', json.loads(part(0, first)[1])['received'] == 8)
+    expect('a part past the end is refused', part(20, b'xyzw')[0] == 409)
+    expect('a part without the token is refused', call(f'{base}/v1/showcase/{sid}/data?offset=8', b'ef', 'PUT')[0] == 404)
+    expect('the last part is taken', json.loads(part(8, b'ef')[1])['received'] == 10)
+    expect('a second copy of the clip is refused', call(f'{base}/v1/showcase', json.dumps(clip).encode())[0] == 422)
+    code, body = call(f'{base}/v1/showcase/{sid}/done', b'', headers=auth)
+    expect('the finished clip waits for review', code == 200 and json.loads(body)['state'] == 'review')
+    review = lambda: next((m for m in FakeDiscord.messages.values() if m['channel'] == REVIEW), None)
+    expect('the review post mentions the owner', until(lambda: review() and f'<@{OWNER}>' in review()['content']
+           and review()['allowed_mentions'] == {'users': [OWNER]}))
+    mid = next(k for k, m in FakeDiscord.messages.items() if m['channel'] == REVIEW)
+    expect('the review post has ✅ and ❌ on it', until(lambda: FakeDiscord.reactions.get(mid) == {'✅', '❌'}))
+    public = lambda: next((m for m in FakeDiscord.messages.values() if m['channel'] == PUBLIC), None)
+    time.sleep(0.3)
+    expect('nothing is public before the owner says so', public() is None)
+    FakeDiscord.owner_reacts.add((mid, '✅'))
+    expect('the owner’s ✅ posts it publicly', until(lambda: public() and f'/gvr/showcase/{sid}' in public()['content']))
+    expect('the review post says it went out', until(lambda: review()['content'].startswith('✅ Posted')))
+    status = json.loads(call(f'{base}/v1/showcase/{sid}', headers=auth)[1])
+    expect('the sender sees it public', status['state'] == 'public' and status['page'].endswith(sid))
+    expect('the page carries the video for Discord', 'og:video' in call(f'{base}/showcase/{sid}')[1])
+    code, head = call(f'{base}/showcase/{sid}.webm', headers={'Range': 'bytes=0-3'}, raw=True)
+    expect('the clip plays in ranges', code == 206 and head == b'\x1a\x45\xdf\xa3')
+    expect('removing it takes it off', call(f'{base}/v1/showcase/{sid}', method='DELETE', headers=auth)[0] == 200)
+    expect('…off Discord too', until(lambda: not FakeDiscord.messages))
+    expect('…and off the disk', not list((Path(data) / 'showcase').iterdir()) and call(f'{base}/showcase/{sid}')[0] == 404)
+    junk = json.loads(call(f'{base}/v1/showcase', json.dumps({**clip, 'clip': '20261103_135803_00059343.webm', 'bytes': 5}).encode())[1])
+    call(f'{base}/v1/showcase/{junk["id"]}/data?offset=0', b'hello', 'PUT', {'X-Token': junk['token']})
+    expect('a file that isn’t a video is refused', call(f'{base}/v1/showcase/{junk["id"]}/done', b'', headers={'X-Token': junk['token']})[0] == 409)
+    expect('the owner is added to a new private support thread', until(lambda: FakeDiscord.added == ['3001']))
+    call(f'{base}/v1/report', json.dumps({'key': 'steam:1'}).encode())
 
 
 if __name__ == '__main__':

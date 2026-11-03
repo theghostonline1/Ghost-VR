@@ -20,6 +20,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <math.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -40,6 +41,7 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STBI_WRITE_NO_STDIO
 #include "stb_image_write.h"
+#include "JXRGlue.h"   // jxrlib (third_party/jxrlib, BSD-2-Clause): the PS5's clip thumbnails are JPEG XR
 
 #define MAX_KEYS 16
 
@@ -561,6 +563,209 @@ static int do_launch(void) {
 }
 #endif
 
+// --- clips ------------------------------------------------------------------------------------
+// The PS5 files each video clip under the title it was recorded in:
+//   <root>/video/{NPXS40087,_QkVidEdt}/<TITLEID>/<dir>/<YYYYMMDD_HHMMSS_n>.webm|.mp4
+// with <name>.meta beside it ({"appVerTitleId": ..., "segmentInfo": {"start", "end"}}) and its thumbnail,
+// a 1920x1080 JPEG XR, at <root>/thumbnails/video/<same path>.<ext>.jxr. `clips` lists the clips of the
+// titles asked for, keeps only those whose .meta names the same title as their folder (the showcase
+// sends a clip only for the game it was recorded in), writes each thumbnail as a small JPEG once, and
+// puts the list in a JSON file, since an answer line is short.
+
+// stb's JPEG writer hands over a few bytes at a time; one write() each costs seconds per thumbnail on
+// the console, so they're gathered in memory and written once.
+typedef struct { unsigned char *data; size_t size, capacity; } Bytes;
+
+static void jpeg_bytes(void *context, void *data, int size) {
+  Bytes *bytes = context;
+  if (!bytes->data && bytes->capacity) return;   // an earlier allocation failed
+  if (bytes->size + (size_t)size > bytes->capacity) {
+    size_t capacity = bytes->capacity ? bytes->capacity * 2 : 64 * 1024;
+    while (capacity < bytes->size + (size_t)size) capacity *= 2;
+    unsigned char *grown = realloc(bytes->data, capacity);
+    if (!grown) { free(bytes->data); bytes->data = NULL; bytes->capacity = 1; return; }
+    bytes->data = grown;
+    bytes->capacity = capacity;
+  }
+  memcpy(bytes->data + bytes->size, data, (size_t)size);
+  bytes->size += (size_t)size;
+}
+
+// An HDR clip's thumbnail is PQ in BT.2020 (10 bits a channel): each box-averaged pixel goes to linear
+// light, BT.709, a soft roll-off above SDR white (203 nits) and sRGB, so it looks like the game did.
+static double pq_nits(double e) {
+  const double m1 = 0.1593017578125, m2 = 78.84375, c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;
+  const double p = pow(e < 0 ? 0 : e, 1 / m2), x = (p - c1 > 0 ? p - c1 : 0) / (c2 - c3 * p);
+  return 10000 * pow(x, 1 / m1);
+}
+
+static unsigned char srgb8(double linear) {
+  const double t = linear <= 0 ? 0 : linear >= 1 ? 1 : linear;
+  const double e = t <= 0.0031308 ? 12.92 * t : 1.055 * pow(t, 1 / 2.4) - 0.055;
+  return (unsigned char)(e * 255 + 0.5);
+}
+
+static void hdr_to_sdr(unsigned char *rgb, size_t pixels) {
+  double nits[256];
+  for (int v = 0; v < 256; v++) nits[v] = pq_nits(v / 255.0) / 203;
+  for (size_t i = 0; i < pixels; i++) {
+    unsigned char *px = rgb + i * 3;
+    const double r = nits[px[0]], g = nits[px[1]], b = nits[px[2]];
+    const double out[3] = {1.6605 * r - 0.5876 * g - 0.0728 * b, -0.1246 * r + 1.1329 * g - 0.0083 * b,
+                           -0.0182 * r - 0.1006 * g + 1.1187 * b};
+    for (int c = 0; c < 3; c++) {
+      const double x = out[c] < 0 ? 0 : out[c];
+      px[c] = srgb8(x * (1 + x / 16) / (1 + x));
+    }
+  }
+}
+
+// Decodes the JPEG XR at `in` and writes it as a w x h JPEG at `out` (box-averaged down).
+static int jxr_thumbnail(const char *in, const char *out, int w, int h) {
+  PKCodecFactory *codecs = NULL;
+  PKImageDecode *decoder = NULL;
+  PKFormatConverter *converter = NULL;
+  unsigned char *rgb = NULL, *small = NULL;
+  int ok = 0;
+  I32 iw = 0, ih = 0;
+  if (PKCreateCodecFactory(&codecs, WMP_SDK_VERSION) < 0) goto done;
+  if (codecs->CreateDecoderFromFile(in, &decoder) < 0) goto done;
+  if (codecs->CreateFormatConverter(&converter) < 0) goto done;
+  // JPEG XR keeps lower resolutions in its bands: a quarter of 1920x1080 is decoded straight, about 16
+  // times less work than the whole picture (as JxrDecApp's -T 2).
+  CWMImageInfo *info = &decoder->WMP.wmiI;
+  const int quarter = (int)info->cWidth / 4 >= w && (int)info->cHeight / 4 >= h;
+  info->cThumbnailWidth = quarter ? (info->cWidth + 3) / 4 : info->cWidth;
+  info->cThumbnailHeight = quarter ? (info->cHeight + 3) / 4 : info->cHeight;
+  info->bSkipFlexbits = FALSE;
+  if (quarter && (info->cfColorFormat == YUV_420 || info->cfColorFormat == YUV_422)) info->cfColorFormat = YUV_444;
+  info->cROILeftX = info->cROITopY = 0;
+  info->cROIWidth = info->cThumbnailWidth;
+  info->cROIHeight = info->cThumbnailHeight;
+  if (converter->Initialize(converter, decoder, NULL, GUID_PKPixelFormat24bppRGB) < 0) goto done;
+  iw = (I32)info->cThumbnailWidth;
+  ih = (I32)info->cThumbnailHeight;
+  PKPixelFormatGUID format;
+  const int hdr = decoder->GetPixelFormat(decoder, &format) >= 0 && IsEqualGUID(&format, &GUID_PKPixelFormat32bppRGB101010);
+  if (iw < w || ih < h || iw > 8192 || ih > 8192) goto done;
+  // The decoder writes its own pixels (up to 4 bytes) and the converter packs them to RGB in place, so
+  // each row has room for the wider of the two.
+  const size_t stride = (size_t)iw * 4;
+  rgb = malloc(stride * ih);
+  small = malloc((size_t)w * h * 3);
+  if (!rgb || !small) goto done;
+  PKRect rect = {0, 0, iw, ih};
+  if (converter->Copy(converter, &rect, rgb, (U32)stride) < 0) goto done;
+  for (int y = 0; y < h; y++) {
+    const int y0 = y * ih / h, y1 = (y + 1) * ih / h;
+    for (int x = 0; x < w; x++) {
+      const int x0 = x * iw / w, x1 = (x + 1) * iw / w;
+      unsigned sum[3] = {0, 0, 0}, n = 0;
+      for (int sy = y0; sy < y1; sy++)
+        for (int sx = x0; sx < x1; sx++, n++)
+          for (int c = 0; c < 3; c++) sum[c] += rgb[(size_t)sy * stride + (size_t)sx * 3 + c];
+      for (int c = 0; c < 3; c++) small[((size_t)y * w + x) * 3 + c] = (unsigned char)(sum[c] / (n ? n : 1));
+    }
+  }
+  if (hdr) hdr_to_sdr(small, (size_t)w * h);
+  char part[PATH_MAX];
+  snprintf(part, sizeof part, "%s.part", out);
+  Bytes jpeg = {0};
+  if (stbi_write_jpg_to_func(jpeg_bytes, &jpeg, w, h, 3, small, 82) && jpeg.data) {
+    const int fd = open(part, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) {
+      const int written = write(fd, jpeg.data, jpeg.size) == (ssize_t)jpeg.size;
+      close(fd);
+      ok = written && chmod(part, 0666) == 0 && rename(part, out) == 0;
+      if (!ok) unlink(part);
+    }
+  }
+  free(jpeg.data);
+done:
+  free(rgb);
+  free(small);
+  if (converter) converter->Release(&converter);
+  else if (decoder) decoder->Release(&decoder);
+  if (codecs) codecs->Release(&codecs);
+  return ok ? 0 : -1;
+}
+
+// A number after "key": in a small JSON text, or -1.
+static double json_number(const char *text, const char *key) {
+  const char *at = strstr(text, key);
+  return at ? strtod(at + strlen(key), NULL) : -1;
+}
+
+static int do_clips(void) {
+  const char *root = arg("root")[0] ? arg("root") : "/user/av_contents";
+  const char *out = arg("out"), *list = arg("list");
+  if (!out[0] || !list[0]) return fail("clips: out and list are needed");
+  char titles[PATH_MAX * 2];
+  snprintf(titles, sizeof titles, "%s", arg("titles"));
+  char folder_path[PATH_MAX];
+  snprintf(folder_path, sizeof folder_path, "%s", out);
+  for (char *slash = folder_path + 1; (slash = strchr(slash, '/')); slash++) { *slash = 0; mkdir(folder_path, 0777); *slash = '/'; }
+  mkdir(folder_path, 0777);
+  char part[PATH_MAX];
+  snprintf(part, sizeof part, "%s.part", list);
+  FILE *json = fopen(part, "w");
+  if (!json) return fail("clips: %s: %s", part, strerror(errno));
+  fputs("[", json);
+  int count = 0, made = 0;
+  static const char *groups[] = {"NPXS40087", "_QkVidEdt"};
+  for (char *title = strtok(titles, " "); title; title = strtok(NULL, " ")) {
+    if (strlen(title) != 9) continue;
+    for (int g = 0; g < 2; g++) {
+      char folder[PATH_MAX];
+      snprintf(folder, sizeof folder, "%s/video/%s/%s", root, groups[g], title);
+      DIR *dirs = opendir(folder);
+      if (!dirs) continue;
+      for (struct dirent *d; (d = readdir(dirs));) {
+        if (d->d_name[0] == '.') continue;
+        char sub[PATH_MAX];
+        snprintf(sub, sizeof sub, "%s/%s", folder, d->d_name);
+        DIR *files = opendir(sub);
+        if (!files) continue;
+        for (struct dirent *f; (f = readdir(files));) {
+          const char *dot = strrchr(f->d_name, '.');
+          if (!dot || (strcmp(dot, ".webm") && strcmp(dot, ".mp4")) || strlen(f->d_name) != 24 + strlen(dot)) continue;
+          char path[PATH_MAX], meta_path[PATH_MAX], meta[2048] = "";
+          snprintf(path, sizeof path, "%s/%s", sub, f->d_name);
+          snprintf(meta_path, sizeof meta_path, "%s/%.24s.meta", sub, f->d_name);
+          struct stat st;
+          if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+          const int mfd = open(meta_path, O_RDONLY);
+          if (mfd >= 0) {
+            const ssize_t got = read(mfd, meta, sizeof meta - 1);
+            meta[got > 0 ? got : 0] = 0;
+            close(mfd);
+          }
+          // The game check: the .meta has to name the title of the folder the clip is in.
+          char expect[48];
+          snprintf(expect, sizeof expect, "\"appVerTitleId\":\"%s\"", title);
+          if (!strstr(meta, expect)) continue;
+          const double start = json_number(meta, "\"start\":"), end = json_number(meta, "\"end\":");
+          const double seconds = start >= 0 && end > start ? (end - start) / 1000 : 0;
+          char thumb[PATH_MAX], jxr[PATH_MAX];
+          snprintf(thumb, sizeof thumb, "%s/%s-%.24s.jpg", out, title, f->d_name);
+          snprintf(jxr, sizeof jxr, "%s/thumbnails/video/%s/%s/%s/%s.jxr", root, groups[g], title, d->d_name, f->d_name);
+          if (access(thumb, F_OK) != 0 && jxr_thumbnail(jxr, thumb, 384, 216) == 0) made++;
+          fprintf(json, "%s\n{\"path\":\"%s\",\"title\":\"%s\",\"name\":\"%s\",\"bytes\":%lld,\"seconds\":%.1f,"
+                  "\"edited\":%s,\"thumb\":\"%s\"}", count ? "," : "", path, title, f->d_name, (long long)st.st_size,
+                  seconds, g ? "true" : "false", access(thumb, F_OK) == 0 ? thumb : "");
+          count++;
+        }
+        closedir(files);
+      }
+      closedir(dirs);
+    }
+  }
+  fputs("\n]\n", json);
+  if (fclose(json) != 0 || chmod(part, 0666) != 0 || rename(part, list) != 0) return fail("clips: %s: %s", list, strerror(errno));
+  say("ok {\"count\":%d,\"thumbnails\":%d}", count, made);
+  return 0;
+}
+
 int main(void) {
   signal(SIGPIPE, SIG_IGN);
   char line[PATH_MAX * 2 + 64], verb[32];
@@ -575,7 +780,7 @@ int main(void) {
   }
   static const struct { const char *name; int (*run)(void); } verbs[] = {
     {"art", do_art}, {"copy", do_copy}, {"allow", do_allow}, {"remove", do_remove}, {"rmtree", do_rmtree}, {"launch", do_launch},
-    {"api", do_api}, {"exports", do_exports},
+    {"api", do_api}, {"exports", do_exports}, {"clips", do_clips},
   };
   for (size_t i = 0; i < sizeof verbs / sizeof verbs[0]; i++)
     if (!strcmp(verb, verbs[i].name)) return verbs[i].run();

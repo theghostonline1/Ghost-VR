@@ -1,4 +1,4 @@
-// White icon masks (Ghost Play's gen_art.py set, plus vr2, ps5 and question from Ghost VR's);
+// White icon masks (Ghost Play's gen_art.py set, plus vr2, ps5, question and video from Ghost VR's);
 // tint them with tint-* classes or tintColor.
 import addon from './assets/i/addon.png';
 import audio from './assets/i/audio.png';
@@ -124,10 +124,13 @@ import question from './assets/i/question.png';
 import vr2Big from './assets/ib/vr2.png';
 import ps5Big from './assets/ib/ps5.png';
 import questionBig from './assets/ib/question.png';
+import video from './assets/i/video.png';
+import videoBig from './assets/ib/video.png';
 export const ICONS = {
   vr2: [vr2, vr2Big],
   ps5: [ps5, ps5Big],
   question: [question, questionBig],
+  video: [video, videoBig],
   addon: [addon, addonBig],
   audio: [audio, audioBig],
   back: [back, backBig],

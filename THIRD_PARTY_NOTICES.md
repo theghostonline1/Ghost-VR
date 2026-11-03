@@ -18,6 +18,7 @@ https://github.com/half144/ps5-react
 | LZMA SDK 24.09 (Igor Pavlov) | `engine/playden/` | public domain |
 | zstd 1.5.6 headers (Meta Platforms) | `engine/playden/` | BSD-3-Clause |
 | stb_image, stb_image_write (Sean Barrett) | `engine/third_party/` | MIT or public domain |
+| jxrlib, the JPEG XR codec (Copyright © Microsoft Corp.) | `engine/third_party/jxrlib/` | BSD-2-Clause |
 | Mozilla's CA certificate list (2026-09-25) | `data/kit/cacert.pem` | MPL-2.0 (notice in the file) |
 | Noto Emoji, Noto Sans Symbols 2, Inter | the title's `fonts/` | SIL Open Font License 1.1 |
 

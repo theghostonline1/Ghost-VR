@@ -10,6 +10,7 @@ import {useCallback, useEffect, useMemo, useState, useSyncExternalStore} from 'r
 import {View, Text, FocusScope, ScrollView} from '@ps5-react/core';
 import {Button, COLOR, IconButton, ProgressRing, px, size} from '../ui/kit.jsx';
 import {Badges, TypeBadge, EacMark} from '../ui/badges.jsx';
+import {Dialog} from '../ui/dialog.jsx';
 import {lightFor} from '../ui/backdrop.jsx';
 import {useNav} from '../ui/nav.jsx';
 import {Hints} from '../../ui.jsx';
@@ -26,6 +27,7 @@ import {drives, preferredDrive} from '../data/drives.js';
 import {INSTALL_PROBLEM, PROBLEMS, REPORTS_PAGE, collectLogs, sendReport} from '../data/reports.js';
 import {showToast} from '../app/events.js';
 import {factsOf} from './home.jsx';
+import {ShowcasePanel} from './showcase.jsx';
 import {launch as launchSound, playLaunch} from '../../sounds.js';
 
 const LEFT = 56;
@@ -121,23 +123,6 @@ function JobPanel({job, color}) {
         </View>
       </View>
       {job.total ? <Text className="font-semi text-[13px] text-muted">{`${size(job.bytes)} of ${size(job.total)}`}</Text> : null}
-    </View>
-  );
-}
-
-/** A dialog over the page: a title in the game's colour and its own focus. */
-function Dialog({focusKey, title, color, onClose, children}) {
-  return (
-    <View className="absolute inset-0 items-center justify-center bg-ink/80">
-      <FocusScope autoFocus trap focusKey={focusKey} onBack={() => { onClose(); return true; }}>
-        <View className="gap-[14px] p-[28px] rounded-2xl bg-panel border border-line w-[620px]">
-          <View className="flex-row items-center gap-[10px]">
-            <View className="w-[4px] h-[20px] rounded-full" style={{backgroundColor: color}} />
-            <Text className="font-heavy text-[22px] text-snow">{title}</Text>
-          </View>
-          {children}
-        </View>
-      </FocusScope>
     </View>
   );
 }
@@ -295,6 +280,8 @@ export function GameScreen({params, hide, covered}) {
   const closeAsking = useCallback(() => setAsking(false), []);
   const [reporting, setReporting] = useState(false);
   const closeReporting = useCallback(() => setReporting(false), []);
+  const [showcasing, setShowcasing] = useState(false);
+  const closeShowcase = useCallback(() => setShowcasing(false), []);
   useEffect(() => { if (game && !covered) lightFor(game); }, [game, covered]);
   useEffect(() => { note(`game page ${params.key}`); }, [params.key]);
 
@@ -364,6 +351,10 @@ export function GameScreen({params, hide, covered}) {
     onPress={() => showToast(toggleFavourite(game.k) ? `${game.n} is in Favourites` : `${game.n} left Favourites`)} />);
   buttons.push(<IconButton key="guide" focusKey="act-guide" icon="question" lit={prefs.guide ? type.color : null}
     onPress={() => setPref('guide', !prefs.guide)} />);
+  // Clips the player recorded in this game, to send to the showcase (screens/showcase.jsx).
+  if (info && !job && game.t !== 'ps5vr') {
+    buttons.push(<Button key="showcase" focusKey="act-showcase" icon="video" label="Showcase" onPress={() => setShowcasing(true)} />);
+  }
   // In the first row so it's seen without scrolling: after a run, or after an install that stopped.
   const stopped = !info && !job && failed && failed.error !== 'Cancelled';
   if ((info || stopped) && !job && game.t !== 'ps5vr' && game.t !== 'other') {
@@ -381,7 +372,8 @@ export function GameScreen({params, hide, covered}) {
     <FocusScope autoFocus restoreFocus focusKey={`game-${game.k}`} inert={covered} onAction={onAction}
       onBack={() => { nav.pop(); return true; }}>
       <View className={hide ? 'hidden' : 'absolute inset-0'}>
-        <ScrollView className="absolute inset-0">
+        {/* The showcase panel covers the page: only the game's backdrop stays behind it. */}
+        <ScrollView className={showcasing ? 'hidden' : 'absolute inset-0'}>
           <View style={{marginLeft: px(LEFT), width: px(760)}}>
           {/* Focus anywhere up here brings the page back to its top, title and all. */}
           <View scrollAnchor className="gap-[16px]" style={{paddingTop: px(96)}}>
@@ -418,10 +410,11 @@ export function GameScreen({params, hide, covered}) {
           </View>
           </View>
         </ScrollView>
-        <View className="absolute right-[56px] bottom-[18px]">
+        <View className={showcasing ? 'hidden' : 'absolute right-[56px] bottom-[18px]'}>
           <Hints items={[['cross', 'Select'], ['square', 'Favourite'], ['circle', 'Back']]} />
         </View>
         {asking ? <WorksDialog game={game} color={type.color} onClose={closeAsking} /> : null}
+        {showcasing ? <ShowcasePanel game={game} onClose={closeShowcase} /> : null}
         {reporting ? <ReportDialog game={game} failed={info ? null : failed} color={type.color} onClose={closeReporting} /> : null}
       </View>
     </FocusScope>

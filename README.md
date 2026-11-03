@@ -63,6 +63,7 @@ If a game is cracked, the crack may be why it doesn't work. A legit copy may wor
 | Play | PS4 games from the app or Home, with TGOVR running. PC games from their own Home tile |
 | It works | On the game's page, once it really plays in VR. It shows as working for everyone |
 | Report a problem | On the game's page after playing it once. It sends that run's log |
+| Showcase | On the game's page: pick a clip you recorded in that game and send it to #showcase on Discord. I watch each one before it goes up, and you can remove yours any time |
 | Reports | [theghostonline.dev/gvr](https://theghostonline.dev/gvr/), every game players have marked or reported |
 | The beta notice | Settings > About this beta |
 
@@ -109,7 +110,7 @@ If Ghost VR got a game into your headset, you can buy me a coffee.
 
 <a href="https://buymeacoffee.com/theghostonline"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-violet.png" alt="Buy Me a Coffee" height="50"></a> <a href="https://ko-fi.com/theghostonline"><img src="https://theghostonline.dev/assets/img/kofi-button.png" alt="Support on Ko-fi" height="50"></a>
 
-Can't donate? Testing games and pressing It works or Report a problem helps the most.
+Can't donate? Testing games, pressing It works or Report a problem and sending clips to the showcase helps the most.
 Every release gets posted on Discord, and it's the quickest place to get help:
 [#ghost-vr](https://discord.gg/EDgef9yqbF).
 
