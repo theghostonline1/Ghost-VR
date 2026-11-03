@@ -23,7 +23,7 @@ import {isFavourite, note, prefs, setPref, subscribe, toggleFavourite} from '../
 import {steamState, subscribeSteam} from '../data/steam.js';
 import {sendWorks, sentWorks, subscribeWorks} from '../data/works.js';
 import {drives, preferredDrive} from '../data/drives.js';
-import {PROBLEMS, REPORTS_PAGE, collectLogs, sendReport} from '../data/reports.js';
+import {INSTALL_PROBLEM, PROBLEMS, REPORTS_PAGE, collectLogs, sendReport} from '../data/reports.js';
 import {showToast} from '../app/events.js';
 import {factsOf} from './home.jsx';
 import {launch as launchSound, playLaunch} from '../../sounds.js';
@@ -144,10 +144,10 @@ function Dialog({focusKey, title, color, onClose, children}) {
 
 /** A report of what went wrong, sent with the logs of the run (data/reports.js): first what happened,
  * then the logs that go with it. */
-function ReportDialog({game, color, onClose}) {
-  const [problem, setProblem] = useState(null);
+function ReportDialog({game, failed, color, onClose}) {
+  const {logs, missing, install} = useMemo(() => collectLogs(game, failed), [game, failed]);
+  const [problem, setProblem] = useState(install ? INSTALL_PROBLEM : null);
   const [sending, setSending] = useState(false);
-  const {logs, missing} = useMemo(() => collectLogs(game), [game]);
   const send = useCallback(async () => {
     if (sending) return;
     setSending(true);
@@ -182,9 +182,9 @@ function ReportDialog({game, color, onClose}) {
     );
   }
   return (
-    <Dialog focusKey="report-send" title={problem.label} color={color} onClose={() => setProblem(null)}>
+    <Dialog focusKey="report-send" title={problem.label} color={color} onClose={install ? onClose : () => setProblem(null)}>
       <Text className="font-inter text-[16px] leading-[24px] text-soft">
-        {`The report goes on ${REPORTS_PAGE} for everyone to see, with these logs from the last run. Network addresses are taken out.`}
+        {`The report goes on ${REPORTS_PAGE} for everyone to see, with ${install ? 'the app’s log of the install' : 'these logs from the last run'}. Network addresses are taken out.`}
       </Text>
       <View className="flex-row flex-wrap gap-[8px]">
         {Object.keys(logs).map(name => (
@@ -195,7 +195,7 @@ function ReportDialog({game, color, onClose}) {
       </View>
       <View className="h-[4px]" />
       <View className="flex-row gap-[12px]">
-        <Button focusKey="report-back" icon="back" label="Back" onPress={() => setProblem(null)} />
+        <Button focusKey="report-back" icon="back" label="Back" onPress={install ? onClose : () => setProblem(null)} />
         <Button focusKey="report-confirm" primary color={color} icon="share" label={sending ? 'Sending…' : 'Send the report'}
           autoFocus onPress={send} disabled={sending} />
       </View>
@@ -220,22 +220,13 @@ function Steps({title, steps, color}) {
   );
 }
 
-/** Report a problem, below the guide whether the guide shows or not. */
-function ReportRow({onReport}) {
-  return (
-    <View className="flex-row items-center gap-[14px] w-[740px]">
-      <Button focusKey="act-report" icon="warning" label="Report a problem" onPress={onReport} />
-      <Text className="flex-1 font-mid text-[13px] text-muted">{`Sends this game’s last log to ${REPORTS_PAGE}, where reports and fixes are kept.`}</Text>
-    </View>
-  );
-}
-
 /** How the game runs, how to start it and what to try when it doesn't work. The ? button on the page
- * shows or hides it, and the choice stays for every game. */
+ * shows or hides it, and the choice stays for every game. It takes focus, so Down from the buttons
+ * scrolls the page to it: nothing else below them does. */
 function PlayGuide({game, color, how, where}) {
   const guide = guideFor(game);
   return (
-    <View className="gap-[16px] p-[22px] rounded-2xl bg-panel/85 border border-line w-[740px]">
+    <View focusable focusKey="guide" className="gap-[16px] p-[22px] rounded-2xl bg-panel/85 border border-line focused:border-snow w-[740px]">
       <View className="flex-row items-center gap-[10px]">
         <View className="w-[4px] h-[18px] rounded-full" style={{backgroundColor: color}} />
         <Text className="font-heavy text-[16px] text-snow">Playing it</Text>
@@ -373,6 +364,11 @@ export function GameScreen({params, hide, covered}) {
     onPress={() => showToast(toggleFavourite(game.k) ? `${game.n} is in Favourites` : `${game.n} left Favourites`)} />);
   buttons.push(<IconButton key="guide" focusKey="act-guide" icon="question" lit={prefs.guide ? type.color : null}
     onPress={() => setPref('guide', !prefs.guide)} />);
+  // In the first row so it's seen without scrolling: after a run, or after an install that stopped.
+  const stopped = !info && !job && failed && failed.error !== 'Cancelled';
+  if ((info || stopped) && !job && game.t !== 'ps5vr' && game.t !== 'other') {
+    buttons.push(<Button key="report" focusKey="act-report" icon="warning" label="Report a problem" onPress={() => setReporting(true)} />);
+  }
 
   const how = game.t === 'other' ? OTHER_HOW[game.w] || HOW.other
     : game.t === 'uevr' && uevrPack(game) ? `${HOW.uevr} This game’s profile comes with the install.` : HOW[game.t];
@@ -411,13 +407,13 @@ export function GameScreen({params, hide, covered}) {
               <Text numberOfLines={2} className="font-semi text-[15px] text-bad">{`Last try stopped: ${failed.error}`}</Text>
             ) : null}
             <FocusScope focusKey="game-actions" wrap>
-              <View className="flex-row flex-wrap gap-[12px]">{buttons}</View>
+              {/* Wider than the text column, so Report a problem stays in this row beside the star. */}
+              <View className="flex-row flex-wrap gap-[12px]" style={{width: px(1280 - 2 * LEFT)}}>{buttons}</View>
             </FocusScope>
             {pc && !info && !job && !parked ? <DownloadsTo /> : null}
           </View>
           <View className="gap-[16px]" style={{marginTop: px(26)}}>
             {prefs.guide ? <PlayGuide game={game} color={type.color} how={how} where={where} /> : null}
-            {info && game.t !== 'ps5vr' && game.t !== 'other' ? <ReportRow onReport={() => setReporting(true)} /> : null}
             <View className="h-[120px]" />
           </View>
           </View>
@@ -426,7 +422,7 @@ export function GameScreen({params, hide, covered}) {
           <Hints items={[['cross', 'Select'], ['square', 'Favourite'], ['circle', 'Back']]} />
         </View>
         {asking ? <WorksDialog game={game} color={type.color} onClose={closeAsking} /> : null}
-        {reporting ? <ReportDialog game={game} color={type.color} onClose={closeReporting} /> : null}
+        {reporting ? <ReportDialog game={game} failed={info ? null : failed} color={type.color} onClose={closeReporting} /> : null}
       </View>
     </FocusScope>
   );

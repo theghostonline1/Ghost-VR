@@ -72,6 +72,11 @@ def main():
         expect('the report keeps the fixes version', stored['fixes'] == SHA[:12])
         expect('addresses scrubbed', 'x.x.x.x' in call(f'{base}/v1/reports/{stored["id"]}/session.log')[1])
         expect('the page shows Fix added', 'Fix added' in call(f'{base}/')[1])
+        stopped = {**report, 'key': 'steam:2', 'name': 'Racer', 'type': 'uevr', 'problem': 'install',
+                   'logs': {'app.log': 'job link steam:2: Archives.extract failed'}}
+        expect('a stopped install is taken with the app log', call(f'{base}/v1/report', json.dumps(stopped).encode())[0] == 200)
+        other = {**stopped, 'logs': {'app.log': 'job link steam:3: other game'}}
+        expect('a stopped install needs its own job line', call(f'{base}/v1/report', json.dumps(other).encode())[0] == 422)
         for console in ('d' * 32, 'e' * 32):
             call(f'{base}/v1/works?key=steam:450390&console={console}&name=The%20Lab&type=openvr', b'')
         cli = [sys.executable, '-I', str(ROOT / 'tools/compat_server.py'), '--data', data]

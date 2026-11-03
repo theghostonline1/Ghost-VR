@@ -84,6 +84,10 @@ expect('PS4: last game is this one, after TGOVR\'s firmware and build', moss?.['
 expect('PS4: context', moss?.['context.txt']?.includes('firmware 13.60') && moss['context.txt'].includes('title CUSA09760'));
 expect('PS4: another game was last, nothing sent', collectLogs({k: 'ps4:CUSA12392', t: 'psvr'}).missing);
 expect('not installed, nothing sent', collectLogs({k: 'steam:1', t: 'openvr'}).missing);
+put('data/ghostvr/app.log', 'job link steam:7: Existing extraction has no matching, valid completion receipt\n');
+const stopped = collectLogs({k: 'steam:7', n: 'Racer', t: 'uevr'}, {source: 'link', error: 'Existing extraction'});
+expect('stopped install: app log and the error', stopped.install && stopped.logs['app.log'].includes('job link steam:7:')
+  && stopped.logs['context.txt'].includes('install link stopped: Existing extraction'));
 
 rmSync(temp, {recursive: true, force: true});
 console.log(failed ? `reports: ${failed} failed` : 'reports: all passed');

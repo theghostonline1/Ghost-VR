@@ -31,6 +31,8 @@ export const PROBLEMS = [
   {key: 'crash', label: 'Crashes or freezes while playing'},
   {key: 'tweak', label: 'Plays, but needs a tweak'},
 ];
+// A game that never got as far as a run: its install stopped. Sent with the app's log, which has the error.
+export const INSTALL_PROBLEM = {key: 'install', label: 'The install stopped'};
 
 const tail = (path, bytes = 1024 * 1024) => {
   if (engine) return engine.tail(path, bytes);
@@ -160,8 +162,13 @@ function pcLogs(entry) {
 }
 
 /** The logs a report of this game sends, or why there are none: {logs, missing}. */
-export function collectLogs(game) {
+export function collectLogs(game, failed) {
   const info = installInfo(game);
+  if (!info && failed) {
+    const app = tail('/data/ghostvr/app.log', 64 * 1024);
+    if (!app) return {logs: null, missing: 'The app’s log is missing, so there’s nothing to send.'};
+    return {logs: {'app.log': app, 'context.txt': context(game, [`install ${failed.source} stopped: ${failed.error}`])}, install: true};
+  }
   if (!info) return {logs: null, missing: 'Install it and play it once first: the report sends that run’s log.'};
   if (game.t === 'psvr') {
     const agent = agentRun(info.id);

@@ -58,6 +58,7 @@ PROBLEMS = {
     'controls': 'Controllers don’t work',
     'crash': 'Crashes or freezes while playing',
     'tweak': 'Plays, but needs a tweak',
+    'install': 'The install stopped',
 }
 # The log each kind of game writes and what proves it is that game's run.
 PC = ('openvr', 'openxr', 'uevr', 'refw', 'realvr', 'mod', 'other')
@@ -191,7 +192,8 @@ def check_report(body):
         if not isinstance(name, str) or not LOG_NAME.fullmatch(name) or not isinstance(text, str):
             return None, 'bad log'
         clean[name] = scrub(text[-MAX_LOG:])
-    need, proof = NEEDS[kind]
+    # A stopped install has no run yet: the app's log line for that job is the proof.
+    need, proof = ('app.log', f' {key}: ') if problem == 'install' else NEEDS[kind]
     if proof not in clean.get(need, ''):
         return None, f'the report needs {need} from a run of this game'
     name = str(body.get('name', ''))[:120]

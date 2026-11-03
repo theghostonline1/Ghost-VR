@@ -131,6 +131,15 @@ export async function publishTile(game, record, progress) {
   }
 }
 
+function mergeInto(from, to) {
+  FileSystem.mkdir(to, {recursive: true});
+  for (const entry of FileSystem.readDir(from)) {
+    const source = `${from}/${entry.name}`, target = `${to}/${entry.name}`;
+    if (entry.isDirectory && FileSystem.exists(target)) mergeInto(source, target);
+    else FileSystem.rename(source, target);
+  }
+}
+
 // The PC runtime (Wine, the prefix template, PS5XR; about 800 MB unpacked). On a player's console it
 // comes from the release's own files the first time a PC game needs it: runtimes.json, which
 // engine/release.py writes with each file's size and SHA-256. It is unpacked beside its place and
@@ -156,11 +165,19 @@ async function ensureRuntime(name, progress) {
     before += file.bytes;
     zips.push(destination);
   }
+  // The unpacker only writes into a folder that isn't there yet, so each part gets its own and the
+  // later parts are moved into the first one's tree.
   const stage = `${root}.part`;
-  if (FileSystem.exists(stage)) FileSystem.removeTree(stage);
-  FileSystem.mkdir(stage, {recursive: true});
-  for (const zip of zips) await Archives.extract({sources: [zip], destination: stage, maxBytes: 4 * 1024 ** 3}).done;
-  for (const entry of names(stage)) if (entry.startsWith('.ps5-react')) FileSystem.remove(`${stage}/${entry}`);
+  const pieces = zips.map((zip, index) => (index ? `${stage}-${index + 1}` : stage));
+  for (const piece of pieces) if (FileSystem.exists(piece)) FileSystem.removeTree(piece);
+  for (const [index, zip] of zips.entries()) {
+    await Archives.extract({sources: [zip], destination: pieces[index], maxBytes: 4 * 1024 ** 3}).done;
+    for (const entry of names(pieces[index])) if (entry.startsWith('.ps5-react')) FileSystem.remove(`${pieces[index]}/${entry}`);
+  }
+  for (const piece of pieces.slice(1)) {
+    mergeInto(piece, stage);
+    FileSystem.removeTree(piece);
+  }
   FileSystem.writeFile(`${stage}/.ghostvr-runtime`, RELEASE.tag, {sync: true});
   const retired = `${TRASH}/runtime-${name}-${Date.now()}`;
   if (FileSystem.exists(root)) {
