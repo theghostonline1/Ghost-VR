@@ -128,7 +128,13 @@ s32 h_sceHmdGet2DEyeOffset(s32 handle, struct hmd_eye_offset *l, struct hmd_eye_
   memset(r, 0, sizeof *r);
   l->x = -g_vr.ipd * 0.5f;
   r->x = g_vr.ipd * 0.5f;
-  LOG("hmd: Get2DEyeOffset(0x%x) -> +-%f", handle, r->x);
+  /* only when it changes: Squadrons asks every frame, 97% of a 22000-line log (report 33), and the
+   * app sends a log's last 1 MB */
+  static float said = -1;
+  if (r->x != said) {
+    said = r->x;
+    LOG("hmd: Get2DEyeOffset(0x%x) -> +-%f", handle, r->x);
+  }
   return 0;
 }
 
@@ -473,9 +479,12 @@ s32 h_sceHmdReprojectionStartWithOverlay(const struct hmd_reprojection_param *p,
   return submit(&f, p->frame_label, flip_arg, "StartWithOverlay");
 }
 
-/* WideNear (libSceHmd sub_12270 checks, StartWideNear's copy order): textures wide L, wide R, near
- * L, near R; sampler; uv for each in the same order; two floats; label; latency; time; mode;
- * flags. The inner (near) pictures replace the wide ones where they cover them. */
+/* WideNear (libSceHmd sub_12270 checks): textures wide L, near L, wide R, near R; sampler; uv for
+ * each in the same order; two floats; label; latency; time; mode; flags. StartWideNear reorders
+ * both the textures (vpermpd 0xd8) and the uvs to 0, 2, 1, 3, so its wide layer is entries 0 and
+ * 2 and its near layer 1 and 3 (Bravo Team: uv 0 and 2 share a scale, mirrored about the middle;
+ * taken as 0 and 1 the left eye saw only the wide picture, the right a zoomed mix). The inner
+ * (near) pictures replace the wide ones where they cover them. */
 struct hmd_widenear_param {
   const void *texture[4];
   const void *sampler;
@@ -498,8 +507,12 @@ static s32 widenear(const struct hmd_widenear_param *p, const struct hmd_tracker
   memset(&f, 0, sizeof f);
   f.source = SRC_WIDENEAR;
   f.nlayers = 2;
-  set_layer(&f.layer[0], LAYER_EYES, p->texture[0], p->texture[1], p->sampler, &p->uv[0]);
-  set_layer(&f.layer[1], LAYER_NEAR, p->texture[2], p->texture[3], p->sampler, &p->uv[2]);
+  const struct hmd_eye_uv wide[2] = {p->uv[0], p->uv[2]}, near[2] = {p->uv[1], p->uv[3]};
+  set_layer(&f.layer[0], LAYER_EYES, p->texture[0], p->texture[2], p->sampler, wide);
+  set_layer(&f.layer[1], LAYER_NEAR, p->texture[1], p->texture[3], p->sampler, near);
+  static u32 n;
+  LOG_FIRST(n, 2, "hmd: %s range %f %f, latency %u us, time mode %u, flags 0x%lx", what, p->range[0],
+            p->range[1], p->latency_us, p->time_mode, p->flags);
   if (o && o->texture[0]) {
     set_layer(&f.layer[2], LAYER_OVERLAY, o->texture[0], o->texture[1], o->sampler, o->uv);
     f.nlayers = 3;

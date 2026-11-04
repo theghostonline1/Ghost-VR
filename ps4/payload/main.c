@@ -97,6 +97,31 @@ static uint64_t g_hdroff;
 
 #define G2M(a) (g_mirror + ((uint64_t)(a) - g_base))
 
+/* agent.log's lines start with the console's time (UTC, to the millisecond): a run's events can be
+ * timed, and set beside the kernel's crash report, whose coredump is named by its time. Squadrons'
+ * log (report 33) couldn't say how long the game was silent before it crashed. */
+static int g_log_bol = 1;
+static void log_write(const char *p, size_t n) {
+  if (!g_logf)
+    return;
+  while (n) {
+    if (g_log_bol) {
+      struct timespec ts;
+      struct tm tm;
+      clock_gettime(CLOCK_REALTIME, &ts);
+      gmtime_r(&ts.tv_sec, &tm);
+      fprintf(g_logf, "%02d:%02d:%02d.%03ld ", tm.tm_hour, tm.tm_min, tm.tm_sec, ts.tv_nsec / 1000000);
+    }
+    const char *nl = memchr(p, '\n', n);
+    size_t k = nl ? (size_t)(nl - p) + 1 : n;
+    fwrite(p, 1, k, g_logf);
+    g_log_bol = nl != NULL;
+    p += k, n -= k;
+  }
+  fflush(g_logf);
+  fsync(fileno(g_logf)); /* a console that goes down keeps the log up to here */
+}
+
 void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void say(const char *fmt, ...) {
   char buf[512];
@@ -105,11 +130,9 @@ void say(const char *fmt, ...) {
   vsnprintf(buf, sizeof buf, fmt, ap);
   va_end(ap);
   printf("tgovr: %s\n", buf);
-  if (g_logf) {
-    fprintf(g_logf, "tgovr: %s\n", buf);
-    fflush(g_logf);
-    fsync(fileno(g_logf)); /* a console that goes down keeps the log up to here */
-  }
+  char line[520];
+  int n = snprintf(line, sizeof line, "tgovr: %s\n", buf);
+  log_write(line, n < (int)sizeof line ? (size_t)n : sizeof line - 1);
 }
 
 /* A PS5 notification, so a problem shows on screen and not only in agent.log. */
@@ -1094,8 +1117,14 @@ static pid_t find_game(pid_t skip, char tid_out[16]) {
       memcpy(tid_out, tid, 16);
       found = pid;
     } else if (time(NULL) - g_seen[k].first > 15) {
+      /* named like a PS VR game's line, so a report of a game left alone carries this run: a PS VR
+       * game in the catalog that TGOVR took for a flat one (Minecraft's Enter VR did nothing, 11-04,
+       * and the app had no run to send) */
+      char title[128], ver[16];
+      title_name(tid, title, sizeof title, ver, sizeof ver);
       g_seen[k].verdict = -1;
-      say("%s (pid %d) has no libSceHmd: not a PS VR game", tid, pid);
+      say("not a PS VR game: %s (%s, version %s), pid %d: no libSceHmd 15 s after it started, so it was left alone",
+          title[0] ? title : "?", tid, ver[0] ? ver : "?", pid);
     }
   }
   free(buf);
@@ -1988,11 +2017,7 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
         kernel_proc_copyout(pid, shared + 0x40, ring + first, n - first);
       fwrite(ring, 1, n, stdout);
       fflush(stdout);
-      if (g_logf) {
-        fwrite(ring, 1, n, g_logf);
-        fflush(g_logf);
-        fsync(fileno(g_logf));
-      }
+      log_write(ring, n);
       rpos = sh.log_wpos;
     }
     if (sh.cmd >= 2 && sh.cmd <= 11 && sh.cmd_seq != sh.cmd_ack) {

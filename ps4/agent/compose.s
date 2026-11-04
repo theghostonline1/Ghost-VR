@@ -1,14 +1,15 @@
 // TGOVR compositor: one output pixel per thread. The pixel's view tangent picks a texel from each
 // of the frame's layers (u = tan * scale + offset, the PS VR reprojection's mapping); layers after
-// the first blend over it (alpha * mul + add, inside the layer's [0,1] square only). The result is
-// stored as RGBA16F (linear). GCN (gfx7), assembled by tools/gcn_asm.py.
+// the first blend over it (alpha * mul + add, only inside the layer's [0,1] square and its cell: a
+// near picture's). The result is stored as RGBA16F (linear). GCN (gfx7), assembled by tools/gcn_asm.py.
 //
 // s[0:1]  constant block (compose.c struct cc)
 // s2, s3  workgroup x, y (8x8 threads each)
 // v0, v1  thread x, y
 //
 // struct cc (dwords): 0 V# out (4) | 4 pitch bytes, nlayers, tx0, dtx, ty0, dty, w, h |
-//   12 minimum colour r, g, b, pad | 16 + 20k: layer k: T# (8), S# (4), sx, ox, sy, oy, amul, aadd, pad, pad
+//   12 minimum colour r, g, b, pad | 16 + 20k: layer k: T# (8), S# (4), sx, ox, sy, oy, amul, aadd,
+//   largest |tan x|, |tan y|
   s_load_dwordx4 s[4:7], s[0:1], 0x0        // V#: the output
   s_load_dwordx8 s[8:15], s[0:1], 0x4       // pitch, nlayers, tx0, dtx, ty0, dty, w, h
   s_load_dwordx4 s[40:43], s[0:1], 0xc      // the game's minimum colour
@@ -51,6 +52,10 @@
   v_cmp_le_f32_e64 s[38:39], 0, v9
   s_and_b64 s[36:37], s[36:37], s[38:39]
   v_cmp_ge_f32_e64 s[38:39], 1.0, v9
+  s_and_b64 s[36:37], s[36:37], s[38:39]
+  v_cmp_ge_f32_e64 s[38:39], s34, |v6|      // and within the layer's own cell (a near picture's)
+  s_and_b64 s[36:37], s[36:37], s[38:39]
+  v_cmp_ge_f32_e64 s[38:39], s35, |v7|
   s_and_b64 s[36:37], s[36:37], s[38:39]
   s_waitcnt vmcnt(0)
   v_mov_b32 v17, s33

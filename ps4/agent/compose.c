@@ -162,7 +162,38 @@ static u32 build(u32 *cb, u64 shader, const u64 consts[2], const u32 groups[2][2
   return n;
 }
 
-static void layer_consts(struct cc_layer *c, const struct vr_layer *l, int eye) {
+static float absf(float x) { return x < 0 ? -x : x; }
+static float minf(float a, float b) { return a < b ? a : b; }
+
+/* A near picture's own cell, as half its width and height in view tangents around its centre (u, v
+ * at tan 0). A game may draw all four WideNear pictures into one texture (Bravo Team: wide L and R
+ * below, near L and R above, one 2688x1512 texture), and the layer's [0,1] square is then the whole
+ * texture: the near layer would cover the view with its neighbours. Its cell ends halfway to the
+ * other eye's near picture and to its own wide one when they share its texture. */
+static void near_cell(const struct vr_frame *f, const struct vr_layer *l, int eye, float *hx, float *hy) {
+  const struct hmd_eye_uv *uv = &l->uv[eye];
+  float hu = minf(uv->offset_x, 1 - uv->offset_x), hv = minf(uv->offset_y, 1 - uv->offset_y);
+  const struct hmd_eye_uv *other[2] = {0, 0};
+  if (!memcmp(l->tsharp[0], l->tsharp[1], 32))
+    other[0] = &l->uv[eye ^ 1];
+  if (!memcmp(l->tsharp[eye], f->layer[0].tsharp[eye], 32))
+    other[1] = &f->layer[0].uv[eye];
+  for (int k = 0; k < 2; k++) {
+    if (!other[k])
+      continue;
+    float du = absf(other[k]->offset_x - uv->offset_x), dv = absf(other[k]->offset_y - uv->offset_y);
+    if (du > dv)
+      hu = minf(hu, du * 0.5f);
+    else if (dv > 0)
+      hv = minf(hv, dv * 0.5f);
+  }
+  *hx = uv->scale_x != 0 ? hu / absf(uv->scale_x) : 0;
+  *hy = uv->scale_y != 0 ? hv / absf(uv->scale_y) : 0;
+}
+
+/* pad[0], pad[1]: the largest |tan x|, |tan y| the layer covers (compose.s), a near picture's cell */
+static void layer_consts(struct cc_layer *c, const struct vr_frame *f, u32 i, int eye) {
+  const struct vr_layer *l = &f->layer[i];
   memcpy(c->tsharp, l->tsharp[eye], 32);
   if (((c->tsharp[1] >> 26) & 0xf) == 9) /* NUM_FORMAT SRGB -> UNORM: keep the encoded values */
     c->tsharp[1] &= ~(0xfu << 26);
@@ -171,7 +202,34 @@ static void layer_consts(struct cc_layer *c, const struct vr_layer *l, int eye) 
   c->sy = l->uv[eye].scale_y, c->oy = l->uv[eye].offset_y;
   c->amul = l->kind == LAYER_NEAR ? 0.0f : 1.0f;
   c->aadd = l->kind == LAYER_NEAR ? 1.0f : 0.0f;
-  c->pad[0] = c->pad[1] = 0;
+  float hx = 1e30f, hy = 1e30f;
+  if (l->kind == LAYER_NEAR)
+    near_cell(f, l, eye, &hx, &hy);
+  memcpy(&c->pad[0], &hx, 4);
+  memcpy(&c->pad[1], &hy, 4);
+  static u32 n;
+  if (l->kind == LAYER_NEAR)
+    LOG_FIRST(n, 2, "compose: eye %d near picture covers tan +-%f x +-%f", eye, hx, hy);
+}
+
+/* A WideNear frame's eye window holds the near picture at its own sharpness: the base window's
+ * size times how many more texels a tangent the near picture has (Bravo Team 2.4x), up to the
+ * target's size. */
+static void near_detail(const struct vr_frame *f, int eye, struct eye_window *w) {
+  const struct vr_layer *b = &f->layer[0];
+  for (u32 i = 1; i < f->nlayers && i < VR_MAX_LAYERS; i++) {
+    const struct vr_layer *l = &f->layer[i];
+    if (l->kind != LAYER_NEAR || b->uv[eye].scale_x == 0 || b->uv[eye].scale_y == 0)
+      continue;
+    float rx = absf(l->uv[eye].scale_x) * (float)tsharp_width(l->tsharp[eye]) /
+               (absf(b->uv[eye].scale_x) * (float)tsharp_width(b->tsharp[eye]));
+    float ry = absf(l->uv[eye].scale_y) * (float)tsharp_height(l->tsharp[eye]) /
+               (absf(b->uv[eye].scale_y) * (float)tsharp_height(b->tsharp[eye]));
+    if (rx > 1)
+      w->w = (u32)((float)w->w * rx + 0.5f);
+    if (ry > 1)
+      w->h = (u32)((float)w->h * ry + 0.5f);
+  }
 }
 
 /* 2D VR: the picture fills the eye buffer; its field of view is the virtual screen's */
@@ -199,6 +257,7 @@ int compose_frame(const struct vr_frame *f, const struct compose_target *t,
       w.left = w.right = SCREEN_HALF_TAN_X, w.up = w.down = ty;
     } else {
       vr_eye_window(base, e, &w);
+      near_detail(f, e, &w);
     }
     if (w.w > t->w)
       w.w = t->w;
@@ -219,7 +278,7 @@ int compose_frame(const struct vr_frame *f, const struct compose_target *t,
       /* tangent = the picture's own u, v */
       c->tx0 = 0.5f / (float)w.w, c->dtx = 1.0f / (float)w.w;
       c->ty0 = 0.5f / (float)w.h, c->dty = 1.0f / (float)w.h;
-      layer_consts(&c->layer[0], base, 0);
+      layer_consts(&c->layer[0], f, 0, 0);
       c->layer[0].sx = 1, c->layer[0].ox = 0, c->layer[0].sy = 1, c->layer[0].oy = 0;
     } else {
       /* pixel centres across the window's field of view: x right, y down */
@@ -228,7 +287,7 @@ int compose_frame(const struct vr_frame *f, const struct compose_target *t,
       c->dty = (w.up + w.down) / (float)w.h;
       c->ty0 = -w.up + 0.5f * c->dty;
       for (u32 i = 0; i < f->nlayers && i < VR_MAX_LAYERS; i++)
-        layer_consts(&c->layer[i], &f->layer[i], e);
+        layer_consts(&c->layer[i], f, i, e);
     }
     out[e] = w;
     out[e].x = out[e].y = 0;

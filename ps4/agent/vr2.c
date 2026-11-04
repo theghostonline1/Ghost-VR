@@ -323,14 +323,19 @@ static int keep_give(void) {
 }
 
 size_t h_sceKernelGetDirectMemorySize(void) {
-  size_t real = CALL_ORIG(size_t(*)(void), sceKernelGetDirectMemorySize);
-  static u32 nq;
-  LOG_FIRST(nq, 4, "mem: the game asks for its direct memory size");
+  size_t real = CALL_ORIG(size_t(*)(void), sceKernelGetDirectMemorySize), told = real;
   if (g_res.size && !g_res.hidden && real > g_res.size + RESERVE_HIDE)
-    return reserve_reported();
-  if (g_res.hidden && g_res.took_back)
-    return real - RESERVE_HIDE;
-  return real;
+    told = reserve_reported();
+  else if (g_res.hidden && g_res.took_back)
+    told = real - RESERVE_HIDE;
+  static u32 nq;
+  if (nq < 4) {
+    const char *mod;
+    u64 from = (u64)__builtin_return_address(0), base = vr2_module_of(from, &mod);
+    LOG_FIRST(nq, 4, "mem: the game asks for its direct memory size (from %s+0x%lx): told %lu MB of %lu", mod,
+              (unsigned long)(from - base), (unsigned long)(told >> 20), (unsigned long)(real >> 20));
+  }
+  return told;
 }
 
 int h_sceKernelAllocateDirectMemory(s64 start, s64 end, size_t len, size_t align, int type,
@@ -1098,7 +1103,7 @@ static int submit_frame(u64 frame, int b, const struct vr_frame *f, const struct
 }
 
 static void game_loop(void) {
-  u64 frame = 0;
+  u64 frame = 0, stall_again = 0;
   u32 last = g_vr.frame_w;
   LOG("vr2: game frames -> headset");
   while (g_shared.cmd != CMD_QUIT) {
@@ -1119,8 +1124,18 @@ static void game_loop(void) {
      * to send a frame again, and one that pauses its frames while it loads 10 s, so the headset
      * doesn't drop out of VR mode in between (it shows the last frame, as PS VR did). */
     u64 lf = g_vr.last_frame_us, t = now_us(); /* now may be older than the game's last frame */
-    if (g_vr_mode && t > lf && t - lf > (g_vr.vr_active ? 10000000u : 3000000u))
+    if (g_vr_mode && t > lf && t - lf > (g_vr.vr_active ? 10000000u : 3000000u)) {
+      /* where the game's threads are when its frames stop, and again if it stays silent: a game
+       * that died here (Squadrons' first menu, report 33) left nothing else to go on */
+      waitprof_stalls(1000000, g_vr.vr_active ? "no frame from the game for 10 s"
+                                              : "no frame for 3 s since the game ended its reprojection");
+      stall_again = lf;
       vr_mode_off();
+    }
+    if (stall_again && stall_again == lf && t > lf && t - lf > 15000000u) {
+      waitprof_stalls(1000000, "still no frame from the game after 15 s");
+      stall_again = 0;
+    }
     u32 w = g_vr.frame_w;
     if (w == last) {
       sceKernelUsleep(1000);

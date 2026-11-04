@@ -86,14 +86,26 @@ function unityLog(entryIni) {
  * another game before reporting), after the lines that say which firmware profile and build it
  * started with. */
 function agentRun(titleId) {
-  const lines = (tail(AGENT_LOG) || '').split('\n');
+  // A long session's start can be further back than 1 MB (Squadrons logged 968 KB in a few minutes,
+  // report 33): then the last 8 MB, so a report is never refused for a game that was played
+  for (const bytes of [1024 * 1024, 8 * 1024 * 1024]) {
+    const run = agentRunIn((tail(AGENT_LOG, bytes) || '').split('\n'), titleId);
+    if (run) return run.length <= RUN_MAX ? run : `${run.slice(0, HEAD)}\n[... the middle left out ...]\n${run.slice(-(RUN_MAX - HEAD - 64))}`;
+  }
+  return null;
+}
+const RUN_MAX = 1024 * 1024; // a run's start (memory, profile) and its end (what went wrong) when longer
+
+function agentRunIn(lines, titleId) {
   let next = lines.length;
   for (let i = lines.length - 1; i >= 0; i--) {
     if (!lines[i].includes('PS VR game:')) continue;
     if (!lines[i].includes(titleId)) { next = i; continue; }
     const head = [];
+    // TGOVR from 0.9.5 starts each line with its time ("03:28:57.123 "): the same line from another launch differs only there
+    const kind = line => line.replace(/^\d\d:\d\d:\d\d\.\d{3} /, '').split(',')[0];
     for (let j = i - 1; j >= 0 && head.length < 2; j--) {
-      if (/tgovr: (firmware |resident, agent)/.test(lines[j]) && !head.some(line => line.split(',')[0] === lines[j].split(',')[0])) head.unshift(lines[j]);
+      if (/tgovr: (firmware |resident, agent)/.test(lines[j]) && !head.some(line => kind(line) === kind(lines[j]))) head.unshift(lines[j]);
     }
     return [...head, ...lines.slice(i, next)].join('\n');
   }

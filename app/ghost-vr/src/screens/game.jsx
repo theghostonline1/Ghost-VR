@@ -13,6 +13,7 @@ import {Badges, TypeBadge, EacMark} from '../ui/badges.jsx';
 import {Dialog} from '../ui/dialog.jsx';
 import {lightFor} from '../ui/backdrop.jsx';
 import {useNav} from '../ui/nav.jsx';
+import {askText} from './keyboard.jsx';
 import {Hints} from '../../ui.jsx';
 import {familyOf, gameByKey, isConsoleGame, statusOf} from '../catalog/index.js';
 import {TYPES, WHY, typeOf} from '../theme.js';
@@ -132,21 +133,28 @@ function JobPanel({job, color}) {
 /** A report of what went wrong, sent with the logs of the run (data/reports.js): first what happened,
  * then the logs that go with it. */
 function ReportDialog({game, failed, color, onClose}) {
+  const nav = useNav();
   const {logs, missing, install} = useMemo(() => collectLogs(game, failed), [game, failed]);
   const [problem, setProblem] = useState(install ? INSTALL_PROBLEM : null);
   const [sending, setSending] = useState(false);
+  // The player's own words: "Plays, but needs a tweak" says nothing about which tweak (report 34)
+  const [words, setWords] = useState('');
+  const write = async () => {
+    const text = await askText(nav, {title: `${game.n}: what you saw`, value: words, placeholder: 'What happened, or what needs a tweak'});
+    if (text != null) setWords(text.trim().slice(0, 2000));
+  };
   const send = useCallback(async () => {
     if (sending) return;
     setSending(true);
     try {
-      await sendReport(game, problem.key, logs);
+      await sendReport(game, problem.key, words ? {...logs, 'note.txt': words} : logs);
       showToast(`Report sent. It’s on ${REPORTS_PAGE} with its logs.`);
       onClose();
     } catch (error) {
       setSending(false);
       showToast(error.message, {error: true});
     }
-  }, [game, problem, logs, onClose, sending]);
+  }, [game, problem, logs, words, onClose, sending]);
   if (missing) {
     return (
       <Dialog focusKey="report-dialog" title="No log to send yet" color={color} onClose={onClose}>
@@ -180,9 +188,13 @@ function ReportDialog({game, failed, color, onClose}) {
           </View>
         ))}
       </View>
+      {words ? (
+        <Text className="font-inter text-[15px] leading-[22px] text-white" numberOfLines={3}>{`“${words}”`}</Text>
+      ) : null}
       <View className="h-[4px]" />
       <View className="flex-row gap-[12px]">
         <Button focusKey="report-back" icon="back" label="Back" onPress={install ? onClose : () => setProblem(null)} />
+        <Button focusKey="report-words" icon="subs" label={words ? 'Change what you wrote' : 'Say what you saw'} onPress={write} />
         <Button focusKey="report-confirm" primary color={color} icon="share" label={sending ? 'Sending…' : 'Send the report'}
           autoFocus onPress={send} disabled={sending} />
       </View>

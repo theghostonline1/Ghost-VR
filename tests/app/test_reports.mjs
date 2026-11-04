@@ -107,6 +107,25 @@ expect('PS4: another game played since, this one\'s run up to it', astro?.['agen
   && astro['agent.log'].includes('PS VR game: ASTRO BOT') && astro['agent.log'].includes('frames') && !astro['agent.log'].includes('Moss'));
 expect('PS4: the kernel\'s crash for the title', astro?.['kernel.txt']?.includes('abort is called'));
 expect('PS4: never played, nothing sent', collectLogs({k: 'ps4:CUSA00001', t: 'psvr'}).missing);
+// TGOVR 0.9.5's lines start with the time: a build line from an earlier load is the same line
+put('data/tgovr/agent.log', '03:00:00.000 tgovr: firmware 8.40\n03:00:00.002 tgovr: resident, agent 2 bytes\n'
+  + '03:02:00.000 tgovr: resident, agent 2 bytes\n03:03:00.000 tgovr: PS VR game: Moss (CUSA09760, version 01.00)\n03:03:01.000 frames\n');
+const timed = collectLogs({k: 'ps4:CUSA09760', t: 'psvr'}).logs?.['agent.log'] || '';
+expect('PS4: timed lines, firmware and build once each', timed.startsWith('03:00:00.000 tgovr: firmware 8.40\n03:02:00.000 tgovr: resident')
+  && timed.includes('PS VR game: Moss') && timed.endsWith('frames\n'));
+put('data/tgovr/agent.log', 'tgovr: firmware 8.40\ntgovr: resident, agent 2 bytes\ntgovr: PS VR game: Moss (CUSA09760, version 01.00)\n'
+  + 'mem: 320 MB reserved\n' + 'vr2: a long session line\n'.repeat(60000) + 'the end\n');
+const long = collectLogs({k: 'ps4:CUSA09760', t: 'psvr'}).logs?.['agent.log'] || '';
+expect('PS4: a run longer than 1 MB is still found, with its start and its end', long.includes('PS VR game: Moss')
+  && long.includes('mem: 320 MB reserved') && long.includes('the middle left out') && long.endsWith('the end\n')
+  && long.length <= 1024 * 1024);
+// a PS VR game TGOVR took for a flat one: its run can be reported, and the server's proof is in it
+put('data/tgovr/agent.log', '09:00:00.000 tgovr: firmware 13.60\n09:00:00.001 tgovr: resident, agent 2 bytes\n'
+  + '09:01:15.000 tgovr: not a PS VR game: Minecraft (CUSA00744, version 03.05), pid 103: no libSceHmd 15 s after it started, so it was left alone\n');
+globalThis.__gvInstalled['ps4:CUSA00744'] = {id: 'CUSA00744'};
+const flat = collectLogs({k: 'ps4:CUSA00744', t: 'psvr'}).logs?.['agent.log'] || '';
+expect('PS4: a game TGOVR left alone can be reported, with why', flat.includes('so it was left alone') && flat.includes('PS VR game:')
+  && flat.startsWith('09:00:00.000 tgovr: firmware'));
 expect('not installed, nothing sent', collectLogs({k: 'steam:1', t: 'openvr'}).missing);
 put('data/ghostvr/app.log', 'job link steam:7: Existing extraction has no matching, valid completion receipt\n');
 const stopped = collectLogs({k: 'steam:7', n: 'Racer', t: 'uevr'}, {source: 'link', error: 'Existing extraction'});

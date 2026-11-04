@@ -18,6 +18,18 @@ cc -std=c11 -O1 -w -Ips4/payload -o "$out/hmd2_shader" tests/hmd2_shader.c ps4/p
 GVR_HMD2_LIB=${GVR_HMD2_LIB:-}
 [ -f "$GVR_HMD2_LIB" ] && export GVR_HMD2_LIB || unset GVR_HMD2_LIB
 "$out/hmd2_shader" || fail=1
+# TGOVR's WideNear frames (Bravo Team's, from a tester's log) through hmd.c's widenear, vr2.c's eye
+# window and compose.c: the functions come straight from the sources. x86_64 (compose.c's mfence),
+# under Rosetta on an Apple Mac.
+a=ps4/agent
+{ awk '/^static void set_layer\(/,/^}/' $a/hmd.c; awk '/^struct hmd_widenear_param \{/,/^};/' $a/hmd.c
+  awk '/^static s32 widenear\(/,/^}/' $a/hmd.c; awk '/^static float clampf/' $a/vr2.c
+  awk '/^void vr_eye_window\(/,/^}/' $a/vr2.c; } > "$out/widenear_src.inc"
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -I"$out" -Icore -o "$out/test_widenear" \
+    tests/ps4/test_widenear.c && "$out/test_widenear" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# TGOVR's list of waits going on (waitprof.c) with real threads
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -Icore -o "$out/test_waitprof" \
+    tests/ps4/test_waitprof.c $a/waitprof.c && "$out/test_waitprof" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # PS5XR's compositor on this Mac's GPU (MoltenVK) with a null headset (tests/pc); skipped without
 # Homebrew's vulkan-loader and molten-vk. GVR_VALIDATION=1 adds the Khronos validation layer
 # (vulkan-validationlayers; set VK_LAYER_PATH to its explicit_layer.d).

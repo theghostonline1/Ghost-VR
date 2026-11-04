@@ -7,12 +7,15 @@ ones that need fixing, with the logs of the run that went wrong.
 usage: compat_server.py --data <folder> [--port 8791] [--fixes-repo <Forgejo repo URL>] [--discord <bot.json>]
        compat_server.py --data <folder> --takeback <key> [--console <hash prefix>]   take a false Works back
        compat_server.py --data <folder> --works <key>                                 who said it works (hashes)
+       compat_server.py --data <folder> --fixed <version> --reports 10,11            a release fixed these reports
+       compat_server.py --data <folder> --fixed - --reports 10                       not fixed after all
 
   GET  /gvr/                                     the list as a page
   GET  /gvr/v1/works.json                        {schema, games: {key: consoles}}
   POST /gvr/v1/works?key=steam:450390&console=<id>&name=The%20Lab&type=openvr  it works on a console
   POST /gvr/v1/report                            JSON {key, name, type, problem, console, app, logs}
-  GET  /gvr/v1/reports.json                      every report, newest first, without the logs
+  GET  /gvr/v1/reports.json                      every report, newest first, without the logs, with the
+                                                 release that fixed it (fixed_in) once there is one
   GET  /gvr/v1/reports/<id>/<log name>           one log of a report, as text
   GET  /gvr/v1/fixes.json                        {schema, version, gamedata, modrecipes, uevrpacks}: the
                                                  community fixes as merged on the public repo's main branch
@@ -43,6 +46,12 @@ Every Discord call is retried until it works, so a clip is never lost between th
 The fixes file is built here, from the public repo's main branch on this server's own Forgejo, so the
 app makes one request and gets one version (the commit) that reports then carry. Only merged data gets
 in: the app downloads files and sets DLL overrides from it, so it never comes from reports.
+
+A report is fixed when --fixed marks it with the release that fixed it, or when the game's entry in the
+fixes file changed after it was sent (the server notes when each entry changes). A game with no open
+report then shows the release to try again. After a game's first fix, a new report only counts when it
+comes from the newest Ghost VR at the time it was sent: an older app hasn't got the fix. The releases
+and their dates come from the same Forgejo.
 """
 import argparse
 import gzip
@@ -60,6 +69,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -130,8 +140,11 @@ class Store:
             self.db.execute('CREATE TABLE IF NOT EXISTS names (key TEXT PRIMARY KEY, name TEXT, type TEXT)')
             self.db.execute('CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY, key TEXT, name TEXT, type TEXT, '
                             'problem TEXT, app TEXT, console TEXT, added INTEGER, logs TEXT)')
-            if 'fixes' not in [row[1] for row in self.db.execute('PRAGMA table_info(reports)')]:
+            columns = [row[1] for row in self.db.execute('PRAGMA table_info(reports)')]
+            if 'fixes' not in columns:
                 self.db.execute('ALTER TABLE reports ADD COLUMN fixes TEXT')
+            if 'fixed_in' not in columns:
+                self.db.execute('ALTER TABLE reports ADD COLUMN fixed_in TEXT')
             self.db.execute('CREATE TABLE IF NOT EXISTS showcase (id TEXT PRIMARY KEY, token TEXT, console TEXT, '
                             'key TEXT, name TEXT, type TEXT, title TEXT, clip TEXT, bytes INTEGER, seconds REAL, '
                             'app TEXT, added INTEGER, state TEXT, review_msg TEXT, public_msg TEXT)')
@@ -169,10 +182,17 @@ class Store:
 
     def reports(self):
         with self.lock:
-            rows = self.db.execute('SELECT id, key, name, type, problem, app, added, logs, fixes FROM reports '
+            rows = self.db.execute('SELECT id, key, name, type, problem, app, added, logs, fixes, fixed_in FROM reports '
                                    'ORDER BY id DESC').fetchall()
         return [{'id': r[0], 'key': r[1], 'name': r[2], 'type': r[3], 'problem': r[4], 'app': r[5], 'added': r[6],
-                 'logs': r[7].split(',') if r[7] else [], 'fixes': r[8] or ''} for r in rows]
+                 'logs': r[7].split(',') if r[7] else [], 'fixes': r[8] or '', 'fixed_in': r[9] or ''} for r in rows]
+
+    def mark_fixed(self, version, ids):
+        """Marks reports as fixed by a release ('' clears it). Returns how many there were."""
+        with self.lock:
+            cur = self.db.executemany('UPDATE reports SET fixed_in = ? WHERE id = ?', [(version or None, i) for i in ids])
+            self.db.commit()
+            return cur.rowcount
 
     def works_by(self, key):
         with self.lock:
@@ -253,25 +273,51 @@ FIX_PATH = 'app/ghost-vr/src/data'
 FIX_EVERY = 300
 
 
+def version(text):
+    """'0.9.4' from an app version or a tag like v0.9.4-beta, as numbers; None when there is none."""
+    m = re.search(r'(\d+)\.(\d+)\.(\d+)', text or '')
+    return tuple(int(part) for part in m.groups()) if m else None
+
+
 class Fixes:
     """The community fixes file, rebuilt from the repo's main branch every few minutes. The last good
-    build is kept on disk, so a Forgejo restart never empties it."""
-    def __init__(self, folder, repo):
+    build is kept on disk, so a Forgejo restart never empties it. So are the times games' entries changed
+    and the app's releases with their dates, which say which reports a fix covers."""
+    def __init__(self, folder, repo, every=FIX_EVERY):
         self.path = Path(folder) / 'fixes.json'
+        self.changes_path = Path(folder) / 'fix-changes.json'
+        self.releases_path = Path(folder) / 'releases.json'
         self.repo = repo.rstrip('/')
+        self.every = every
         self.lock = threading.Lock()
+        self.data = self._load(self.path, {'schema': 1, 'version': '', **{name: {} for name in FIX_FILES}})
+        self.changes = self._load(self.changes_path, {})    # key -> when its entry last changed
+        self.release_dates = self._load(self.releases_path, {})   # '0.9.4' -> when it was published
+
+    @staticmethod
+    def _load(path, empty):
         try:
-            self.data = json.loads(self.path.read_text())
+            return json.loads(path.read_text())
         except (OSError, ValueError):
-            self.data = {'schema': 1, 'version': '', **{name: {} for name in FIX_FILES}}
+            return empty
+
+    @staticmethod
+    def _save(path, data):
+        tmp = path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(data, separators=(',', ':')))
+        tmp.replace(path)
 
     def get(self):
         with self.lock:
             return self.data
 
-    def keys(self):
-        data = self.get()
-        return {key for name in FIX_FILES for key in data.get(name, {})}
+    def changed(self):
+        with self.lock:
+            return dict(self.changes)
+
+    def releases(self):
+        with self.lock:
+            return dict(self.release_dates)
 
     def _fetch(self, url):
         with urllib.request.urlopen(url, timeout=20) as response:
@@ -289,21 +335,42 @@ class Fixes:
             if not isinstance(data, dict):
                 raise ValueError(f'{name}.json is not an object')
             built[name] = data
-        tmp = self.path.with_suffix('.tmp')
-        tmp.write_text(json.dumps(built, separators=(',', ':')))
-        tmp.replace(self.path)
+        old = self.get()
+        changes = self.changed()
+        if old.get('commit'):   # the first build is where the record starts, not a change
+            now = int(time.time())
+            for name in FIX_FILES:
+                before, after = old.get(name, {}), built[name]
+                changes.update({key: now for key in before.keys() | after.keys() if before.get(key) != after.get(key)})
+        self._save(self.path, built)
+        self._save(self.changes_path, changes)
         with self.lock:
-            self.data = built
+            self.data, self.changes = built, changes
         print(f'fixes {sha[:12]}', flush=True)
         return True
 
+    def refresh_releases(self):
+        owner_repo = urllib.parse.urlparse(self.repo).path.strip('/')
+        base = self.repo[:-len(owner_repo)].rstrip('/')
+        dates = {}
+        for release in self._fetch(f'{base}/api/v1/repos/{owner_repo}/releases?limit=50'):
+            number = version(release.get('tag_name', ''))
+            if number and not release.get('draft') and release.get('published_at'):
+                stamp = datetime.fromisoformat(release['published_at'].replace('Z', '+00:00')).timestamp()
+                dates['.'.join(map(str, number))] = int(stamp)
+        if dates != self.releases():
+            self._save(self.releases_path, dates)
+            with self.lock:
+                self.release_dates = dates
+
     def run(self):
         while True:
-            try:
-                self.refresh()
-            except Exception as error:   # keep the last good build; say why once per try
-                print(f'fixes: {error}', flush=True)
-            time.sleep(FIX_EVERY)
+            for step in (self.refresh, self.refresh_releases):
+                try:
+                    step()
+                except Exception as error:   # keep the last good build; say why once per try
+                    print(f'fixes: {error}', flush=True)
+            time.sleep(self.every)
 
 
 class Showcase:
@@ -911,35 +978,74 @@ def report_item(report):
                      for name in report['logs'])
     when = time.strftime('%d %b', time.gmtime(report['added']))
     what = html.escape(PROBLEMS.get(report['problem'], report['problem']))
-    return f'<li><span class="when">{when}</span><span class="what">{what}</span><span class="logs">{links}</span></li>'
+    app = f'<span class="app">{html.escape(report["app"])}</span>' if report['app'] else ''
+    tag = {'fixed': f'<span class="tag fix">Fixed in {html.escape(report["fixed_in"])}</span>',
+           'fix added': '<span class="tag fix">Fix added</span>',
+           'old': '<span class="tag">Older app, sent after the fix</span>'}.get(report['state'], '')
+    return (f'<li class="{report["state"].replace(" ", "-")}"><span class="when">{when}</span><span class="what">{what}</span>'
+            f'{app}{tag}<span class="logs">{links}</span></li>')
+
+
+def report_states(reports, changed, releases):
+    """Sets each report's state: fixed (a release fixed it), fix added (its game's fix data changed after it
+    was sent), old (sent after its game's first fix from an app older than the newest at the time), or open."""
+    dates = sorted((when, version(number)) for number, when in releases.items())
+    fixed_at = {}   # game -> when its first fix came out
+    for r in reports:
+        if r['fixed_in']:
+            when = releases.get('.'.join(map(str, version(r['fixed_in']) or ())), r['added'])
+            fixed_at[r['key']] = min(fixed_at.get(r['key'], when), when)
+    for key, when in changed.items():
+        fixed_at[key] = min(fixed_at.get(key, when), when)
+    for r in reports:
+        newest = max((number for when, number in dates if when <= r['added']), default=None)
+        app = version(r['app'])
+        if r['fixed_in']:
+            r['state'] = 'fixed'
+        elif r['key'] in changed and r['added'] < changed[r['key']]:
+            r['state'] = 'fix added'
+        elif r['key'] in fixed_at and r['added'] >= fixed_at[r['key']] and newest and not (app and app >= newest):
+            r['state'] = 'old'
+        else:
+            r['state'] = 'open'
+    return reports
 
 
 def page(store, fixes=None):
     """One row per game: whether players say it works, and the problems reported with their logs."""
     works = store.works()
     games = {}
-    for report in store.reports():
+    reports = report_states(store.reports(), fixes.changed() if fixes else {}, fixes.releases() if fixes else {})
+    for report in reports:
         game = games.setdefault(report['key'], {'name': report['name'], 'type': report['type'], 'reports': []})
         game['reports'].append(report)
     names = store.names()
     for key in works:
         name, kind = names.get(key, ('', ''))
         games.setdefault(key, {'name': name, 'type': kind, 'reports': []})
-    fixed = fixes.keys() if fixes else set()
-    rows = []
+    rows, fixing, try_again = [], 0, 0
     for key, game in sorted(games.items(), key=lambda item: (item[1]['name'] or item[0]).lower()):
         count = works.get(key, 0)
-        status = ('<span class="pill ok">Works</span>' if count else '') + \
-                 ('<span class="pill bad">Needs fixing</span>' if game['reports'] and key not in fixed else '') + \
-                 ('<span class="pill fix">Fix added</span>' if game['reports'] and key in fixed else '')
-        said = f'{count} {"player" if count == 1 else "players"}' if count else ''
-        reports = ''.join(report_item(r) for r in game['reports'][:6])
+        states = {r['state'] for r in game['reports']}
+        fixed_in = max((r['fixed_in'] for r in game['reports'] if r['fixed_in']), key=version, default='')
+        status = '<span class="pill ok">Works</span>' if count else ''
+        said = f'<small>{count} {"player" if count == 1 else "players"}</small>' if count else ''
+        if 'open' in states:
+            status += '<span class="pill bad">Needs fixing</span>'
+            fixing += 1
+        elif states:   # every report fixed, or sent from an older app after a fix
+            status += (f'<span class="pill fix">Fixed in {html.escape(fixed_in)}</span>' if fixed_in
+                       else '<span class="pill fix">Fix added</span>')
+            said = '<small class="again">Try it again</small>' + said
+            try_again += 1
+        shown = sorted(game['reports'], key=lambda r: (r['state'] != 'open', -r['id']))[:6]   # open ones first
+        items = ''.join(report_item(r) for r in shown)
         rows.append(f'<tr data-name="{html.escape((game["name"] or key).lower())}"><td><b>{html.escape(game["name"] or key)}</b>'
-                    f'<small>{html.escape(TYPE_NAMES.get(game["type"], ""))}</small></td><td>{status}<small>{said}</small></td>'
-                    f'<td><ul>{reports}</ul></td></tr>')
+                    f'<small>{html.escape(TYPE_NAMES.get(game["type"], ""))}</small></td><td>{status}{said}</td>'
+                    f'<td><ul>{items}</ul></td></tr>')
     body = ''.join(rows) or '<tr><td colspan="3" class="empty">Nothing reported yet.</td></tr>'
     return PAGE.replace('{rows}', body).replace('{works}', str(sum(1 for c in works.values() if c))) \
-        .replace('{fixing}', str(sum(1 for g in games.values() if g['reports'])))
+        .replace('{fixing}', str(fixing)).replace('{fixed}', str(try_again))
 
 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -954,16 +1060,19 @@ input{width:100%;padding:12px 16px;border-radius:12px;border:1px solid var(--lin
 table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden}
 th,td{text-align:left;padding:12px 16px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-size:12px;letter-spacing:1.5px;text-transform:uppercase}
 td small{display:block;color:var(--muted);font-size:12px;margin-top:2px}tr:last-child td{border-bottom:0}
-.pill{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12px;font-weight:600;margin-right:6px}
+.pill{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12px;font-weight:600;margin:0 6px 2px 0;white-space:nowrap}
+td small.again{color:var(--accent)}
 .ok{background:#4cc38a22;color:var(--ok)}.bad{background:#ff8a5c22;color:var(--bad)}.fix{background:#8f7bff22;color:var(--accent)}
 ul{list-style:none;margin:0;padding:0}li{display:flex;gap:10px;flex-wrap:wrap;padding:2px 0}
 .when{color:var(--muted);min-width:52px}.what{color:var(--soft)}.logs a{color:var(--accent);margin-right:8px;text-decoration:none}
 .logs a:hover{text-decoration:underline}.empty{color:var(--muted);text-align:center;padding:40px}
+.app{color:var(--muted);font-size:12px}.tag{color:var(--muted);font-size:12px;border:1px solid var(--line);border-radius:99px;padding:0 8px}
+.tag.fix{color:var(--accent);border-color:#8f7bff55}li.fixed .what,li.fix-added .what,li.old .what{color:var(--muted)}
 @media(max-width:700px){th:nth-child(3),td:nth-child(3){display:none}}
 </style></head><body><main>
 <h1>Ghost <span>VR</span> compatibility</h1>
-<p class="lead">Sent by players from Ghost VR on their PS5. A game shows Works once a player confirms it plays in the headset. A problem is listed with the logs of the run that went wrong, so it can be fixed.</p>
-<div class="stats"><div class="stat"><b>{works}</b><span>games work</span></div><div class="stat"><b>{fixing}</b><span>need fixing</span></div></div>
+<p class="lead">Sent by players from Ghost VR on their PS5. A game shows Works once a player confirms it plays in the headset. A problem is listed with the logs of the run that went wrong, so it can be fixed. When an update fixes it, the game says which version to try. After that, a report only counts when it comes from the newest Ghost VR.</p>
+<div class="stats"><div class="stat"><b>{works}</b><span>games work</span></div><div class="stat"><b>{fixing}</b><span>need fixing</span></div><div class="stat"><b>{fixed}</b><span>fixed, try again</span></div></div>
 <input id="q" placeholder="Find a game" autocomplete="off">
 <table><thead><tr><th>Game</th><th>Status</th><th>Problems reported</th></tr></thead><tbody id="rows">{rows}</tbody></table>
 </main><script>
@@ -980,6 +1089,9 @@ def main():
     ap.add_argument('--takeback')
     ap.add_argument('--console', default='')
     ap.add_argument('--works')
+    ap.add_argument('--fixed', help='the release that fixed --reports, or - for not fixed')
+    ap.add_argument('--reports', default='', help='report ids, comma separated')
+    ap.add_argument('--fixes-every', type=float, default=FIX_EVERY)
     ap.add_argument('--discord', help='JSON {token, review, public, owner, tickets}: the bot and its channels')
     ap.add_argument('--discord-api', default='https://discord.com/api/v10')
     ap.add_argument('--showcase-every', type=float, default=20)
@@ -995,7 +1107,15 @@ def main():
             raise SystemExit('--console takes 6 or more hex digits of the hash --works shows')
         print(f'{store.takeback(a.takeback, a.console)} removed')
         return
-    fixes = Fixes(a.data, a.fixes_repo)
+    if a.fixed:
+        if a.fixed != '-' and not version(a.fixed):
+            raise SystemExit('--fixed takes a release like 0.9.4, or - to clear')
+        ids = [int(i) for i in a.reports.split(',') if i.strip()]
+        if not ids:
+            raise SystemExit('--fixed needs --reports')
+        print(f'{store.mark_fixed("" if a.fixed == "-" else ".".join(map(str, version(a.fixed))), ids)} marked')
+        return
+    fixes = Fixes(a.data, a.fixes_repo, a.fixes_every)
     threading.Thread(target=fixes.run, daemon=True).start()
     showcase = Showcase(store, a.showcase_budget)
     ffprobe = shutil.which('ffprobe', path=os.path.dirname(a.ffmpeg) or None) if a.ffmpeg else None

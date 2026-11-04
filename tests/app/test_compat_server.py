@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 theghostonline
 """tools/compat_server.py against a fake Forgejo: a VR mod report is taken, the fixes file is built
-from main and carries the commit, a reported game with fix data shows "Fix added", and a false Works
-can be taken back by one console or whole. A showcase clip goes up in parts (one sent twice), waits in the
+from main and carries the commit, fix data that was there before a report isn't a fix but a change to it
+after the report is ("Fix added"), a report marked with the release that fixed it shows "Fixed in", a later
+report from an older app doesn't count and one from the newest does, and a false Works can be taken back
+by one console or whole. A showcase clip goes up in parts (one sent twice), waits in the
 private review post that mentions the owner, goes public on the owner's ✅, plays in ranges and is taken
 off Discord and the disk when its sender removes it; a file that isn't a video and a second copy are
 refused; the owner is added to a new private support thread."""
@@ -14,6 +16,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SHA = 'a' * 40
 FILES = {'gamedata': {'steam:1': {'exe': 'a.exe'}}, 'modrecipes': {'steam:1465360': {'game': 'SnowRunner'}}, 'uevrpacks': {}}
+MAIN = {'sha': SHA, 'files': FILES}   # what main holds now; the test moves it
+RELEASED = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 10))
 
 
 class Forgejo(BaseHTTPRequestHandler):
@@ -21,13 +25,17 @@ class Forgejo(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        sha, files = MAIN['sha'], MAIN['files']
         if self.path == '/api/v1/repos/theghostonline/Ghost-VR/branches/main':
-            body = {'commit': {'id': SHA}}
+            body = {'commit': {'id': sha}}
+        elif self.path == '/api/v1/repos/theghostonline/Ghost-VR/releases?limit=50':
+            body = [{'tag_name': 'v0.9.4-beta', 'published_at': RELEASED, 'prerelease': True, 'draft': False},
+                    {'tag_name': 'v0.9.5-beta', 'published_at': None, 'prerelease': True, 'draft': True}]
         else:
             name = self.path.rsplit('/', 1)[-1].removesuffix('.json')
-            if not self.path.startswith(f'/theghostonline/Ghost-VR/raw/commit/{SHA}/app/ghost-vr/src/data/') or name not in FILES:
+            if not self.path.startswith(f'/theghostonline/Ghost-VR/raw/commit/{sha}/app/ghost-vr/src/data/') or name not in files:
                 self.send_response(404); self.end_headers(); return
-            body = FILES[name]
+            body = files[name]
         data = json.dumps(body).encode()
         self.send_response(200); self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
 
@@ -118,7 +126,7 @@ def main():
     server = subprocess.Popen([sys.executable, '-I', str(ROOT / 'tools/compat_server.py'), '--data', data, '--port', str(port),
                                '--fixes-repo', f'http://127.0.0.1:{fake.server_port}/theghostonline/Ghost-VR',
                                '--discord', str(conf), '--discord-api', f'http://127.0.0.1:{discord.server_port}/api',
-                               '--showcase-every', '0.1'],
+                               '--showcase-every', '0.1', '--fixes-every', '0.2'],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     base = f'http://127.0.0.1:{port}/gvr'
     failed = 0
@@ -144,7 +152,8 @@ def main():
         stored = json.loads(call(f'{base}/v1/reports.json')[1])['reports'][0]
         expect('the report keeps the fixes version', stored['fixes'] == SHA[:12])
         expect('addresses scrubbed', 'x.x.x.x' in call(f'{base}/v1/reports/{stored["id"]}/session.log')[1])
-        expect('the page shows Fix added', 'Fix added' in call(f'{base}/')[1])
+        snow = row(call(f'{base}/')[1], 'SnowRunner')
+        expect('fix data from before the report is not a fix', 'Needs fixing' in snow and 'Fix added' not in snow)
         stopped = {**report, 'key': 'steam:2', 'name': 'Racer', 'type': 'uevr', 'problem': 'install',
                    'logs': {'app.log': 'job link steam:2: Archives.extract failed'}}
         expect('a stopped install is taken with the app log', call(f'{base}/v1/report', json.dumps(stopped).encode())[0] == 200)
@@ -159,6 +168,7 @@ def main():
         expect('one console taken back', one.strip() == '1 removed' and works.get('steam:450390') == 1)
         subprocess.run(cli + ['--takeback', 'steam:450390'], capture_output=True, text=True)
         expect('the whole game taken back', 'steam:450390' not in json.loads(call(f'{base}/v1/works.json')[1])['games'])
+        fixed(base, data, cli, stopped, expect)
         showcase(base, data, expect)
         previews(base, data, expect)
     finally:
@@ -170,6 +180,42 @@ def main():
                and 'report refused:' in out)
     print(f'compat server: {failed} failed' if failed else 'compat server: all passed')
     return 1 if failed else 0
+
+
+def row(page, name):
+    m = re.search(rf'<tr data-name="{re.escape(name.lower())}">.*?</tr>', page, re.S)
+    return m.group(0) if m else ''
+
+
+def fixed(base, data, cli, stopped, expect):
+    """Racer's install report gets fixed by 0.9.4 (released 10 s before the test); SnowRunner's mod entry changes."""
+    expect('release dates fetched', until(lambda: (Path(data) / 'releases.json').exists()))
+    expect('only published releases kept', json.loads((Path(data) / 'releases.json').read_text()).keys() == {'0.9.4'})
+    racer = next(r['id'] for r in json.loads(call(f'{base}/v1/reports.json')[1])['reports'] if r['key'] == 'steam:2')
+    out = subprocess.run(cli + ['--fixed', 'v0.9.4', '--reports', str(racer)], capture_output=True, text=True).stdout
+    page = call(f'{base}/')[1]
+    expect('a report marked fixed', out.strip() == '1 marked'
+           and json.loads(call(f'{base}/v1/reports.json')[1])['reports'][0]['fixed_in'] == '0.9.4')
+    expect('its game says which release to try', 'Fixed in 0.9.4<' in row(page, 'Racer') and 'Try it again' in row(page, 'Racer')
+           and 'Needs fixing' not in row(page, 'Racer'))
+    expect('the counts leave it out of need fixing', re.search(r'<b>1</b><span>need fixing', page)
+           and re.search(r'<b>1</b><span>fixed, try again', page))
+    older = {**stopped, 'app': '0.9.3'}
+    call(f'{base}/v1/report', json.dumps(older).encode())
+    racer_row = row(call(f'{base}/')[1], 'Racer')
+    expect('a later report from an older app does not count', 'Fixed in 0.9.4<' in racer_row
+           and 'Older app, sent after the fix' in racer_row)
+    newest = {**stopped, 'app': '0.9.4'}
+    call(f'{base}/v1/report', json.dumps(newest).encode())
+    expect('a later report from the newest app counts', 'Needs fixing' in row(call(f'{base}/')[1], 'Racer'))
+    subprocess.run(cli + ['--fixed', '-', '--reports', str(racer)], capture_output=True, text=True)
+    expect('a mark can be cleared', next(r for r in json.loads(call(f'{base}/v1/reports.json')[1])['reports']
+                                         if r['id'] == racer)['fixed_in'] == '')
+    MAIN.update(sha='b' * 40, files={**FILES, 'modrecipes': {'steam:1465360': {'game': 'SnowRunner', 'v': 2}}})
+    expect('fix data changed after the report is Fix added',
+           until(lambda: 'Fix added</span><small class="again">' in row(call(f'{base}/')[1], 'SnowRunner')))
+    changes = json.loads((Path(data) / 'fix-changes.json').read_text())
+    expect('only the changed entry is noted', list(changes) == ['steam:1465360'])
 
 
 def showcase(base, data, expect):

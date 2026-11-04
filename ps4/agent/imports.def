@@ -87,3 +87,4 @@ libkernel.sprx           sceKernelMprotect
 libkernel.sprx           scePthreadAttrSetaffinity
 libkernel.sprx           scePthreadAttrSetschedparam
 libkernel.sprx           scePthreadAttrSetinheritsched
+libkernel.sprx           scePthreadGetname

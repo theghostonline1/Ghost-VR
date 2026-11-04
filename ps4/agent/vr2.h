@@ -22,6 +22,11 @@ void vr2_reserve(void);
 void *vr2_dalloc_type(size_t size, size_t align, int type);
 int vr2_half_rate(void);
 void vr2_notify(const char *msg);
+/* waits going on (waitprof.c): noted as each starts, listed when the game stops sending frames */
+#define WAIT_EQUEUE 100 /* sceKernelWaitEqueue, for waitprof_enter */
+int waitprof_enter(int fn, u64 from, u64 up, u64 arg);
+void waitprof_leave(int slot);
+void waitprof_stalls(u64 min_us, const char *why);
 
 /* gen1.c */
 void gen1_install(const int handles[NLIBS]);

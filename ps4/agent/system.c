@@ -272,8 +272,12 @@ static void wait_report(u64 now) {
 s32 h_sceKernelWaitEqueue(void *eq, u8 *ev, s32 num, s32 *out, u32 *timo) {
   u64 t0 = now_us();
   u32 tv = timo ? *timo : 0;
+  u64 *fp = (u64 *)__builtin_frame_address(0), *cf = (u64 *)fp[0];
+  u64 up = cf && !((u64)cf & 7) && (u64)cf - (u64)fp < 0x100000 ? cf[1] : 0;
+  int slot = waitprof_enter(WAIT_EQUEUE, (u64)__builtin_return_address(0), up, (u64)eq);
   s32 rc = CALL_ORIG(s32(*)(void *, u8 *, s32, s32 *, u32 *), sceKernelWaitEqueue, eq, ev, num, out,
                      timo);
+  waitprof_leave(slot);
   if (g_vr.vr_active) {
     u64 t1 = now_us();
     int k = -1;

@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// TGOVR's WideNear frames on the host: hmd.c's widenear() and vr2.c's eye window (extracted from
+// the sources by run.sh into widenear_src.inc) and compose.c itself, fed Bravo Team's real frame
+// from a tester's log (11-04: one 2688x1512 texture holding wide L and R below, near L and R above).
+// Checks the layer pairing libSceHmd uses (its textures and uvs reordered 0, 2, 1, 3), each eye's
+// window and the near picture's cell in the constants the GPU gets.
+#include <stdarg.h>
+#include "agent.h"
+#include "vr2.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+static int fails;
+#define EXPECT(what, cond) do { if (!(cond)) { printf("FAIL %s\n", what); fails++; } else printf("ok   %s\n", what); } while (0)
+
+void agent_log(const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  printf("  log: ");
+  vprintf(fmt, ap);
+  printf("\n");
+  va_end(ap);
+}
+static int usleep_stub(u32 us) { (void)us; return 0; }
+int (*sceKernelUsleep)(u32) = (int (*)(u32))usleep_stub;
+struct vr_state g_vr;
+u32 vr_profile(void) { return PROFILE_PSVR2_FOV; } /* no lens mask: not what's tested */
+static struct hmd_fov g_fov = {1.2074f, 1.1813f, 1.2629f, 1.2629f}; /* Bravo Team's GetFieldOfView */
+const struct hmd_fov *vr_title_fov(void) { return &g_fov; }
+void *vr2_dalloc(size_t size, size_t align) { void *p = aligned_alloc(align, (size + align - 1) / align * align); memset(p, 0, size); return p; }
+void gen1_note_game_tsharp(const u32 *t) { (void)t; }
+int gen1_queue_ready(void) { return 1; }
+static u8 *g_mem_for_label;
+static u32 g_submits;
+int gen1_submit_acb(const u32 *cb, u32 ndw) { (void)cb; (void)ndw; g_submits++; return 0; }
+int psvr1_visible(int eye, int ch, float tx, float ty) { (void)eye; (void)ch; (void)tx; (void)ty; return 1; }
+u64 tsharp_base(const u32 *t) { return ((u64)t[0] | ((u64)(t[1] & 0xff) << 32)) << 8; }
+u32 tsharp_width(const u32 *t) { return (t[2] & 0x3fff) + 1; }
+u32 tsharp_height(const u32 *t) { return ((t[2] >> 14) & 0x3fff) + 1; }
+
+static struct vr_frame g_sub;
+static s32 submit(struct vr_frame *f, u64 *label, s64 flip_arg, const char *what) {
+  (void)label, (void)flip_arg, (void)what;
+  g_sub = *f;
+  return 0;
+}
+#define HMD_ERR_PARAMETER_NULL (-1)
+static void set_pose(struct vr_frame *f, const struct hmd_tracker_state *ts) { (void)f, (void)ts; }
+#include "widenear_src.inc"
+#include "compose.c"
+
+static void tsharp(u32 t[8], u64 base, u32 w, u32 h) { make_tsharp(t, base, w, h, w); }
+
+int main(void) {
+  /* the frame: StartWideNearWithOverlay #1 in the log (one texture for the four pictures) */
+  static u32 atlas[8], ov[2][8], sampler[4];
+  tsharp(atlas, 0x2368b0000, 2688, 1512);
+  tsharp(ov[0], 0x232060000, 1344, 1512);
+  tsharp(ov[1], 0x2338a0000, 1344, 1512);
+  struct hmd_widenear_param p;
+  memset(&p, 0, sizeof p);
+  for (int i = 0; i < 4; i++)
+    p.texture[i] = atlas;
+  p.sampler = sampler;
+  /* as the game handed them over (log: layer 0's uv L/R then layer 1's, read as entries 0-3) */
+  p.uv[0] = (struct hmd_eye_uv){0.1047f, 0.1980f, 0.1264f, 0.75f};
+  p.uv[1] = (struct hmd_eye_uv){0.2475f, 0.4949f, 0.1250f, 0.25f};
+  p.uv[2] = (struct hmd_eye_uv){0.1047f, 0.1980f, 0.3736f, 0.75f};
+  p.uv[3] = (struct hmd_eye_uv){0.2475f, 0.4949f, 0.3750f, 0.25f};
+  u64 label = 0;
+  p.frame_label = &label;
+  struct hmd_tracker_state ts;
+  memset(&ts, 0, sizeof ts);
+  struct hmd_overlay_param o;
+  memset(&o, 0, sizeof o);
+  o.texture[0] = ov[0], o.texture[1] = ov[1], o.sampler = sampler;
+  o.uv[0] = o.uv[1] = (struct hmd_eye_uv){0.4186f, 0.3959f, 0.5055f, 0.5f};
+  EXPECT("widenear takes the frame", widenear(&p, &ts, 1, &o, "StartWideNearWithOverlay") == 0);
+  struct vr_frame *f = &g_sub;
+  EXPECT("3 layers: wide, near, overlay", f->nlayers == 3 && f->layer[0].kind == LAYER_EYES &&
+                                           f->layer[1].kind == LAYER_NEAR && f->layer[2].kind == LAYER_OVERLAY);
+  EXPECT("wide layer = entries 0 and 2", f->layer[0].uv[0].offset_x == 0.1264f && f->layer[0].uv[1].offset_x == 0.3736f);
+  EXPECT("near layer = entries 1 and 3", f->layer[1].uv[0].offset_x == 0.125f && f->layer[1].uv[1].offset_x == 0.375f);
+  EXPECT("both eyes' wide pictures at one scale", f->layer[0].uv[0].scale_x == f->layer[0].uv[1].scale_x);
+
+  struct eye_window w[2];
+  for (int e = 0; e < 2; e++)
+    vr_eye_window(&f->layer[0], e, &w[e]);
+  printf("  wide windows: L %ux%u+%u+%u, R %ux%u+%u+%u\n", w[0].w, w[0].h, w[0].x, w[0].y, w[1].w, w[1].h, w[1].x, w[1].y);
+  EXPECT("both eyes' wide windows the same size", w[0].w == w[1].w && w[0].h == w[1].h);
+  EXPECT("left eye's wide picture in its quarter", w[0].x == 0 && w[0].w == 672 && w[0].y == 756 && w[0].h == 756);
+  EXPECT("right eye's wide picture in its quarter", w[1].x == 672 && w[1].w == 672 && w[1].y == 756);
+
+  struct compose_target t[1];
+  EXPECT("compose buffers", compose_init(1344, 1512, t, 1) == 0);
+  g_mem_for_label = g_c.mem;
+  /* the GPU's label: written as the pass ends; here before it's waited for */
+  struct eye_window out[2];
+  *(volatile u32 *)(g_c.mem + 0x4000) = g_c.seq + 1;
+  int rc = compose_frame(f, &t[0], out);
+  EXPECT("compose_frame submits one pass", rc == 0 && g_submits == 1);
+  for (int e = 0; e < 2; e++) {
+    struct cc *c = (struct cc *)(g_c.mem + (e ? 0x2400 : 0x2000));
+    float hx, hy, wx, wy;
+    memcpy(&hx, &c->layer[1].pad[0], 4), memcpy(&hy, &c->layer[1].pad[1], 4);
+    memcpy(&wx, &c->layer[0].pad[0], 4), memcpy(&wy, &c->layer[2].pad[1], 4);
+    printf("  eye %d: %ux%u, near cell tan +-%.4f x +-%.4f, near uv %.4f %.4f\n", e, c->w, c->h, hx, hy,
+           c->layer[1].ox, c->layer[1].oy);
+    EXPECT("near cell = its quarter of the texture (tan +-0.505)", hx > 0.50f && hx < 0.51f && hy > 0.50f && hy < 0.51f);
+    EXPECT("wide and overlay layers have no cell", wx > 1e29f && wy > 1e29f);
+    EXPECT("eye window at the near picture's sharpness (target size)", c->w == 1344 && c->h == 1512);
+    /* the near cell's edge in texels: inside its own quarter */
+    float u0 = c->layer[1].ox - hx * c->layer[1].sx, u1 = c->layer[1].ox + hx * c->layer[1].sx;
+    float v0 = c->layer[1].oy - hy * c->layer[1].sy, v1 = c->layer[1].oy + hy * c->layer[1].sy;
+    EXPECT("near cell stays in the eye's near quarter",
+           u0 >= (e ? 0.25f : 0.0f) - 1e-3f && u1 <= (e ? 0.5f : 0.25f) + 1e-3f && v0 >= -1e-3f && v1 <= 0.5f + 1e-3f);
+  }
+  printf(fails ? "test_widenear: %d failed\n" : "test_widenear: all passed\n", fails);
+  return fails != 0;
+}
