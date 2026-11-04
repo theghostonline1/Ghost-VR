@@ -140,6 +140,78 @@ function mergeInto(from, to) {
   }
 }
 
+// Fixes made after the runtime parts on the release, laid over what players already have as the app
+// starts (and before a tile is made), so a fix costs a small file instead of the whole runtime or a game's
+// reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
+// it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
+// a folder's mark says which it has.
+const FIX = '0.9.4-1';
+const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
+const OC_ZIP = '/app0/data/kit/opencomposite.zip';
+const FIX_MARK = '.ghostvr-fix';
+const OPENVR_DLL = /(^|\/)openvr_api\.dll$/i;
+
+const readJson = path => { try { return JSON.parse(FileSystem.readFile(path)); } catch { return null; } };
+
+/** The kit zip unpacked once into the cache. */
+async function staged(zip, name) {
+  const stage = `${DATA_DIR}/cache/${name}-${FIX}`;
+  if (!FileSystem.exists(stage) || !names(stage).some(entry => !entry.startsWith('.'))) {
+    if (FileSystem.exists(stage)) FileSystem.removeTree(stage);
+    FileSystem.mkdir(`${DATA_DIR}/cache`, {recursive: true});
+    await Archives.extract({sources: [zip], destination: stage, maxBytes: 64 * 1024 * 1024}).done;
+    // The unpacker's receipts would be copied along into a game's folder.
+    for (const entry of names(stage)) if (entry.startsWith('.ps5-react')) FileSystem.remove(`${stage}/${entry}`);
+  }
+  return stage;
+}
+
+/** Runtimes and tiles without this level's PS5XR, and OpenVR games without its OpenComposite. */
+function behind() {
+  const runtimes = [...names(RUNTIMES).filter(name => !name.includes('.')).map(name => `${RUNTIMES}/${name}`),
+    ...gameTitles().map(title => `${HOMEBREW}/${title}`)]
+    .filter(folder => FileSystem.exists(`${folder}/win`) && textOf(`${folder}/win/${FIX_MARK}`) !== FIX);
+  const games = gameTitles().filter(title => textOf(`${GAMES}/${title}/${FIX_MARK}`) !== FIX).map(title => {
+    const record = readJson(`${GAMES}/${title}/game.json`);
+    const dlls = (record?.files || []).map(file => file.path).filter(path => OPENVR_DLL.test(path))
+      .filter(path => FileSystem.exists(`${record.dir}/${path}`));
+    return {title, dir: record?.dir, dlls};
+  }).filter(game => game.dlls.length);
+  return {runtimes, games};
+}
+
+/** Brings every runtime, tile and OpenVR game up to FIX; run as the app starts and before a tile is made. */
+export async function applyRuntimeFix() {
+  if (!ON_CONSOLE) return;
+  const {runtimes, games} = behind();
+  if (!runtimes.length && !games.length) return;
+  const done = [];
+  try {
+    if (runtimes.length && FileSystem.exists(FIX_ZIP)) {
+      const stage = await staged(FIX_ZIP, 'runtime-fix');
+      for (const folder of runtimes) {
+        await tool('copy', {from: `${stage}/win`, to: `${folder}/win`});
+        FileSystem.writeFile(`${folder}/win/${FIX_MARK}`, FIX, {sync: true});
+        done.push(folder.slice(folder.lastIndexOf('/') + 1));
+      }
+    }
+    if (games.length && FileSystem.exists(OC_ZIP)) {
+      const stage = await staged(OC_ZIP, 'opencomposite');
+      for (const game of games) {
+        for (const dll of game.dlls) {
+          const dir = dll.includes('/') ? dll.slice(0, dll.lastIndexOf('/')) : '';
+          await tool('copy', {from: stage, to: dir ? `${game.dir}/${dir}` : game.dir});
+        }
+        FileSystem.writeFile(`${GAMES}/${game.title}/${FIX_MARK}`, FIX, {sync: true});
+        done.push(`${game.title} OpenComposite`);
+      }
+    }
+    if (done.length) note(`fix ${FIX}: ${done.join(', ')}`);
+  } catch (error) {
+    note(`fix ${FIX}: ${error.message} (done: ${done.join(', ') || 'none'})`);
+  }
+}
+
 // The PC runtime (Wine, the prefix template, PS5XR; about 800 MB unpacked). On a player's console it
 // comes from the release's own files the first time a PC game needs it: runtimes.json, which
 // engine/release.py writes with each file's size and SHA-256. It is unpacked beside its place and
@@ -218,6 +290,7 @@ async function buildTile(game, record, title, progress) {
   progress(0.4);
 
   await ensureRuntime(entry.runtime, progress);
+  await applyRuntimeFix();
   const wine = `${RUNTIMES}/${entry.runtime}/win`;
   if (FileSystem.exists(wine)) await tool('copy', {from: wine, to: `${tile}/win`});
   else if (ON_CONSOLE) throw new Error(`Ghost VR’s PC runtime (${entry.runtime}) isn’t on this console`);

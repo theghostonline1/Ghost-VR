@@ -916,7 +916,15 @@ static int do_crashes(void) {
   free(lines);
   free(text);
   prune_crashes(out);
-  say("ok {\"found\":%d,\"saved\":%d}", found, saved);
+  // The kernel's own firmware: the system's version number can be spoofed (testers on 10.01 and 10.60
+  // reported "12.090.001"), so reports take this one. The Mac has none.
+#ifdef GV_CONSOLE
+  const unsigned fw = kernel_get_fw_version() >> 16;
+#else
+  const unsigned fw = 0;
+#endif
+  if (fw) say("ok {\"found\":%d,\"saved\":%d,\"firmware\":\"%x.%02x\"}", found, saved, fw >> 8, fw & 0xff);
+  else say("ok {\"found\":%d,\"saved\":%d}", found, saved);
   return 0;
 }
 

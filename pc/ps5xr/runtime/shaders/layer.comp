@@ -116,10 +116,12 @@ void main()
     if (x >= p.rect.z || y >= p.rect.w)
         return;
     vec2 f = (vec2(x, y) + 0.5) / vec2(p.out_dim.xy);
+    /* The sub-image's corners; a negative size (an image upside down) runs from the far one. */
+    vec2 near = min(p.uv.xy, p.uv.xy + p.uv.zw), far = max(p.uv.xy, p.uv.xy + p.uv.zw);
     if (p.mode.x == TYPE_SHRINK) {
         vec2 half_texel = 0.5 / vec2(textureSize(src, 0).xy);
-        vec2 lo = p.uv.xy + half_texel, hi = p.uv.xy + p.uv.zw - half_texel;
-        vec2 centre = p.uv.xy + f * p.uv.zw, reach = 0.25 * p.uv.zw / vec2(p.out_dim.xy);
+        vec2 lo = near + half_texel, hi = far - half_texel;
+        vec2 centre = p.uv.xy + f * p.uv.zw, reach = 0.25 * abs(p.uv.zw) / vec2(p.out_dim.xy);
         vec3 sum = vec3(0.0);
         for (int j = 0; j < 4; j++) {
             vec2 at = centre + reach * vec2((j & 1) != 0 ? 1.0 : -1.0, (j & 2) != 0 ? 1.0 : -1.0);
@@ -139,7 +141,7 @@ void main()
     /* Bilinear taps stay inside the sub-image, so texels beside it (the other eye of a
      * side-by-side image, an atlas neighbour) never bleed in at the layer's edges. */
     vec2 texel = 0.5 / vec2(textureSize(src, 0).xy);
-    vec2 coord = clamp(p.uv.xy + st * p.uv.zw, p.uv.xy + texel, p.uv.xy + p.uv.zw - texel);
+    vec2 coord = clamp(p.uv.xy + st * p.uv.zw, near + texel, far - texel);
     vec4 c = textureLod(src, vec3(coord, float(p.mode.z)), 0.0);
     int flags = p.mode.y;
     if ((flags & FLAG_DECODE) != 0)

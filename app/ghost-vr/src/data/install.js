@@ -456,18 +456,33 @@ async function putVr(job, game, root, found, report) {
 const LAUNCH_FILE = '.ghostvr-launch.json';
 const readLaunch = root => { try { return JSON.parse(FileSystem.readFile(`${root}/${LAUNCH_FILE}`)); } catch { return null; } };
 
-/** Steam's program for a Steam download, asked for again when the folder came before Ghost VR kept it. */
+/** Steam's program for the game, asked for when the folder has none or one from before 0.9.4 (no "type":
+ * those took Steam's first entry, often the flat one, where 0.9.4 takes its VR entry). A folder of the
+ * player's own asks too when they're signed in: Steam's VR entry names the program and its -vr. */
 async function steamLaunch(job, game, root, report) {
-  if (!readLaunch(root) && game.i?.steam && steamState().signedIn && FileSystem.exists(`${root}/.playden-install.json`)) {
-    await downloadApp(job, game.i.steam, root, report, {launchOnly: true});
+  const before = readLaunch(root);
+  if (!(before && 'type' in before) && game.i?.steam && steamState().signedIn) {
+    try {
+      await downloadApp(job, game.i.steam, root, report, {launchOnly: true});
+    } catch (error) {
+      note(`launch ${game.k}: ${error.message}`);
+    }
   }
   const launch = readLaunch(root);
   return launch?.exe && FileSystem.exists(`${root}/${launch.exe}`) ? launch : null;
 }
 
+/** Unreal starts in VR with -vr, as Steam's VR entry for an Unreal game passes it; a game that starts in
+ * VR anyway ignores it. Roboquest VR stayed flat without it. */
+const VR_ARG = /(^|\s)-vr(\s|$)/i;
+const unrealVr = (method, exe, args) => (method === 'openvr' || method === 'openxr') && SHIPPING.test(exe || '') && !VR_ARG.test(args);
+
 /** 'opengl' for a program that only draws with OpenGL: it needs Mesa in its Wine prefix, and its frames
- * cross to PS5XR through OpenComposite's GL bridge. A program that imports Direct3D too stays on DXVK. */
+ * cross to PS5XR through OpenComposite's GL bridge. A program that imports Direct3D too stays on DXVK, and
+ * so does a Unity player (its <name>_Data beside it): it imports OpenGL but loads Direct3D 11 itself. */
 async function graphicsOf(root, exe) {
+  const unity = `${root}/${exe.replace(/\.exe$/i, '')}_Data`;
+  if (FileSystem.exists(unity)) return '';
   try {
     const {opengl, direct3d} = await tool('api', {path: `${root}/${exe}`});
     return opengl && !direct3d ? 'opengl' : '';
@@ -492,7 +507,12 @@ export async function runInstall(job, game, report) {
     if (job.source === 'folder') report('scan', 0);
     if (!FileSystem.exists(root)) throw new Error(`${root} isn’t there any more`);
   }
-  const found = await detectGame(root, list, game.t, pause, realVrOnConsole());
+  // Detection reads the game's own files: one Ghost VR put there (UEVR's openxr_loader.dll beside the
+  // program) would look like the game's own VR on a reinstall.
+  const earlier = readGameFile(root);
+  const ours = new Set((earlier?.files || []).filter(file => !file.original).map(file => `${root}/${file.path}`));
+  const own = path => list(path).filter(entry => !ours.has(`${path}/${entry.name}`));
+  const found = await detectGame(root, own, game.t, pause, realVrOnConsole());
   if (!found.method) throw new Error(`No VR files in ${root}, and it isn’t an Unreal or RE Engine game`);
   const launch = await steamLaunch(job, game, root, report);
   // Steam often names an Unreal game's small launcher, which only starts its Shipping program, and a tile
@@ -502,12 +522,16 @@ export async function runInstall(job, game, report) {
   const chosen = gameData(game.k).exe || recipeExe(recipe, found.scan.exes) || (launcher ? found.exe : launch?.exe) || found.exe;
   if (!chosen) throw new Error(`No game program in ${root}`);
   report('vr', 0);
-  const before = readGameFile(root);
+  // Set up for another method before (Roboquest VR went to UEVR, and is native VR): that method's files
+  // come out first, or UEVR's loader would still start over the game's own VR.
+  const moved = earlier && earlier.method !== found.method;
+  if (moved) restoreFolder(root);
+  const before = moved ? {...earlier, files: [], version: null} : earlier;
   const {placed, version, exe: named} = await putVr(job, game, root, {...found, exe: chosen, before}, report);
   const exe = gameData(game.k).exe || named || chosen;
   const record = {key: game.k, name: game.n, exe, method: found.method, source: before?.source || job.source, dir: root,
     steam_dir: chooseSteamDir(found.scan, exe),
-    args: [recipe?.args, launch?.args].filter(Boolean).join(' '),
+    args: [recipe?.args, launch?.args, unrealVr(found.method, exe, launch?.args || '') && '-vr'].filter(Boolean).join(' '),
     overrides: recipe?.overrides || undefined,
     graphics: await graphicsOf(root, exe),
     eac: found.scan.eac || undefined,

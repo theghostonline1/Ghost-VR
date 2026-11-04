@@ -787,7 +787,9 @@ static bool rgba_order(VkFormat f)
     return f == VK_FORMAT_R8G8B8A8_SRGB || f == VK_FORMAT_R8G8B8A8_UNORM;
 }
 
-/* A layer's sub-image: its swapchain, checked as xrEndFrame must. */
+/* A layer's sub-image: its swapchain, checked as xrEndFrame must. A negative height is an image upside
+ * down, as SteamVR's runtime takes it: OpenComposite passes a Unity game's flipped bounds (vMin 1, vMax 0)
+ * on that way, and BONEWORKS had every frame refused. The copy and the layer pass both read it turned over. */
 static XrResult sub_image(const XrSwapchainSubImage *si, ps5xr_swapchain **out)
 {
     ps5xr_swapchain *sc = sc_get(si->swapchain);
@@ -797,10 +799,10 @@ static XrResult sub_image(const XrSwapchainSubImage *si, ps5xr_swapchain **out)
         return XR_ERROR_LAYER_INVALID;
     if (si->imageArrayIndex >= sc->layers)
         return XR_ERROR_VALIDATION_FAILURE;
-    if (si->imageRect.offset.x < 0 || si->imageRect.offset.y < 0 ||
-        si->imageRect.offset.x + si->imageRect.extent.width > (int32_t)sc->width ||
-        si->imageRect.offset.y + si->imageRect.extent.height > (int32_t)sc->height ||
-        si->imageRect.extent.width <= 0 || si->imageRect.extent.height <= 0)
+    const XrRect2Di *r = &si->imageRect;
+    const int32_t top = r->extent.height < 0 ? r->offset.y + r->extent.height : r->offset.y;
+    if (r->offset.x < 0 || top < 0 || r->offset.x + r->extent.width > (int32_t)sc->width ||
+        top + abs(r->extent.height) > (int32_t)sc->height || r->extent.width <= 0 || r->extent.height == 0)
         return XR_ERROR_SWAPCHAIN_RECT_INVALID;
     *out = sc;
     return XR_SUCCESS;
@@ -1164,7 +1166,7 @@ static XrResult layer_jobs(ps5xr_session *s, const XrFrameEndInfo *info, const X
  * blit only reads 2 x 2 texels for each output pixel, which drops what the game rendered. */
 static bool bigger_than_eye(const ps5xr_session *s, const XrSwapchainSubImage *si)
 {
-    return (uint32_t)si->imageRect.extent.width > s->eye_w || (uint32_t)si->imageRect.extent.height > s->eye_h;
+    return (uint32_t)si->imageRect.extent.width > s->eye_w || (uint32_t)abs(si->imageRect.extent.height) > s->eye_h;
 }
 
 static void shrink_job(const ps5xr_session *s, int e, const XrSwapchainSubImage *si, ps5xr_swapchain *sc,

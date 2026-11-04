@@ -255,6 +255,16 @@ static int appinfo_with_hands(int pid, u8 *info, size_t size) {
   }
   return rc;
 }
+/* 10.x's VrHand (an older build) makes the same check through the unsized call. */
+static int appinfo_with_hands_unsized(int pid, u8 *info) {
+  int rc = sceKernelGetAppInfo(pid, info);
+  if (rc == 0 && info) {
+    *(u32 *)(info + 0x4c) |= 0x04000400;
+    if (info[0x4b] == 1)
+      info[0x4b] = 0;
+  }
+  return rc;
+}
 
 /* Its threads are PS5-side, its messages go to the log, it gets an SDK version and the foreground
  * status as the other PS5 libraries do. */
@@ -267,6 +277,7 @@ void ps5compat_install_hand(int h) {
   vr2_override(h, NID_sceKernelGetProsperoCompiledSdkVersion, (void *)sdk_version);
   vr2_override(h, NID_sceSystemServiceGetStatus, (void *)status_foreground);
   vr2_override(h, NID_sceKernelGetAppInfoSized, (void *)appinfo_with_hands);
+  vr2_override(h, NID_sceKernelGetAppInfo, (void *)appinfo_with_hands_unsized);
   vr2_override(h, NID_scePthreadAttrSetaffinity, (void *)attr_affinity);
   vr2_override(h, NID_scePthreadAttrSetschedparam, (void *)attr_sched);
   vr2_override(h, NID_scePthreadAttrSetinheritsched, (void *)attr_inherit);

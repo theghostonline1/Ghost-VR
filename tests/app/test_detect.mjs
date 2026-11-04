@@ -22,6 +22,9 @@ const CASES = [
   ['ue4-flat', 'uevr', 'uevr', 'MyGame/Binaries/Win64/MyGame-Win64-Shipping.exe'],
   ['ue4-flat', null, 'uevr', 'MyGame/Binaries/Win64/MyGame-Win64-Shipping.exe'],
   ['ue4-vr', 'openvr', 'openvr', 'VrGame/Binaries/Win64/VrGame-Win64-Shipping.exe'],
+  // Listed as OpenVR, ships OpenXR in Unreal's plugin folder (Roboquest VR): native, not UEVR.
+  ['ue4-openxr', 'openvr', 'openxr', 'RoboGame/Binaries/Win64/RoboGame-Win64-Shipping.exe'],
+  ['ue4-openxr', null, 'uevr', 'RoboGame/Binaries/Win64/RoboGame-Win64-Shipping.exe'],
   ['re-engine', 'refw', 'refw', 're7.exe'],
   ['re-engine', null, 'refw', 're7.exe'],
   ['re-engine-modded', 'refw', 'refw', 're7.exe'],

@@ -943,6 +943,45 @@ int main(void)
         CHECK(pixel(out, 0, eye_w / 2, eye_h / 2)[3] == 255, "filtered base opaque");
     }
 
+    /* 14. A base flipped by a negative height, as OpenComposite passes on a Unity game's bounds (vMin 1,
+     * vMax 0; BONEWORKS): SteamVR's runtime takes it as upside down, so the headset shows it turned over. */
+    {
+        frame_with_projection(stage_space);
+        draw(&proj, (texture[2]){quad4, quad4}, VK_FORMAT_R8G8B8A8_UNORM);
+        for (int e = 0; e < 2; e++)
+            pv[e].subImage.imageRect = (XrRect2Di){{0, (int32_t)eye_h}, {(int32_t)eye_w, -(int32_t)eye_h}};
+        L[0] = (void *)&layer_proj;
+        out = end(L, 1);
+        for (int e = 0; out && e < 2; e++) {
+            CHECK(!memcmp(pixel(out, e, eye_w / 4, eye_h / 4), (uint8_t[]){0, 0, 255, 255}, 4), "flipped base top-left");
+            CHECK(!memcmp(pixel(out, e, eye_w * 3 / 4, eye_h / 4), (uint8_t[]){255, 255, 255, 255}, 4), "flipped base top-right");
+            CHECK(!memcmp(pixel(out, e, eye_w / 4, eye_h * 3 / 4), (uint8_t[]){255, 0, 0, 255}, 4), "flipped base bottom-left");
+        }
+    }
+
+    /* 15. A flipped quad (OpenComposite's skybox override) through the layer pass, and one whose flip
+     * leaves the image: still refused. */
+    {
+        frame_with_projection(view_space);
+        const texture flipped = {{{0, 0, 255, 255}, {255, 255, 255, 255}, {255, 0, 0, 255}, {0, 255, 0, 255}}, 1};
+        r = ref_quad(pose_at(0, 0, -1, 0, 0), 0.4, 0.2, &flipped, 0);
+        r.tw = 128;
+        q = xr_quad(view_space, &r, (XrSwapchainSubImage){quads.h, {{0, 64}, {128, -64}}, 0});
+        L[0] = (void *)&layer_proj;
+        L[1] = (void *)&q;
+        out = end(L, 2);
+        compare("flipped quad", out, views_in, base_rgba, &r, 1, 0, NULL);
+
+        frame_with_projection(view_space);
+        q = xr_quad(view_space, &r, (XrSwapchainSubImage){quads.h, {{0, 32}, {128, -64}}, 0});
+        XrFrameEndInfo ei = {XR_TYPE_FRAME_END_INFO};
+        ei.displayTime = frame_time;
+        ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+        ei.layerCount = 2;
+        ei.layers = L;
+        CHECK(xrEndFrame(ss, &ei) == XR_ERROR_SWAPCHAIN_RECT_INVALID, "a flip past the image's top");
+    }
+
     XR(xrRequestExitSession(ss));
     printf("%s: %d failure(s)\n", failures ? "FAIL" : "ok", failures);
     return failures != 0;

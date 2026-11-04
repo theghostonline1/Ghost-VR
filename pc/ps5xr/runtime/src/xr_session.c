@@ -264,8 +264,10 @@ static XrResult XRAPI_CALL x_CreateSession(XrInstance instance, const XrSessionC
     s->local_after_us = psvr2_now_us() + 1500000;
     s->last_worn = -1;
     s->floor_y = cfg_float("floor_y", 0.0f);
-    s->grip_pitch_deg = cfg_float("grip_pitch", 0.0f);
-    s->aim_pitch_deg = cfg_float("aim_pitch", 0.0f);
+    /* A Sense controller points about 32 degrees lower than the grip and aim poses games draw hands at
+     * (measured in Half-Life: Alyx by a tester; testers saw the same in every PC game at 0). */
+    s->grip_pitch_deg = cfg_float("grip_pitch", 32.0f);
+    s->aim_pitch_deg = cfg_float("aim_pitch", 32.0f);
     s->grip_offset[0] = cfg_float("grip_x", 0.0f);
     s->grip_offset[1] = cfg_float("grip_y", 0.0f);
     s->grip_offset[2] = cfg_float("grip_z", 0.0f);

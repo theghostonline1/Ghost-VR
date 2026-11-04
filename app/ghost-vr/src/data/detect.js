@@ -95,6 +95,10 @@ export function chooseMethod(scan, hint = null) {
   if (hint === 'mod') return 'mod';
   const {strong, weak} = methodsIn(scan);
   if (hint && (strong.includes(hint) || weak.includes(hint))) return hint;
+  // The catalog knows the game is native VR but can name the other API (Roboquest VR is listed as
+  // OpenVR and ships OpenXR in Unreal's plugin folder): its own runtime then, not UEVR over it.
+  const native = {openvr: 'openxr', openxr: 'openvr'}[hint];
+  if (native && (strong.includes(native) || weak.includes(native))) return native;
   return strong[0] || weak[0] || null;
 }
 

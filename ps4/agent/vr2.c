@@ -172,7 +172,22 @@ static struct {
   int hidden; /* above the game's size: the game is told its size as it is */
   s64 spare, spare_end; /* hidden: the rest of that segment, for what the game can't fit */
   s64 keep;             /* hidden: RESERVE_HIDE at the top of its range, freed as VR starts */
+  int took_back;        /* hidden: that hold came off the top of the game's own block (take_back) */
 } g_res;
+
+/* Some games have all their direct memory set aside, allocated but not yet mapped, before any of
+ * their code runs. Squadrons sizes its use of it from the size it is told, so the top of that block
+ * can be taken back; Tetris Effect uses all of it (GPU page fault), so this is only done for titles
+ * known to allow it (PROFILE_TAKE_BACK). 0 when the top `len` of such a block came back. */
+static int take_back(size_t total, size_t len) {
+  s64 q[3], top = (s64)(total - len);
+  if (!(vr_profile() & PROFILE_TAKE_BACK) || total <= len || sceKernelDirectMemoryQuery(top, 0, q, sizeof q) != 0 ||
+      q[0] > top || q[1] != (s64)total || sceKernelReleaseDirectMemory(top, len) != 0)
+    return -1;
+  LOG("mem: %lu MB taken back from the top of a block allocated before the game started (0x%lx-0x%lx)",
+      len >> 20, q[0], q[1]);
+  return 0;
+}
 
 /* A PS4 game's direct memory container on this system holds 512 MB more than the size the game is
  * told: the segment the kernel sets up for SISR. It follows the game's memory physically but has
@@ -209,6 +224,13 @@ static int reserve_hidden(size_t total, size_t size) {
                                           0x200000, 0, &keep);
   if (krc != 0)
     krc = sceKernelAllocateDirectMemory(0, (s64)total, RESERVE_HIDE, 0x200000, 0, &keep);
+  /* Nothing free in the game's range (Squadrons: all 5608 MB set aside before it ran, so the PS VR2
+   * libraries found 8 MB): the hold comes off that block's top, and the game is told that much less. */
+  if (krc != 0 && take_back(total, RESERVE_HIDE) == 0) {
+    krc = sceKernelAllocateDirectMemory((s64)(total - RESERVE_HIDE), (s64)total, RESERVE_HIDE, 0x200000, 0,
+                                        &keep);
+    g_res.took_back = krc == 0;
+  }
   g_res.keep = krc == 0 ? keep : 0;
   LOG("mem: %lu MB direct memory, %lu MB reserved at 0x%lx, mapped at 0x%lx, %lu MB spare; %lu MB "
       "held for the PS VR2 libraries -> 0x%x at 0x%lx", total >> 20, size >> 20, phys, (u64)va,
@@ -228,17 +250,10 @@ void vr2_reserve(void) {
   if (reserve_hidden(total, size) == 0)
     return;
   sceKernelAvailableDirectMemorySize(0, (s64)total, 0x10000, &fs, &free_sz);
-  /* Some games have all their direct memory set aside, allocated but not yet mapped, before any
-   * of their code runs. Squadrons sizes its use of it from the size it is told, so the top of that
-   * block can be taken back for the reserve; Tetris Effect uses all of it (GPU page fault), so
-   * this is only done for titles known to allow it (PROFILE_TAKE_BACK). */
+  /* A block set aside before the game ran gives the reserve its top (take_back). */
   s64 q[3];
-  s64 top = (s64)(total - size - RESERVE_HIDE);
-  if ((vr_profile() & PROFILE_TAKE_BACK) && free_sz < size && total > size + RESERVE_HIDE &&
-      sceKernelDirectMemoryQuery(top, 0, q, sizeof q) == 0 &&
-      q[0] <= top && q[1] == (s64)total && sceKernelReleaseDirectMemory(top, size + RESERVE_HIDE) == 0)
-    LOG("mem: %lu MB taken back from the top of a block allocated before the game started (0x%lx-0x%lx)",
-        (size + RESERVE_HIDE) >> 20, q[0], q[1]);
+  if (free_sz < size)
+    take_back(total, size + RESERVE_HIDE);
   if (total < size + RESERVE_HIDE ||
       sceKernelAllocateDirectMemory((s64)(total - size), (s64)total, size, 0x200000, 0, &phys) != 0 ||
       phys != (s64)(total - size) || sceKernelMapDirectMemory(&va, size, 0x33, 0, phys, 0x200000) != 0) {
@@ -313,6 +328,8 @@ size_t h_sceKernelGetDirectMemorySize(void) {
   LOG_FIRST(nq, 4, "mem: the game asks for its direct memory size");
   if (g_res.size && !g_res.hidden && real > g_res.size + RESERVE_HIDE)
     return reserve_reported();
+  if (g_res.hidden && g_res.took_back)
+    return real - RESERVE_HIDE;
   return real;
 }
 

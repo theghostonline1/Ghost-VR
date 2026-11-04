@@ -105,11 +105,15 @@ function agentRun(titleId) {
 export async function saveCrashes() {
   if (!ON_CONSOLE) return;
   try {
-    await tool('crashes', {out: CRASHES});
+    kernelFirmware = (await tool('crashes', {out: CRASHES})).firmware || null;
   } catch (error) {
     note(`crashes: ${error.message}`);
   }
 }
+
+// The kernel's firmware (gv-tool reads it with the crashes): the system's own number can be spoofed,
+// and testers on 10.01 and 10.60 sent "12.090.001".
+let kernelFirmware = null;
 
 /** The kernel's newest crash block for one of these titles from the last week. */
 function kernelCrash(titles) {
@@ -167,7 +171,8 @@ function newestIn(root, sub, pattern) {
 function context(game, extra = []) {
   let device = {};
   try { device = DeviceInfo.get() || {}; } catch { /* the preview has none */ }
-  return [`app ${APP_VERSION}`, `fixes ${fixesVersion()}`, `firmware ${device.firmware || '?'}`, `model ${device.model || '?'}`,
+  const firmware = kernelFirmware ? `${kernelFirmware} (system says ${device.firmware || '?'})` : device.firmware || '?';
+  return [`app ${APP_VERSION}`, `fixes ${fixesVersion()}`, `firmware ${firmware}`, `model ${device.model || '?'}`,
     `game ${game.k} ${game.n} (${game.t})`, ...extra].join('\n');
 }
 

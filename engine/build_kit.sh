@@ -16,6 +16,13 @@ zip -qj9X "$kit/uevr-loader.zip" pc/uevr_loader/out/version.dll
 zip -qj9X "$kit/refw-settings.zip" pc/refw/ps5vr_settings.lua
 # RE Engine plays its movies through Media Foundation, which Wine here doesn't have (pc/nullmedia)
 zip -qj9X "$kit/mfreadwrite.zip" pc/nullmedia/out/MFReadWrite.dll
+# PS5XR changes since the runtime parts on the release (tiles.js applyRuntimeFix): laid over every
+# runtime and tile, so a fix doesn't cost players the whole 300 MB runtime again.
+fix=$(mktemp -d)
+mkdir -p "$fix/win/wine/lib/wine/x86_64-unix"
+cp pc/wineopenxr/out-unix/wineopenxr.prx "$fix/win/wine/lib/wine/x86_64-unix/"
+( cd "$fix" && zip -qr9X "$OLDPWD/$kit/runtime-fix.zip" win )
+rm -rf "$fix"
 [[ -f engine/out/gv-tool.elf ]] && cp engine/out/gv-tool.elf "$kit/"
 # Mozilla's CA list, the date and hash Playden pins, for Steam's TLS (gv_steam.cpp).
 ca=$kit/cacert.pem

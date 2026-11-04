@@ -1636,7 +1636,7 @@ index 5f06605..1a6eeae 100644
  #define APISTR(str) (CHAR_CONV.to_bytes(str))
  #endif
 diff --git a/OpenOVR/Reimpl/BaseCompositor.cpp b/OpenOVR/Reimpl/BaseCompositor.cpp
-index da173a8..750a94a 100644
+index da173a8..d6f9629 100644
 --- a/OpenOVR/Reimpl/BaseCompositor.cpp
 +++ b/OpenOVR/Reimpl/BaseCompositor.cpp
 @@ -26,6 +26,7 @@ using glm::vec4;
@@ -1683,7 +1683,20 @@ index da173a8..750a94a 100644
  }
  
  void BaseCompositor::FadeToColor(float fSeconds, float fRed, float fGreen, float fBlue, float fAlpha, bool bBackground)
-@@ -405,27 +420,27 @@ void BaseCompositor::CompositorBringToFront()
+@@ -390,6 +405,12 @@ float BaseCompositor::GetCurrentGridAlpha()
+ 
+ ovr_enum_t BaseCompositor::SetSkyboxOverride(const Texture_t* pTextures, uint32_t unTextureCount)
+ {
++	// SteamVR's C# plugin sends its skybox faces as they are, empty ones included (Demeo's first scene
++	// crashed reading one): a texture with no handle is refused instead of read.
++	for (uint32_t i = 0; pTextures && i < unTextureCount; i++) {
++		if (!pTextures[i].handle)
++			return VRCompositorError_InvalidTexture;
++	}
+ 	return BackendManager::Instance().SetSkyboxOverride(pTextures, unTextureCount);
+ }
+ 
+@@ -405,27 +426,27 @@ void BaseCompositor::CompositorBringToFront()
  
  void BaseCompositor::CompositorGoToBack()
  {
@@ -1716,7 +1729,7 @@ index da173a8..750a94a 100644
  }
  
  bool BaseCompositor::CanRenderScene()
-@@ -435,22 +450,22 @@ bool BaseCompositor::CanRenderScene()
+@@ -435,22 +456,22 @@ bool BaseCompositor::CanRenderScene()
  
  void BaseCompositor::ShowMirrorWindow()
  {
@@ -1743,7 +1756,7 @@ index da173a8..750a94a 100644
  }
  
  bool BaseCompositor::ShouldAppRenderWithLowResources()
-@@ -497,22 +512,26 @@ void BaseCompositor::ReleaseMirrorTextureD3D11(void* pD3D11ShaderResourceView)
+@@ -497,22 +518,26 @@ void BaseCompositor::ReleaseMirrorTextureD3D11(void* pD3D11ShaderResourceView)
  
  ovr_enum_t BaseCompositor::GetMirrorTextureGL(EVREye eEye, glUInt_t* pglTextureId, glSharedTextureHandle_t* pglSharedTextureHandle)
  {
@@ -1774,7 +1787,7 @@ index da173a8..750a94a 100644
  }
  
  uint32_t BaseCompositor::GetVulkanInstanceExtensionsRequired(char* pchValue, uint32_t unBufferSize)
-@@ -555,12 +574,12 @@ ovr_enum_t BaseCompositor::SubmitExplicitTimingData()
+@@ -555,12 +580,12 @@ ovr_enum_t BaseCompositor::SubmitExplicitTimingData()
  
  bool BaseCompositor::IsMotionSmoothingSupported()
  {
@@ -1789,7 +1802,7 @@ index da173a8..750a94a 100644
  }
  
  bool BaseCompositor::IsCurrentSceneFocusAppLoading()
-@@ -598,5 +617,7 @@ ovr_enum_t BaseCompositor::GetLastPosePredictionIDs(uint32_t* pRenderPosePredict
+@@ -598,5 +623,7 @@ ovr_enum_t BaseCompositor::GetLastPosePredictionIDs(uint32_t* pRenderPosePredict
  
  ovr_enum_t BaseCompositor::GetPosesForFrame(uint32_t unPosePredictionID, TrackedDevicePose_t* pPoseArray, uint32_t unPoseArrayCount)
  {
@@ -2542,7 +2555,7 @@ index 9814616..8629439 100644
 +	STUB_ANSWER();
  }
 diff --git a/OpenOVR/Reimpl/BaseSystem.cpp b/OpenOVR/Reimpl/BaseSystem.cpp
-index 60b5264..0f2f88b 100644
+index 60b5264..ad2e64d 100644
 --- a/OpenOVR/Reimpl/BaseSystem.cpp
 +++ b/OpenOVR/Reimpl/BaseSystem.cpp
 @@ -130,7 +130,7 @@ bool BaseSystem::GetTimeSinceLastVsync(float* pfSecondsSinceLastVsync, uint64_t*
@@ -2554,7 +2567,23 @@ index 60b5264..0f2f88b 100644
  }
  
  void BaseSystem::GetDXGIOutputInfo(int32_t* adapterIndex)
-@@ -660,7 +660,7 @@ bool BaseSystem::PollNextEventWithPose(ETrackingUniverseOrigin eOrigin, VREvent_
+@@ -548,6 +548,15 @@ void BaseSystem::_OnPostFrame()
+ 	if (inputSystem) {
+ 		inputSystem->InternalUpdate();
+ 	}
++
++	// SteamVR sends a game that reads the legacy controller state its button presses as events too
++	// (VREvent_ButtonPress and the rest), and some act only on those: Google Earth VR's tour never
++	// started. Upstream lost them with the LibOVR backend. A game that never reads the legacy state
++	// gets none, so it isn't made to load the legacy manifest.
++	if (inputSystem && legacyStateRead) {
++		CheckControllerEvents(leftHandIndex, lastHandState[0]);
++		CheckControllerEvents(rightHandIndex, lastHandState[1]);
++	}
+ }
+ 
+ void BaseSystem::_EnqueueEvent(const VREvent_t& e)
+@@ -660,7 +669,7 @@ bool BaseSystem::PollNextEventWithPose(ETrackingUniverseOrigin eOrigin, VREvent_
  
  const char* BaseSystem::GetEventTypeNameFromEnum(EVREventType eType)
  {
@@ -2563,7 +2592,15 @@ index 60b5264..0f2f88b 100644
  }
  
  HiddenAreaMesh_t BaseSystem::GetHiddenAreaMesh(EVREye eEye, EHiddenAreaMeshType type)
-@@ -782,12 +782,12 @@ const char* BaseSystem::GetControllerAxisTypeNameFromEnum(EVRControllerAxisType
+@@ -674,6 +683,7 @@ bool BaseSystem::GetControllerState(vr::TrackedDeviceIndex_t controllerDeviceInd
+ 		OOVR_ABORT("Bad controller state size - was the host compiled with an older version of OpenVR?");
+ 
+ 	memset(controllerState, 0, controllerStateSize);
++	legacyStateRead = true;
+ 
+ 	if (!inputSystem) {
+ 		inputSystem = GetBaseInput();
+@@ -782,12 +792,12 @@ const char* BaseSystem::GetControllerAxisTypeNameFromEnum(EVRControllerAxisType
  
  bool BaseSystem::CaptureInputFocus()
  {
@@ -2578,7 +2615,7 @@ index 60b5264..0f2f88b 100644
  }
  
  bool BaseSystem::IsInputFocusCapturedByAnotherProcess()
-@@ -797,12 +797,12 @@ bool BaseSystem::IsInputFocusCapturedByAnotherProcess()
+@@ -797,12 +807,12 @@ bool BaseSystem::IsInputFocusCapturedByAnotherProcess()
  
  uint32_t BaseSystem::DriverDebugRequest(vr::TrackedDeviceIndex_t unDeviceIndex, const char* pchRequest, char* pchResponseBuffer, uint32_t unResponseBufferSize)
  {
@@ -2593,7 +2630,7 @@ index 60b5264..0f2f88b 100644
  }
  
  void BaseSystem::AcknowledgeQuit_Exiting()
-@@ -812,12 +812,14 @@ void BaseSystem::AcknowledgeQuit_Exiting()
+@@ -812,12 +822,14 @@ void BaseSystem::AcknowledgeQuit_Exiting()
  
  void BaseSystem::AcknowledgeQuit_UserPrompt()
  {
@@ -2610,7 +2647,7 @@ index 60b5264..0f2f88b 100644
  }
  
  const char* BaseSystem::GetRuntimeVersion()
-@@ -839,12 +841,12 @@ HmdMatrix44_t BaseSystem::GetProjectionMatrix(EVREye eye, float znear, float zfa
+@@ -839,12 +851,12 @@ HmdMatrix44_t BaseSystem::GetProjectionMatrix(EVREye eye, float znear, float zfa
  
  void BaseSystem::PerformanceTestEnableCapture(bool bEnable)
  {
@@ -2625,6 +2662,22 @@ index 60b5264..0f2f88b 100644
  }
  
  // Tracking origin stuff
+diff --git a/OpenOVR/Reimpl/BaseSystem.h b/OpenOVR/Reimpl/BaseSystem.h
+index 53ec201..d7037ea 100644
+--- a/OpenOVR/Reimpl/BaseSystem.h
++++ b/OpenOVR/Reimpl/BaseSystem.h
+@@ -27,6 +27,11 @@ private:
+ 
+ 	bool blockingInputsUntilRelease[2] = { false, false };
+ 
++	// Each hand's legacy state at the last frame, for the button events; kept only once the game has
++	// read the legacy state itself.
++	vr::VRControllerState_t lastHandState[2] = {};
++	bool legacyStateRead = false;
++
+ 	// The input subsystem. This is used for the old-style inputs and haptics.
+ 	std::shared_ptr<class BaseInput> inputSystem;
+ 
 diff --git a/OpenOVR/Reimpl/CVRCompositor.cpp b/OpenOVR/Reimpl/CVRCompositor.cpp
 index dc0cab9..8d12d3d 100644
 --- a/OpenOVR/Reimpl/CVRCompositor.cpp

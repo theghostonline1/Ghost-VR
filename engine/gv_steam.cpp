@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -401,9 +402,22 @@ bool ensure_licence(playden::StoredSession &session, std::string *error) {
   return false;
 }
 
-// Steam's own choice of program, the first Windows launch entry for the public branch (Playden's
-// EligibleLaunches), written beside the game as .ghostvr-launch.json: the app builds the tile from
-// it instead of guessing from the files.
+// The entry SteamVR starts: Steam lists a game's VR mode as its own launch entry, typed "vr" or
+// "openxr", often beside a flat default (The Forest's TheForestVR.exe, PAYDAY 2's -vr, Demeo's first
+// entry is -nonvr). "othervr" is the Oculus runtime's, which isn't here.
+std::size_t vr_launch(const std::vector<steam::AppLaunch> &launches) {
+  for (const char *type : {"vr", "openxr"})
+    for (std::size_t i = 0; i < launches.size(); i++) {
+      std::string lower = launches[i].type;
+      for (char &c : lower) c = (char)std::tolower((unsigned char)c);
+      if (lower == type) return i;
+    }
+  return 0;
+}
+
+// Steam's own choice of program, its VR entry or else the first Windows launch entry for the public
+// branch (Playden's EligibleLaunches), written beside the game as .ghostvr-launch.json: the app builds
+// the tile from it instead of guessing from the files.
 bool write_launch(const playden::StoredSession &session, std::string *error) {
   const auto info = get().install_cm.FetchAppInfo(session, {install.app}, install.cancel);
   const auto buffer = info.ok() ? info.buffers.find(install.app) : info.buffers.end();
@@ -415,15 +429,17 @@ bool write_launch(const playden::StoredSession &session, std::string *error) {
     *error = "Steam has no Windows program for this game.";
     return false;
   }
-  const auto exe = steam::RelativeGamePath(launches[0].executable);
-  const auto cwd = steam::RelativeGamePath(launches[0].working_directory, true);
+  const auto &launch = launches[vr_launch(launches)];
+  const auto exe = steam::RelativeGamePath(launch.executable);
+  const auto cwd = steam::RelativeGamePath(launch.working_directory, true);
   if (!exe) { *error = "Steam's program for this game has a path that can't be used."; return false; }
-  log("launch exe=" + *exe + " cwd=" + cwd.value_or("") + " args=" + launches[0].arguments +
+  log("launch exe=" + *exe + " cwd=" + cwd.value_or("") + " args=" + launch.arguments + " type=" + launch.type +
       " entries=" + std::to_string(launches.size()));
   FILE *file = std::fopen((install.path + "/" + kLaunchFile).c_str(), "w");
   if (!file) { *error = "Couldn't write the game's launch details."; return false; }
-  std::fprintf(file, "{\"exe\":%s,\"args\":%s,\"cwd\":%s}\n", quoted(*exe).c_str(), quoted(launches[0].arguments).c_str(),
-               quoted(cwd.value_or("")).c_str());
+  // "type" also tells the app this file was written with the VR entry in mind (0.9.4).
+  std::fprintf(file, "{\"exe\":%s,\"args\":%s,\"cwd\":%s,\"type\":%s}\n", quoted(*exe).c_str(),
+               quoted(launch.arguments).c_str(), quoted(cwd.value_or("")).c_str(), quoted(launch.type).c_str());
   std::fclose(file);
   ::chmod((install.path + "/" + kLaunchFile).c_str(), 0666);
   return true;

@@ -30,6 +30,7 @@ import {BETA} from './src/version.js';
 import {refreshFixes} from './src/data/fixes.js';
 import {saveCrashes} from './src/data/reports.js';
 import {writeTgovrProfiles} from './src/data/tgovr.js';
+import {applyRuntimeFix} from './src/data/tiles.js';
 import {updateInBackground} from './src/data/update.js';
 
 const SCREENS = {
@@ -86,7 +87,7 @@ function JobWatch() {
 function Shell() {
   const [toast, showToast] = useToast();
   useFeedback();
-  useEffect(() => { saveCrashes(); refreshInstalled(); restoreSteam(); refreshWorks(); writeTgovrProfiles(); refreshFixes().then(() => writeTgovrProfiles()); }, []);
+  useEffect(() => { saveCrashes().then(applyRuntimeFix); refreshInstalled(); restoreSteam(); refreshWorks(); writeTgovrProfiles(); refreshFixes().then(() => writeTgovrProfiles()); }, []);
   // The app updates itself out of the way, a little after start (data/update.js).
   useEffect(() => { const id = setTimeout(updateInBackground, 6000); return () => clearTimeout(id); }, []);
   useEffect(() => appEvents.on('toast', ({message, error}) => showToast(message, {error})), [showToast]);
