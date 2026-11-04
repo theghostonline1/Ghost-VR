@@ -27,6 +27,7 @@ usage: compat_server.py --data <folder> [--port 8791] [--fixes-repo <Forgejo rep
   DELETE /gvr/v1/showcase/<id>                   X-Token; removed from here and from Discord
   GET    /gvr/showcase/<id>                      the clip's page (what Discord embeds)
   GET    /gvr/showcase/<id>.webm|.mp4            the clip itself, with ranges
+  GET    /gvr/showcase/<id>.preview.mp4          what Discord plays: 720p SDR H.264, small enough for it
 
 The app's It works button is trusted as it is. A report has to carry the log that the game's kind of
 run writes (a PC game's session log from the start of the run, a PS4 game's TGOVR log from its launch)
@@ -35,7 +36,8 @@ stored only as a hash. Addresses and e-mail addresses are taken out of the logs;
 sender is stored or logged.
 
 A clip is kept here first and only then announced: a post in the private review channel that mentions
-the owner, with ✅ and ❌ on it. ✅ from the owner posts it in the public showcase channel, ❌ deletes it.
+the owner, with ✅ and ❌ on it, made once ffmpeg has the clip's preview. ✅ from the owner posts it in
+the public showcase channel (its title and the preview playing, no link), ❌ deletes it.
 Every Discord call is retried until it works, so a clip is never lost between the two.
 
 The fixes file is built here, from the public repo's main branch on this server's own Forgejo, so the
@@ -50,7 +52,9 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
+import subprocess
 import threading
 import time
 import urllib.error
@@ -97,6 +101,13 @@ TITLE = re.compile(r'(CUSA|PPSA|FAKE)\d{5}')       # PS4, PS5 and Ghost VR's PC 
 CLIP = re.compile(r'\d{8}_\d{6}_\d{8}\.(webm|mp4)')   # as the PS5 names a clip
 SHOW_ID = re.compile(r'[0-9a-f]{16}')
 MAGIC = {'webm': (0, b'\x1a\x45\xdf\xa3'), 'mp4': (4, b'ftyp')}
+# What Discord plays in a post: it shows no player for a big file (32 MB played, 98 MB didn't) and phones
+# can't play the PS5's HDR10 VP9, so every clip gets a 720p30 H.264 SDR preview of at most this size,
+# cut to its first few minutes when the clip is long (the server's one core decodes at about 2x real time).
+PREVIEW_BYTES = 36 * 1024 * 1024
+PREVIEW_SECONDS = 180
+PREVIEW_KBPS = 3500
+HIDDEN = '\u2800'   # a masked link's text: Discord shows the video and not the link
 
 IPV4 = re.compile(r'\b(?!127\.0\.0\.1\b)(?:\d{1,3}\.){3}\d{1,3}\b')
 EMAIL = re.compile(r'[\w.+-]+@[\w-]+\.[\w.-]+')
@@ -308,6 +319,8 @@ class Showcase:
         self.folder.mkdir(exist_ok=True)
         self.budget = budget
         self.lock = threading.Lock()   # one writer per file at a time
+        self.ffmpeg = None             # set when a Previewer runs; without one, posts link the clip itself
+        self.no_preview = set()        # clips ffmpeg couldn't make a preview of
 
     def _rows(self, where='', args=()):
         with self.store.lock:
@@ -329,6 +342,16 @@ class Showcase:
 
     def path(self, row):
         return self.folder / f'{row["id"]}.{row["clip"].rsplit(".", 1)[1]}'
+
+    def preview_path(self, row):
+        return self.folder / f'{row["id"]}.preview.mp4'
+
+    def has_preview(self, row):
+        return self.preview_path(row).exists()
+
+    def previewed(self, row):
+        """Whether the preview is made or won't be, so the clip can be posted."""
+        return not self.ffmpeg or row['id'] in self.no_preview or self.has_preview(row)
 
     def received(self, row):
         try:
@@ -414,10 +437,11 @@ class Showcase:
         return None
 
     def remove_file(self, row):
-        try:
-            self.path(row).unlink()
-        except FileNotFoundError:
-            pass
+        for path in (self.path(row), self.preview_path(row)):
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
 
     def drop_stale(self):
         for row in self.with_state('uploading'):
@@ -425,6 +449,57 @@ class Showcase:
                 self.remove_file(row)
                 self.set(row['id'], state='removed')
                 print(f'showcase {row["id"]} dropped: the upload stopped', flush=True)
+
+
+class Previewer:
+    """Makes the clips' previews, one at a time at the lowest priority, so the rest of the server keeps its
+    core. A clip it can't make one for is posted with its own file."""
+    TONEMAP = ',zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv'
+
+    def __init__(self, showcase, ffmpeg, ffprobe, every=10):
+        self.showcase, self.ffmpeg, self.ffprobe, self.every = showcase, ffmpeg, ffprobe, every
+        showcase.ffmpeg = ffmpeg
+
+    def hdr(self, src):
+        out = subprocess.run([self.ffprobe, '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+                              'stream=color_transfer', '-of', 'csv=p=0', str(src)], capture_output=True, text=True, timeout=60)
+        return out.stdout.strip() in ('smpte2084', 'arib-std-b67')
+
+    def make(self, row):
+        src, out = self.showcase.path(row), self.showcase.preview_path(row)
+        part = out.with_name(f'{row["id"]}.preview.part')
+        seconds = min(row['seconds'], PREVIEW_SECONDS)
+        kbps = min(PREVIEW_KBPS, int(PREVIEW_BYTES * 8 / seconds / 1000) - 128)   # 128k of it is the sound
+        vf = 'fps=30,scale=-2:720:flags=bilinear' + (self.TONEMAP if self.hdr(src) else '') + ',format=yuv420p'
+        started = time.time()
+        try:
+            subprocess.run(['nice', '-n', '19', self.ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
+                            '-threads', '1', '-t', f'{seconds:.2f}', '-i', str(src), '-map', '0:v:0', '-map', '0:a:0?',
+                            '-vf', vf, '-c:v', 'libx264', '-preset', 'veryfast', '-rc-lookahead', '10',
+                            '-b:v', f'{kbps}k', '-maxrate', f'{kbps}k', '-bufsize', f'{2 * kbps}k',
+                            '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+                            '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', '-f', 'mp4', str(part)],
+                           capture_output=True, text=True, check=True, timeout=seconds * 20 + 300)
+            if part.stat().st_size > PREVIEW_BYTES * 1.25:
+                raise ValueError(f'{part.stat().st_size >> 20} MB is too big for Discord')
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            part.unlink(missing_ok=True)
+            self.showcase.no_preview.add(row['id'])
+            detail = getattr(error, 'stderr', '') or error
+            print(f'showcase {row["id"]} no preview: {str(detail).strip()[-300:]}', flush=True)
+            return
+        part.rename(out)
+        if (self.showcase.get(row['id']) or {}).get('state') not in ('review', 'approved', 'public'):
+            out.unlink(missing_ok=True)   # removed while it was being made
+            return
+        print(f'showcase {row["id"]} preview {out.stat().st_size >> 20} MB in {time.time() - started:.0f} s', flush=True)
+
+    def run(self):
+        while True:
+            for row in self.showcase.with_state('review', 'approved', 'public'):
+                if not self.showcase.previewed(row):
+                    self.make(row)
+            time.sleep(self.every)
 
 
 class Discord:
@@ -473,19 +548,32 @@ def clip_file(row):
     return f'{SITE}/gvr/showcase/{row["id"]}.{row["clip"].rsplit(".", 1)[1]}'
 
 
+def preview_file(row):
+    return f'{SITE}/gvr/showcase/{row["id"]}.preview.mp4'
+
+
 class Announcer:
     """Takes clips from review to public on Discord. Each step is saved before the next, so a restart or a
     failed call picks up where it stopped on the next pass."""
     def __init__(self, showcase, discord, every=20):
         self.showcase, self.discord, self.every = showcase, discord, every
+        self.checked = set()   # posts from before their preview that were looked at since the start
+
+    def media(self, row):
+        """What the post plays: the preview, or the clip's page when there's none."""
+        return preview_file(row) if self.showcase.has_preview(row) else clip_page(row)
+
+    def public_text(self, row):
+        return (f'**{row["name"] or row["key"]}** on PS VR2 with Ghost VR '
+                f'({TYPE_NAMES.get(row["type"], row["type"])}), {length(row["seconds"])} [{HIDDEN}]({self.media(row)})')
 
     def review_text(self, row):
         used = self.showcase.used() >> 20
         return (f'<@{self.discord.owner}> New Ghost VR clip to check: **{row["name"] or row["key"]}** '
                 f'({TYPE_NAMES.get(row["type"], row["type"])}, {row["title"]}), {length(row["seconds"])}, '
-                f'{row["bytes"] >> 20} MB, app {row["app"] or "?"}\n{clip_file(row)}\n'
+                f'{row["bytes"] >> 20} MB, app {row["app"] or "?"}, full clip: <{clip_file(row)}>\n'
                 f'React ✅ to post it in <#{self.discord.public}>, ❌ to delete it. '
-                f'Showcase space: {used} of {self.showcase.budget >> 20} MB.')
+                f'Showcase space: {used} of {self.showcase.budget >> 20} MB. [{HIDDEN}]({self.media(row)})')
 
     def reacted(self, msg, emoji):
         users = self.discord.call('GET', f'/channels/{self.discord.review}/messages/{msg}/reactions/'
@@ -504,6 +592,8 @@ class Announcer:
         d, sid = self.discord, row['id']
         if row['state'] == 'review':
             if not row['review_msg']:
+                if not self.showcase.previewed(row):
+                    return   # posted once the preview is made, so Discord plays that
                 msg = d.call('POST', f'/channels/{d.review}/messages',
                              {'content': self.review_text(row), 'allowed_mentions': {'users': [d.owner]}})
                 self.showcase.set(sid, review_msg=msg['id'])
@@ -523,10 +613,10 @@ class Announcer:
                 self.showcase.set(sid, review_msg=None)
         elif row['state'] == 'approved':
             if not row['public_msg']:
+                if not self.showcase.previewed(row):
+                    return
                 msg = d.call('POST', f'/channels/{d.public}/messages',
-                             {'content': f'**{row["name"] or row["key"]}** on PS VR2 with Ghost VR '
-                                         f'({TYPE_NAMES.get(row["type"], row["type"])}), {length(row["seconds"])}\n'
-                                         f'{clip_page(row)}', 'allowed_mentions': {'parse': []}})
+                             {'content': self.public_text(row), 'allowed_mentions': {'parse': []}})
                 self.showcase.set(sid, public_msg=msg['id'])
             self.showcase.set(sid, state='public')
             self.note(self.showcase.get(sid), f'✅ Posted in <#{d.public}>: {row["name"] or row["key"]}, {clip_page(row)}')
@@ -542,6 +632,23 @@ class Announcer:
             self.showcase.remove_file(row)
             self.showcase.set(sid, state='removed')
             print(f'showcase {sid} removed', flush=True)
+
+    def refresh(self, row):
+        """A post made before its clip had a preview (or by an older server) is edited to play the preview."""
+        d = self.discord
+        if row['id'] in self.checked or not self.showcase.has_preview(row):
+            return
+        channel, msg = (d.public, row['public_msg']) if row['state'] == 'public' else (d.review, row['review_msg'])
+        if msg:
+            try:
+                if preview_file(row) not in d.call('GET', f'/channels/{channel}/messages/{msg}')['content']:
+                    text = self.public_text(row) if row['state'] == 'public' else self.review_text(row)
+                    d.call('PATCH', f'/channels/{channel}/messages/{msg}', {'content': text, 'allowed_mentions': {'parse': []}})
+                    print(f'showcase {row["id"]} post now plays the preview', flush=True)
+            except DiscordError as error:
+                if error.code != 404:
+                    raise
+        self.checked.add(row['id'])
 
     def tickets(self):
         """Private support threads only show for the owner once they're in them: add the owner to each."""
@@ -569,6 +676,11 @@ class Announcer:
                     self.step(row)
                 except Exception as error:   # tried again next pass
                     print(f'showcase {row["id"]} {row["state"]}: {error}', flush=True)
+            for row in self.showcase.with_state('review', 'public'):
+                try:
+                    self.refresh(row)
+                except Exception as error:
+                    print(f'showcase {row["id"]} refresh: {error}', flush=True)
             try:
                 self.tickets()
             except Exception as error:
@@ -612,14 +724,16 @@ def make_handler(store, limits, fixes, showcase):
                     return self.send(200, fixes.get())
                 if u.path == '/gvr/v1/reports.json':
                     return self.send(200, {'schema': 1, 'problems': PROBLEMS, 'reports': store.reports()})
-                m = re.fullmatch(r'/gvr/showcase/([0-9a-f]{16})(?:\.(webm|mp4))?', u.path)
+                m = re.fullmatch(r'/gvr/showcase/([0-9a-f]{16})(?:\.(webm|mp4)|(\.preview\.mp4))?', u.path)
                 if m:
                     row = showcase.get(m.group(1))
                     if not row or row['state'] not in ('review', 'approved', 'public'):
                         return self.send(404, 'That clip isn’t here.', 'text/plain; charset=utf-8')
+                    if m.group(3):
+                        return self.video(showcase.preview_path(row), 'mp4')
                     if m.group(2):
                         return self.video(showcase.path(row), m.group(2))
-                    return self.send(200, clip_html(row), 'text/html')
+                    return self.send(200, clip_html(row, showcase.has_preview(row)), 'text/html')
                 m = re.fullmatch(r'/gvr/v1/showcase/([0-9a-f]{16})', u.path)
                 if m:
                     row = showcase.get(m.group(1))
@@ -769,19 +883,21 @@ def make_handler(store, limits, fixes, showcase):
     return Handler
 
 
-def clip_html(row):
-    """The clip's own page, with the tags Discord reads to play it in the post."""
+def clip_html(row, preview=False):
+    """The clip's own page, with the tags Discord reads to play it in the post (the preview when there is one)."""
     name = html.escape(row['name'] or row['key'])
     kind = html.escape(TYPE_NAMES.get(row['type'], ''))
-    ext = row['clip'].rsplit('.', 1)[1]
     src = html.escape(clip_file(row))
+    shown = html.escape(preview_file(row)) if preview else src
+    ext = 'mp4' if preview else row['clip'].rsplit('.', 1)[1]
+    w, h = (1280, 720) if preview else (1920, 1080)
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{name} in Ghost VR</title>
 <meta property="og:site_name" content="theghostonline"><meta property="og:title" content="{name} on PS VR2 with Ghost VR">
 <meta property="og:description" content="{kind}, {length(row['seconds'])}. Played on a PS5 with Ghost VR.">
 <meta property="og:type" content="video.other"><meta property="og:url" content="{html.escape(clip_page(row))}">
-<meta property="og:video" content="{src}"><meta property="og:video:secure_url" content="{src}">
-<meta property="og:video:type" content="video/{ext}"><meta property="og:video:width" content="1920"><meta property="og:video:height" content="1080">
+<meta property="og:video" content="{shown}"><meta property="og:video:secure_url" content="{shown}">
+<meta property="og:video:type" content="video/{ext}"><meta property="og:video:width" content="{w}"><meta property="og:video:height" content="{h}">
 <meta name="theme-color" content="#8466ff">
 <style>body{{margin:0;background:#0d0c16;color:#f4f2fa;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}}
 main{{max-width:1100px;margin:0 auto;padding:32px 16px}}h1{{font-size:26px;margin:0 0 4px}}p{{color:#b9b4d6;margin:0 0 18px}}
@@ -868,6 +984,7 @@ def main():
     ap.add_argument('--discord-api', default='https://discord.com/api/v10')
     ap.add_argument('--showcase-every', type=float, default=20)
     ap.add_argument('--showcase-budget', type=int, default=SHOWCASE_BUDGET)
+    ap.add_argument('--ffmpeg', default=shutil.which('ffmpeg') or '', help='makes the clips\' previews; empty: none')
     a = ap.parse_args()
     store = Store(a.data)
     if a.works:
@@ -881,6 +998,11 @@ def main():
     fixes = Fixes(a.data, a.fixes_repo)
     threading.Thread(target=fixes.run, daemon=True).start()
     showcase = Showcase(store, a.showcase_budget)
+    ffprobe = shutil.which('ffprobe', path=os.path.dirname(a.ffmpeg) or None) if a.ffmpeg else None
+    if a.ffmpeg and ffprobe:
+        threading.Thread(target=Previewer(showcase, a.ffmpeg, ffprobe, min(10, a.showcase_every)).run, daemon=True).start()
+    else:
+        print('showcase: no ffmpeg, posts link the clips themselves', flush=True)
     conf = None
     try:
         conf = json.loads(Path(a.discord).read_text()) if a.discord else None

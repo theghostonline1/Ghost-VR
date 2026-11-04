@@ -7,7 +7,7 @@ can be taken back by one console or whole. A showcase clip goes up in parts (one
 private review post that mentions the owner, goes public on the owner's ✅, plays in ranges and is taken
 off Discord and the disk when its sender removes it; a file that isn't a video and a second copy are
 refused; the owner is added to a new private support thread."""
-import json, re, socket, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
+import json, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -64,6 +64,8 @@ class FakeDiscord(BaseHTTPRequestHandler):
                 return self.reply(204)
             if emoji:
                 return self.reply(200, [{'id': OWNER}] if (msg, emoji) in self.owner_reacts else [{'id': '9'}])
+            if self.command == 'GET':
+                return self.reply(200, {'id': msg, **self.messages[msg]})
             if self.command == 'PATCH':
                 self.messages[msg].update(body)
                 return self.reply(200, {'id': msg})
@@ -158,6 +160,7 @@ def main():
         subprocess.run(cli + ['--takeback', 'steam:450390'], capture_output=True, text=True)
         expect('the whole game taken back', 'steam:450390' not in json.loads(call(f'{base}/v1/works.json')[1])['games'])
         showcase(base, data, expect)
+        previews(base, data, expect)
     finally:
         server.terminate()
         fake.shutdown()
@@ -221,6 +224,38 @@ def showcase(base, data, expect):
     expect('a file that isn’t a video is refused', call(f'{base}/v1/showcase/{junk["id"]}/done', b'', headers={'X-Token': junk['token']})[0] == 409)
     expect('the owner is added to a new private support thread', until(lambda: FakeDiscord.added == ['3001']))
     call(f'{base}/v1/report', json.dumps({'key': 'steam:1'}).encode())
+
+
+
+def previews(base, data, expect):
+    """A real clip: Discord gets a small preview to play, and the post is its title and that video."""
+    folder = Path(tempfile.mkdtemp(prefix='gvr-clip-'))
+    made = subprocess.run(['ffmpeg', '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30',
+                           '-f', 'lavfi', '-i', 'sine', '-t', '2', '-c:v', 'libvpx-vp9', '-c:a', 'libopus',
+                           str(folder / 'clip.webm')], capture_output=True) if shutil.which('ffmpeg') else None
+    if not made or made.returncode:
+        print('skip previews: no ffmpeg with VP9 here')
+        return
+    video = (folder / 'clip.webm').read_bytes()
+    clip = {'key': 'ps4:CUSA07671', 'name': 'Racer', 'type': 'psvr', 'title': 'CUSA07671',
+            'clip': '20261103_135803_00059350.webm', 'bytes': len(video), 'seconds': 2.0, 'console': 'f' * 32, 'app': '0.9.3'}
+    started = json.loads(call(f'{base}/v1/showcase', json.dumps(clip).encode())[1])
+    sid, auth = started['id'], {'X-Token': started['token']}
+    call(f'{base}/v1/showcase/{sid}/data?offset=0', video, 'PUT', auth)
+    call(f'{base}/v1/showcase/{sid}/done', b'', headers=auth)
+    preview = f'/gvr/showcase/{sid}.preview.mp4'
+    post = lambda channel: next((m for m in FakeDiscord.messages.values() if m['channel'] == channel), None)
+    expect('the review post waits for the preview and plays it', until(lambda: post(REVIEW) and preview in post(REVIEW)['content'], 60))
+    code, head = call(f'{base}/showcase/{sid}.preview.mp4', headers={'Range': 'bytes=0-7'}, raw=True)
+    expect('the preview is an mp4, in ranges', code == 206 and head[4:8] == b'ftyp')
+    expect('the page gives Discord the preview', f'og:video" content="https://theghostonline.dev{preview}"'
+           in call(f'{base}/showcase/{sid}')[1])
+    FakeDiscord.owner_reacts.add((next(k for k, m in FakeDiscord.messages.items() if m['channel'] == REVIEW), '✅'))
+    expect('the public post is the title and the video, no link shown',
+           until(lambda: post(PUBLIC) and re.fullmatch(r'\*\*Racer\*\* on PS VR2 with Ghost VR \(PS4 · PS VR\), 0:02 '
+                                                       r'\[\u2800\]\(https://\S+\.preview\.mp4\)', post(PUBLIC)['content'])))
+    call(f'{base}/v1/showcase/{sid}', method='DELETE', headers=auth)
+    expect('removing it takes the preview too', until(lambda: not list((Path(data) / 'showcase').iterdir())))
 
 
 if __name__ == '__main__':
