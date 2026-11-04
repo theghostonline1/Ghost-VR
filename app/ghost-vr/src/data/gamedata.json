@@ -17,5 +17,11 @@
     "opencomposite": ["renderCustomHands = off"],
     "args": "-vr -novid -condebug -w 1280 -h 720 +vr_fidelity_level_auto 0 +vr_fidelity_level 3 +vr_msaa 2 +hlvr_pause_after_realmap 0 +hlvr_pause_after_loadsavegame 0",
     "env": ["PW_PS5XR_REFRESH=60", "PW_PS5XR_GRIP_PITCH=32.0", "PW_PS5XR_AIM_PITCH=32.0"]
+  },
+  "ps4:CUSA12431": {
+    "tgovr": "7"
+  },
+  "ps4:CUSA15080": {
+    "tgovr": "40"
   }
 }

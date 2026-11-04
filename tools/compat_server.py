@@ -88,7 +88,8 @@ SHOWCASE_MAX = 600 * 1024 * 1024
 SHOWCASE_SECONDS = 15 * 60
 SHOWCASE_BUDGET = 4 * 1024 ** 3   # clips on disk, waiting or posted; the disk has about 6 GB free
 SHOWCASE_PER_DAY = 6              # per console
-SHOWCASE_CHUNK = 8 * 1024 * 1024
+SHOWCASE_CHUNK = 8 * 1024 * 1024     # the most a part may hold (apps that started with 8 MB parts resume with them)
+SHOWCASE_PART = 2 * 1024 * 1024      # what a new upload is told: a slow uplink loses less when a part breaks
 SHOWCASE_STALE = 24 * 3600        # an upload that stops for this long is dropped
 SHOWCASE_TYPES = set(NEEDS)
 SITE = 'https://theghostonline.dev'
@@ -669,7 +670,10 @@ def make_handler(store, limits, fixes, showcase):
 
         def refuse(self, code, error, what='showcase'):
             print(f'{what} refused: {error}', flush=True)
-            return self.send(code, {'ok': False, 'error': error})
+            try:
+                return self.send(code, {'ok': False, 'error': error})
+            except (BrokenPipeError, ConnectionResetError):
+                return None   # the sender is gone; nobody to tell
 
         def showcase_route(self, u, q):
             length = int(self.headers.get('Content-Length') or 0)
@@ -686,7 +690,7 @@ def make_handler(store, limits, fixes, showcase):
                 if sid is None:
                     return self.refuse(422, token)
                 print(f'showcase {sid} started {body["key"]} {body["title"]} {body["bytes"] >> 20} MB', flush=True)
-                return self.send(200, {'ok': True, 'id': sid, 'token': token, 'chunk': SHOWCASE_CHUNK})
+                return self.send(200, {'ok': True, 'id': sid, 'token': token, 'chunk': SHOWCASE_PART})
             m = re.fullmatch(r'/gvr/v1/showcase/([0-9a-f]{16})(/data|/done)?', u.path)
             row = showcase.get(m.group(1)) if m else None
             if not m or not showcase.authorised(row, self.headers.get('X-Token')):
@@ -698,7 +702,9 @@ def make_handler(store, limits, fixes, showcase):
                     return self.refuse(400, 'a part needs an offset and at most 8 MB')
                 data = self.rfile.read(length)
                 if len(data) != length:
-                    return self.refuse(400, 'the part was cut off')
+                    # A connection that broke mid-part: 5xx, so an app that still hears it waits and sends
+                    # the part again (a 4xx makes it give up the clip).
+                    return self.refuse(503, 'the part was cut off')
                 have, error = showcase.write(row, int(q['offset']), data)
                 if error:
                     return self.send(409, {'ok': False, 'error': error, 'received': have})

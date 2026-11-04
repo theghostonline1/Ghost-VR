@@ -166,10 +166,12 @@ async function ensureRuntime(name, progress) {
     zips.push(destination);
   }
   // The unpacker only writes into a folder that isn't there yet, so each part gets its own and the
-  // later parts are moved into the first one's tree.
+  // later parts are moved into the first one's tree. It makes that folder with one mkdir, so the
+  // runtimes folder has to be there already: a console that never had a runtime has none (0.9.1).
   const stage = `${root}.part`;
   const pieces = zips.map((zip, index) => (index ? `${stage}-${index + 1}` : stage));
   for (const piece of pieces) if (FileSystem.exists(piece)) FileSystem.removeTree(piece);
+  FileSystem.mkdir(RUNTIMES, {recursive: true});
   for (const [index, zip] of zips.entries()) {
     await Archives.extract({sources: [zip], destination: pieces[index], maxBytes: 4 * 1024 ** 3}).done;
     for (const entry of names(pieces[index])) if (entry.startsWith('.ps5-react')) FileSystem.remove(`${pieces[index]}/${entry}`);

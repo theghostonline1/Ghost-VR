@@ -7,7 +7,7 @@ can be taken back by one console or whole. A showcase clip goes up in parts (one
 private review post that mentions the owner, goes public on the owner's ✅, plays in ranges and is taken
 off Discord and the disk when its sender removes it; a file that isn't a video and a second copy are
 refused; the owner is added to a new private support thread."""
-import json, re, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
+import json, re, socket, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -176,13 +176,22 @@ def showcase(base, data, expect):
     expect('a clip from a system app is refused', code == 422)
     code, body = call(f'{base}/v1/showcase', json.dumps(clip).encode())
     started = json.loads(body)
-    expect('a clip upload starts', code == 200 and started['chunk'] == 8 * 1024 * 1024)
+    expect('a clip upload starts, in 2 MB parts', code == 200 and started['chunk'] == 2 * 1024 * 1024)
     sid, auth = started['id'], {'X-Token': started['token']}
     part = lambda offset, data: call(f'{base}/v1/showcase/{sid}/data?offset={offset}', data, 'PUT', auth)
     first = b'\x1a\x45\xdf\xa3' + b'abcd'
     expect('the first part is taken', json.loads(part(0, first)[1])['received'] == 8)
     expect('a part sent again is taken as there', json.loads(part(0, first)[1])['received'] == 8)
     expect('a part past the end is refused', part(20, b'xyzw')[0] == 409)
+    host, port = urllib.parse.urlsplit(base).hostname, urllib.parse.urlsplit(base).port
+    with socket.create_connection((host, port)) as cut:
+        path = urllib.parse.urlsplit(f'{base}/v1/showcase/{sid}/data?offset=8')
+        cut.sendall(f'PUT {path.path}?{path.query} HTTP/1.1\r\nHost: x\r\nX-Token: {started["token"]}\r\n'
+                    f'Content-Length: 10\r\n\r\nef'.encode())
+        cut.shutdown(socket.SHUT_WR)
+        answer = cut.recv(4096).decode(errors='replace')
+    expect('a part cut off on the way is answered 503, so the app sends it again', answer.startswith('HTTP/1.0 503')
+           and 'cut off' in answer)
     expect('a part without the token is refused', call(f'{base}/v1/showcase/{sid}/data?offset=8', b'ef', 'PUT')[0] == 404)
     expect('the last part is taken', json.loads(part(8, b'ef')[1])['received'] == 10)
     expect('a second copy of the clip is refused', call(f'{base}/v1/showcase', json.dumps(clip).encode())[0] == 422)

@@ -16,6 +16,8 @@
 //   rmtree  path                                deletes a folder; links are removed, not followed
 //   launch  title, [wait]                       starts a title (a tile or a PS5 game) once `wait` has closed
 //   exports out                                 PS VR2 library exports by NID from the kernel, for PS5XR
+//   crashes out, [from]                         each game's crash block from the kernel log, one file each
+//   titles  ids, out, [root]                    installed titles' names from their param.sfo, as JSON in out
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -766,6 +768,210 @@ static int do_clips(void) {
   return 0;
 }
 
+// --- the kernel's crash reports -------------------------------------------------------------------
+// When a title dies the kernel prints a block of "#" lines into its message buffer (what klog serves):
+//   PPRBUG-22859: the process pid=N directly issued a syscall S at <rip>     (game code's raw syscall)
+//   # A user thread receives a fatal signal
+//   # exception: 0xa002030a (SYSTEM_ILLEGAL_FUNCTION_CALL), # proc ID: N, registers, dynamic libraries
+// then "[Syscore App] App Crash : PID=0x.., reason=0x.." and the core dump's path,
+// "devlog/system/sce_coredumps.0/<TITLE>_<unix time>/...", which names the title and the time. `crashes`
+// keeps each game's block as <out>/<TITLE>_<time>.txt, so a problem report sent later still says why the
+// game died: the buffer is 128 KB and the app's own frame log fills it in minutes. On the console the
+// buffer is sysctl kern.msgbuf; `from` reads a saved klog instead (the Mac's tests).
+
+#define KEEP_CRASHES 24
+#define CRASH_SPAN 800   // lines from a block's start to its title
+
+static char *kernel_log(size_t *size) {
+  const char *from = arg("from");
+  if (from[0]) {
+    FILE *f = fopen(from, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long length = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *text = length >= 0 ? malloc((size_t)length + 1) : NULL;
+    *size = text ? fread(text, 1, (size_t)length, f) : 0;
+    fclose(f);
+    if (text) text[*size] = 0;
+    return text;
+  }
+#ifdef GV_CONSOLE
+  size_t length = 0;
+  if (sysctlbyname("kern.msgbuf", NULL, &length, NULL, 0) != 0 || !length) return NULL;
+  char *text = malloc(length + 1);
+  if (!text) return NULL;
+  if (sysctlbyname("kern.msgbuf", text, &length, NULL, 0) != 0) { free(text); return NULL; }
+  text[length] = 0;
+  *size = length;
+  return text;
+#else
+  return NULL;
+#endif
+}
+
+// "<TITLE>_<digits>" at `at` into title and stamp; 1 when it is a game's title.
+static int crash_title(const char *at, char title[10], char stamp[16]) {
+  snprintf(title, 10, "%.9s", at);
+  if (!valid_title(title) || (strncmp(title, "CUSA", 4) && strncmp(title, "PPSA", 4) && strncmp(title, "FAKE", 4))) return 0;
+  stamp[0] = 0;
+  if (at[9] == '_') {
+    size_t n = 0;
+    while (n < 15 && at[10 + n] >= '0' && at[10 + n] <= '9') { stamp[n] = at[10 + n]; n++; }
+    stamp[n] = 0;
+  }
+  return 1;
+}
+
+typedef struct { time_t at; char name[NAME_MAX + 1]; } CrashFile;
+
+static int by_time(const void *a, const void *b) {
+  const CrashFile *x = a, *y = b;
+  return x->at < y->at ? -1 : x->at > y->at;
+}
+
+// Only the newest KEEP_CRASHES stay.
+static void prune_crashes(const char *out) {
+  static CrashFile files[256];
+  size_t count = 0;
+  DIR *dir = opendir(out);
+  if (!dir) return;
+  for (struct dirent *entry; count < 256 && (entry = readdir(dir));) {
+    struct stat info;
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%s/%s", out, entry->d_name);
+    if (!strstr(entry->d_name, ".txt") || stat(path, &info) != 0) continue;
+    files[count].at = info.st_mtime;
+    snprintf(files[count].name, sizeof files[count].name, "%s", entry->d_name);
+    count++;
+  }
+  closedir(dir);
+  qsort(files, count, sizeof files[0], by_time);
+  for (size_t i = 0; i + KEEP_CRASHES < count; i++) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%s/%s", out, files[i].name);
+    unlink(path);
+  }
+}
+
+static int do_crashes(void) {
+  const char *out = arg("out");
+  if (out[0] != '/') return fail("crashes: a full out path is needed");
+  size_t size = 0;
+  char *text = kernel_log(&size);
+  if (!text) return fail("crashes: the kernel log can't be read here");
+  size_t count = 1;
+  for (size_t i = 0; i < size; i++) {
+    if (text[i] == '\n' || !text[i]) count++;
+  }
+  char **lines = malloc(count * sizeof *lines);
+  if (!lines) { free(text); return fail("crashes: out of memory"); }
+  size_t n = 0;
+  lines[n++] = text;
+  for (size_t i = 0; i < size; i++) {
+    if (text[i] == '\r') text[i] = ' ';
+    if (text[i] == '\n' || !text[i]) { text[i] = 0; lines[n++] = text + i + 1; }
+  }
+  char folder_path[PATH_MAX];
+  snprintf(folder_path, sizeof folder_path, "%s", out);
+  for (char *slash = folder_path + 1; (slash = strchr(slash, '/')); slash++) { *slash = 0; mkdir(folder_path, 0777); *slash = '/'; }
+  mkdir(folder_path, 0777);
+  int found = 0, saved = 0;
+  for (size_t i = 0; i < n; i++) {
+    if (!strstr(lines[i], "# A user thread receives a fatal signal")) continue;
+    long pid = -1;
+    char title[10] = "", stamp[16] = "";
+    size_t end = i;
+    for (size_t j = i + 1; j < n && j < i + CRASH_SPAN; j++) {
+      const char *at;
+      if (strstr(lines[j], "# A user thread receives a fatal signal")) break;
+      if (pid < 0 && (at = strstr(lines[j], "# proc ID: "))) pid = strtol(at + 11, NULL, 10);
+      if ((at = strstr(lines[j], "sce_coredumps.0/")) && crash_title(at + 16, title, stamp)) { end = j; break; }
+      if (!title[0] && (at = strstr(lines[j], "Kill App : 0x")) && (at = strchr(at + 13, ' ')) && crash_title(at + 1, title, stamp)) end = j;
+    }
+    if (!title[0]) continue;
+    found++;
+    char name[PATH_MAX], part[PATH_MAX];
+    if (stamp[0]) snprintf(name, sizeof name, "%s/%s_%s.txt", out, title, stamp);
+    else snprintf(name, sizeof name, "%s/%s_p%ld.txt", out, title, pid);
+    if (access(name, F_OK) == 0) continue;
+    snprintf(part, sizeof part, "%s.part", name);
+    FILE *f = fopen(part, "w");
+    if (!f) continue;
+    fprintf(f, "title %s\ntime %s\n", title, stamp[0] ? stamp : "?");
+    // A raw syscall is printed just before the block, under the same pid.
+    char syscall_pid[32];
+    snprintf(syscall_pid, sizeof syscall_pid, "pid=%ld ", pid);
+    for (size_t k = i > 80 ? i - 80 : 0; k < i; k++)
+      if (strstr(lines[k], "directly issued a syscall") && strstr(lines[k], syscall_pid)) fprintf(f, "%s\n", lines[k]);
+    for (size_t k = i > 0 ? i - 1 : 0; k <= end; k++) {
+      const char *l = lines[k];
+      while (*l == ' ' || *l == '\t') l++;
+      if (*l == '#' || strstr(l, "App Crash") || strstr(l, "AppCrash") || strstr(l, "Kill App") || strstr(l, "coredump_seq"))
+        fprintf(f, "%s\n", l);
+    }
+    if (fclose(f) != 0 || chmod(part, 0666) != 0 || rename(part, name) != 0) { unlink(part); continue; }
+    saved++;
+  }
+  free(lines);
+  free(text);
+  prune_crashes(out);
+  say("ok {\"found\":%d,\"saved\":%d}", found, saved);
+  return 0;
+}
+
+// --- installed games' names ----------------------------------------------------------------------
+// A PS4 game the catalog has no title ID for (The Last Guardian VR Demo, a region it lacks) is found by
+// its name: the TITLE in the console's copy of its param.sfo, which only root can read. `titles` writes
+// {"<id>": "<name>"} for the IDs asked for to `out`, since an answer line is short.
+
+static int sfo_title(const char *id, char *title, size_t capacity) {
+  char path[PATH_MAX];
+  snprintf(path, sizeof path, "%s/%s/param.sfo", arg("root")[0] ? arg("root") : "/system_data/priv/appmeta", id);
+  static uint8_t sfo[64 * 1024];
+  const int fd = open(path, O_RDONLY);
+  if (fd < 0) return 0;
+  const ssize_t size = read(fd, sfo, sizeof sfo);
+  close(fd);
+  if (size < 20 || memcmp(sfo, "\0PSF", 4)) return 0;
+  const uint32_t keys = read_u32(sfo + 8), data = read_u32(sfo + 12), count = read_u32(sfo + 16);
+  for (uint32_t i = 0; i < count && 20 + (i + 1) * 16 <= (uint32_t)size; i++) {
+    const uint8_t *entry = sfo + 20 + i * 16;
+    const uint32_t key = keys + read_u16(entry), length = read_u32(entry + 4), at = data + read_u32(entry + 12);
+    if (key + 6 > (uint32_t)size || memcmp(sfo + key, "TITLE", 6) || at >= (uint32_t)size || length > (uint32_t)size - at) continue;
+    snprintf(title, capacity, "%.*s", (int)length, (const char *)sfo + at);
+    return title[0] != 0;
+  }
+  return 0;
+}
+
+static int do_titles(void) {
+  const char *out = arg("out");
+  if (out[0] != '/') return fail("titles: a full out path is needed");
+  char part[PATH_MAX], ids[PATH_MAX * 2];
+  snprintf(part, sizeof part, "%s.part", out);
+  snprintf(ids, sizeof ids, "%s", arg("ids"));
+  FILE *json = fopen(part, "w");
+  if (!json) return fail("titles: %s: %s", part, strerror(errno));
+  fputc('{', json);
+  int count = 0;
+  for (char *id = strtok(ids, " "); id; id = strtok(NULL, " ")) {
+    char title[256];
+    if (!valid_title(id) || !sfo_title(id, title, sizeof title)) continue;
+    fprintf(json, "%s\"%s\":\"", count++ ? "," : "", id);
+    for (const unsigned char *c = (const unsigned char *)title; *c; c++) {
+      if (*c == '"' || *c == '\\') fprintf(json, "\\%c", *c);
+      else if (*c < 0x20) fprintf(json, "\\u%04x", *c);
+      else fputc(*c, json);
+    }
+    fputc('"', json);
+  }
+  fputs("}\n", json);
+  if (fclose(json) != 0 || chmod(part, 0666) != 0 || rename(part, out) != 0) return fail("titles: %s: %s", out, strerror(errno));
+  say("ok {\"count\":%d}", count);
+  return 0;
+}
+
 int main(void) {
   signal(SIGPIPE, SIG_IGN);
   char line[PATH_MAX * 2 + 64], verb[32];
@@ -780,7 +986,7 @@ int main(void) {
   }
   static const struct { const char *name; int (*run)(void); } verbs[] = {
     {"art", do_art}, {"copy", do_copy}, {"allow", do_allow}, {"remove", do_remove}, {"rmtree", do_rmtree}, {"launch", do_launch},
-    {"api", do_api}, {"exports", do_exports}, {"clips", do_clips},
+    {"api", do_api}, {"exports", do_exports}, {"clips", do_clips}, {"crashes", do_crashes}, {"titles", do_titles},
   };
   for (size_t i = 0; i < sizeof verbs / sizeof verbs[0]; i++)
     if (!strcmp(verb, verbs[i].name)) return verbs[i].run();

@@ -20,7 +20,8 @@ import {installInfo, installedVersion, subscribeInstalled, usesEac} from '../dat
 import {uevrPack} from '../data/uevr.js';
 import {STEP_LABEL, enqueue, cancel, getJobs, subscribeJobs} from '../data/jobs.js';
 import {launch} from '../data/launch.js';
-import {isFavourite, note, prefs, setPref, subscribe, toggleFavourite} from '../data/state.js';
+import {isFavourite, note, prefs, setPref, subscribe, toggleFavourite, isSwapped, toggleSwapped} from '../data/state.js';
+import {writeGameProfiles} from '../data/tgovr.js';
 import {steamState, subscribeSteam} from '../data/steam.js';
 import {sendWorks, sentWorks, subscribeWorks} from '../data/works.js';
 import {drives, preferredDrive} from '../data/drives.js';
@@ -79,6 +80,7 @@ const GUIDE = {
       'Back on Home: close the game, check TGOVR is still loaded, then start it again.',
       'Nothing in the headset: wear it and give the game a few seconds after its logo.',
       'Buttons ignored: put the headset on properly. A PS VR2 notice can hold the controller.',
+      'Left hand is the right one in the game: press Swap hands, then start it again.',
       'Still not right: Report a problem. It sends TGOVR’s log of this run so it can be fixed.',
     ],
   },
@@ -343,6 +345,16 @@ export function GameScreen({params, hide, covered}) {
   if (info && !job && game.t !== 'ps5vr' && !sentWorks(game.k)) {
     buttons.push(<Button key="works" focusKey="act-works" icon="check" label="It works" onPress={() => setAsking(true)} />);
   }
+  // PS VR games take Move 0 as either hand; a PS4 player held the wands the other way round, a Sense
+  // controller can't be (data/tgovr.js).
+  if (info && !job && game.t === 'psvr' && (game.c || []).some(c => c === 'move' || c === 'move_opt')) {
+    buttons.push(<Button key="swap" focusKey="act-swap" icon="repeat" label={isSwapped(game.k) ? 'Hands swapped' : 'Swap hands'}
+      onPress={() => {
+        const on = toggleSwapped(game.k);
+        writeGameProfiles(game);
+        showToast(on ? `Left and right swap in ${game.n} from its next start` : `Left and right go back to usual in ${game.n} from its next start`);
+      }} />);
+  }
   for (const version of familyOf(game).filter(other => other !== game)) {
     buttons.push(<Button key={version.k} focusKey={`act-${version.k}`} icon={installInfo(version) ? 'ps5' : 'layers'}
       label={`${PLATFORM[version.t] || 'PC'} version`} onPress={() => nav.replace('game', {key: version.k, exact: true})} />);
@@ -365,7 +377,7 @@ export function GameScreen({params, hide, covered}) {
     : game.t === 'uevr' && uevrPack(game) ? `${HOW.uevr} This game’s profile comes with the install.` : HOW[game.t];
   const ids = game.i?.ps4 || game.i?.ps5 || [];
   const where = !pc
-    ? info ? `On this console as ${info.id}.` : `Not on this console. Install the ${game.t === 'ps5vr' ? 'PS5' : 'PS4'} game (${ids.slice(0, 3).join(', ') || 'no title ID'}) and it shows up here.`
+    ? info ? `On this console as ${info.id}.` : `Not on this console. Install the ${game.t === 'ps5vr' ? 'PS5' : 'PS4'} game (${ids.slice(0, 3).join(', ') || 'found by its name'}) and it shows up here.`
     : info ? `On this console${info.tile ? ` with its own Home tile (${info.tile})` : ''}.` : null;
 
   return (

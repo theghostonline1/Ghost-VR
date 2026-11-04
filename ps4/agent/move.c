@@ -4,7 +4,8 @@
  * A Move's buttons from a Sense controller: the trigger is T, the grip button is the Move button,
  * the controller's own two face buttons are themselves and the stick gives the other two (up
  * triangle, down cross, left square, right circle); Options is START, Create is SELECT. Move 0 is
- * the right hand and Move 1 the left (swap with TGOVR_MOVE_SWAP in a profile). Its pose comes from
+ * the right hand and Move 1 the left; PROFILE_MOVE_SWAP (the app's Swap hands) turns that round, since
+ * games take Move 0 as either hand and a PS4 player could hold the wands either way. Its pose comes from
  * vr.c (the Sense pose moved to the sphere and turned to the Move's axes).
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "vr2.h"
@@ -25,11 +26,14 @@ static struct {
   } m[MAX_MOVES];
 } g_mv;
 
+/* 1 for the right hand: index 0, or index 1 when the profile swaps them */
+static int right_hand(s32 index) { return !(index & 1) ^ !!(vr_profile() & PROFILE_MOVE_SWAP); }
+
 int move_side_of_handle(s32 handle) {
   u32 i = (u32)(handle - MOVE_HANDLE_BASE);
   if (i >= MAX_MOVES || !g_mv.m[i].open)
     return -1;
-  return (g_mv.m[i].index & 1) ? 0 : 1; /* index 0 -> right, 1 -> left */
+  return right_hand(g_mv.m[i].index);
 }
 
 s32 h_sceMoveInit(void) {
@@ -57,7 +61,7 @@ s32 h_sceMoveOpen(s32 user, s32 type, s32 index) {
       memset(&g_mv.m[i], 0, sizeof g_mv.m[i]);
       g_mv.m[i].open = 1, g_mv.m[i].user = user, g_mv.m[i].type = type, g_mv.m[i].index = index;
       LOG("move: Open(user %d, type %d, index %d) -> 0x%x (%s Sense controller)", user, type,
-          index, MOVE_HANDLE_BASE + i, index ? "left" : "right");
+          index, MOVE_HANDLE_BASE + i, right_hand(index) ? "right" : "left");
       return MOVE_HANDLE_BASE + i;
     }
   return MOVE_ERR_MAX_CONTROLLERS;

@@ -8,7 +8,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd -- "$here/../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/gv-copy.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-cc -std=gnu11 -O2 -I"$repo/engine/third_party" -w "$repo/engine/gv_tool.c" -o "$work/gv-tool"
+"$repo/engine/build_tool.sh" mac >/dev/null && cp "$repo/engine/out/gv-tool" "$work/gv-tool"
 
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; exit 1; fi; }
 copy() { printf 'GVT1\ncopy\nfrom=%s\nto=%s\n\n' "$work/from" "$work/to" | "$work/gv-tool"; }

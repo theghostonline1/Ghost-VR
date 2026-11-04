@@ -41,6 +41,9 @@ python3 tests/app/test_catalog.py || fail=1
 node --no-warnings tests/app/test_detect.mjs || fail=1
 node --no-warnings tests/app/test_entry.mjs || fail=1
 node --no-warnings tests/app/test_reports.mjs || fail=1
+node --no-warnings tests/app/test_tgovr.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+node --no-warnings tests/app/test_jobs.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+node --no-warnings tests/app/test_console.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_fixes.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_update.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 python3 -I tests/app/test_compat_server.py | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
@@ -49,6 +52,8 @@ node --no-warnings tests/app/test_uevr.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ]
 node --no-warnings tests/app/test_mods.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 tests/app/test_tool_copy.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 tests/app/test_tool_api.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+tests/app/test_tool_crashes.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+tests/app/test_tool_titles.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 [ -d pc/prospero-win-v020 ] && { tests/app/test_shell_entry.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1; }
 # M7: the firmware tables against the decrypted libraries on this Mac (GVR_FW_DUMPS), and gv-tool's NIDs.
 python3 -I tests/fw/test_firmware.py | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1

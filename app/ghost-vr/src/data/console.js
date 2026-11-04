@@ -2,16 +2,19 @@
 // Copyright (C) 2026 theghostonline
 // Which catalog games are on this console. PS4 and PS5 games are found by title ID in the app
 // folders: on the console's own storage (installed packages and ShadowMount dumps) and on extended
-// storage, where the console puts a package when that is its install target. PC games are the ones
+// storage, where the console puts a package when that is its install target. A PS4 game whose ID the
+// catalog lacks (The Last Guardian VR Demo, a region it doesn't list) is found by its name instead. PC games are the ones
 // Ghost VR set up: each has <data>/games/<title>/game.json, and the game itself can be in any folder
 // on any drive. The desktop preview has no console, so it also shows the games the test console holds.
 import {FileSystem, Platform} from '@ps5-react/core';
-import {familyOf, gameByKey, gameByPs4, gameByPs5, hasFlag, isConsoleGame} from '../catalog/index.js';
+import {VERSIONS, familyOf, gameByKey, gameByPs4, gameByPs5, hasFlag, isConsoleGame, isPs4} from '../catalog/index.js';
+import {tool} from './engine.js';
 import {DATA_DIR, note} from './state.js';
 
 export const ON_CONSOLE = Platform.OS === 'ps5';
 
 const GAMES = `${DATA_DIR}/games`;
+const TITLES = `${DATA_DIR}/titles.json`;   // installed PS4 games' names by ID, from gv-tool titles
 const APP_FOLDERS = ['/user/app', '/mnt/ext0/user/app', '/mnt/ext1/user/app'];
 
 // The test console's PS VR games (10-31), for the desktop preview, and two PS VR2 games it doesn't
@@ -35,12 +38,59 @@ function list(path) {
   }
 }
 
+const plain = name => String(name).toLowerCase().replace(/[^a-z0-9]+/g, '');
+let byName = null;
+const ps4ByName = name => {
+  byName ||= new Map(VERSIONS.filter(isPs4).map(game => [plain(game.n), game]));
+  return byName.get(plain(name)) || null;
+};
+
+function readTitles() {
+  try {
+    return JSON.parse(FileSystem.readFile(TITLES)) || {};
+  } catch {
+    return {};
+  }
+}
+
+let asking = false;
+
+/** Asks gv-tool for the names of PS4 IDs not asked about before, then scans again. */
+async function nameUnknown(ids) {
+  if (asking) return;
+  asking = true;
+  const out = `${TITLES}.new`;
+  try {
+    await tool('titles', {ids: ids.join(' '), out});
+    const named = JSON.parse(FileSystem.readFile(out));
+    const titles = readTitles();
+    for (const id of ids) titles[id] = typeof named[id] === 'string' ? named[id] : '';   // '' = asked, no name
+    FileSystem.writeFile(TITLES, JSON.stringify(titles));
+    FileSystem.remove(out);
+  } catch (error) {
+    note(`titles: ${error.message}`);
+    return;
+  } finally {
+    asking = false;
+  }
+  refreshInstalled();
+}
+
 function scanConsole(found) {
   const names = ON_CONSOLE ? APP_FOLDERS.flatMap(folder => list(folder)).map(entry => entry.name) : [...PREVIEW.ps4, ...PREVIEW.ps5];
+  const unknown = [];
   for (const id of names) {
     const [kind, game] = /^CUSA\d{5}$/.test(id) ? ['ps4', gameByPs4(id)] : /^PPSA\d{5}$/.test(id) ? ['ps5', gameByPs5(id)] : [];
     if (game && !found.has(game.k)) found.set(game.k, {kind, id});
+    if (!game && kind === 'ps4') unknown.push(id);
   }
+  const titles = readTitles();
+  for (const id of unknown) {
+    const game = titles[id] ? ps4ByName(titles[id]) : null;
+    if (game && !found.has(game.k)) found.set(game.k, {kind: 'ps4', id});
+  }
+  const unasked = unknown.filter(id => !(id in titles));
+  if (ON_CONSOLE && unasked.length) nameUnknown(unasked);
 }
 
 function scanPc(found) {

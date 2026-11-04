@@ -64,6 +64,7 @@ If a game is cracked, the crack may be why it doesn't work. A legit copy may wor
 | It works | On the game's page, once it really plays in VR. It shows as working for everyone |
 | Report a problem | On the game's page after playing it once. It sends that run's log |
 | Showcase | On the game's page: pick a clip you recorded in that game and send it to #showcase on Discord. I watch each one before it goes up, and you can remove yours any time |
+| Swap hands | On a PS4 Move game's page, when your left hand is the right one in the game. It takes effect the next time the game starts |
 | Reports | [theghostonline.dev/gvr](https://theghostonline.dev/gvr/), every game players have marked or reported |
 | The beta notice | Settings > About this beta |
 

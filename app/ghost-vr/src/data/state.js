@@ -20,6 +20,7 @@ export function note(text) {
 const DEFAULTS = {
   favourites: [],
   recent: [],          // game keys, newest first
+  swapped: [],         // PS4 games whose Move controllers go to the other hands (data/tgovr.js)
   prefs: {sounds: true, vibration: true, motion: true, lightBar: true, music: false, installTo: 'data', guide: true},
 };
 
@@ -72,6 +73,14 @@ export const isFavourite = key => state.favourites.includes(key);
 export function toggleFavourite(key) {
   const on = !isFavourite(key);
   change({...state, favourites: on ? [key, ...state.favourites] : state.favourites.filter(k => k !== key)});
+  return on;
+}
+
+export const isSwapped = key => state.swapped.includes(key);
+
+export function toggleSwapped(key) {
+  const on = !isSwapped(key);
+  change({...state, swapped: on ? [key, ...state.swapped] : state.swapped.filter(k => k !== key)});
   return on;
 }
 

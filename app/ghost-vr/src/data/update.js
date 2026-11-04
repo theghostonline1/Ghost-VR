@@ -74,10 +74,18 @@ function openUp(path) {
   }
 }
 
+// Where the app's files are: the folder ShadowMount mounted it from (its mount.lnk), which can be any
+// folder on any drive, else the usual homebrew folders.
 function appFolder() {
-  for (const root of ['/data', '/mnt/ext0', '/mnt/ext1', '/mnt/usb0', '/mnt/usb1']) {
-    const dir = `${root}/homebrew/${TITLE}`;
-    if (FileSystem.exists(`${dir}/sce_sys/param.json`)) return dir;
+  let linked = '';
+  try {
+    linked = FileSystem.readFile(`/user/app/${TITLE}/mount.lnk`).trim();
+  } catch {
+    // not mounted by ShadowMount
+  }
+  const roots = ['/data', '/mnt/ext0', '/mnt/ext1', ...Array.from({length: 8}, (_, n) => `/mnt/usb${n}`)];
+  for (const dir of [linked, ...roots.map(root => `${root}/homebrew/${TITLE}`)]) {
+    if (dir.startsWith('/') && FileSystem.exists(`${dir}/sce_sys/param.json`)) return dir;
   }
   throw new Error(`no ${TITLE} folder`);
 }

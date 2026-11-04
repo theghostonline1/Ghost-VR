@@ -4,23 +4,28 @@
 // them itself, so a report is never only "it doesn't work"; theghostonline.dev refuses one without them
 // (tools/compat_server.py) and lists it publicly with them at /gvr.
 //   PC game   the tile's newest run from prospero-win's session logs, its entry.ini and ps5xr.ini, the
-//             logs its VR method writes (UEVR, REFramework, OpenComposite, BepInEx), the game's own
-//             (Unity's Player.log, Unreal's Saved/Logs), the files in its folder, its install record
-//             and the app's own log
+//             logs its VR method writes (UEVR and its loader, REFramework, OpenComposite, BepInEx), the
+//             game's own (Unity's Player.log, Unreal's Saved/Logs), the files in its folder, its install
+//             record and the app's own log
 //   PS4 game  TGOVR's agent.log from this game's last launch, with TGOVR's firmware and build lines
-//   both      context.txt: app, fixes, firmware, console model, game and runtime
+//   both      context.txt: app, fixes, firmware, console model, game and runtime; kernel.txt, the
+//             kernel's own account of the game's newest crash (what killed it, registers, libraries)
 // Together they're what fixing a game has needed so far, so a report rarely needs a question back.
 import {DeviceInfo, FileSystem, Http} from '@ps5-react/core';
-import {installInfo} from './console.js';
 import {consoleId} from './works.js';
 import {VERSION as APP_VERSION} from '../version.js';
 import {fixesVersion} from './fixes.js';
+import {ON_CONSOLE, installInfo} from './console.js';
+import {tool} from './engine.js';
+import {note} from './state.js';
 
 const SERVER = 'https://theghostonline.dev/gvr/v1';
 export const REPORTS_PAGE = 'theghostonline.dev/gvr';
 const SESSION_LOGS = '/data/prospero-win/logs';
 const PREFIXES = '/data/prospero-win/prefixes';
 const AGENT_LOG = '/data/tgovr/agent.log';
+const CRASHES = '/data/ghostvr/crashes';
+const CRASH_AGE = 7 * 24 * 3600;
 const engine = globalThis.__ghostvr?.tail ? globalThis.__ghostvr : null;
 
 export const PROBLEMS = [
@@ -77,23 +82,60 @@ function unityLog(entryIni) {
   return null;
 }
 
-/** TGOVR's log from this game's last launch, when the last PS VR game it saw was this one, after the
- * lines that say which firmware profile and build it started with. */
+/** TGOVR's log from this game's newest launch, up to the next PS VR game's (a player often tries
+ * another game before reporting), after the lines that say which firmware profile and build it
+ * started with. */
 function agentRun(titleId) {
   const lines = (tail(AGENT_LOG) || '').split('\n');
+  let next = lines.length;
   for (let i = lines.length - 1; i >= 0; i--) {
     if (!lines[i].includes('PS VR game:')) continue;
-    if (!lines[i].includes(titleId)) return null;
+    if (!lines[i].includes(titleId)) { next = i; continue; }
     const head = [];
     for (let j = i - 1; j >= 0 && head.length < 2; j--) {
       if (/tgovr: (firmware |resident, agent)/.test(lines[j]) && !head.some(line => line.split(',')[0] === lines[j].split(',')[0])) head.unshift(lines[j]);
     }
-    return [...head, ...lines.slice(i)].join('\n');
+    return [...head, ...lines.slice(i, next)].join('\n');
   }
   return null;
 }
 
+/** Keeps each game's crash block from the kernel's log (gv-tool `crashes`), run as the app starts: the
+ * log is 128 KB and fills in minutes, and a game that crashed ends with the player back here. */
+export async function saveCrashes() {
+  if (!ON_CONSOLE) return;
+  try {
+    await tool('crashes', {out: CRASHES});
+  } catch (error) {
+    note(`crashes: ${error.message}`);
+  }
+}
+
+/** The kernel's newest crash block for one of these titles from the last week. */
+function kernelCrash(titles) {
+  let best = null;
+  for (const file of list(CRASHES)) {
+    const match = /^([A-Z]{4}\d{5})_(\d+)\.txt$/.exec(file.name);
+    const time = Number(match?.[2]);
+    if (match && titles.includes(match[1]) && time > Date.now() / 1000 - CRASH_AGE && (!best || time > best.time)) {
+      best = {time, path: `${CRASHES}/${file.name}`};
+    }
+  }
+  return best ? tail(best.path, 64 * 1024) : null;
+}
+
 const EXTRA = 256 * 1024;   // each extra log; the server takes 3 MB a report
+const HEAD = 32 * 1024;     // a long log keeps its start too: what a tool found when it started
+
+/** A log's end, and its start when it's longer than that: REFramework's start says which game build it
+ * found, then the same warning can fill the rest (RE2 2019, 11-03). */
+function headAndTail(path, bytes) {
+  const end = tail(path, bytes);
+  if (!end || end.length < bytes) return end;
+  let start = '';
+  try { start = FileSystem.readFile(path).slice(0, HEAD); } catch { /* the end alone, then */ }
+  return start ? `${start}\n[... the middle left out ...]\n${end.slice(HEAD)}` : end;
+}
 const iniValue = (ini, key) => new RegExp(`^${key} = (.+)$`, 'm').exec(ini || '')?.[1]?.trim() || '';
 const parentOf = path => path.slice(0, Math.max(path.lastIndexOf('/'), 0)) || path;
 const stemOf = path => path.split('/').pop().replace(/\.exe$/i, '');
@@ -133,7 +175,7 @@ function context(game, extra = []) {
 function pcLogs(entry) {
   const logs = {};
   const add = (name, path, bytes = EXTRA) => {
-    const text = path && tail(path, bytes);
+    const text = path && headAndTail(path, bytes);
     if (text) logs[name] = text;
   };
   const profile = iniValue(entry, 'profile');
@@ -153,6 +195,7 @@ function pcLogs(entry) {
   }
   if (user) {
     add('uevr.log', exe ? `${user}/AppData/Roaming/UnrealVRMod/${stemOf(exe)}/log.txt` : null);
+    if (dir) add('uevr_loader.log', `${exeDir}/uevr_loader.log`, 64 * 1024);
     add('opencomposite.log', `${user}/AppData/Local/OpenComposite/logs/opencomposite.log`);
     if (!logs['opencomposite.log']) add('opencomposite.log', `${exeDir}/opencomposite.log`);
     add('unreal.log', newestIn(`${user}/AppData/Local`, 'Saved/Logs', /\.log$/i));
@@ -172,8 +215,11 @@ export function collectLogs(game, failed) {
   if (!info) return {logs: null, missing: 'Install it and play it once first: the report sends that run’s log.'};
   if (game.t === 'psvr') {
     const agent = agentRun(info.id);
-    return agent ? {logs: {'agent.log': agent, 'context.txt': context(game, [`title ${info.id}`])}}
-      : {logs: null, missing: 'Play it once with TGOVR running first: the report sends TGOVR’s log of that run.'};
+    if (!agent) return {logs: null, missing: 'Play it once with TGOVR running first: the report sends TGOVR’s log of that run.'};
+    const logs = {'agent.log': agent, 'context.txt': context(game, [`title ${info.id}`])};
+    const kernel = kernelCrash([info.id]);
+    if (kernel) logs['kernel.txt'] = kernel;
+    return {logs};
   }
   const tile = info.tile;
   const run = tile && sessionRun(tile);
@@ -184,6 +230,8 @@ export function collectLogs(game, failed) {
   const unity = unityLog(entry);
   if (unity) logs['Player.log'] = unity;
   Object.assign(logs, pcLogs(entry));
+  const kernel = kernelCrash([tile]);
+  if (kernel) logs['kernel.txt'] = kernel;
   logs['context.txt'] = context(game, [`tile ${tile}`, `method ${iniValue(entry, 'method')}`, `runtime ${iniValue(entry, 'runtime')}`,
     `runtime release ${tail(`/data/ghostvr/runtime/${iniValue(entry, 'runtime')}/.ghostvr-runtime`, 256) || 'dev'}`]);
   return {logs};

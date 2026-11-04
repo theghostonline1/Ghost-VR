@@ -7,7 +7,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd -- "$here/../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/gv-api.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-cc -std=gnu11 -O2 -I"$repo/engine/third_party" -w "$repo/engine/gv_tool.c" -o "$work/gv-tool"
+"$repo/engine/build_tool.sh" mac >/dev/null && cp "$repo/engine/out/gv-tool" "$work/gv-tool"
 
 python3 -I - "$work" <<'PY'
 import struct, sys

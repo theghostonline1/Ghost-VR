@@ -989,8 +989,11 @@ static const struct {
   const char *tid;
   uint32_t flags;
 } k_profiles[] = {
-    {"CUSA12392", 0x7},  /* Astro Bot Rescue Mission (EU): L1 combos, first X, BGM */
-    {"CUSA15089", 0x40}, /* Star Wars Squadrons (EU): reserve off its pre-allocated block */
+    /* Astro Bot Rescue Mission, every region: L1 combos, first X, BGM */
+    {"CUSA12392", 0x7}, {"CUSA12431", 0x7}, {"CUSA13610", 0x7}, {"CUSA14802", 0x7},
+    {"CUSA12307", 0x7}, {"CUSA11436", 0x7}, {"CUSA12308", 0x7},
+    /* Star Wars Squadrons, every region: reserve off its pre-allocated block */
+    {"CUSA15089", 0x40}, {"CUSA15080", 0x40}, {"CUSA20093", 0x40},
 };
 
 static uint32_t profile_for(const char *tid) {

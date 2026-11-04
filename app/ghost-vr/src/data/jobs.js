@@ -23,12 +23,13 @@ export const STEPS = {
 export const STEP_LABEL = {download: 'Download', verify: 'Verify', unpack: 'Unpack', scan: 'Check files',
   vr: 'Install VR', tile: 'Make tile', remove: 'Remove'};
 
-let jobs = [];
+let jobs = [];     // the live jobs: the code running one changes it in place
+let shown = [];    // what screens read: a copy of each job per change, so a memo'd row sees a new job and redraws
 let nextId = 1;
 const listeners = new Set();
-const emit = () => { jobs = [...jobs]; for (const listener of listeners) listener(); };
+const emit = () => { shown = jobs.map(job => ({...job})); for (const listener of listeners) listener(); };
 
-export const getJobs = () => jobs;
+export const getJobs = () => shown;
 export const subscribeJobs = listener => { listeners.add(listener); return () => listeners.delete(listener); };
 export const jobFor = key => jobs.find(job => job.key === key && job.state !== 'done' && job.state !== 'failed') || null;
 

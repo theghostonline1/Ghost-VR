@@ -2,7 +2,8 @@
 // Copyright (C) 2026 theghostonline
 // The logs a problem report sends (app/ghost-vr/src/data/reports.js), over a console's files laid out in
 // a temporary folder: the tile's newest run from the session-log ring, without the older run's lines
-// that follow it in the same file, and TGOVR's log only when its last game is this one.
+// that follow it in the same file, TGOVR's log of this game's newest launch, and the kernel's newest
+// crash block for the game.
 import {mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
@@ -24,7 +25,9 @@ globalThis.__gvInstalled = {};
 const stubs = join(temp, 'stubs');
 mkdirSync(stubs);
 writeFileSync(join(stubs, 'core.mjs'), 'export const FileSystem = globalThis.__gvFs, Http = {}, DeviceInfo = {get: () => ({firmware: "13.60", model: "CFI-1216A"})};');
-writeFileSync(join(stubs, 'console.mjs'), 'export const installInfo = game => globalThis.__gvInstalled[game.k] || null;');
+writeFileSync(join(stubs, 'console.mjs'), 'export const ON_CONSOLE = false, installInfo = game => globalThis.__gvInstalled[game.k] || null;');
+writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = async () => ({});');
+writeFileSync(join(stubs, 'state.mjs'), 'export const note = () => {};');
 writeFileSync(join(stubs, 'works.mjs'), "export const consoleId = () => '0'.repeat(32);");
 const url = name => pathToFileURL(join(stubs, name)).href;
 const code = readFileSync(join(source, 'reports.js'), 'utf8')
@@ -32,7 +35,9 @@ const code = readFileSync(join(source, 'reports.js'), 'utf8')
   .replace("import {VERSION as APP_VERSION} from '../version.js';", "const APP_VERSION = '0.9.0';")
   .replace("'@ps5-react/core'", `'${url('core.mjs')}'`)
   .replace("'./console.js'", `'${url('console.mjs')}'`)
-  .replace("'./works.js'", `'${url('works.mjs')}'`);
+  .replace("'./works.js'", `'${url('works.mjs')}'`)
+  .replace("'./engine.js'", `'${url('engine.mjs')}'`)
+  .replace("'./state.js'", `'${url('state.mjs')}'`);
 writeFileSync(join(stubs, 'reports.mjs'), code);
 const {collectLogs} = await import(url('reports.mjs'));
 
@@ -55,6 +60,13 @@ put('data/ghostvr/games/FAKE79002/entry.ini', '[game]\nprofile = fake79002\ndir 
 put('data/pcvr/Lab/bin/win64/TheLab.exe', 'MZ');
 put('data/pcvr/Lab/bin/win64/dinput8.dll', 'MZ');
 put('data/pcvr/Lab/ghostvr.json', '{"key":"steam:450390"}');
+put('data/pcvr/Lab/bin/win64/uevr_loader.log', 'waiting for a window');
+put('data/pcvr/Lab/bin/win64/re2_framework_log.txt', `found TDB 66\n${'waiting for renderer\n'.repeat(20000)}last line`);
+const now = Math.floor(Date.now() / 1000);
+put(`data/ghostvr/crashes/FAKE79002_${now - 600}.txt`, 'title FAKE79002\n# exception: 0xa002030a (SYSTEM_ILLEGAL_FUNCTION_CALL)');
+put(`data/ghostvr/crashes/FAKE79002_${now - 30 * 86400}.txt`, 'title FAKE79002\nlast month');
+put(`data/ghostvr/crashes/FAKE79003_${now - 30 * 86400}.txt`, 'title FAKE79003\nlast month');
+put(`data/ghostvr/crashes/CUSA12392_${now - 60}.txt`, 'title CUSA12392\n# reason:  abort is called');
 put('data/prospero-win/prefixes/fake79002/drive_c/users/prospero/AppData/Roaming/UnrealVRMod/TheLab/log.txt', 'uevr hooked');
 put('data/prospero-win/prefixes/fake79002/drive_c/users/prospero/AppData/Local/Lab/Saved/Logs/Lab.log', 'unreal says hi');
 put('data/ghostvr/runtime/kit012/pcvr/ps5xr.ini', 'eye_scale = 1.0');
@@ -64,7 +76,8 @@ put('data/tgovr/agent.log', 'x\ntgovr: firmware 13.60\ntgovr: resident, agent 1 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
 
-globalThis.__gvInstalled = {'steam:450390': {tile: 'FAKE79002'}, 'ps4:CUSA09760': {id: 'CUSA09760'}, 'ps4:CUSA12392': {id: 'CUSA12392'}};
+globalThis.__gvInstalled = {'steam:450390': {tile: 'FAKE79002'}, 'ps4:CUSA09760': {id: 'CUSA09760'}, 'ps4:CUSA12392': {id: 'CUSA12392'},
+  'ps4:CUSA00001': {id: 'CUSA00001'}};
 const lab = collectLogs({k: 'steam:450390', t: 'openvr'});
 expect('PC: newest run picked', lab.logs?.['session.log']?.includes('gvr: stats lab'));
 expect('PC: the older run after it left out', lab.logs && !lab.logs['session.log'].includes('older run'));
@@ -74,15 +87,26 @@ expect('PC: the VR method\'s log (UEVR) and the game\'s own (Unreal)', lab.logs?
 expect('PC: files in its folder', lab.logs?.['files.txt']?.includes('bin/win64/dinput8.dll') && lab.logs['files.txt'].includes('TheLab.exe'));
 expect('PC: ps5xr.ini, install record and context', lab.logs?.['ps5xr.ini'] === 'eye_scale = 1.0' && lab.logs['install.json']?.includes('450390')
   && /fixes abc123[\s\S]*firmware 13.60[\s\S]*runtime release v0.9.0-beta/.test(lab.logs['context.txt'] || ''));
+expect('PC: the UEVR loader\'s log', lab.logs?.['uevr_loader.log'] === 'waiting for a window');
+const refw = lab.logs?.['reframework.log'] || '';
+expect('PC: a long log keeps its start and its end', refw.startsWith('found TDB 66') && refw.endsWith('last line')
+  && refw.includes('the middle left out') && refw.length <= 256 * 1024 + 64);
+expect('PC: the kernel\'s newest crash for the tile', lab.logs?.['kernel.txt']?.includes('0xa002030a'));
 expect('PC: every log name the server takes', Object.keys(lab.logs || {}).every(name => /^[\w.-]{1,40}$/.test(name)));
 globalThis.__gvInstalled['steam:2'] = {tile: 'FAKE79003'};
 const boot = collectLogs({k: 'steam:2', t: 'openvr'}).logs?.['session.log'] || '';
 expect('PC: a run from the last boot left out', boot.includes('stats new') && !boot.includes('last boot'));
+expect('PC: a crash older than a week left out', !collectLogs({k: 'steam:2', t: 'openvr'}).logs?.['kernel.txt']);
 const moss = collectLogs({k: 'ps4:CUSA09760', t: 'psvr'}).logs;
 expect('PS4: last game is this one, after TGOVR\'s firmware and build', moss?.['agent.log']?.startsWith('tgovr: firmware 13.60\ntgovr: resident')
   && moss['agent.log'].includes('PS VR game: Moss') && !moss['agent.log'].includes('ASTRO'));
 expect('PS4: context', moss?.['context.txt']?.includes('firmware 13.60') && moss['context.txt'].includes('title CUSA09760'));
-expect('PS4: another game was last, nothing sent', collectLogs({k: 'ps4:CUSA12392', t: 'psvr'}).missing);
+expect('PS4: no crash, no kernel.txt', moss && !moss['kernel.txt']);
+const astro = collectLogs({k: 'ps4:CUSA12392', t: 'psvr'}).logs;
+expect('PS4: another game played since, this one\'s run up to it', astro?.['agent.log']?.startsWith('tgovr: firmware 13.60')
+  && astro['agent.log'].includes('PS VR game: ASTRO BOT') && astro['agent.log'].includes('frames') && !astro['agent.log'].includes('Moss'));
+expect('PS4: the kernel\'s crash for the title', astro?.['kernel.txt']?.includes('abort is called'));
+expect('PS4: never played, nothing sent', collectLogs({k: 'ps4:CUSA00001', t: 'psvr'}).missing);
 expect('not installed, nothing sent', collectLogs({k: 'steam:1', t: 'openvr'}).missing);
 put('data/ghostvr/app.log', 'job link steam:7: Existing extraction has no matching, valid completion receipt\n');
 const stopped = collectLogs({k: 'steam:7', n: 'Racer', t: 'uevr'}, {source: 'link', error: 'Existing extraction'});
