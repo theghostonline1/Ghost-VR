@@ -311,10 +311,17 @@ s32 h_sceKernelWaitEqueue(void *eq, u8 *ev, s32 num, s32 *out, u32 *timo) {
         *(u64 *)(e + 16) = (c << 16) | ((n > 15 ? 15 : n) << 12);
         *(u64 *)(e + 24) = (u64)g_vbl[v].udata;
       } else if (*(u64 *)e == FLIP_USER_ID && eq == g_vr.flip_eq) {
-        /* SCE_VIDEO_OUT_EVENT_FLIP; data: time 12 bits, count 4, the frame's flip_arg above */
+        /* SCE_VIDEO_OUT_EVENT_FLIP; data: time 12 bits, count 4, the frame's flip_arg above. A
+         * blank flip kept off the TV is owed first: the game waits for its own flip_arg. */
+        s64 arg = g_vr.vbl_flip_arg;
+        if (__atomic_exchange_n(&g_vr.owed_flip, 0, __ATOMIC_ACQ_REL)) {
+          arg = g_vr.owed_flip_arg;
+          static u32 n;
+          LOG_FIRST(n, 8, "videoout: flip event for the game's blank flip (arg %ld)", (long)arg);
+        }
         *(u64 *)e = 6ull << 48;
         *(s16 *)(e + 8) = EVFILT_VIDEO_OUT_;
-        *(u64 *)(e + 16) = ((u64)g_vr.vbl_flip_arg << 16) | (1u << 12);
+        *(u64 *)(e + 16) = ((u64)arg << 16) | (1u << 12);
         *(u64 *)(e + 24) = g_vr.flip_udata;
       }
     }
@@ -358,7 +365,11 @@ s32 h_sceVideoOutGetFlipStatus(s32 vo, u64 *st) {
     st[4] = g_vr.vbl_tsc;
     return 0;
   }
-  return CALL_ORIG(s32(*)(s32, u64 *), sceVideoOutGetFlipStatus, vo, st);
+  s32 rc = CALL_ORIG(s32(*)(s32, u64 *), sceVideoOutGetFlipStatus, vo, st);
+  /* the mirror's flips are on the port now; the game's latest was the blank one kept off it */
+  if (rc == 0 && st && vo == g_main_port && g_vr.last_flip_dropped)
+    st[3] = (u64)g_vr.owed_flip_arg;
+  return rc;
 }
 
 /* SceVideoOutVblankStatus: count, processTime, tsc, flags */
@@ -442,8 +453,23 @@ s32 h_sceVideoOutSubmitFlip(s32 vo, s32 index, u32 mode, s64 arg) {
    * while the mirror runs. */
   if (vo == g_main_port && index >= 0)
     g_vr.game_tv_flip_us = now_us();
-  if (vo == g_main_port && index < 0 && now_us() - g_vr.mirror_flip_us < 300000)
+  /* A flip the game submits is a flip it may wait for: Squadrons blanks its TV port as it leaves
+   * the headset (Finalize) and waits for that flip's event before anything else, so a flip that
+   * never happens stopped it there (reports 33, 35, 36, 45, 48, 56, 68: Job1 in WaitEqueue [flip]
+   * from the Finalize on, then its Heartbeat watchdog). The event is owed as the flip would have
+   * raised it. */
+  if (vo == g_main_port && index < 0 && now_us() - g_vr.mirror_flip_us < 300000) {
+    g_vr.owed_flip_arg = arg;
+    g_vr.last_flip_dropped = 1;
+    __atomic_store_n(&g_vr.owed_flip, 1, __ATOMIC_RELEASE);
+    s32 t = g_vr.flip_eq ? sceKernelTriggerUserEvent(g_vr.flip_eq, FLIP_USER_ID, 0) : -1;
+    static u32 n;
+    LOG_FIRST(n, 8, "videoout: game flip(port 0x%x, blank, mode %u, arg %ld) kept off the TV while "
+              "the mirror runs; its flip event raised (0x%x)", vo, mode, (long)arg, t);
     return 0;
+  }
+  if (vo == g_main_port)
+    g_vr.last_flip_dropped = 0;
   s32 rc = CALL_ORIG(s32(*)(s32, s32, u32, s64), sceVideoOutSubmitFlip, vo, index, mode, arg);
   if (vo == g_main_port && g_vr.refresh_code)
     hmd_distortion_flipped(arg);

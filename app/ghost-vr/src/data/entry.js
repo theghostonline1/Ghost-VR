@@ -6,6 +6,12 @@
 import GAME_DATA from './gamedata.json';
 import {liveFix} from './fixes.js';
 
+/* Wine's own lines in every PC game's log: errors, the DLLs it loads, and each dialog's caption and
+ * text (+dialog, and a message box's text: +msgbox). A game that stops at a small window of its own (Borderlands 2 VR 258x108, PAYDAY 2
+ * 318x114, reports 37, 42, 50) is at a dialog nobody can press, and the log didn't say which. */
+export const WINEDEBUG = 'err+all,+loaddll,+dialog,+msgbox';
+export const OLD_WINEDEBUG = ['err+all,+loaddll'];
+
 const OVERRIDES = 'd3d8,d3d9,d3d10core,d3d11,d3d12,d3d12core,dxgi=n';
 
 export const CLASS = {
@@ -41,7 +47,7 @@ export function makeEntry(game, found) {
     overrides,
     args: data.args || found.args || '',
     graphics: data.graphics || found.graphics || '',
-    winedebug: 'err+all,+loaddll',
+    winedebug: WINEDEBUG,
     steam_appid: game.i?.steam ? String(game.i.steam) : '',
     steam_dir: data.steam_dir || found.steam_dir || '',
     dlc_prefix: data.dlc_prefix || '',

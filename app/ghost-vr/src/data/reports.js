@@ -227,7 +227,12 @@ export function collectLogs(game, failed) {
   if (!info && failed) {
     const app = tail('/data/ghostvr/app.log', 64 * 1024);
     if (!app) return {logs: null, missing: 'The app’s log is missing, so there’s nothing to send.'};
-    return {logs: {'app.log': app, 'context.txt': context(game, [`install ${failed.source} stopped: ${failed.error}`])}, install: true};
+    const logs = {'app.log': app, 'context.txt': context(game, [`install ${failed.source} stopped: ${failed.error}`,
+      ...(failed.detail?.path ? [`folder ${failed.detail.path}`] : [])])};
+    // What the folder held: report 79 said "No VR files in /mnt/usb0/pcvr/RE2" and nothing showed why.
+    const files = failed.detail?.path ? listing(failed.detail.path, 2) : [];
+    if (files.length) logs['files.txt'] = files.join('\n');
+    return {logs, install: true};
   }
   if (!info) return {logs: null, missing: 'Install it and play it once first: the report sends that run’s log.'};
   if (game.t === 'psvr') {

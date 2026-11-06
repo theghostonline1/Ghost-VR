@@ -651,6 +651,82 @@ void vr_move_imu_frame(const float pose_rot[4], float out[4]) {
 }
 static const float k_move_sphere[3] = {0.0f, 0.0f, -0.10f};
 
+/* Every 10 s per hand while it is tracked: the fastest speed VrTracker2 gave for it and the fastest
+ * its own positions show. Iron Man VR's strikes and Sairento's shake to reload went unseen (Discord
+ * 11-04) and no log said whether PS VR2's tracker reports a Sense controller's linear velocity
+ * (its angular velocity reads zero, LESSONS). */
+static void motion_report(int side, const float vel[3], const float given[3], const float pos[3], u64 now) {
+  static struct { u64 since, last_t; float last[3], vmax, pmax, gmax; u32 n; } m[2];
+  float v = fsqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
+  float g = fsqrt(given[0] * given[0] + given[1] * given[1] + given[2] * given[2]);
+  if (v > m[side].vmax)
+    m[side].vmax = v;
+  if (g > m[side].gmax)
+    m[side].gmax = g;
+  if (m[side].last_t && now - m[side].last_t >= 8000 && now - m[side].last_t < 200000) {
+    float d[3] = {pos[0] - m[side].last[0], pos[1] - m[side].last[1], pos[2] - m[side].last[2]};
+    float p = fsqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) / ((float)(now - m[side].last_t) * 1e-6f);
+    if (p > m[side].pmax)
+      m[side].pmax = p;
+  }
+  if (!m[side].last_t || now - m[side].last_t >= 8000) {
+    memcpy(m[side].last, pos, sizeof m[side].last);
+    m[side].last_t = now;
+  }
+  m[side].n++;
+  if (!m[side].since)
+    m[side].since = now;
+  if (now - m[side].since >= 10000000) {
+    LOG("move: %s Sense fastest in 10 s: %f m/s from the tracker, %f m/s from its positions, %f m/s to "
+        "the game (%u reads)", side ? "right" : "left", m[side].vmax, m[side].pmax, m[side].gmax, m[side].n);
+    m[side].since = now, m[side].vmax = m[side].pmax = m[side].gmax = 0, m[side].n = 0;
+  }
+}
+
+/* PS VR2's tracker gives a Sense controller no linear velocity (console 11-06, SUPERHOT: "0.0000 m/s
+ * from the tracker" every 10 s while its positions moved at up to 1.2 m/s), and PS VR's camera
+ * tracker gave a Move both velocity and acceleration: Iron Man VR's strikes and Sairento's shake to
+ * reload went unseen. When the tracker has none, both come from the tracked sphere's own positions:
+ * over at least 8 ms, half-smoothed, started again after a gap or a jump (reconnects). Slot 0/1 the
+ * hands, 2 the aim controller. */
+static void derive_motion(int slot, const float p[3], u64 now, float vel[3], float acc[3]) {
+  static struct { u64 t; float p[3], v[3], a[3]; } d[3];
+  u64 dt_us = d[slot].t ? now - d[slot].t : 0;
+  if (!d[slot].t || dt_us > 200000) {
+    memcpy(d[slot].p, p, sizeof d[slot].p);
+    memset(d[slot].v, 0, sizeof d[slot].v);
+    memset(d[slot].a, 0, sizeof d[slot].a);
+    d[slot].t = now;
+  } else if (dt_us >= 8000) {
+    float dt = (float)dt_us * 1e-6f, raw[3], speed = 0;
+    for (int i = 0; i < 3; i++) {
+      raw[i] = (p[i] - d[slot].p[i]) / dt;
+      speed += raw[i] * raw[i];
+    }
+    if (speed > 20.0f * 20.0f) { /* a jump, not a hand: start again from here */
+      memset(d[slot].v, 0, sizeof d[slot].v);
+      memset(d[slot].a, 0, sizeof d[slot].a);
+    } else {
+      for (int i = 0; i < 3; i++) {
+        float v = d[slot].v[i] + 0.5f * (raw[i] - d[slot].v[i]);
+        d[slot].a[i] += 0.5f * ((v - d[slot].v[i]) / dt - d[slot].a[i]);
+        d[slot].v[i] = v;
+      }
+    }
+    memcpy(d[slot].p, p, sizeof d[slot].p);
+    d[slot].t = now;
+  }
+  memcpy(vel, d[slot].v, sizeof d[slot].v);
+  memcpy(acc, d[slot].a, sizeof d[slot].a);
+}
+
+/* The tracker's velocity when it has one, else the derived one; acceleration derived either way */
+static void hand_motion(int slot, const float tracker_vel[3], const float p[3], float vel[3], float acc[3]) {
+  derive_motion(slot, p, now_us(), vel, acc);
+  if (tracker_vel[0] != 0 || tracker_vel[1] != 0 || tracker_vel[2] != 0)
+    memcpy(vel, tracker_vel, 3 * sizeof(float));
+}
+
 void vr_move_pose(int side, u64 time, struct tracked *out) {
   memset(out, 0, sizeof *out);
   out->pose.rot[3] = 1.0f;
@@ -674,10 +750,14 @@ void vr_move_pose(int side, u64 time, struct tracked *out) {
   memcpy(q, s.rot, sizeof q);
   qnorm(q);
   vr_tracker_to_game(p, q, &out->pose);
+  float mv[3], ma[3];
+  hand_motion(side ? 1 : 0, s.vel, p, mv, ma);
   if (g_seat.ok) {
-    qrot(g_seat.yaw_inv, s.vel, out->vel);
+    qrot(g_seat.yaw_inv, mv, out->vel);
+    qrot(g_seat.yaw_inv, ma, out->acc);
     qrot(g_seat.yaw_inv, s.angvel, out->ang_vel);
   }
+  motion_report(side ? 1 : 0, s.vel, mv, s.pos, now_us());
   out->head = out->pose;
   out->status = VRT_STATUS_TRACKING;
   out->quality = 9;
@@ -785,8 +865,11 @@ static void vr_gun_pose(u64 time, struct tracked *out) {
     p[i] = r.pos[i] + off[i];
   memset(out, 0, sizeof *out);
   vr_tracker_to_game(p, q, &out->pose);
+  float mv[3], ma[3];
+  hand_motion(2, r.vel, p, mv, ma);
   if (g_seat.ok) {
-    qrot(g_seat.yaw_inv, r.vel, out->vel);
+    qrot(g_seat.yaw_inv, mv, out->vel);
+    qrot(g_seat.yaw_inv, ma, out->acc);
     qrot(g_seat.yaw_inv, r.angvel, out->ang_vel);
   }
   out->head = out->pose;

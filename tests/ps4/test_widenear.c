@@ -67,6 +67,7 @@ int main(void) {
   p.uv[1] = (struct hmd_eye_uv){0.2475f, 0.4949f, 0.1250f, 0.25f};
   p.uv[2] = (struct hmd_eye_uv){0.1047f, 0.1980f, 0.3736f, 0.75f};
   p.uv[3] = (struct hmd_eye_uv){0.2475f, 0.4949f, 0.3750f, 0.25f};
+  p.range[0] = 0.3789f, p.range[1] = 0.5051f; /* the log's "range 0.3789 0.5051" */
   u64 label = 0;
   p.frame_label = &label;
   struct hmd_tracker_state ts;
@@ -108,6 +109,15 @@ int main(void) {
            c->layer[1].ox, c->layer[1].oy);
     EXPECT("near cell = its quarter of the texture (tan +-0.505)", hx > 0.50f && hx < 0.51f && hy > 0.50f && hy < 0.51f);
     EXPECT("wide and overlay layers have no cell", wx > 1e29f && wy > 1e29f);
+    /* compose.s: a *= clamp(|tan| * rmul + radd, 0, 1). The game renders a circle in the near cell
+     * and its corners are black (tester's photo 11-04): they must not cover the wide picture. */
+    float rm = c->layer[1].rmul, ra = c->layer[1].radd;
+#define ROUND(r) ((r) * rm + ra < 0 ? 0.0f : (r) * rm + ra > 1 ? 1.0f : (r) * rm + ra)
+    EXPECT("near picture whole inside range[0]", ROUND(0.0f) == 1.0f && ROUND(0.3780f) == 1.0f);
+    EXPECT("near picture half way at the middle of the range", ROUND(0.4420f) > 0.49f && ROUND(0.4420f) < 0.51f);
+    EXPECT("near picture gone at range[1] and in the cell's corners", ROUND(0.5052f) == 0.0f && ROUND(0.7143f) == 0.0f);
+    EXPECT("wide and overlay layers not rounded", c->layer[0].rmul == 0 && c->layer[0].radd == 1 &&
+           c->layer[2].rmul == 0 && c->layer[2].radd == 1);
     EXPECT("eye window at the near picture's sharpness (target size)", c->w == 1344 && c->h == 1512);
     /* the near cell's edge in texels: inside its own quarter */
     float u0 = c->layer[1].ox - hx * c->layer[1].sx, u1 = c->layer[1].ox + hx * c->layer[1].sx;

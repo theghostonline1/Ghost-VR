@@ -16,6 +16,8 @@ zip -qj9X "$kit/uevr-loader.zip" pc/uevr_loader/out/version.dll
 zip -qj9X "$kit/refw-settings.zip" pc/refw/ps5vr_settings.lua
 # RE Engine plays its movies through Media Foundation, which Wine here doesn't have (pc/nullmedia)
 zip -qj9X "$kit/mfreadwrite.zip" pc/nullmedia/out/MFReadWrite.dll
+# kit012's Wine with its wininet fixed (pc/winefix): laid over the stock copies (tiles.js applyWininetFix)
+zip -qj9X "$kit/wininet-fix.zip" pc/winefix/out/wininet.dll
 # PS5XR changes since the runtime parts on the release (tiles.js applyRuntimeFix): laid over every
 # runtime and tile, so a fix doesn't cost players the whole 300 MB runtime again.
 fix=$(mktemp -d)

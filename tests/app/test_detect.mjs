@@ -42,6 +42,64 @@ for (const [folder, hint, method, exe, steamDir = ''] of CASES) {
   if (!ok) failed += 1;
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${folder} (${hint}) -> ${found.method} ${found.exe}`);
 }
+// Folders from tester reports (files.txt and install.json, 11-04 and 11-05), as trees in memory: the
+// program each one started, and the one it should have.
+const tree = spec => {
+  const root = {dirs: {}, files: {}};
+  for (const [path, size] of Object.entries(spec)) {
+    const parts = path.split('/');
+    let node = root;
+    for (const part of parts.slice(0, -1)) node = node.dirs[part] ??= {dirs: {}, files: {}};
+    if (parts.at(-1)) node.files[parts.at(-1)] = size;
+  }
+  return path => {
+    let node = root;
+    for (const part of path.split('/').filter(Boolean)) node = node?.dirs[part];
+    if (!node) return [];
+    return [...Object.keys(node.dirs).map(name => ({name, isDirectory: true, size: 0})),
+      ...Object.entries(node.files).map(([name, size]) => ({name, isDirectory: false, size}))];
+  };
+};
+const unity = (dir, game, dll, extra = {}) => ({
+  [`${dir}${game}.exe`]: 650752, [`${dir}UnityCrashHandler64.exe`]: 1461640,
+  [`${dir}${game}_Data/Plugins/x86_64/${dll}`]: 600000, [`${dir}${game}_Data/globalgamemanagers`]: 1000, ...extra});
+const REPORTS = [
+  // 74: a modded Beat Saber, IPA's 75 MB ffmpeg.exe was the biggest program
+  ['report 74 Beat Saber', 'openxr', 'Beat Saber', unity('', 'Beat Saber', 'openxr_loader.dll',
+    {'IPA.exe': 53248, 'IPA/Pending/Libs/ffmpeg.exe': 75211264}), 'Beat Saber.exe'],
+  // 63: SUPERHOT VR's OpenVR check tool beside its own openvr_api.dll, and a 136 MB SHVR.exe
+  ['report 63 SUPERHOT VR', 'openvr', 'SUPERHOT VR', unity('', 'SUPERHOTVR', 'openvr_api.dll',
+    {'hmd_detection/OpenVRHook.exe': 231424, 'hmd_detection/openvr_api.dll': 619472, 'SHVR.exe': 136812888}),
+    'SUPERHOTVR.exe'],
+  ['report 63, no DLL in _Data', 'openvr', 'SUPERHOT VR', {'SUPERHOTVR.exe': 650752, 'SUPERHOTVR_Data/x': 1,
+    'hmd_detection/OpenVRHook.exe': 231424, 'hmd_detection/openvr_api.dll': 619472, 'SHVR.exe': 136812888},
+    'SUPERHOTVR.exe'],
+  // 44: a folder of three releases, each with _Redist installers; oalinst.exe was started
+  ['report 44 Voxel Playground', 'openxr', 'Voxel Playground', {
+    'Voxel.Playground/HOW TO RUN GAME!!.txt': 299, 'Voxel.Playground/_Redist/oalinst.exe': 809496,
+    'Voxel.Playground/_Redist/vcredist_x64.exe': 5718872, 'Voxel.Playground/_Redist/dotNetFx40_Full_setup.exe': 889416,
+    ...unity('Voxel.Playground/VoxelPlayground/', 'VoxelPlayground', 'openxr_loader.dll'),
+    ...unity('I.Am.Cat.VR/I.Am.Cat.VR/', 'I Am Cat', 'openxr_loader.dll'),
+    ...unity('Clash.of.Chefs.VR/Clash of Chefs VR/', 'Clash of Chefs VR', 'openvr_api.dll')},
+    'Voxel.Playground/VoxelPlayground/VoxelPlayground.exe'],
+  // 40: all of /data picked, with Wine prefixes and other games in it; a prefix's winedbg.exe was started
+  ['report 40 I Am Cat', 'openxr', 'I Am Cat', {
+    'prospero-win/prefixes/fake79001/drive_c/windows/syswow64/winedbg.exe': 9000000,
+    'prospero-win/prefixes/fake79001/drive_c/windows/syswow64/cmd.exe': 1005070,
+    ...unity('ghostvr/pc/steam-1079800/', 'Pistol Whip', 'openvr_api.dll'),
+    ...unity('PC VR GAMES/I.Am.Cat.VR/I.Am.Cat.VR/', 'I Am Cat', 'openxr_loader.dll'),
+    'PC VR GAMES/I.Am.Cat.VR/_Redist/oalinst.exe': 809496},
+    'PC VR GAMES/I.Am.Cat.VR/I.Am.Cat.VR/I Am Cat.exe'],
+  // a short folder name inside a longer game name is not that game (bin/ in Robinson)
+  ['Robinson, bin/', 'openvr', 'Robinson: The Journey', {'bin/win_x64/Robinson.exe': 50000000,
+    'bin/win_x64/openvr_api.dll': 600000, 'tools/bin/Other.exe': 90000000}, 'bin/win_x64/Robinson.exe'],
+];
+for (const [what, hint, name, spec, exe] of REPORTS) {
+  const found = await detectGame('', tree(spec), hint, null, null, name);
+  const ok = found.exe === exe;
+  if (!ok) failed += 1;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${what} -> ${found.method} ${found.exe}`);
+}
 // Easy Anti-Cheat by its folder or its launcher, wherever the program is; none in a game without it.
 for (const [folder, eac] of [['eac-folder', true], ['eac-launcher', true], ['openvr-native', false]]) {
   const found = await detectGame(join(samples, folder), list, 'openvr');
@@ -58,5 +116,6 @@ for (const [folder, eac] of [['eac-folder', true], ['eac-launcher', true], ['ope
   if (!ok) failed += 1;
   console.log(`${ok ? 'ok  ' : 'FAIL'} steam-multi Steam's program -> steam_dir '${dir}'`);
 }
-console.log(failed ? `${failed} of ${CASES.length + 1} failed` : `${CASES.length + 1} cases passed`);
+const total = CASES.length + REPORTS.length + 4;
+console.log(failed ? `${failed} of ${total} failed` : `${total} cases passed`);
 process.exit(failed ? 1 : 0);

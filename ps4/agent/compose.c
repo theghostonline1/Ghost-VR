@@ -16,6 +16,7 @@ struct cc_layer {
   float sx, ox, sy, oy;
   float amul, aadd;
   u32 pad[2];
+  float rmul, radd; /* a round edge: alpha also times clamp(r * rmul + radd), r = |tan| */
 };
 struct cc {
   u32 vsharp[4];
@@ -25,7 +26,7 @@ struct cc {
   float min_color[3], pad;
   struct cc_layer layer[VR_MAX_LAYERS];
 };
-_Static_assert(sizeof(struct cc_layer) == 80, "cc layer");
+_Static_assert(sizeof(struct cc_layer) == 88, "cc layer");
 _Static_assert(__builtin_offsetof(struct cc, layer) == 64, "cc header");
 
 static struct {
@@ -207,6 +208,17 @@ static void layer_consts(struct cc_layer *c, const struct vr_frame *f, u32 i, in
     near_cell(f, l, eye, &hx, &hy);
   memcpy(&c->pad[0], &hx, 4);
   memcpy(&c->pad[1], &hy, 4);
+  /* A WideNear near picture is round: the game renders a circle in its square cell (Bravo Team:
+   * cell +-0.5051, range 0.3789 0.5051, the corners black, a tester's photo 11-04), whole inside
+   * range[0] and blended into the wide picture by range[1], so its corners never show */
+  float r0 = f->near_range[0], r1 = f->near_range[1];
+  c->rmul = 0.0f, c->radd = 1.0f;
+  if (l->kind == LAYER_NEAR && r1 > 0.0f) {
+    float width = r1 - r0 > 1e-4f ? r1 - r0 : 1e-4f;
+    c->rmul = -1.0f / width, c->radd = r1 / width;
+    static u32 m;
+    LOG_FIRST(m, 1, "compose: near picture round, whole to tan %f, gone by %f", r0, r1);
+  }
   static u32 n;
   if (l->kind == LAYER_NEAR)
     LOG_FIRST(n, 2, "compose: eye %d near picture covers tan +-%f x +-%f", eye, hx, hy);

@@ -8,8 +8,8 @@
 // v0, v1  thread x, y
 //
 // struct cc (dwords): 0 V# out (4) | 4 pitch bytes, nlayers, tx0, dtx, ty0, dty, w, h |
-//   12 minimum colour r, g, b, pad | 16 + 20k: layer k: T# (8), S# (4), sx, ox, sy, oy, amul, aadd,
-//   largest |tan x|, |tan y|
+//   12 minimum colour r, g, b, pad | 16 + 22k: layer k: T# (8), S# (4), sx, ox, sy, oy, amul, aadd,
+//   largest |tan x|, |tan y|, rmul, radd (a round edge: alpha times clamp(|tan| * rmul + radd))
   s_load_dwordx4 s[4:7], s[0:1], 0x0        // V#: the output
   s_load_dwordx8 s[8:15], s[0:1], 0x4       // pitch, nlayers, tx0, dtx, ty0, dty, w, h
   s_load_dwordx4 s[40:43], s[0:1], 0xc      // the game's minimum colour
@@ -40,6 +40,7 @@
   s_load_dwordx8 s[16:23], s[0:1], \base
   s_load_dwordx4 s[24:27], s[0:1], \base + 8
   s_load_dwordx8 s[28:35], s[0:1], \base + 12
+  s_load_dwordx2 s[44:45], s[0:1], \base + 20
   s_waitcnt lgkmcnt(0)
   v_mov_b32 v8, s29
   v_mac_f32 v8, s28, v6
@@ -60,6 +61,14 @@
   s_waitcnt vmcnt(0)
   v_mov_b32 v17, s33
   v_mac_f32 v17, s32, v16                   // a = alpha * amul + aadd
+  v_mul_f32 v22, v6, v6
+  v_mac_f32 v22, v7, v7
+  v_sqrt_f32 v22, v22                       // r = |tan|
+  v_mov_b32 v23, s45
+  v_mac_f32 v23, s44, v22                   // r * rmul + radd
+  v_max_f32 v23, 0, v23
+  v_min_f32 v23, 1.0, v23
+  v_mul_f32 v17, v17, v23                   // a round layer's edge (a WideNear near picture)
   v_cndmask_b32_e64 v17, 0, v17, s[36:37]   // outside the layer: nothing
   v_sub_f32 v18, v13, v10
   v_mac_f32 v10, v18, v17
@@ -71,13 +80,13 @@
 
   s_cmp_lt_u32 s9, 2
   s_cbranch_scc1 store
-  LAYER 0x24
+  LAYER 0x26
   s_cmp_lt_u32 s9, 3
   s_cbranch_scc1 store
-  LAYER 0x38
+  LAYER 0x3c
   s_cmp_lt_u32 s9, 4
   s_cbranch_scc1 store
-  LAYER 0x4c
+  LAYER 0x52
 
 store:
   // PS VR's pass ended with a max against the game's minimum colour (SetOutputMinColor), so

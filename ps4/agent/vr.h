@@ -54,6 +54,9 @@ struct vr_frame {
   volatile u64 *label; /* the game's frame label (GPU-written when its rendering is done) */
   u64 label_at_start;
   u32 seq;
+  /* WideNear: the near picture is whole inside range[0] and gives way to the wide one by range[1]
+   * (view tangent radius around its centre); 0, 0 for other frames */
+  float near_range[2];
 };
 
 struct vr_state {
@@ -108,6 +111,11 @@ struct vr_state {
   s32 main_last_index;     /* highest buffer index the game registered on its main port */
   volatile u64 game_tv_flip_us; /* the game's last flip of a picture of its own on its main port */
   volatile u64 mirror_flip_us;  /* the TV mirror's last flip there */
+  /* a blank flip of the game's that TGOVR kept off the TV while the mirror ran (system.c): its flip
+   * event is still owed to the game, with the game's own flip_arg */
+  volatile u32 owed_flip;
+  volatile s64 owed_flip_arg;
+  volatile u32 last_flip_dropped; /* the game's last flip on its main port was one of those */
   char title_id[16];
   /* the game asked to track a Move or an aim controller: the Sense controllers stand in and go on
    * VrTracker2 (sense.c). A DualShock 4 game leaves the headset cameras to hand tracking. */

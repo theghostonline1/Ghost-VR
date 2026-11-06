@@ -13,7 +13,7 @@ import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';
 import {coverOf, loadHero} from '../art.js';
 import {typeOf} from '../theme.js';
 import {DATA_DIR, note} from './state.js';
-import {makeEntry, entryIni, paramJson} from './entry.js';
+import {makeEntry, entryIni, paramJson, OLD_WINEDEBUG, WINEDEBUG} from './entry.js';
 import {tool} from './engine.js';
 import RELEASE from './runtimes.json';
 
@@ -53,7 +53,11 @@ export async function registration(title) {
   // A removed title's row stays behind; with no source left it counts as gone.
   if (!row.managed && row.path === source && row.source_type === 'folder' && !row.installed && !row.mounted &&
       !row.source_available) return 'absent';
-  if (row.path !== source || !row.managed) return 'collision';
+  // Our own folder is ours however ShadowMount came to list it: its folder scan often installs a new
+  // manual entry a second time and drops the manual mark (LESSONS, first console batch), and calling
+  // that a collision stopped every reinstall of the game (report 70, "Another title already uses
+  // FAKE79002" for Blade and Sorcery's own tile; FAKE79000 the same in that log).
+  if (row.path !== source) return 'collision';
   return row.installed && row.source_available && row.source_type === 'folder' ? 'ready' : 'pending';
 }
 
@@ -74,8 +78,17 @@ async function register(title) {
 
 // --- title IDs -----------------------------------------------------------------------------------
 
-function freeTitle() {
+/** A tile number nothing uses: no folder of ours or the console's, and no row in ShadowMount's list,
+ * which keeps rows for titles whose folders are gone or elsewhere (report 70: "Another title already
+ * uses FAKE79002" on a new install, where only the folders had been checked). */
+async function freeTitle() {
   const taken = new Set([...names(GAMES), ...names(HOMEBREW), ...names('/user/app')]);
+  try {
+    const list = await shadowMount('/api/v1/games');
+    for (const row of Array.isArray(list?.games) ? list.games : []) if (row?.title_id) taken.add(row.title_id);
+  } catch (error) {
+    note(`tile number: ShadowMount's list unread (${error?.message || error}), folders only`);
+  }
   for (let number = FIRST; number <= LAST; number += 1) if (!taken.has(titleOf(number))) return titleOf(number);
   throw new Error('Every Ghost VR tile number is in use');
 }
@@ -118,9 +131,14 @@ function openToAll(folder) {
 /** Makes or refreshes the game's tile; resolves with its title ID. A new tile that fails leaves
  * nothing behind, and a game only counts as installed once game.json is there, its last step. */
 export async function publishTile(game, record, progress) {
-  const title = record.tile || freeTitle();
+  const title = record.tile || await freeTitle();
   try {
     await buildTile(game, record, title, progress);
+    try {
+      listTilesInIndex([title]);
+    } catch (error) {
+      note(`profiles.lst: ${error?.message || error}`);
+    }
     return title;
   } catch (error) {
     if (!record.tile) {
@@ -181,8 +199,89 @@ function behind() {
 }
 
 /** Brings every runtime, tile and OpenVR game up to FIX; run as the app starts and before a tile is made. */
+// prospero-win's launcher index: when it is there the shell offers only the profiles it names, so a
+// tile's own profile went unseen and the shell opened its launcher instead of the game (report 58,
+// "library ... listed_by=2 entries=0", Google Earth VR on a console that had used prospero-win).
+const PROFILE_INDEX = '/data/prospero-win/profiles/profiles.lst';
+
+/** Every Ghost VR tile's profile named in prospero-win's index, if the console has one. */
+export function listTilesInIndex(titles = gameTitles()) {
+  if (!FileSystem.exists(PROFILE_INDEX)) return [];
+  const text = textOf(PROFILE_INDEX);
+  const listed = new Set(text.split('\n').map(line => line.trim()).filter(Boolean));
+  const add = titles.map(title => {
+    const line = textOf(`${GAMES}/${title}/entry.ini`).split('\n').find(row => /^profile\s*=/.test(row));
+    const profile = (line ? line.slice(line.indexOf('=') + 1).trim() : '') || title.toLowerCase();
+    return `${profile}.profile`;
+  }).filter(name => /^[a-z0-9_-]+\.profile$/.test(name) && !listed.has(name));
+  if (!add.length) return [];
+  const unique = [...new Set(add)];
+  FileSystem.writeFile(PROFILE_INDEX, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${unique.join('\n')}\n`, {sync: true});
+  note(`profiles.lst: listed ${unique.join(', ')}`);
+  return unique;
+}
+
+/** Tiles made with an older class winedebug get the current one: entry.ini is read at every start
+ * and written only when the tile is made. A line someone set by hand is left alone. */
+export function refreshWinedebug(titles = gameTitles()) {
+  const done = [];
+  for (const title of titles) {
+    const path = `${GAMES}/${title}/entry.ini`;
+    const text = textOf(path);
+    const next = text.replace(/^winedebug\s*=\s*(.*)$/m, (line, value) =>
+      (OLD_WINEDEBUG.includes(value.trim()) ? `winedebug = ${WINEDEBUG}` : line));
+    if (next !== text) {
+      FileSystem.writeFile(path, next, {sync: true});
+      done.push(title);
+    }
+  }
+  if (done.length) note(`winedebug ${WINEDEBUG}: ${done.join(', ')}`);
+  return done;
+}
+
+// Wine 11.17's wininet (the kit012 runtime) changed a handle's list of children from many threads
+// at once with no lock and crashed walking it: Google Earth VR, reports 52, 55, 66, "Unhandled page
+// fault ... at wininet.dll+0x36ef5", inside invalidate_handle, after many refused connections.
+// pc/winefix builds the same source with the list locked. Only the runtime's own library copy is
+// replaced, told by its size (pw020's Wine has another build); Wine loads a builtin from there, not
+// from the prefix's system32 (console 11-06: patched prefix copy, stock library copy -> the stock
+// image 0x63000 in the game).
+const WININET_ZIP = '/app0/data/kit/wininet-fix.zip';
+const WININET_STOCK = 371726;
+
+const sizeOf = (dir, name) => {
+  try { return FileSystem.readDir(dir).find(entry => entry.name === name)?.size ?? -1; } catch { return -1; }
+};
+
+/** The runtimes' and tiles' Wine library folders holding kit012's stock wininet.dll. */
+export function wininetTargets() {
+  return [...names(RUNTIMES).filter(name => !name.includes('.')).map(name => `${RUNTIMES}/${name}`),
+    ...gameTitles().map(title => `${HOMEBREW}/${title}`)].map(folder => `${folder}/win/wine/lib/wine/x86_64-windows`)
+    .filter(dir => sizeOf(dir, 'wininet.dll') === WININET_STOCK);
+}
+
+async function applyWininetFix() {
+  const targets = wininetTargets();
+  if (!targets.length || !FileSystem.exists(WININET_ZIP)) return;
+  const stage = await staged(WININET_ZIP, 'wininet-fix');
+  for (const dir of targets) await tool('copy', {from: stage, to: dir});
+  note(`wininet fix: ${targets.length} copies (${targets.map(dir => dir.split('/').slice(0, 5).join('/')).join(', ')})`);
+}
+
 export async function applyRuntimeFix() {
   if (!ON_CONSOLE) return;
+  try {
+    await applyWininetFix();
+  } catch (error) {
+    note(`wininet fix: ${error?.message || error}`);
+  }
+  for (const [what, step] of [['profiles.lst', () => listTilesInIndex()], ['winedebug', () => refreshWinedebug()]]) {
+    try {
+      step();
+    } catch (error) {
+      note(`${what}: ${error?.message || error}`);
+    }
+  }
   const {runtimes, games} = behind();
   if (!runtimes.length && !games.length) return;
   const done = [];

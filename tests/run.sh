@@ -27,6 +27,12 @@ a=ps4/agent
   awk '/^void vr_eye_window\(/,/^}/' $a/vr2.c; } > "$out/widenear_src.inc"
 cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -I"$out" -Icore -o "$out/test_widenear" \
     tests/ps4/test_widenear.c && "$out/test_widenear" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# TGOVR's flips on the game's main port (system.c): Squadrons' blank flip as it leaves the headset
+{ sed -n '/^#define VBL_USER_ID/,/^#define EVFILT_VIDEO_OUT_/p' $a/system.c
+  awk '/^s32 h_sceKernelWaitEqueue\(/,/^}/' $a/system.c; awk '/^s32 h_sceVideoOutGetFlipStatus\(/,/^}/' $a/system.c
+  awk '/^#define BUS_MAIN/,/^} g_social/' $a/system.c; awk '/^s32 h_sceVideoOutSubmitFlip\(/,/^}/' $a/system.c; } > "$out/flip_src.inc"
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fno-omit-frame-pointer -fsanitize=address,undefined -I$a -I"$out" -Icore -o "$out/test_flip" \
+    tests/ps4/test_flip.c && "$out/test_flip" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # TGOVR's list of waits going on (waitprof.c) with real threads
 cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -Icore -o "$out/test_waitprof" \
     tests/ps4/test_waitprof.c $a/waitprof.c && "$out/test_waitprof" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
@@ -51,6 +57,7 @@ fi
 # pc/prospero-win-v020).
 python3 tests/app/test_catalog.py || fail=1
 node --no-warnings tests/app/test_detect.mjs || fail=1
+node --no-warnings tests/app/test_tiles.mjs || fail=1
 node --no-warnings tests/app/test_entry.mjs || fail=1
 node --no-warnings tests/app/test_reports.mjs || fail=1
 node --no-warnings tests/app/test_tgovr.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1

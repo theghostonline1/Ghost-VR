@@ -510,6 +510,7 @@ static s32 widenear(const struct hmd_widenear_param *p, const struct hmd_tracker
   const struct hmd_eye_uv wide[2] = {p->uv[0], p->uv[2]}, near[2] = {p->uv[1], p->uv[3]};
   set_layer(&f.layer[0], LAYER_EYES, p->texture[0], p->texture[2], p->sampler, wide);
   set_layer(&f.layer[1], LAYER_NEAR, p->texture[1], p->texture[3], p->sampler, near);
+  f.near_range[0] = p->range[0], f.near_range[1] = p->range[1];
   static u32 n;
   LOG_FIRST(n, 2, "hmd: %s range %f %f, latency %u us, time mode %u, flags 0x%lx", what, p->range[0],
             p->range[1], p->latency_us, p->time_mode, p->flags);

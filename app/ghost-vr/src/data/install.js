@@ -512,7 +512,7 @@ export async function runInstall(job, game, report) {
   const earlier = readGameFile(root);
   const ours = new Set((earlier?.files || []).filter(file => !file.original).map(file => `${root}/${file.path}`));
   const own = path => list(path).filter(entry => !ours.has(`${path}/${entry.name}`));
-  const found = await detectGame(root, own, game.t, pause, realVrOnConsole());
+  const found = await detectGame(root, own, game.t, pause, realVrOnConsole(), game.n);
   if (!found.method) throw new Error(`No VR files in ${root}, and it isn’t an Unreal or RE Engine game`);
   const launch = await steamLaunch(job, game, root, report);
   // Steam often names an Unreal game's small launcher, which only starts its Shipping program, and a tile

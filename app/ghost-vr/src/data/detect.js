@@ -21,10 +21,14 @@ const MAX_DIRS = 4000;
 // Easy Anti-Cheat's folder (start_protected_game.exe is its launcher): the game page says it can't run.
 const EAC_DIR = /^easyanticheat/i;
 const SKIP_DIR = /^(\.|__MACOSX$|uevr$|uevr-profile$)/i;
+// Installers a release carries beside the game (vcredist, DirectX, OpenAL's oalinst.exe), and a Wine
+// prefix's own Windows folder: never the game (report 44 started _Redist/oalinst.exe, report 40 a
+// prefix's winedbg.exe).
+const NOT_GAME_DIR = /^(_?redist|_?commonredist|directx|__installer|installers?|drive_c|\$recycle\.bin)$/i;
 const REAL_VR_DIR = /^r\.?e\.?a\.?l\.?[ _-]?vr$/i;
 const REAL_VR_FILE = /^realvr(64)?\.(dll|ini)$/i;
 export const SHIPPING = /-Win(64|GDK)-Shipping\.exe$/i;
-const HELPER_EXE = /^(unins|uninst|setup|install|vc_?redist|dxsetup|dxwebsetup|dotnet|ndp\d|crashpad|crashreport|crashhandler|unitycrashhandler|ue\dprereq|uecrash|easyanticheat|eaanticheat|eac_|steamerrorreporter|steamservice|vrcompositor|reframework|uevrinjector|quicksfv|7z)/i;
+const HELPER_EXE = /^(unins|uninst|setup|install|vc_?redist|dxsetup|dxwebsetup|dotnet|ndp\d|crashpad|crashreport|crashhandler|unitycrashhandler|ue\dprereq|uecrash|easyanticheat|eaanticheat|eac_|steamerrorreporter|steamservice|vrcompositor|reframework|uevrinjector|quicksfv|7z|oalinst|ffmpeg|ffprobe|winedbg)/i;
 
 const lower = name => name.toLowerCase();
 const join = (dir, name) => (dir ? `${dir}/${name}` : name);
@@ -42,6 +46,9 @@ export async function scanFolder(root, list, pause = null, realvr = null) {
     walked += 1;
     if (pause && walked % 64 === 0) await pause();
     const entries = list(join(root, dir));
+    // A Unity player is the program beside its <name>_Data folder (LESSONS: Unity is known by it).
+    const dataDirs = new Set(entries.filter(entry => entry.isDirectory && /_Data$/i.test(entry.name))
+      .map(entry => lower(entry.name.slice(0, -5))));
     if (realvr && !scan.realvrGame) {
       const game = matchRealVr(realvr, entries.filter(entry => !entry.isDirectory).map(entry => entry.name));
       if (game) scan.realvrGame = {key: game.key, dir, exe: join(dir, game.exe)};
@@ -52,7 +59,7 @@ export async function scanFolder(root, list, pause = null, realvr = null) {
       if (entry.isDirectory) {
         if (EAC_DIR.test(name)) scan.eac = true;
         if (REAL_VR_DIR.test(name)) { scan.realvr = scan.realvr ?? path; continue; }
-        if (SKIP_DIR.test(name)) continue;
+        if (SKIP_DIR.test(name) || NOT_GAME_DIR.test(name)) continue;
         if (name === 'Engine') scan.engine = true;
         if (depth < MAX_DEPTH) queue.push({dir: path, depth: depth + 1});
         continue;
@@ -66,7 +73,10 @@ export async function scanFolder(root, list, pause = null, realvr = null) {
       else if (REAL_VR_FILE.test(name)) scan.realvr = scan.realvr ?? dir;
       else if (file.endsWith('.exe')) {
         if (SHIPPING.test(name)) scan.shipping.push(path);
-        if (!HELPER_EXE.test(name)) scan.exes.push({path, dir, size: entry.size || 0});
+        if (!HELPER_EXE.test(name)) {
+          const unity = dataDirs.has(lower(name.slice(0, -4))) ? join(dir, `${name.slice(0, -4)}_Data`) : null;
+          scan.exes.push({path, dir, size: entry.size || 0, unity});
+        }
       }
     }
   }
@@ -102,17 +112,45 @@ export function chooseMethod(scan, hint = null) {
   return strong[0] || weak[0] || null;
 }
 
+/** Letters and digits only, lower case: "I.Am.Cat.VR" and "I Am Cat" meet as "iamcatvr" and "iamcat". */
+const squash = text => (text || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/** The programs whose own name or folders carry the game's name, when a folder holds more than one
+ * game (report 40 picked /data, report 44 a folder of three games). */
+function namedFor(exes, name) {
+  const want = squash(name);
+  if (want.length < 3) return exes;
+  const named = exes.filter(exe => exe.path.split('/').some(part => {
+    const got = squash(part.replace(/\.exe$/i, ''));
+    // most of the name, so a folder like bin/ isn't Robinson's
+    return got.length >= 4 && (got.includes(want) || (want.includes(got) && got.length >= want.length * 0.6));
+  }));
+  return named.length ? named : exes;
+}
+
 /** The program to start. Wine here can't start a second process, so Unreal's small launcher is out:
- * it is always the Shipping program. Otherwise the biggest program beside the method's own file. */
-export function chooseExe(scan, method) {
+ * it is always the Shipping program. A Unity game is its player (the program beside <name>_Data):
+ * its VR DLL sits in <name>_Data/Plugins with no program there, and the biggest program in the folder
+ * was a mod loader's ffmpeg.exe (Beat Saber, report 74) or a VR check tool (SUPERHOT VR's
+ * hmd_detection/OpenVRHook.exe, report 63). Otherwise the biggest program beside the method's own file.
+ * `name` (the catalog's) picks the game's own programs first. */
+export function chooseExe(scan, method, name = null) {
   if (method === 'realvr' && scan.realvrGame) return scan.realvrGame.exe;
-  if (method !== 'refw' && scan.shipping.length) return [...scan.shipping].sort((a, b) => a.length - b.length)[0];
+  const shipping = namedFor(scan.shipping.map(path => ({path})), name).map(exe => exe.path);
+  if (method !== 'refw' && shipping.length) return [...shipping].sort((a, b) => a.length - b.length)[0];
   const home = method === 'refw' ? [scan.rechunk]
     : method === 'openvr' ? scan.openvr
       : method === 'openxr' ? scan.openxr
         : method === 'realvr' ? [parent(scan.realvr || '')] : [];
+  const exes = namedFor(scan.exes, name);
   const biggest = list => [...list].sort((a, b) => b.size - a.size)[0]?.path || null;
-  return biggest(scan.exes.filter(exe => home.includes(exe.dir))) || biggest(scan.exes);
+  if (method !== 'refw' && method !== 'realvr') {
+    const players = exes.filter(exe => exe.unity);
+    const holding = players.filter(exe => home.some(dir => dir === exe.unity || dir.startsWith(`${exe.unity}/`)));
+    const found = biggest(holding) || biggest(players.filter(exe => home.includes(exe.dir))) || biggest(players);
+    if (found) return found;
+  }
+  return biggest(exes.filter(exe => home.includes(exe.dir))) || biggest(exes);
 }
 
 /** The folder of the program's steam_api64.dll, where the shell puts the Steam emulator: beside the
@@ -125,10 +163,10 @@ export function chooseSteamDir(scan, exe) {
   return inside.sort((a, b) => a.length - b.length)[0] || '';
 }
 
-/** All of it at once, for one folder: {method, exe, steamDir, scan}. */
-export async function detectGame(root, list, hint = null, pause = null, realvr = null) {
+/** All of it at once, for one folder: {method, exe, steamDir, scan}. `name` is the catalog's. */
+export async function detectGame(root, list, hint = null, pause = null, realvr = null, name = null) {
   const scan = await scanFolder(root, list, pause, realvr);
   const method = chooseMethod(scan, hint);
-  const exe = method ? chooseExe(scan, method) : null;
+  const exe = method ? chooseExe(scan, method, name) : null;
   return {method, exe, steamDir: chooseSteamDir(scan, exe), scan};
 }

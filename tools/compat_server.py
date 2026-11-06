@@ -2,13 +2,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 theghostonline
 """What players say about each game, sent from Ghost VR on the console: the games that work and the
-ones that need fixing, with the logs of the run that went wrong.
+ones that need fixing. The logs of the run that went wrong are private: only the theghostonline account
+reads them, signed in on theghostonline.dev (the session cookie) or with its API token.
 
 usage: compat_server.py --data <folder> [--port 8791] [--fixes-repo <Forgejo repo URL>] [--discord <bot.json>]
        compat_server.py --data <folder> --takeback <key> [--console <hash prefix>]   take a false Works back
        compat_server.py --data <folder> --works <key>                                 who said it works (hashes)
        compat_server.py --data <folder> --fixed <version> --reports 10,11            a release fixed these reports
        compat_server.py --data <folder> --fixed - --reports 10                       not fixed after all
+       compat_server.py --data <folder> --hide --reports 80                          off the public list (kept for the owner)
+       compat_server.py --data <folder> --unhide --reports 80                        back on it
 
   GET  /gvr/                                     the list as a page
   GET  /gvr/v1/works.json                        {schema, games: {key: consoles}}
@@ -16,7 +19,9 @@ usage: compat_server.py --data <folder> [--port 8791] [--fixes-repo <Forgejo rep
   POST /gvr/v1/report                            JSON {key, name, type, problem, console, app, logs}
   GET  /gvr/v1/reports.json                      every report, newest first, without the logs, with the
                                                  release that fixed it (fixed_in) once there is one
-  GET  /gvr/v1/reports/<id>/<log name>           one log of a report, as text
+                                                 (hidden ones only for the owner, marked hidden)
+  GET  /gvr/v1/reports/<id>/<log name>           one log of a report, as text: owner only (theghostonline's
+                                                 Forgejo session cookie, or Authorization: token <its token>)
   GET  /gvr/v1/fixes.json                        {schema, version, gamedata, modrecipes, uevrpacks}: the
                                                  community fixes as merged on the public repo's main branch
   GET  /gvr/v1/health
@@ -36,7 +41,10 @@ The app's It works button is trusted as it is. A report has to carry the log tha
 run writes (a PC game's session log from the start of the run, a PS4 game's TGOVR log from its launch)
 and one of the listed problems, so it can be acted on. `console` is a random id the app makes once,
 stored only as a hash. Addresses and e-mail addresses are taken out of the logs; nothing about the
-sender is stored or logged.
+sender is stored or logged. The logs hold a player's installed games and what they did in the app, so the
+public page and API never show them. Forgejo itself says who is asking (the name on its /user/settings page
+for a session, /api/v1/user for a token); only OWNER gets in, other signed-in users don't, and the answer is
+kept for two minutes.
 
 A clip is kept here first and only then announced: a post in the private review channel that mentions
 the owner, with ✅ and ❌ on it, made once ffmpeg has the clip's preview. ✅ from the owner posts it in
@@ -54,6 +62,7 @@ comes from the newest Ghost VR at the time it was sent: an older app hasn't got 
 and their dates come from the same Forgejo.
 """
 import argparse
+import http.client
 import gzip
 import hashlib
 import html
@@ -107,6 +116,7 @@ SHOWCASE_PART = 2 * 1024 * 1024      # what a new upload is told: a slow uplink 
 SHOWCASE_STALE = 24 * 3600        # an upload that stops for this long is dropped
 SHOWCASE_TYPES = set(NEEDS)
 SITE = 'https://theghostonline.dev'
+OWNER = 'theghostonline'   # the one Forgejo account that reads report logs and hidden reports
 TITLE = re.compile(r'(CUSA|PPSA|FAKE)\d{5}')       # PS4, PS5 and Ghost VR's PC tiles
 CLIP = re.compile(r'\d{8}_\d{6}_\d{8}\.(webm|mp4)')   # as the PS5 names a clip
 SHOW_ID = re.compile(r'[0-9a-f]{16}')
@@ -145,6 +155,8 @@ class Store:
                 self.db.execute('ALTER TABLE reports ADD COLUMN fixes TEXT')
             if 'fixed_in' not in columns:
                 self.db.execute('ALTER TABLE reports ADD COLUMN fixed_in TEXT')
+            if 'hidden' not in columns:
+                self.db.execute('ALTER TABLE reports ADD COLUMN hidden INTEGER DEFAULT 0')
             self.db.execute('CREATE TABLE IF NOT EXISTS showcase (id TEXT PRIMARY KEY, token TEXT, console TEXT, '
                             'key TEXT, name TEXT, type TEXT, title TEXT, clip TEXT, bytes INTEGER, seconds REAL, '
                             'app TEXT, added INTEGER, state TEXT, review_msg TEXT, public_msg TEXT)')
@@ -180,12 +192,26 @@ class Store:
         (self.logs / f'{rid}.json.gz').write_bytes(gzip.compress(json.dumps(logs).encode(), 6))
         return rid
 
-    def reports(self):
+    def reports(self, hidden=False):
+        """Every report, newest first; hidden ones (taken off the public list) only when asked for."""
         with self.lock:
-            rows = self.db.execute('SELECT id, key, name, type, problem, app, added, logs, fixes, fixed_in FROM reports '
+            rows = self.db.execute('SELECT id, key, name, type, problem, app, added, logs, fixes, fixed_in, hidden '
+                                   'FROM reports ' + ('' if hidden else 'WHERE NOT hidden ') +
                                    'ORDER BY id DESC').fetchall()
-        return [{'id': r[0], 'key': r[1], 'name': r[2], 'type': r[3], 'problem': r[4], 'app': r[5], 'added': r[6],
-                 'logs': r[7].split(',') if r[7] else [], 'fixes': r[8] or '', 'fixed_in': r[9] or ''} for r in rows]
+        out = []
+        for r in rows:
+            report = {'id': r[0], 'key': r[1], 'name': r[2], 'type': r[3], 'problem': r[4], 'app': r[5], 'added': r[6],
+                      'logs': r[7].split(',') if r[7] else [], 'fixes': r[8] or '', 'fixed_in': r[9] or ''}
+            if r[10]:
+                report['hidden'] = True
+            out.append(report)
+        return out
+
+    def hide(self, ids, hidden=True):
+        with self.lock:
+            cur = self.db.executemany('UPDATE reports SET hidden = ? WHERE id = ?', [(int(hidden), i) for i in ids])
+            self.db.commit()
+            return cur.rowcount
 
     def mark_fixed(self, version, ids):
         """Marks reports as fixed by a release ('' clears it). Returns how many there were."""
@@ -210,6 +236,53 @@ class Store:
         if not path.exists():
             return None
         return json.loads(gzip.decompress(path.read_bytes())).get(name)
+
+
+class Admin:
+    """Whether a request comes from OWNER's Forgejo account and no other: Forgejo is asked with the request's
+    own session cookie (/user/settings carries the signed-in name) or API token (/api/v1/user login)."""
+    def __init__(self, host='127.0.0.1', port=3000, ttl=120):
+        self.host, self.port, self.ttl = host, port, ttl
+        self.cache, self.lock = {}, threading.Lock()
+
+    def _ask(self, path, headers):
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=4)   # never follows a redirect
+        try:
+            conn.request('GET', path, headers={**headers, 'Host': 'theghostonline.dev', 'User-Agent': 'gvr-compat'})
+            res = conn.getresponse()
+            return res.status, res.read(64 * 1024)
+        finally:
+            conn.close()
+
+    def check(self, headers):
+        auth, cookie = headers.get('Authorization') or '', headers.get('Cookie') or ''
+        if auth.lower().startswith('token '):
+            kind, cred = 'token', auth
+        elif cookie:
+            kind, cred = 'cookie', cookie
+        else:
+            return False
+        key = hashlib.sha256(f'{kind}\0{cred}'.encode()).hexdigest()
+        now = time.time()
+        with self.lock:
+            hit = self.cache.get(key)
+            if hit and hit[0] > now:
+                return hit[1]
+        try:
+            if kind == 'token':
+                status, body = self._ask('/api/v1/user', {'Authorization': cred})
+                ok = status == 200 and json.loads(body).get('login') == OWNER
+            else:
+                status, body = self._ask('/user/settings', {'Cookie': cred})   # 303 to the login page when signed out
+                m = re.search(rb'<input name="name" value="([^"]*)"', body) if status == 200 else None
+                ok = bool(m) and m.group(1).decode() == OWNER
+        except (OSError, http.client.HTTPException, ValueError):
+            return False   # not cached: Forgejo was down, ask again next time
+        with self.lock:
+            if len(self.cache) > 256:
+                self.cache = {k: v for k, v in self.cache.items() if v[0] > now}
+            self.cache[key] = (now + self.ttl, ok)
+        return ok
 
 
 def _hash(console):
@@ -755,7 +828,7 @@ class Announcer:
             time.sleep(self.every)
 
 
-def make_handler(store, limits, fixes, showcase):
+def make_handler(store, limits, fixes, showcase, admin=None):
     class Handler(BaseHTTPRequestHandler):
         server_version = 'gvr-compat'
         sys_version = ''
@@ -763,13 +836,21 @@ def make_handler(store, limits, fixes, showcase):
         def log_message(self, *args):
             pass  # no request log: nothing about who asked is kept
 
-        def send(self, code, body, kind='application/json'):
+        def is_admin(self):
+            if not hasattr(self, '_admin'):
+                self._admin = bool(admin) and admin.check(self.headers)
+            return self._admin
+
+        def send(self, code, body, kind='application/json', private=False):
             data = body if isinstance(body, bytes) else (json.dumps(body, separators=(',', ':')).encode()
                                                         if kind == 'application/json' else body.encode())
             self.send_response(code)
             self.send_header('Content-Type', kind if kind != 'text/html' else 'text/html; charset=utf-8')
             self.send_header('Content-Length', str(len(data)))
-            self.send_header('Cache-Control', 'no-store' if self.command == 'POST' else 'public, max-age=60')
+            # What the owner sees differs from the public's, so it is never cached anywhere.
+            self.send_header('Cache-Control', 'no-store' if self.command == 'POST' or private else 'public, max-age=60')
+            if private:
+                self.send_header('Vary', 'Cookie, Authorization')
             self.send_header('Access-Control-Allow-Origin', '*')
             self.end_headers()
             self.wfile.write(data)
@@ -784,13 +865,16 @@ def make_handler(store, limits, fixes, showcase):
                 return self.send(200, {'ok': True})
             if self.command in ('GET', 'HEAD'):
                 if u.path in ('/gvr', '/gvr/'):
-                    return self.send(200, page(store, fixes), 'text/html')
+                    owner = self.is_admin()
+                    return self.send(200, page(store, fixes, owner), 'text/html', private=owner)
                 if u.path == '/gvr/v1/works.json':
                     return self.send(200, {'schema': 1, 'games': store.works()})
                 if u.path == '/gvr/v1/fixes.json':
                     return self.send(200, fixes.get())
                 if u.path == '/gvr/v1/reports.json':
-                    return self.send(200, {'schema': 1, 'problems': PROBLEMS, 'reports': store.reports()})
+                    owner = self.is_admin()
+                    return self.send(200, {'schema': 1, 'problems': PROBLEMS, 'reports': store.reports(hidden=owner)},
+                                     private=owner)
                 m = re.fullmatch(r'/gvr/showcase/([0-9a-f]{16})(?:\.(webm|mp4)|(\.preview\.mp4))?', u.path)
                 if m:
                     row = showcase.get(m.group(1))
@@ -810,9 +894,11 @@ def make_handler(store, limits, fixes, showcase):
                                            'page': clip_page(row) if row['state'] == 'public' else ''})
                 m = re.fullmatch(r'/gvr/v1/reports/(\d+)/([\w.-]+)', u.path)
                 if m:
+                    if not self.is_admin():
+                        return self.send(403, {'ok': False, 'error': 'logs are private'}, private=True)
                     text = store.log(int(m.group(1)), m.group(2))
-                    return self.send(200, text, 'text/plain; charset=utf-8') if text is not None else \
-                        self.send(404, {'ok': False, 'error': 'no such log'})
+                    return self.send(200, text, 'text/plain; charset=utf-8', private=True) if text is not None else \
+                        self.send(404, {'ok': False, 'error': 'no such log'}, private=True)
                 return self.send(404, {'ok': False, 'error': 'unknown endpoint'})
             if u.path == '/gvr/v1/works':
                 key, console = q.get('key', ''), q.get('console', '')
@@ -973,9 +1059,11 @@ video{{width:100%;border-radius:14px;background:#000}}a{{color:#8466ff}}</style>
 <video src="{src}" controls playsinline preload="metadata"></video></main></body></html>"""
 
 
-def report_item(report):
+def report_item(report, owner=False):
     links = ' '.join(f'<a href="/gvr/v1/reports/{report["id"]}/{html.escape(name)}">{html.escape(name)}</a>'
-                     for name in report['logs'])
+                     for name in report['logs']) if owner else ''
+    if owner:
+        links = f'<span class="tag">#{report["id"]}</span>' + ('<span class="tag">Hidden</span>' if report.get('hidden') else '') + links
     when = time.strftime('%d %b', time.gmtime(report['added']))
     what = html.escape(PROBLEMS.get(report['problem'], report['problem']))
     app = f'<span class="app">{html.escape(report["app"])}</span>' if report['app'] else ''
@@ -1011,11 +1099,11 @@ def report_states(reports, changed, releases):
     return reports
 
 
-def page(store, fixes=None):
-    """One row per game: whether players say it works, and the problems reported with their logs."""
+def page(store, fixes=None, owner=False):
+    """One row per game: whether players say it works, and the problems reported (their logs for the owner)."""
     works = store.works()
     games = {}
-    reports = report_states(store.reports(), fixes.changed() if fixes else {}, fixes.releases() if fixes else {})
+    reports = report_states(store.reports(hidden=owner), fixes.changed() if fixes else {}, fixes.releases() if fixes else {})
     for report in reports:
         game = games.setdefault(report['key'], {'name': report['name'], 'type': report['type'], 'reports': []})
         game['reports'].append(report)
@@ -1039,7 +1127,7 @@ def page(store, fixes=None):
             said = '<small class="again">Try it again</small>' + said
             try_again += 1
         shown = sorted(game['reports'], key=lambda r: (r['state'] != 'open', -r['id']))[:6]   # open ones first
-        items = ''.join(report_item(r) for r in shown)
+        items = ''.join(report_item(r, owner) for r in shown)
         rows.append(f'<tr data-name="{html.escape((game["name"] or key).lower())}"><td><b>{html.escape(game["name"] or key)}</b>'
                     f'<small>{html.escape(TYPE_NAMES.get(game["type"], ""))}</small></td><td>{status}{said}</td>'
                     f'<td><ul>{items}</ul></td></tr>')
@@ -1071,7 +1159,7 @@ ul{list-style:none;margin:0;padding:0}li{display:flex;gap:10px;flex-wrap:wrap;pa
 @media(max-width:700px){th:nth-child(3),td:nth-child(3){display:none}}
 </style></head><body><main>
 <h1>Ghost <span>VR</span> compatibility</h1>
-<p class="lead">Sent by players from Ghost VR on their PS5. A game shows Works once a player confirms it plays in the headset. A problem is listed with the logs of the run that went wrong, so it can be fixed. When an update fixes it, the game says which version to try. After that, a report only counts when it comes from the newest Ghost VR.</p>
+<p class="lead">Sent by players from Ghost VR on their PS5. A game shows Works once a player confirms it plays in the headset. A problem is listed here so it can be fixed. The logs that come with a report are private. Only the developer can read them. When an update fixes it, the game says which version to try. After that, a report only counts when it comes from the newest Ghost VR.</p>
 <div class="stats"><div class="stat"><b>{works}</b><span>games work</span></div><div class="stat"><b>{fixing}</b><span>need fixing</span></div><div class="stat"><b>{fixed}</b><span>fixed, try again</span></div></div>
 <input id="q" placeholder="Find a game" autocomplete="off">
 <table><thead><tr><th>Game</th><th>Status</th><th>Problems reported</th></tr></thead><tbody id="rows">{rows}</tbody></table>
@@ -1091,6 +1179,9 @@ def main():
     ap.add_argument('--works')
     ap.add_argument('--fixed', help='the release that fixed --reports, or - for not fixed')
     ap.add_argument('--reports', default='', help='report ids, comma separated')
+    ap.add_argument('--hide', action='store_true', help='take --reports off the public list')
+    ap.add_argument('--unhide', action='store_true', help='put --reports back on the public list')
+    ap.add_argument('--forgejo', default='127.0.0.1:3000', help='the Forgejo that says who is signed in')
     ap.add_argument('--fixes-every', type=float, default=FIX_EVERY)
     ap.add_argument('--discord', help='JSON {token, review, public, owner, tickets}: the bot and its channels')
     ap.add_argument('--discord-api', default='https://discord.com/api/v10')
@@ -1106,6 +1197,12 @@ def main():
         if a.console and not re.fullmatch(r'[0-9a-f]{6,64}', a.console):
             raise SystemExit('--console takes 6 or more hex digits of the hash --works shows')
         print(f'{store.takeback(a.takeback, a.console)} removed')
+        return
+    if a.hide or a.unhide:
+        ids = [int(i) for i in a.reports.split(',') if i.strip()]
+        if not ids:
+            raise SystemExit('--hide/--unhide needs --reports')
+        print(f'{store.hide(ids, a.hide)} {"hidden" if a.hide else "shown"}')
         return
     if a.fixed:
         if a.fixed != '-' and not version(a.fixed):
@@ -1135,7 +1232,8 @@ def main():
         print('showcase: no Discord settings, clips wait in review', flush=True)
     print(f'serving {len(store.works())} working games, {len(store.reports())} reports, '
           f'{len(showcase.with_state("review", "approved", "public"))} clips on 127.0.0.1:{a.port}', flush=True)
-    ThreadingHTTPServer(('127.0.0.1', a.port), make_handler(store, Limits(), fixes, showcase)).serve_forever()
+    host, port = a.forgejo.rsplit(':', 1)
+    ThreadingHTTPServer(('127.0.0.1', a.port), make_handler(store, Limits(), fixes, showcase, Admin(host, int(port)))).serve_forever()
 
 
 if __name__ == '__main__':

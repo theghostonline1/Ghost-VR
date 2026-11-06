@@ -1438,6 +1438,26 @@ static void put_slots_back(pid_t pid, const uint64_t *slot, const uint64_t *orig
   }
 }
 
+static uint64_t mono_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+
+/* How a wait for the game ended, as the kernel said it: the old line printed the last stop's status
+ * after a failed waitpid as if the game had ended with it (report 82: "status 0x57f", a SIGTRAP
+ * stop). */
+static void say_wait_end(const char *where, pid_t w, int st, int err) {
+  if (w < 0)
+    say("%s: waiting for the game failed (errno %d): it is no longer ours to wait for", where, err);
+  else if (WIFEXITED(st))
+    say("%s: game ended (exit code %d)", where, WEXITSTATUS(st));
+  else if (WIFSIGNALED(st))
+    say("%s: game ended (signal %d)", where, WTERMSIG(st));
+  else
+    say("%s: game ended (waitpid %d, status 0x%x)", where, (int)w, st);
+}
+
 /* The game is attached and stopped. 0 = agent loaded, -1 = no trap fired in 20 s or the load
  * failed, -3 = the game ended. Leaves the game stopped (unless it ended). */
 static int inject_by_trap(pid_t pid) {
@@ -1477,7 +1497,7 @@ static int inject_by_trap(pid_t pid) {
       break;
     }
     if (w != pid || !WIFSTOPPED(st)) {
-      say("trap: game ended (status 0x%x)", st);
+      say_wait_end("trap", w, st, errno);
       return -3;
     }
     sig = WSTOPSIG(st);
@@ -1838,21 +1858,28 @@ static int inject_at_entry(pid_t pid, int wait_ms) {
   int sig = 0, st = 0, hit = 0, hit_k = -1, tracing = have_bp;
   unsigned syscalls = 0;
   pid_t hit_tid = 0;
+  uint64_t started = mono_ms();
   for (int waited = 0; !hit;) {
     pt_tid = 0;
     if ((tracing ? pt_to_sce(pid, sig) : pt_continue(pid, sig)) != 0)
       break;
+    /* By the clock: usleep(100) lasts about a millisecond here, so the old count of wait_ms * 10
+     * sleeps let 5 s run to about 50 (Densha de GO, report 82: 43 s from its pool expand). */
     pid_t w = 0;
-    for (; waited < wait_ms * 10 && (w = waitpid(pid, &st, WNOHANG)) == 0; waited++)
+    while ((w = waitpid(pid, &st, WNOHANG)) == 0 && mono_ms() - started < (uint64_t)wait_ms)
       usleep(100);
+    (void)waited;
     if (w == 0) {
-      say("entry: not reached in %d ms (the game had started)", wait_ms);
+      say("entry: not reached in %d ms (the game had started; %u system calls traced)", wait_ms,
+          syscalls);
       kill(pid, SIGSTOP);
       waitpid(pid, &st, 0);
       break;
     }
     if (w != pid || !WIFSTOPPED(st)) {
-      say("entry: game ended (status 0x%x)", st);
+      say("entry: %u system calls traced, %lu ms after the breakpoint", syscalls,
+          (unsigned long)(mono_ms() - started));
+      say_wait_end("entry", w, st, errno);
       return -3;
     }
     sig = WSTOPSIG(st);
