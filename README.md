@@ -30,7 +30,6 @@ Not yet:
 - Oculus Store, Quest and Viveport games.
 - 32-bit games and Windows Vulkan games.
 - Flat2VR packs and VR mods are in the library but haven't been tested.
-- Games with a known blocker say so on their page (Resident Evil Requiem, WipEout).
 
 If a game is cracked, the crack may be why it doesn't work. A legit copy may work.
 
