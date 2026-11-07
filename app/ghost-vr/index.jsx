@@ -23,7 +23,7 @@ import {appEvents, showToast} from './src/app/events.js';
 import {getJobs, subscribeJobs} from './src/data/jobs.js';
 import {prefs} from './src/data/state.js';
 import {restoreSteam} from './src/data/steam.js';
-import {refreshWorks} from './src/data/works.js';
+import {watchWorks} from './src/data/works.js';
 import {installedGames, refreshInstalled} from './src/data/console.js';
 import {BetaScreen} from './src/screens/beta.jsx';
 import {BETA} from './src/version.js';
@@ -87,7 +87,7 @@ function JobWatch() {
 function Shell() {
   const [toast, showToast] = useToast();
   useFeedback();
-  useEffect(() => { saveCrashes().then(applyRuntimeFix); refreshInstalled(); restoreSteam(); refreshWorks(); writeTgovrProfiles(); refreshFixes().then(() => writeTgovrProfiles()); }, []);
+  useEffect(() => { saveCrashes().then(applyRuntimeFix); refreshInstalled(); restoreSteam(); watchWorks(); writeTgovrProfiles(); refreshFixes().then(() => writeTgovrProfiles()); }, []);
   // The app updates itself out of the way, a little after start (data/update.js).
   useEffect(() => { const id = setTimeout(updateInBackground, 6000); return () => clearTimeout(id); }, []);
   useEffect(() => appEvents.on('toast', ({message, error}) => showToast(message, {error})), [showToast]);

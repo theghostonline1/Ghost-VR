@@ -514,12 +514,16 @@ export async function runInstall(job, game, report) {
   const own = path => list(path).filter(entry => !ours.has(`${path}/${entry.name}`));
   const found = await detectGame(root, own, game.t, pause, realVrOnConsole(), game.n);
   if (!found.method) throw new Error(`No VR files in ${root}, and it isn’t an Unreal or RE Engine game`);
+  // The program the player picked by hand (Add from a folder, Pick the .exe) wins over every rule, and
+  // a reinstall or update keeps it.
+  const picked = [job.detail.exe, earlier?.picked_exe].find(path => path && FileSystem.exists(`${root}/${path}`)) || null;
+  if (picked) note(`install ${game.k}: the player's own pick ${picked}`);
   const launch = await steamLaunch(job, game, root, report);
   // Steam often names an Unreal game's small launcher, which only starts its Shipping program, and a tile
   // can't start a second program: the Shipping program detection found goes first then.
   const launcher = launch && SHIPPING.test(found.exe || '') && !SHIPPING.test(launch.exe);
   const recipe = found.method === 'mod' ? modRecipe(game) : null;
-  const chosen = gameData(game.k).exe || recipeExe(recipe, found.scan.exes) || (launcher ? found.exe : launch?.exe) || found.exe;
+  const chosen = picked || gameData(game.k).exe || recipeExe(recipe, found.scan.exes) || (launcher ? found.exe : launch?.exe) || found.exe;
   if (!chosen) throw new Error(`No game program in ${root}`);
   report('vr', 0);
   // Set up for another method before (Roboquest VR went to UEVR, and is native VR): that method's files
@@ -528,8 +532,8 @@ export async function runInstall(job, game, report) {
   if (moved) restoreFolder(root);
   const before = moved ? {...earlier, files: [], version: null} : earlier;
   const {placed, version, exe: named} = await putVr(job, game, root, {...found, exe: chosen, before}, report);
-  const exe = gameData(game.k).exe || named || chosen;
-  const record = {key: game.k, name: game.n, exe, method: found.method, source: before?.source || job.source, dir: root,
+  const exe = picked || gameData(game.k).exe || named || chosen;
+  const record = {key: game.k, name: game.n, exe, picked_exe: picked || undefined, method: found.method, source: before?.source || job.source, dir: root,
     steam_dir: chooseSteamDir(found.scan, exe),
     args: [recipe?.args, launch?.args, unrealVr(found.method, exe, launch?.args || '') && '-vr'].filter(Boolean).join(' '),
     overrides: recipe?.overrides || undefined,

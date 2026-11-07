@@ -27,6 +27,7 @@ INSTALL = '_Z26ps5_react_install_host_apiP9JSContext'   # ps5_react_install_host
 PLAYDEN = ENGINE / 'playden'
 OBJECTS = ENGINE / 'out' / 'steam-objects'
 THREADS = 'pthread_create'   # gv_steam.cpp gives std::thread a real stack
+PAD_READ = 'scePadRead'   # gv_bridge.cpp lays the Sense controllers over PS5 React's DualSense samples
 
 sys.path.insert(0, str(REACT / 'tools'))
 import build_ps5   # noqa: E402
@@ -95,7 +96,7 @@ def run(command, env=None, log=None, cwd=None):
         at = parts.index('--start-group')
         # --gc-sections as Playden links: std::filesystem's unused paths reach libc++'s locale code,
         # whose libc calls this title's runtime doesn't have.
-        parts[at:at] = ['--gc-sections', f'--wrap={INSTALL}', f'--wrap={THREADS}', str(bridge['object']), *map(str, bridge['steam'])]
+        parts[at:at] = ['--gc-sections', f'--wrap={INSTALL}', f'--wrap={THREADS}', f'--wrap={PAD_READ}', str(bridge['object']), *map(str, bridge['steam'])]
         command = parts
     return original(mapped(command), env=env, log=log, cwd=cwd)
 

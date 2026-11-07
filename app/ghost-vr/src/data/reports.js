@@ -266,7 +266,7 @@ export async function sendReport(game, problem, logs) {
   const response = await Http.request(`${SERVER}/report`, {method: 'POST', body, maxBytes: 64 * 1024,
     headers: {'Content-Type': 'application/json'}});
   let reply = {};
-  try { reply = response.json(); } catch { /* not JSON */ }
+  try { reply = await response.json(); } catch { /* not JSON */ }
   if (!response.ok) throw new Error(reply.error ? `The report wasn’t taken: ${reply.error}.` : 'Couldn’t reach theghostonline.dev. Try again later.');
   return reply.id;
 }

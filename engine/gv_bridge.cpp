@@ -6,10 +6,16 @@
 //   poll(id) -> json | null            {lines: [...], done: bool}, the answer lines since last time
 //   call(name, jsonArgs) -> json       Steam and the showcase upload, in this process (gv_steam.hpp, gv_showcase.hpp)
 //   tail(path, maxBytes) -> text|null  the end of a file, for a problem report's logs (readFile stops at 8 MiB)
+// Sense controllers steer the app too: --wrap=scePadRead lays them over the DualSense samples PS5 React
+// reads (sense_* below).
 // Linked into PS5 React's own host with --wrap on its host API install (engine/build_app.py), so the
 // rest of the eboot is PS5 React's, unchanged. The tool is in the app's resources, data/kit.
 #include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <ctime>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <fcntl.h>
 #include <map>
@@ -33,6 +39,144 @@ extern "C" {
 #define WRAP_INSTALL __wrap__Z26ps5_react_install_host_apiP9JSContext
 extern "C" void REAL_INSTALL(JSContext *ctx);
 extern "C" void WRAP_INSTALL(JSContext *ctx);
+
+// PS VR2 Sense controllers drive the app like a DualSense, for players in the headset. PS5 React reads the
+// DualSense with scePadRead (ps5-homebrew-ui Pad::read, once a frame); each sample gets both Sense
+// controllers laid over it. Their buttons are the DualSense's own bits (scePadVrControllerReadState +0x00,
+// read the way Horizon Call of the Mountain reads it, pc/ps5xr psvr2.c), the triggers +0x08/+0x09, the
+// stick +0x04/+0x05 and connected +0x40 bit 0. Navigation reads only the left stick and the d-pad, which a
+// Sense controller lacks, so the stick pushed furthest, either hand's, becomes the left stick.
+struct RawPadSample {
+  uint32_t buttons;
+  uint8_t left_x, left_y, right_x, right_y, l2, r2;
+  uint8_t reserved0[66];
+  int32_t connected;
+  uint64_t timestamp_us;
+  uint8_t extension[16];
+  uint8_t connected_count;
+  uint8_t reserved1[15];
+};
+static_assert(sizeof(RawPadSample) == 120, "scePadRead sample");
+extern "C" {
+int __real_scePadRead(int handle, RawPadSample *samples, int count);
+int __wrap_scePadRead(int handle, RawPadSample *samples, int count);
+int scePadOpen(int user, int type, int index, const void *param);
+int scePadGetHandle(int user, int type, int index);
+int scePadVrControllerReadState(int handle, void *state);
+int sceUserServiceGetInitialUser(int *user);
+}
+
+namespace {
+
+constexpr uint32_t kIntercepted = 0x80000000u;   // the system has the controller (its own menus)
+
+struct SenseState {
+  bool active = false;   // a connected Sense controller the app may read
+  uint32_t buttons = 0;
+  uint8_t stick_x = 128, stick_y = 128, l2 = 0, r2 = 0;
+};
+
+struct Sense {
+  int handle[2] = {-1, -1};   // type 3 left, 4 right
+  bool connected[2] = {};
+  uint64_t next_try = 0;
+  int user = -1;
+} sense;
+RawPadSample last_pad{};   // the newest DualSense sample, for a frame where only a Sense controller moved
+
+uint64_t now_us() {
+  timespec t{};
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return uint64_t(t.tv_sec) * 1000000u + uint64_t(t.tv_nsec) / 1000u;
+}
+
+// app.log beside the JS lines (state.js note), so a problem report carries them.
+void sense_log(const char *line) {
+  const int fd = ::open("/data/ghostvr/app.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+  if (fd < 0) return;
+  char text[160];
+  const int n = std::snprintf(text, sizeof text, "sense: %s\n", line);
+  if (n > 0) (void)!::write(fd, text, size_t(n) < sizeof text ? size_t(n) : sizeof text - 1);
+  ::close(fd);
+}
+
+int deflection(uint8_t x, uint8_t y) { return std::max(std::abs(int(x) - 128), std::abs(int(y) - 128)); }
+
+SenseState sense_read() {
+  SenseState out;
+  const uint64_t now = now_us();
+  // Controllers switched on later are picked up: try the closed sides every 2 s.
+  if ((sense.handle[0] < 0 || sense.handle[1] < 0) && now >= sense.next_try) {
+    sense.next_try = now + 2000000;
+    if (sense.user < 0 && sceUserServiceGetInitialUser(&sense.user) != 0) sense.user = -1;
+    for (int side = 0; side < 2 && sense.user >= 0; side++) {
+      if (sense.handle[side] >= 0) continue;
+      int h = scePadOpen(sense.user, 3 + side, 0, nullptr);
+      if (h < 0) h = scePadGetHandle(sense.user, 3 + side, 0);
+      if (h < 0) continue;
+      sense.handle[side] = h;
+      char line[64];
+      std::snprintf(line, sizeof line, "%s Sense controller pad 0x%x", side ? "right" : "left", unsigned(h));
+      sense_log(line);
+    }
+  }
+  int best = -1;
+  for (int side = 0; side < 2; side++) {
+    if (sense.handle[side] < 0) continue;
+    uint8_t raw[0x68] = {};
+    const bool on = scePadVrControllerReadState(sense.handle[side], raw) == 0 && (raw[0x40] & 1);
+    if (on != sense.connected[side]) {
+      sense.connected[side] = on;
+      sense_log(side ? (on ? "right connected" : "right gone") : (on ? "left connected" : "left gone"));
+    }
+    uint32_t buttons;
+    std::memcpy(&buttons, raw, 4);
+    if (!on || (buttons & kIntercepted)) continue;
+    out.active = true;
+    out.buttons |= buttons;
+    out.l2 = std::max(out.l2, raw[8]);
+    out.r2 = std::max(out.r2, raw[9]);
+    const int d = deflection(raw[4], raw[5]);
+    if (d > best) {
+      best = d;
+      out.stick_x = raw[4];
+      out.stick_y = raw[5];
+    }
+  }
+  return out;
+}
+
+void sense_merge(RawPadSample &pad, const SenseState &s) {
+  if ((pad.buttons & kIntercepted) && pad.connected) return;   // the system's menus have the input
+  if (!pad.connected) {   // a player with only the Sense controllers on
+    std::memset(&pad, 0, sizeof pad);
+    pad.left_x = pad.left_y = pad.right_x = pad.right_y = 128;
+    pad.connected = 1;
+    pad.connected_count = 1;
+  }
+  pad.buttons |= s.buttons;
+  pad.l2 = std::max(pad.l2, s.l2);
+  pad.r2 = std::max(pad.r2, s.r2);
+  if (deflection(s.stick_x, s.stick_y) > deflection(pad.left_x, pad.left_y)) {
+    pad.left_x = s.stick_x;
+    pad.left_y = s.stick_y;
+  }
+}
+
+}  // namespace
+
+extern "C" int __wrap_scePadRead(int handle, RawPadSample *samples, int count) {
+  int got = __real_scePadRead(handle, samples, count);
+  if (got > 0) last_pad = samples[got - 1];
+  const SenseState s = sense_read();
+  if (!s.active || count < 1) return got;
+  if (got <= 0) {   // no new DualSense sample this frame: the last one, with the Sense controllers on it
+    samples[0] = last_pad;
+    got = 1;
+  }
+  for (int i = 0; i < got; i++) sense_merge(samples[i], s);
+  return got;
+}
 
 namespace {
 

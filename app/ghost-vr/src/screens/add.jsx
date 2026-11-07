@@ -4,6 +4,7 @@
 //   steam   sign in with the Steam app on a phone (QR), then Get from Steam on the game page
 //   folder  pick the game's folder on the internal drive, an M.2 or a USB drive (copied there by
 //           FTP or from a PC); Ghost VR checks the files and puts the VR build in beside them
+//           (or the player picks the program to start, when they know better than detection)
 //   link    type or paste a direct link to your own zip, 7z or rar of the game
 import {memo, useCallback, useEffect, useMemo, useState} from 'react';
 import {View, Text, FocusScope, ScrollView, FileSystem} from '@ps5-react/core';
@@ -118,12 +119,33 @@ function folders(path) {
   }
 }
 
-const FolderRow = memo(function FolderRow({name, onPress, autoFocus, index}) {
+/** Every .exe under `root` (paths relative to it), shallow ones first, for the player's own pick. */
+function programs(root) {
+  const found = [];
+  const walk = (dir, depth) => {
+    let entries = [];
+    try { entries = FileSystem.readDir(dir ? `${root}/${dir}` : root); } catch { return; }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || found.length >= 300) continue;
+      const path = dir ? `${dir}/${entry.name}` : entry.name;
+      if (entry.isDirectory) {
+        if (depth < 5) walk(path, depth + 1);
+      } else if (/\.exe$/i.test(entry.name)) {
+        found.push(path);
+      }
+    }
+  };
+  walk('', 0);
+  const depth = path => path.split('/').length;
+  return found.sort((a, b) => depth(a) - depth(b) || a.localeCompare(b));
+}
+
+const FolderRow = memo(function FolderRow({name, onPress, autoFocus, index, icon = 'folder'}) {
   const [focused, setFocused] = useState(false);
   return (
     <View onPress={onPress} autoFocus={autoFocus} focusKey={`folder-${index}`} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
       className="flex-row items-center h-[50px] px-[16px] gap-[14px] rounded-xl bg-panel/85 border-2 border-line focused:border-snow focused:bg-raised w-[760px]">
-      <Icon name="folder" size={20} color={focused ? COLOR.snow : COLOR.accent} />
+      <Icon name={icon} size={20} color={focused ? COLOR.snow : COLOR.accent} />
       <Text numberOfLines={1} className="flex-1 font-semi text-[15px] text-snow">{name}</Text>
       <Icon name="chevron" size={18} color={COLOR.muted} />
     </View>
@@ -133,40 +155,52 @@ const FolderRow = memo(function FolderRow({name, onPress, autoFocus, index}) {
 function FolderPicker({game, onPicked}) {
   const places = useMemo(roots, []);
   const [path, setPath] = useState(null);
+  const [choosing, setChoosing] = useState(false);   // the list of programs, to pick the one to start
   const names = useMemo(() => (path ? folders(path) : []), [path]);
-  const pick = useCallback(() => {
-    enqueue(game, 'folder', {path});
-    showToast(`Adding ${game.n} from ${path}`);
+  const exes = useMemo(() => (choosing && path ? programs(path) : []), [choosing, path]);
+  const pick = useCallback((exe = null) => {
+    enqueue(game, 'folder', exe ? {path, exe} : {path});
+    showToast(exe ? `Adding ${game.n} with ${exe.slice(exe.lastIndexOf('/') + 1)}` : `Adding ${game.n} from ${path}`);
     onPicked();
   }, [game, path, onPicked]);
   const up = useCallback(() => {
+    if (choosing) {
+      setChoosing(false);
+      return true;
+    }
     if (!path) return false;
     const atRoot = places.some(place => place.path === path);
     setPath(atRoot ? null : path.slice(0, path.lastIndexOf('/')) || null);
     return true;
-  }, [path, places]);
+  }, [path, places, choosing]);
   return (
     <FocusScope onBack={up} restoreFocus={false}>
       <View className="gap-[12px]">
-        <Text className="font-heavy text-[26px] text-snow">Add from a folder</Text>
+        <Text className="font-heavy text-[26px] text-snow">{choosing ? 'Pick the program' : 'Add from a folder'}</Text>
         <Text className="font-inter text-[16px] leading-[24px] text-soft w-[760px]">
-          {path ? `Open the folder that holds ${game.n}’s .exe, then pick Use this folder.`
-            : 'Copy the game’s folder to the console or a drive first, by FTP or from a PC. Then find it here.'}
+          {choosing ? `The .exe Ghost VR starts for ${game.n}. Its VR files go in beside it.`
+            : path ? `Open the folder that holds ${game.n}’s .exe, then pick Use this folder. To choose the program yourself, pick Pick the .exe.`
+              : 'Copy the game’s folder to the console or a drive first, by FTP or from a PC. Then find it here.'}
         </Text>
-        {path ? (
+        {path && !choosing ? (
           <View className="flex-row items-center gap-[14px]">
-            <Button primary color={typeOf(game).color} icon="check" label="Use this folder" onPress={pick} autoFocus />
-            <Text numberOfLines={1} className="font-mid text-[14px] text-muted w-[480px]">{path}</Text>
+            <Button primary color={typeOf(game).color} icon="check" label="Use this folder" onPress={() => pick()} autoFocus />
+            <Button icon="file" label="Pick the .exe" onPress={() => setChoosing(true)} />
+            <Text numberOfLines={1} className="font-mid text-[14px] text-muted w-[300px]">{path}</Text>
           </View>
         ) : null}
-        <ScrollView key={path || 'places'} style={{height: px(330)}}>
+        {choosing ? <View className="flex-row"><Button icon="back" label="Back to the folder" onPress={() => setChoosing(false)} autoFocus={!exes.length} /></View> : null}
+        <ScrollView key={choosing ? `exe:${path}` : path || 'places'} style={{height: px(330)}}>
           <View className="gap-[8px] pb-[20px]">
-            {path ? names.map((name, i) => (
+            {choosing ? exes.map((exe, i) => (
+              <FolderRow key={exe} name={exe} index={i} icon="file" autoFocus={i === 0} onPress={() => pick(exe)} />
+            )) : path ? names.map((name, i) => (
               <FolderRow key={name} name={name} index={i} onPress={() => setPath(`${path}/${name}`)} />
             )) : places.map((place, i) => (
               <FolderRow key={place.path} name={place.label} index={i} autoFocus={i === 0} onPress={() => setPath(place.path)} />
             ))}
-            {path && !names.length ? <Text className="font-mid text-[15px] text-muted">No folders in here</Text> : null}
+            {choosing && !exes.length ? <Text className="font-mid text-[15px] text-muted">No .exe in this folder</Text> : null}
+            {path && !choosing && !names.length ? <Text className="font-mid text-[15px] text-muted">No folders in here</Text> : null}
           </View>
         </ScrollView>
       </View>

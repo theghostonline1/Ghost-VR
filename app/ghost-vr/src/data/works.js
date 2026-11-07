@@ -54,16 +54,39 @@ export function consoleId() {
   return id;
 }
 
+// The list follows the server while the app is open. 0.9.8 and older read the answer without waiting for
+// it, so everyone's list never came in and a console showed only its own presses (one had 14 of the 45),
+// and they asked once, at start.
+const EVERY_MS = 30 * 1000;
+let timer = null;
+let lastNote = '';
+const same = (a, b) => {
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every(key => a[key] === b[key]);
+};
+function noteOnce(text) {   // one line per change, not one every 30 s
+  if (text !== lastNote) note(text);
+  lastNote = text;
+}
+
 /** Fetches everyone's list; the saved copy stays when the server can't be reached. */
 export async function refreshWorks() {
   try {
     const response = await Http.request(`${SERVER}/works.json`, {maxBytes: 4 * 1024 * 1024});
     if (!response.ok) throw new Error(`the list answered ${response.status}`);
-    const {games} = response.json();
-    if (games && typeof games === 'object') change({...saved, games});
+    const {games} = await response.json();
+    if (!games || typeof games !== 'object') throw new Error('the list had no games');
+    if (!same(games, saved.games)) change({...saved, games});
+    noteOnce(`works: ${Object.keys(games).length} games on the list`);
   } catch (error) {
-    note(`works: ${error.message}`);
+    noteOnce(`works: ${error.message}`);
   }
+}
+
+/** At start, then every 30 s while the app is open. */
+export function watchWorks() {
+  refreshWorks();
+  timer ??= setInterval(refreshWorks, EVERY_MS);
 }
 
 /** Tells everyone the game works on this console. */
