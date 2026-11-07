@@ -40,6 +40,7 @@ static int gfx10_fmt(u32 f, u32 *df, u32 *nf) {
   case 50: *df = 9, *nf = 0; return 1;   /* 2_10_10_10_UNORM: the headset */
   case 56: *df = 10, *nf = 0; return 1;  /* 8_8_8_8_UNORM */
   case 71: *df = 12, *nf = 7; return 1;  /* 16_16_16_16_FLOAT: Hmd2's 1D lookup table */
+  case 22: *df = 4, *nf = 7; return 1;   /* 32_FLOAT: compose's warp tables (Fsr1dLut) */
   case 130: *df = 10, *nf = 9; return 1; /* 8_8_8_8_SRGB: 1x1 placeholders */
   }
   return 0;
@@ -73,7 +74,7 @@ static void tsharp_to_gcn(u32 *t) {
   memcpy(t, n, 32);
 }
 
-#define MAX_GAME_TSHARPS 24
+#define MAX_GAME_TSHARPS 32
 static u32 g_game_tsharp[MAX_GAME_TSHARPS][8];
 static volatile u32 g_ngame_tsharp;
 

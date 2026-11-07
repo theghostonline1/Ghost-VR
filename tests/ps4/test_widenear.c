@@ -23,10 +23,14 @@ void agent_log(const char *fmt, ...) {
 }
 static int usleep_stub(u32 us) { (void)us; return 0; }
 int (*sceKernelUsleep)(u32) = (int (*)(u32))usleep_stub;
+static u64 time_stub(void) { static u64 t; return t += 1000; }
+u64 (*sceKernelGetProcessTime)(void) = time_stub;
 struct vr_state g_vr;
 u32 vr_profile(void) { return PROFILE_PSVR2_FOV; } /* no lens mask: not what's tested */
 static struct hmd_fov g_fov = {1.2074f, 1.1813f, 1.2629f, 1.2629f}; /* Bravo Team's GetFieldOfView */
 const struct hmd_fov *vr_title_fov(void) { return &g_fov; }
+size_t vr2_room(void) { return (size_t)320 << 20; }
+int vr2_has_reserve(void) { return 1; }
 void *vr2_dalloc(size_t size, size_t align) { void *p = aligned_alloc(align, (size + align - 1) / align * align); memset(p, 0, size); return p; }
 void gen1_note_game_tsharp(const u32 *t) { (void)t; }
 int gen1_queue_ready(void) { return 1; }
@@ -49,7 +53,7 @@ static void set_pose(struct vr_frame *f, const struct hmd_tracker_state *ts) { (
 #include "widenear_src.inc"
 #include "compose.c"
 
-static void tsharp(u32 t[8], u64 base, u32 w, u32 h) { make_tsharp(t, base, w, h, w); }
+static void tsharp(u32 t[8], u64 base, u32 w, u32 h) { make_tsharp_fmt(t, base, w, h, w, 10, 0); }
 
 int main(void) {
   /* the frame: StartWideNearWithOverlay #1 in the log (one texture for the four pictures) */
@@ -93,23 +97,22 @@ int main(void) {
   EXPECT("right eye's wide picture in its quarter", w[1].x == 672 && w[1].w == 672 && w[1].y == 756);
 
   struct compose_target t[1];
-  EXPECT("compose buffers", compose_init(1344, 1512, t, 1) == 0);
+  static const float psvr2_fov[4] = {1.8418f, 0.9472f, 1.3290f, 1.3290f};
+  EXPECT("compose buffers", compose_init(psvr2_fov, t, 1) == 0);
   g_mem_for_label = g_c.mem;
   /* the GPU's label: written as the pass ends; here before it's waited for */
   struct eye_window out[2];
-  *(volatile u32 *)(g_c.mem + 0x4000) = g_c.seq + 1;
+  *(volatile u32 *)(g_c.mem + LABEL_AT) = g_c.seq + 1;
   int rc = compose_frame(f, &t[0], out);
   EXPECT("compose_frame submits one pass", rc == 0 && g_submits == 1);
   for (int e = 0; e < 2; e++) {
-    struct cc *c = (struct cc *)(g_c.mem + (e ? 0x2400 : 0x2000));
-    float hx, hy, wx, wy;
-    memcpy(&hx, &c->layer[1].pad[0], 4), memcpy(&hy, &c->layer[1].pad[1], 4);
-    memcpy(&wx, &c->layer[0].pad[0], 4), memcpy(&wy, &c->layer[2].pad[1], 4);
+    struct cc *c = (struct cc *)(g_c.mem + CONSTS_AT + (e ? 0x400 : 0));
+    float hx = c->layer[1].cellx, hy = c->layer[1].celly, wx = c->layer[0].cellx, wy = c->layer[2].celly;
     printf("  eye %d: %ux%u, near cell tan +-%.4f x +-%.4f, near uv %.4f %.4f\n", e, c->w, c->h, hx, hy,
            c->layer[1].ox, c->layer[1].oy);
     EXPECT("near cell = its quarter of the texture (tan +-0.505)", hx > 0.50f && hx < 0.51f && hy > 0.50f && hy < 0.51f);
     EXPECT("wide and overlay layers have no cell", wx > 1e29f && wy > 1e29f);
-    /* compose.s: a *= clamp(|tan| * rmul + radd, 0, 1). The game renders a circle in the near cell
+    /* gpu/compose.c: a *= clamp(|tan| * rmul + radd, 0, 1). The game renders a circle in the near cell
      * and its corners are black (tester's photo 11-04): they must not cover the wide picture. */
     float rm = c->layer[1].rmul, ra = c->layer[1].radd;
 #define ROUND(r) ((r) * rm + ra < 0 ? 0.0f : (r) * rm + ra > 1 ? 1.0f : (r) * rm + ra)
@@ -118,7 +121,16 @@ int main(void) {
     EXPECT("near picture gone at range[1] and in the cell's corners", ROUND(0.5052f) == 0.0f && ROUND(0.7143f) == 0.0f);
     EXPECT("wide and overlay layers not rounded", c->layer[0].rmul == 0 && c->layer[0].radd == 1 &&
            c->layer[2].rmul == 0 && c->layer[2].radd == 1);
-    EXPECT("eye window at the near picture's sharpness (target size)", c->w == 1344 && c->h == 1512);
+    EXPECT("eye picture at 1.3x the panel's density over PS VR2's view (2576x2728)", c->w == 2576 && c->h == 2728);
+    EXPECT("Hmd2 gets the whole eye picture", out[e].w == 2576 && out[e].h == 2728 && out[e].x == 0);
+    /* the texels each layer may read: the near picture its own quarter, the wide one its own */
+    printf("  eye %d reads: wide %.0f-%.0f x %.0f-%.0f, near %.0f-%.0f x %.0f-%.0f\n", e, c->layer[0].x0,
+           c->layer[0].x1, c->layer[0].y0, c->layer[0].y1, c->layer[1].x0, c->layer[1].x1, c->layer[1].y0, c->layer[1].y1);
+    EXPECT("near picture reads only its quarter", c->layer[1].x0 >= (e ? 672 : 0) && c->layer[1].x1 <= (e ? 1344 : 672) &&
+           c->layer[1].y0 >= 0 && c->layer[1].y1 <= 756);
+    EXPECT("wide picture reads only its quarter", c->layer[0].x0 >= (e ? 672 : 0) && c->layer[0].x1 <= (e ? 1344 : 672) &&
+           c->layer[0].y0 >= 756 && c->layer[0].y1 <= 1512);
+    EXPECT("Lanczos-3 by default", c->layer[0].filter == 2 && c->layer[1].filter == 2);
     /* the near cell's edge in texels: inside its own quarter */
     float u0 = c->layer[1].ox - hx * c->layer[1].sx, u1 = c->layer[1].ox + hx * c->layer[1].sx;
     float v0 = c->layer[1].oy - hy * c->layer[1].sy, v1 = c->layer[1].oy + hy * c->layer[1].sy;

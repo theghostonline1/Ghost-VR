@@ -20,6 +20,8 @@ void *vr2_dalloc(size_t size, size_t align);
 void video_queues_make(void);
 void vr2_reserve(void);
 void *vr2_dalloc_type(size_t size, size_t align, int type);
+size_t vr2_room(void); /* what vr2_dalloc can still give: the reserve's free part, else free direct memory */
+int vr2_has_reserve(void);
 int vr2_half_rate(void);
 void vr2_notify(const char *msg);
 /* waits going on (waitprof.c): noted as each starts, listed when the game stops sending frames */
@@ -55,11 +57,13 @@ int hand_palm(int hand, float pos[3]);
 struct compose_target {
   u8 *mem;           /* one buffer pair: left eye, then right eye */
   u32 w, h, pitch;   /* per eye, pixels */
-  u32 tsharp[2][8];  /* GCN T# of each eye (RGBA16F, linear) */
+  u32 tsharp[2][8];  /* GCN T# of each eye (2_10_10_10, linear) */
 };
-int compose_init(u32 w, u32 h, struct compose_target *t, u32 n);
+int compose_init(const float hmd2_fov[4], struct compose_target *t, u32 n);
 int compose_frame(const struct vr_frame *f, const struct compose_target *t,
                   struct eye_window out[2]);
+void compose_windows(const struct vr_frame *f, const struct compose_target *t, struct eye_window out[2]);
+int compose_hmd2_tables(u32 t[2][2][8]); /* Hmd2's warp tables (gfx10 T#s): 1, or 0 without */
 int compose_lens_mask(u32 tsharp[2][8], u32 *size, float *tan); /* PS VR's lens view, per eye */
 
 /* sense.c */

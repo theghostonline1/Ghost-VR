@@ -31,6 +31,7 @@ https://github.com/half144/ps5-react
 | `selfpager.c`, `selfpager.h` from [ps5-self-pager](https://github.com/idlesauce/ps5-self-pager) by idlesauce | `ps4/payload/` | Unlicense |
 | PS4 VR structure layouts after [shadPS4](https://github.com/shadps4-emu/shadPS4)'s HLE (hmd, vr_tracker, camera, move, pad) | `ps4/agent/psvr1.h` | GPL-2.0-or-later |
 | `rdna2gcn_tables.h`, opcode numbers from LLVM's `llvm-mc` encodings | `ps4/payload/` | Apache-2.0 WITH LLVM-exception |
+| EASU (the optional upscaler), a port of `FsrEasuF` from [AMD FidelityFX Super Resolution 1.0](https://github.com/GPUOpen-Effects/FidelityFX-FSR), Copyright (c) 2021 Advanced Micro Devices, Inc. | `ps4/gpu/compose.c` | MIT |
 
 No Sony software is included. The PS VR2 libraries and the reprojection shader are built on your
 console from its own firmware the first time TGOVR runs.

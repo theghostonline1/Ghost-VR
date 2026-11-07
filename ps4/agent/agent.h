@@ -73,7 +73,13 @@ struct agent_header {
   u32 profile; /* written by the injector: PROFILE_* flags for this title */
   char title_id[16]; /* written by the injector */
   u32 firmware;      /* written by the injector: the firmware profile it selected (core/fw) */
+  /* written by the injector (research/06 5b): a UE4 game's r.ScreenPercentage kept at least at
+   * ue4_pct (0 = left alone), through the statics its PS VR plugin keeps the value's address in */
+  u32 ue4_pct;
+  u64 ue4_value[4];
 };
+_Static_assert(__builtin_offsetof(struct agent_header, ue4_value) == 120, "agent header");
+extern struct agent_header tgovr_hdr; /* core.c */
 
 /* per-title behaviour (payload/profiles.c) */
 #define PROFILE_L1_COMBOS 0x1    /* L1 + stick turns the view, L1 + d-pad moves the controller */
@@ -85,6 +91,12 @@ struct agent_header {
 #define PROFILE_TAKE_BACK 0x40   /* the reserve may come off a block set aside before the game ran */
 #define PROFILE_DIRECT 0x80      /* eye pictures to Hmd2 as they are, not composed (compose.c) */
 #define PROFILE_PSVR2_FOV 0x200  /* PS VR2's own field of view, no lens view (hmd.c): for comparison */
+#define PROFILE_BILINEAR 0x400   /* compose reads the game's pictures with one bilinear sample (no upscaler) */
+#define PROFILE_EASU 0x2000      /* compose upscales with EASU instead of Lanczos-3 */
+#define PROFILE_COMPOSE_1_6 0x4000 /* compose's eye pictures at 1.6x the panel when the memory is there */
+#define PROFILE_OWN_RENDER_SIZE 0x8000 /* the game draws at its own size (no UE4/Unity render size raise) */
+#define PROFILE_NO_WARP 0x800    /* compose's eye pictures flat (rectilinear), no Hmd2 tables */
+#define PROFILE_COMPOSE_GRID 0x1000 /* compose draws a 10 degree grid over the picture (checks) */
 u32 vr_profile(void);
 
 struct size_align {

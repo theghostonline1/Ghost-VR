@@ -1,44 +1,89 @@
-/* The game's pictures into eye buffers of our own (compose.s on Hmd2's GPU queue), for frames Hmd2
- * can't take as they are: more eye textures than the VR port has buffers for, overlays, WideNear's
- * two pictures, 2D VR screens. Each eye of the output covers the field of view of the frame's
- * first layer, at the pixels of that layer's eye window (a plain copy lands on texel centres), as
- * RGBA16F holding the display-encoded values: sRGB textures are read as UNORM, because Hmd2's
- * reprojection writes what it samples straight into the headset buffer (decoded, they were far
- * too dark; the same rule as gen1.c and the mirror).
+/* The game's pictures into eye pictures of our own (gpu/compose.c on Hmd2's GPU queue), which Hmd2
+ * then puts on the panel. Every frame goes this way unless the title's profile sends its plain eye
+ * pairs to Hmd2 as they are (PROFILE_DIRECT): more eye textures than the VR port has buffers for,
+ * overlays, WideNear's two pictures, 2D VR screens, flipped Unity eyes all need it anyway.
+ *
+ * Resolution (research/06 section 5, 8): a PS4 game draws its eyes at its own size (Beat Saber
+ * 1344x1512, Astro Bot 1440x1536: 9-13 px/deg in the middle of PS VR's view) and nothing in the API
+ * makes it draw more. The panel shows 22 px/deg there. So the eye picture here is made at the
+ * panel's density times a scale (1.3 when the memory is there: Hmd2's own bilinear step then blurs
+ * less, measured on the panel in 7b), over PS VR2's own field of view and 5 degrees more each way
+ * (reprojection of a 30 fps game must not run off its edge: past it Hmd2's table path draws black),
+ * spread over angle as PS VR2's lens is (warp.h, the warp PS5XR hands Hmd2), and the game's picture
+ * is upscaled into it once (gpu/compose.c: Lanczos-3 kept from ringing, chosen by measurement).
+ * Hmd2 un-warps it with the per-eye tables registered with the buffers (vr2.c). The pictures hold the display-encoded values (sRGB textures
+ * are read as UNORM: Hmd2's reprojection writes what it samples straight into the headset buffer),
+ * in 2_10_10_10 like the headset buffer, half the memory of the old RGBA16F at more precision than
+ * the games' 8-bit pictures have.
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "vr2.h"
 #include "compose_gcn.h"
 #include "psvr1_optics.h"
+#include "warp.h"
 
+/* gpu/compose.c struct ck_layer */
 struct cc_layer {
   u32 tsharp[8];
   u32 sampler[4];
   float sx, ox, sy, oy;
   float amul, aadd;
-  u32 pad[2];
-  float rmul, radd; /* a round edge: alpha also times clamp(r * rmul + radd), r = |tan| */
+  float cellx, celly;
+  float rmul, radd;
+  float tw, th;
+  float x0, y0, x1, y1;
+  u32 filter, pad[3];
 };
+/* gpu/compose.c struct ck */
 struct cc {
-  u32 vsharp[4];
-  u32 pitch, nlayers;
-  float tx0, dtx, ty0, dty;
-  u32 w, h;
-  float min_color[3], pad;
+  u32 out[8], colu[8], rowv[8];
+  u32 w, h, nlayers;
+  float grid;
+  float tx0, tdx, ty0, tdy;
+  float minc[3];
+  u32 pad1[5];
   struct cc_layer layer[VR_MAX_LAYERS];
 };
-_Static_assert(sizeof(struct cc_layer) == 88, "cc layer");
-_Static_assert(__builtin_offsetof(struct cc, layer) == 64, "cc header");
+_Static_assert(sizeof(struct cc_layer) == 128, "cc layer");
+_Static_assert(__builtin_offsetof(struct cc, w) == 96, "cc header");
+_Static_assert(__builtin_offsetof(struct cc, minc) == 128, "cc header");
+_Static_assert(__builtin_offsetof(struct cc, layer) == 160, "cc header");
+
+#define WARP_K 1.3          /* the warp's strength (warp.h) */
+#define MARGIN_DEG 5.0      /* past PS VR2's field of view, each way */
+#define PANEL_PX_DEG 21.85  /* the panel straight ahead (research/06 7b, measured) */
+#define TABLE_MAX 4096      /* entries a table may hold (an 8192 px eye is far past any scale here) */
+#define KEEP_FREE (16u << 20) /* of the reserve, after the eye pictures */
+/* Without a reserve the pictures come from the game's own memory, which it may still want: no more
+ * than the old game-sized RGBA16F pairs took (65-72 MB), and 64 MB of it left free */
+#define GAME_MEM_MOST (72u << 20)
+#define GAME_MEM_KEEP (64u << 20)
+/* the scales tried, largest first, until the memory is there; 1.6 only with PROFILE_COMPOSE_1_6
+ * (research/06 5a: +0.1-0.2 dB over 1.3x for 1.5x the memory and GPU time) */
+static const float k_scales[] = {1.6f, 1.3f, 1.15f, 1.0f, 0.85f, 0.7f};
+
+/* g_c.mem: the shader, then the two eyes' constants, the command buffer and the label */
+#define CONSTS_AT 0x8000
+#define CB_AT 0x9000
+#define LABEL_AT 0xa000
 
 static struct {
-  u8 *mem; /* shader, 2 constant blocks, command buffer, label */
+  u8 *mem;      /* shader, 2 constant blocks, command buffer, label */
+  u32 *tables;  /* per eye: Hmd2's across and down tables, our column and row tables */
   u32 seq;
-  u32 max_w, max_h;
+  u32 w, h;     /* the eye pictures */
+  float scale;
+  struct warp_axis axis[2][2]; /* eye, across/down: the window's edges (with the margin) */
+  float fov[2][4];             /* eye: left, right, up, down tangents of that window */
+  u32 hmd2_t[2][2][8];         /* Hmd2's tables as gfx10 T#s (vr2.c registers them) */
+  u32 col_t[2][8], row_t[2][8];
+  int warp;
+  u32 filter;
 } g_c;
 
 static u32 pm4(u32 op, u32 body) { return 0xc0000000u | ((body - 1) << 16) | (op << 8); }
 
-/* GCN T# for one of our buffers: linear (tiling index 8), pitch in pixels; data/number format
- * 12/7 = RGBA16F (eye buffers), 10/0 = RGBA8 UNORM (lens masks) */
+/* GCN T# of one of our linear 2D textures (tiling index 8), pitch in pixels:
+ * data/number format 9/0 = 2_10_10_10 UNORM (eye pictures), 10/0 = RGBA8 UNORM (lens masks) */
 static void make_tsharp_fmt(u32 t[8], u64 base, u32 w, u32 h, u32 pitch, u32 dfmt, u32 nfmt) {
   t[0] = (u32)(base >> 8);
   t[1] = (u32)((base >> 40) & 0xff) | (dfmt << 20) | (nfmt << 26);
@@ -47,8 +92,27 @@ static void make_tsharp_fmt(u32 t[8], u64 base, u32 w, u32 h, u32 pitch, u32 dfm
   t[4] = (pitch - 1) << 13;
   t[5] = t[6] = t[7] = 0;
 }
-static void make_tsharp(u32 t[8], u64 base, u32 w, u32 h, u32 pitch) {
-  make_tsharp_fmt(t, base, w, h, pitch, 12, 7);
+
+/* GCN T# of a 1D 32-bit float table (our column and row tables): X only */
+static void make_table_gcn(u32 t[8], u64 base, u32 n) {
+  t[0] = (u32)(base >> 8);
+  t[1] = (u32)((base >> 40) & 0xff) | (4u << 20) | (7u << 26);
+  t[2] = (n - 1) | (4u << 28);
+  t[3] = 4u | (8u << 20) | (8u << 28);
+  t[4] = (((n + 63) & ~63u) - 1) << 13;
+  t[5] = t[6] = t[7] = 0;
+}
+
+/* gfx10 T# of a 1D 32_FLOAT table, the words Call of the Mountain's own tables have (research/06
+ * section 3; PS5XR psvr2.c tsharp_table). Hmd2 sets its size to the frame's eye size each frame;
+ * gen1.c turns it into a GCN one for the translated shader. */
+static void make_table_gfx10(u32 t[8], u64 base, u32 n) {
+  memset(t, 0, 32);
+  t[0] = (u32)(base >> 8);
+  t[1] = (u32)((base >> 40) & 0xff) | (22u << 20) | (((n - 1) & 3u) << 30);
+  t[2] = ((n - 1) >> 2) & 0xfffu;
+  t[3] = 4u | (8u << 28);
+  t[5] = 0x00700000;
 }
 
 /* PS VR's lens view (core/psvr1_optics): per eye, a mask over view tangents -MASK_TAN..MASK_TAN,
@@ -107,32 +171,116 @@ int compose_lens_mask(u32 tsharp[2][8], u32 *size, float *tan) {
   return 0;
 }
 
-int compose_init(u32 w, u32 h, struct compose_target *t, u32 n) {
+/* The window each eye picture covers: PS VR2's field of view (Hmd2's own tangents: out, in, top,
+ * bottom of the left eye), MARGIN_DEG more each way; the warp over it, and the picture size that
+ * holds PANEL_PX_DEG * scale pixels a degree straight ahead. */
+static void window_init(const float hmd2_fov[4], float scale, int warp, u32 *w, u32 *h) {
+  float f[4] = {hmd2_fov[0], hmd2_fov[1], hmd2_fov[2], hmd2_fov[3]};
+  if (!(f[0] > 0.5f && f[0] < 4 && f[1] > 0.5f && f[1] < 4 && f[2] > 0.5f && f[2] < 4 && f[3] > 0.5f && f[3] < 4)) {
+    static const float k_psvr2[4] = {1.8418f, 0.9472f, 1.3290f, 1.3290f}; /* measured 10-31 */
+    LOG("compose: Hmd2's field of view %f %f %f %f unusable: PS VR2's measured one instead", f[0], f[1], f[2], f[3]);
+    memcpy(f, k_psvr2, sizeof f);
+  }
+  double k = warp ? WARP_K : 0.0;
+  for (int e = 0; e < 2; e++) {
+    double left = warp_widen(e ? f[1] : f[0], MARGIN_DEG), right = warp_widen(e ? f[0] : f[1], MARGIN_DEG);
+    double up = warp_widen(f[2], MARGIN_DEG), down = warp_widen(f[3], MARGIN_DEG);
+    warp_axis_set(&g_c.axis[e][0], left, right, k);
+    warp_axis_set(&g_c.axis[e][1], up, down, k);
+    g_c.fov[e][0] = (float)left, g_c.fov[e][1] = (float)right, g_c.fov[e][2] = (float)up, g_c.fov[e][3] = (float)down;
+  }
+  double nw = warp_n_for(&g_c.axis[0][0], PANEL_PX_DEG * scale);
+  double nh = warp_n_for(&g_c.axis[0][1], PANEL_PX_DEG * scale);
+  *w = ((u32)(nw + 0.5) + 7) & ~7u;
+  *h = ((u32)(nh + 0.5) + 7) & ~7u;
+  if (*w > TABLE_MAX)
+    *w = TABLE_MAX;
+  if (*h > TABLE_MAX)
+    *h = TABLE_MAX;
+}
+
+static size_t target_bytes(u32 w, u32 h) { return (size_t)((w + 63) & ~63u) * h * 4 * 2; }
+
+/* The eye pictures (n pairs), their tables and the shader. The scale is the largest of k_scales
+ * whose pictures leave KEEP_FREE of the reserve (or of the free direct memory without one). */
+int compose_init(const float hmd2_fov[4], struct compose_target *t, u32 n) {
   if (!g_c.mem) {
     g_c.mem = vr2_dalloc(0x10000, 0x10000);
     if (!g_c.mem)
       return -1;
+    _Static_assert(sizeof k_compose_gcn <= CONSTS_AT, "the compose shader outgrew its space");
     memcpy(g_c.mem, k_compose_gcn, sizeof k_compose_gcn);
   }
-  u32 pitch = (w + 63) & ~63u, rows = (h + 7) & ~7u;
+  if (!g_c.tables) {
+    g_c.tables = vr2_dalloc(2 * 4 * TABLE_MAX * 4, 0x10000);
+    if (!g_c.tables)
+      return -1;
+  }
+  g_c.warp = !(vr_profile() & PROFILE_NO_WARP);
+  g_c.filter = vr_profile() & PROFILE_BILINEAR ? 0 : vr_profile() & PROFILE_EASU ? 1 : 2;
+  size_t room = vr2_room(), keep = KEEP_FREE, most = (size_t)-1;
+  if (!vr2_has_reserve())
+    keep = GAME_MEM_KEEP, most = GAME_MEM_MOST;
+  u32 w = 0, h = 0;
+  float scale = 0;
+  for (u32 i = vr_profile() & PROFILE_COMPOSE_1_6 ? 0 : 1; i < sizeof k_scales / sizeof k_scales[0]; i++) {
+    /* without the warp a rectilinear picture holds the middle's density only at 1.5x the pixels
+     * across: kept to the old pictures' size instead (2048 at most) */
+    float s = g_c.warp ? k_scales[i] : k_scales[i] * 0.5f;
+    window_init(hmd2_fov, s, g_c.warp, &w, &h);
+    size_t need = target_bytes(w, h) * n;
+    if ((need + keep <= room && need <= most) || i + 1 == sizeof k_scales / sizeof k_scales[0]) {
+      scale = s;
+      break;
+    }
+  }
+  u32 pitch = (w + 63) & ~63u;
   for (u32 i = 0; i < n; i++) {
-    size_t eye = (size_t)pitch * rows * 8;
+    size_t eye = (size_t)pitch * h * 4;
     t[i].mem = vr2_dalloc(eye * 2, 0x10000);
     if (!t[i].mem) {
-      LOG("compose: no memory for %ux%u eye buffers", w, h);
+      LOG("compose: no memory for %ux%u eye pictures (%lu MB free)", w, h, (unsigned long)(room >> 20));
       return -1;
     }
     t[i].w = w, t[i].h = h, t[i].pitch = pitch;
     for (int e = 0; e < 2; e++) {
-      make_tsharp(t[i].tsharp[e], (u64)t[i].mem + eye * e, w, h, pitch);
+      make_tsharp_fmt(t[i].tsharp[e], (u64)t[i].mem + eye * e, w, h, pitch, 9, 0);
       gen1_note_game_tsharp(t[i].tsharp[e]); /* Hmd2 keeps it as it is (gen1.c) */
     }
   }
-  g_c.max_w = w, g_c.max_h = h;
-  LOG("compose: %u buffer pairs of %ux%u (pitch %u) RGBA16F", n, w, h, pitch);
+  g_c.w = w, g_c.h = h, g_c.scale = scale;
+  /* per eye, 4 tables of TABLE_MAX floats: Hmd2's across and down, our column and row */
+  for (int e = 0; e < 2; e++) {
+    float *tab = (float *)g_c.tables + (size_t)e * 4 * TABLE_MAX;
+    warp_hmd2_table(&g_c.axis[e][0], tab, w);
+    warp_hmd2_table(&g_c.axis[e][1], tab + TABLE_MAX, h);
+    warp_pixel_table(&g_c.axis[e][0], tab + 2 * TABLE_MAX, w);
+    warp_pixel_table(&g_c.axis[e][1], tab + 3 * TABLE_MAX, h);
+    make_table_gfx10(g_c.hmd2_t[e][0], (u64)tab, w);
+    make_table_gfx10(g_c.hmd2_t[e][1], (u64)(tab + TABLE_MAX), h);
+    make_table_gcn(g_c.col_t[e], (u64)(tab + 2 * TABLE_MAX), w);
+    make_table_gcn(g_c.row_t[e], (u64)(tab + 3 * TABLE_MAX), h);
+  }
+  double gx = 1.0 / warp_du_dw_centre(&g_c.axis[0][0]), gy = 1.0 / warp_du_dw_centre(&g_c.axis[0][1]);
+  LOG("compose: %u pairs of %ux%u eye pictures (pitch %u, 2_10_10_10, %lu MB of %lu free): %.2fx the panel's "
+      "%.1f px/deg straight ahead (%.1f across, %.1f down), warp %.1f (%.2fx / %.2fx a flat picture's middle), "
+      "view %.4f %.4f %.4f %.4f, %s",
+      n, w, h, pitch, (unsigned long)((target_bytes(w, h) * n) >> 20), (unsigned long)(room >> 20),
+      (double)scale, PANEL_PX_DEG, warp_px_per_deg(&g_c.axis[0][0], w), warp_px_per_deg(&g_c.axis[0][1], h),
+      g_c.warp ? WARP_K : 0.0, gx, gy, (double)g_c.fov[0][0], (double)g_c.fov[0][1], (double)g_c.fov[0][2],
+      (double)g_c.fov[0][3], g_c.filter == 2 ? "Lanczos-3 upscale" : g_c.filter ? "EASU upscale" : "bilinear");
+  LOG("compose: eye pictures at %p, %p; tables at %p", t[0].mem, n > 1 ? t[1].mem : 0, g_c.tables);
   if (!g_mask.tried)
     mask_init();
   return 0;
+}
+
+/* Hmd2's tables for the registered layers: 1 and their T#s (eye, across/down), 0 without the warp */
+int compose_hmd2_tables(u32 t[2][2][8]) {
+  if (!g_c.warp || !g_c.w)
+    return 0;
+  memcpy(t, g_c.hmd2_t, sizeof g_c.hmd2_t);
+  return 1;
 }
 
 static u32 build(u32 *cb, u64 shader, const u64 consts[2], const u32 groups[2][2], u64 label,
@@ -192,7 +340,6 @@ static void near_cell(const struct vr_frame *f, const struct vr_layer *l, int ey
   *hy = uv->scale_y != 0 ? hv / absf(uv->scale_y) : 0;
 }
 
-/* pad[0], pad[1]: the largest |tan x|, |tan y| the layer covers (compose.s), a near picture's cell */
 static void layer_consts(struct cc_layer *c, const struct vr_frame *f, u32 i, int eye) {
   const struct vr_layer *l = &f->layer[i];
   memcpy(c->tsharp, l->tsharp[eye], 32);
@@ -203,11 +350,9 @@ static void layer_consts(struct cc_layer *c, const struct vr_frame *f, u32 i, in
   c->sy = l->uv[eye].scale_y, c->oy = l->uv[eye].offset_y;
   c->amul = l->kind == LAYER_NEAR ? 0.0f : 1.0f;
   c->aadd = l->kind == LAYER_NEAR ? 1.0f : 0.0f;
-  float hx = 1e30f, hy = 1e30f;
+  c->cellx = c->celly = 1e30f;
   if (l->kind == LAYER_NEAR)
-    near_cell(f, l, eye, &hx, &hy);
-  memcpy(&c->pad[0], &hx, 4);
-  memcpy(&c->pad[1], &hy, 4);
+    near_cell(f, l, eye, &c->cellx, &c->celly);
   /* A WideNear near picture is round: the game renders a circle in its square cell (Bravo Team:
    * cell +-0.5051, range 0.3789 0.5051, the corners black, a tester's photo 11-04), whole inside
    * range[0] and blended into the wide picture by range[1], so its corners never show */
@@ -221,94 +366,93 @@ static void layer_consts(struct cc_layer *c, const struct vr_frame *f, u32 i, in
   }
   static u32 n;
   if (l->kind == LAYER_NEAR)
-    LOG_FIRST(n, 2, "compose: eye %d near picture covers tan +-%f x +-%f", eye, hx, hy);
+    LOG_FIRST(n, 2, "compose: eye %d near picture covers tan +-%f x +-%f", eye, c->cellx, c->celly);
+  /* the texels this eye may read: its window (vr2.c; a shared texture's half, a dynamic resolution
+   * game's drawn part), the whole texture for a 2D screen */
+  u32 tw = tsharp_width(l->tsharp[eye]), th = tsharp_height(l->tsharp[eye]);
+  c->tw = (float)tw, c->th = (float)th;
+  if (l->kind == LAYER_SCREEN) {
+    c->x0 = c->y0 = 0, c->x1 = (float)tw, c->y1 = (float)th;
+  } else {
+    struct eye_window w;
+    vr_eye_window(l, eye, &w);
+    c->x0 = (float)w.x, c->y0 = (float)w.y, c->x1 = (float)(w.x + w.w), c->y1 = (float)(w.y + w.h);
+  }
+  if (l->kind == LAYER_NEAR && c->cellx < 1e29f) {
+    /* a near picture reads only its own cell of a shared texture */
+    float ua = c->ox - c->cellx * absf(c->sx), ub = c->ox + c->cellx * absf(c->sx);
+    float va = c->oy - c->celly * absf(c->sy), vb = c->oy + c->celly * absf(c->sy);
+    float xa = (float)(int)(ua * (float)tw), xb = (float)(int)(ub * (float)tw + 0.999f);
+    float ya = (float)(int)(va * (float)th), yb = (float)(int)(vb * (float)th + 0.999f);
+    c->x0 = xa > c->x0 ? xa : c->x0, c->x1 = xb < c->x1 ? xb : c->x1;
+    c->y0 = ya > c->y0 ? ya : c->y0, c->y1 = yb < c->y1 ? yb : c->y1;
+    if (c->x1 <= c->x0 || c->y1 <= c->y0)
+      c->x0 = 0, c->y0 = 0, c->x1 = (float)tw, c->y1 = (float)th;
+  }
+  c->filter = g_c.filter;
 }
 
-/* A WideNear frame's eye window holds the near picture at its own sharpness: the base window's
- * size times how many more texels a tangent the near picture has (Bravo Team 2.4x), up to the
- * target's size. */
-static void near_detail(const struct vr_frame *f, int eye, struct eye_window *w) {
-  const struct vr_layer *b = &f->layer[0];
-  for (u32 i = 1; i < f->nlayers && i < VR_MAX_LAYERS; i++) {
-    const struct vr_layer *l = &f->layer[i];
-    if (l->kind != LAYER_NEAR || b->uv[eye].scale_x == 0 || b->uv[eye].scale_y == 0)
-      continue;
-    float rx = absf(l->uv[eye].scale_x) * (float)tsharp_width(l->tsharp[eye]) /
-               (absf(b->uv[eye].scale_x) * (float)tsharp_width(b->tsharp[eye]));
-    float ry = absf(l->uv[eye].scale_y) * (float)tsharp_height(l->tsharp[eye]) /
-               (absf(b->uv[eye].scale_y) * (float)tsharp_height(b->tsharp[eye]));
-    if (rx > 1)
-      w->w = (u32)((float)w->w * rx + 0.5f);
-    if (ry > 1)
-      w->h = (u32)((float)w->h * ry + 0.5f);
+/* 2D VR: the picture on a virtual screen; its field of view is the screen's */
+#define SCREEN_HALF_TAN_X 0.40f /* a 16:9 screen 2 m away, 1.6 m wide */
+
+/* The eye windows a frame goes to Hmd2 with: the whole eye picture, over PS VR2's view (with the
+ * margin), or the screen's for 2D VR. */
+void compose_windows(const struct vr_frame *f, const struct compose_target *t, struct eye_window out[2]) {
+  for (int e = 0; e < 2; e++) {
+    out[e].x = out[e].y = 0, out[e].w = t->w, out[e].h = t->h;
+    if (f->layer[0].kind == LAYER_SCREEN) {
+      u32 tw = tsharp_width(f->layer[0].tsharp[0]), th = tsharp_height(f->layer[0].tsharp[0]);
+      out[e].left = out[e].right = SCREEN_HALF_TAN_X;
+      out[e].up = out[e].down = SCREEN_HALF_TAN_X * (float)th / (float)(tw ? tw : 1);
+    } else {
+      out[e].left = g_c.fov[e][0], out[e].right = g_c.fov[e][1];
+      out[e].up = g_c.fov[e][2], out[e].down = g_c.fov[e][3];
+    }
   }
 }
-
-/* 2D VR: the picture fills the eye buffer; its field of view is the virtual screen's */
-#define SCREEN_HALF_TAN_X 0.40f /* a 16:9 screen 2 m away, 1.6 m wide */
 
 int compose_frame(const struct vr_frame *f, const struct compose_target *t,
                   struct eye_window out[2]) {
   static int broken; /* a pass that never finished: no more passes this session */
   if (broken || !g_c.mem || !f->nlayers || !gen1_queue_ready())
     return -1;
-  struct cc *k[2] = {(struct cc *)(g_c.mem + 0x2000), (struct cc *)(g_c.mem + 0x2400)};
-  u32 *cb = (u32 *)(g_c.mem + 0x3000);
-  volatile u32 *label = (volatile u32 *)(g_c.mem + 0x4000);
+  struct cc *k[2] = {(struct cc *)(g_c.mem + CONSTS_AT), (struct cc *)(g_c.mem + CONSTS_AT + 0x400)};
+  _Static_assert(sizeof(struct cc) <= 0x400, "compose constants");
+  u32 *cb = (u32 *)(g_c.mem + CB_AT);
+  volatile u32 *label = (volatile u32 *)(g_c.mem + LABEL_AT);
   u64 consts[2];
   u32 groups[2][2];
+  compose_windows(f, t, out);
+  const struct vr_layer *base = &f->layer[0];
   for (int e = 0; e < 2; e++) {
     struct cc *c = k[e];
     memset(c, 0, sizeof *c);
-    const struct vr_layer *base = &f->layer[0];
-    struct eye_window w;
+    u64 dst = (u64)t->mem + (u64)t->pitch * t->h * 4 * e;
+    make_tsharp_fmt(c->out, dst, t->w, t->h, t->pitch, 9, 0);
+    memcpy(c->colu, g_c.col_t[e], 32);
+    memcpy(c->rowv, g_c.row_t[e], 32);
+    c->w = t->w, c->h = t->h;
+    c->grid = vr_profile() & PROFILE_COMPOSE_GRID ? 10.0f : 0.0f;
+    c->nlayers = f->nlayers < VR_MAX_LAYERS ? f->nlayers : VR_MAX_LAYERS;
+    for (int i = 0; i < 3; i++)
+      c->minc[i] = g_vr.min_color[i];
+    for (u32 i = 0; i < c->nlayers; i++)
+      layer_consts(&c->layer[i], f, i, e);
     if (base->kind == LAYER_SCREEN) {
-      u32 tw = tsharp_width(base->tsharp[0]), th = tsharp_height(base->tsharp[0]);
-      w.w = tw < t->w ? tw : t->w, w.h = th < t->h ? th : t->h, w.x = w.y = 0;
-      float ty = SCREEN_HALF_TAN_X * (float)th / (float)(tw ? tw : 1);
-      w.left = w.right = SCREEN_HALF_TAN_X, w.up = w.down = ty;
-    } else {
-      vr_eye_window(base, e, &w);
-      near_detail(f, e, &w);
-    }
-    if (w.w > t->w)
-      w.w = t->w;
-    if (w.h > t->h)
-      w.h = t->h;
-    if (w.w < 8 || w.h < 8)
-      return -1;
-    u64 dst = (u64)t->mem + (u64)t->pitch * ((t->h + 7) & ~7u) * 8 * e;
-    c->vsharp[0] = (u32)dst, c->vsharp[1] = (u32)(dst >> 32) & 0xffff;
-    c->vsharp[2] = t->pitch * ((t->h + 7) & ~7u) * 8;
-    c->vsharp[3] = 0x24fac;
-    c->pitch = t->pitch * 8;
-    c->nlayers = f->nlayers;
-    for (int k = 0; k < 3; k++)
-      c->min_color[k] = g_vr.min_color[k];
-    c->w = w.w, c->h = w.h;
-    if (base->kind == LAYER_SCREEN) {
-      /* tangent = the picture's own u, v */
-      c->tx0 = 0.5f / (float)w.w, c->dtx = 1.0f / (float)w.w;
-      c->ty0 = 0.5f / (float)w.h, c->dty = 1.0f / (float)w.h;
-      layer_consts(&c->layer[0], f, 0, 0);
+      /* the "tangent" is the picture's own u, v */
+      c->tx0 = 0, c->tdx = 1, c->ty0 = 0, c->tdy = 1;
       c->layer[0].sx = 1, c->layer[0].ox = 0, c->layer[0].sy = 1, c->layer[0].oy = 0;
     } else {
-      /* pixel centres across the window's field of view: x right, y down */
-      c->dtx = (w.left + w.right) / (float)w.w;
-      c->tx0 = -w.left + 0.5f * c->dtx;
-      c->dty = (w.up + w.down) / (float)w.h;
-      c->ty0 = -w.up + 0.5f * c->dty;
-      for (u32 i = 0; i < f->nlayers && i < VR_MAX_LAYERS; i++)
-        layer_consts(&c->layer[i], f, i, e);
+      c->tx0 = -out[e].left, c->tdx = out[e].left + out[e].right;
+      c->ty0 = -out[e].up, c->tdy = out[e].up + out[e].down;
     }
-    out[e] = w;
-    out[e].x = out[e].y = 0;
     consts[e] = (u64)c;
-    groups[e][0] = (w.w + 7) / 8, groups[e][1] = (w.h + 7) / 8;
+    groups[e][0] = (t->w + 7) / 8, groups[e][1] = (t->h + 7) / 8;
   }
   u32 seq = ++g_c.seq;
   u32 ndw = build(cb, (u64)g_c.mem, consts, groups, (u64)label, seq);
   __asm__ volatile("mfence" ::: "memory");
+  u64 t0 = now_us();
   int rc = gen1_submit_acb(cb, ndw);
   int done = 0;
   for (int i = 0; rc == 0 && i < 400 && !(done = *label == seq); i++)
@@ -322,6 +466,19 @@ int compose_frame(const struct vr_frame *f, const struct compose_target *t,
     if (*label != seq) {
       broken = 1;
       LOG("compose: the GPU never finished a pass: composing stops");
+    }
+  }
+  /* how long a pass takes, submit to done (an upper bound: the CPU polls every 50 us), every 10 s */
+  static u64 sum, worst, n, at;
+  if (rc == 0 && done) {
+    u64 d = now_us() - t0;
+    sum += d, n++, worst = d > worst ? d : worst;
+    if (!at)
+      at = t0;
+    if (t0 - at >= 10000000) {
+      LOG("compose: %lu passes, %lu us each (worst %lu) for 2 x %ux%u", (unsigned long)n,
+          (unsigned long)(sum / n), (unsigned long)worst, t->w, t->h);
+      sum = worst = n = 0, at = t0;
     }
   }
   return rc == 0 && done ? 0 : -1;

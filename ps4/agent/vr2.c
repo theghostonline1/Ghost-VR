@@ -428,6 +428,17 @@ int h_sceKernelMemoryPoolReserve(void *addr, size_t len, size_t align, int flags
   return rc;
 }
 
+int vr2_has_reserve(void) { return g_res.va != 0; }
+
+size_t vr2_room(void) {
+  if (g_res.va)
+    return g_res.size - g_res.used;
+  s64 fs = 0;
+  size_t free_sz = 0;
+  sceKernelAvailableDirectMemorySize(0, (s64)sceKernelGetDirectMemorySize(), 0x10000, &fs, &free_sz);
+  return free_sz;
+}
+
 /* ... from the reserve, else of the first type that is available */
 void *vr2_dalloc(size_t size, size_t align) {
   static const int types[] = {0, 3, 10, 12};
@@ -547,12 +558,18 @@ static int load_stack(void) {
              : -1;
 }
 
+/* PS VR2's field of view (out, in, top, bottom tangents of the left eye): compose's eye pictures
+ * cover it */
+static float g_hmd2_fov[4];
+
 static int open_hmd(void) {
   u8 init[16] = {0};
   int rc = sceHmd2Initialize(init);
   float fov[16];
   memset(fov, 0, sizeof fov);
-  sceHmd2GetFieldOfViewWithoutHandle(fov);
+  int frc = sceHmd2GetFieldOfViewWithoutHandle(fov);
+  memcpy(g_hmd2_fov, fov, sizeof g_hmd2_fov);
+  LOG("vr2: PS VR2 field of view -> 0x%x: out %f in %f top %f bottom %f", frc, fov[0], fov[1], fov[2], fov[3]);
   if (g_vr.user_id < 0) {
     s32 u = -1;
     if (sceUserServiceGetInitialUser(&u) == 0)
@@ -620,7 +637,7 @@ static int reproj_init(void) {
    * tables, the translated shader) mode 2 turned the right eye red and the left black with white
    * flashes (headset, 10-31). Rotation-only, as before. */
   int rc = sceHmd2ReprojectionInitialize(rp, 0);
-  LOG("vr2: ReprojectionInitialize -> 0x%x", rc);
+  LOG("vr2: ReprojectionInitialize -> 0x%x (headset buffers at %p, %lu bytes)", rc, disp, (unsigned long)db.size);
   if (rc != 0 || gen1_upload_shader() != 0)
     return -1;
   ps5compat_allow_vr_layout();
@@ -756,8 +773,12 @@ static struct {
   int on;
 } g_lens;
 
+/* tables: compose's warp (eye, across/down gfx10 T#s), or 0. A layer entry carries them as Call of
+ * the Mountain's do (libSceHmd2 sub_1bba0 / sub_1e980, research/06 section 3): +0x44 fsrEn, then per
+ * eye 0x60 bytes from +0x48: the across table, the down table, 32 unused bytes. */
 static int register_many(int set, u32 start, u32 n, u32 slot0, const u32 (*tl)[8],
-                         const u32 (*tr)[8], u32 w, u32 h, const u32 (*mask)[8]) {
+                         const u32 (*tr)[8], u32 w, u32 h, const u32 (*mask)[8],
+                         const u32 (*tables)[2][8]) {
   struct vo_buffer bufs[MAX_DIRECT];
   memset(bufs, 0, sizeof bufs);
   for (u32 i = 0; i < n; i++) {
@@ -766,6 +787,12 @@ static int register_many(int set, u32 start, u32 n, u32 slot0, const u32 (*tl)[8
     *(u32 *)l = 0x10;
     memcpy(l + 0x04, tl[i], 32);
     memcpy(l + 0x24, tr[i], 32);
+    if (tables) {
+      l[0x44] = 1;
+      for (int e = 0; e < 2; e++)
+        for (int a = 0; a < 2; a++)
+          memcpy(l + 0x48 + e * 0x60 + a * 0x20, tables[e][a], 32);
+    }
     if (mask) {
       u8 *m = g_layers[slot0 + i][1];
       *(u32 *)m = 0x10;
@@ -780,8 +807,8 @@ static int register_many(int set, u32 start, u32 n, u32 slot0, const u32 (*tl)[8
   memset(attr, 0, sizeof attr);
   sceVideoOutSetBufferAttribute2(attr, 0x8000000000000000ull, 0, w, h, 0, 0, 0);
   int rc = sceVideoOutRegisterBuffers2(g_vh, set, (s32)start, bufs, (s32)n, attr, 0x10, 0);
-  LOG("vr2: VR port set %d: %u buffers from %u, %ux%u -> 0x%x (reserve: %lu of %lu MB used)", set, n,
-      start, w, h, rc, g_res.used >> 20, g_res.size >> 20);
+  LOG("vr2: VR port set %d: %u buffers from %u, %ux%u%s -> 0x%x (reserve: %lu of %lu MB used)", set, n,
+      start, w, h, tables ? " with the warp tables" : "", rc, g_res.used >> 20, g_res.size >> 20);
   return rc;
 }
 
@@ -844,7 +871,7 @@ static int direct_ready(void) {
     memcpy(tr[i], g_direct.tsharp[i][1], 32);
   }
   if (register_many(0, 0, g_direct.n, 0, (const u32(*)[8])tl, (const u32(*)[8])tr,
-                    tsharp_width(t), tsharp_height(t), 0) != 0) {
+                    tsharp_width(t), tsharp_height(t), 0, 0) != 0) {
     g_direct.failed = 1;
     return -2;
   }
@@ -868,41 +895,32 @@ static int direct_index(const struct vr_frame *f) {
 }
 
 static int copy_ready(const struct vr_frame *f) {
+  (void)f;
   if (g_copy.ready)
     return 0;
   if (g_copy.failed)
     return -1;
-  /* sized for the base layer's whole texture (an eye's half of a shared one) */
-  const struct vr_layer *l = &f->layer[0];
-  u32 w = tsharp_width(l->tsharp[0]), h = tsharp_height(l->tsharp[0]);
-  if (!memcmp(l->tsharp[0], l->tsharp[1], 32) && l->kind != LAYER_SCREEN)
-    w = (w + 1) / 2;
-  if (w > 2048)
-    w = 2048;
-  if (h > 2048)
-    h = 2048;
-  if (w < 256)
-    w = 256;
-  if (h < 256)
-    h = 256;
-  u32 tl[NCOPY][8], tr[NCOPY][8];
-  if (compose_init(w, h, g_copy.t, NCOPY) != 0) {
+  /* sized for PS VR2's panel and field of view (compose.c), not the game's pictures */
+  u32 tl[NCOPY][8], tr[NCOPY][8], tables[2][2][8];
+  if (compose_init(g_hmd2_fov, g_copy.t, NCOPY) != 0) {
     g_copy.failed = 1; /* no memory: don't try on every frame */
     return -1;
   }
+  u32 w = g_copy.t[0].w, h = g_copy.t[0].h;
   for (u32 i = 0; i < NCOPY; i++) {
     memcpy(tl[i], g_copy.t[i].tsharp[0], 32);
     memcpy(tr[i], g_copy.t[i].tsharp[1], 32);
   }
+  const u32(*tab)[2][8] = compose_hmd2_tables(tables) ? (const u32(*)[2][8])tables : 0;
   int set = g_direct.registered ? 1 : 0;
   g_lens.on = compose_lens_mask(g_lens.tsharp, &g_lens.size, &g_lens.tan) == 0;
   if (g_lens.on && register_many(set, COPY_FIRST, NCOPY, MAX_DIRECT, (const u32(*)[8])tl,
-                                 (const u32(*)[8])tr, w, h, (const u32(*)[8])g_lens.tsharp) != 0) {
+                                 (const u32(*)[8])tr, w, h, (const u32(*)[8])g_lens.tsharp, tab) != 0) {
     LOG("vr2: no lens view layer: composed buffers with one layer");
     g_lens.on = 0;
   }
   if (!g_lens.on && register_many(set, COPY_FIRST, NCOPY, MAX_DIRECT, (const u32(*)[8])tl,
-                                  (const u32(*)[8])tr, w, h, 0) != 0) {
+                                  (const u32(*)[8])tr, w, h, 0, tab) != 0) {
     g_copy.failed = 1;
     return -1;
   }
@@ -1102,6 +1120,56 @@ static int submit_frame(u64 frame, int b, const struct vr_frame *f, const struct
   return rc || r1 || r2 ? -1 : 0;
 }
 
+/* A UE4 game's r.ScreenPercentage, kept at least at the injector's ue4_pct (research/06 5b): its PS
+ * VR plugin sizes the eye pictures as the viewport times it / 100 every frame, through the value
+ * whose address its statics keep (filled once the plugin first asks; payload engine_patch found
+ * them). The game's own value is kept if higher, and a value the game sets later is raised again. */
+static void keep_render_size(u64 now) {
+  static u64 next;
+  static float wrote;
+  static u32 logged;
+  if (!tgovr_hdr.ue4_pct || now < next)
+    return;
+  next = now + 500000;
+  for (int i = 0; i < 4; i++) {
+    u64 st = tgovr_hdr.ue4_value[i];
+    if (!st)
+      continue;
+    float *p = *(float *volatile *)st;
+    if (!p || ((u64)p & 3) || (u64)p < 0x100000)
+      continue;
+    float v = p[0], want = (float)tgovr_hdr.ue4_pct;
+    if (v == wrote)
+      return;
+    if (!(v >= 30.0f && v <= 300.0f))
+      continue;
+    if (v >= want) {
+      if (logged++ < 4)
+        LOG("render size: the game's r.ScreenPercentage %d is already at least %d", (int)v, (int)want);
+      wrote = v;
+      return;
+    }
+    p[0] = want, p[1] = want;
+    wrote = want;
+    if (logged++ < 8)
+      LOG("render size: r.ScreenPercentage %d (the game's) -> %d (value at %p, static 0x%lx)", (int)v, (int)want,
+          (void *)p, st);
+    return;
+  }
+}
+
+/* the size of the game's eye pictures, logged as it changes (a raised render size shows here) */
+static void note_eye_size(const struct vr_frame *f) {
+  static u32 w0, h0, n;
+  u32 w = tsharp_width(f->layer[0].tsharp[0]), h = tsharp_height(f->layer[0].tsharp[0]);
+  if (w < 64 || (w == w0 && h == h0))
+    return;
+  if (n++ < 12)
+    LOG("vr2: the game's eye pictures are %ux%u (layer 0, %s texture)", w, h,
+        !memcmp(f->layer[0].tsharp[0], f->layer[0].tsharp[1], 32) ? "one shared" : "a");
+  w0 = w, h0 = h;
+}
+
 static void game_loop(void) {
   u64 frame = 0, stall_again = 0;
   u32 last = g_vr.frame_w;
@@ -1136,6 +1204,7 @@ static void game_loop(void) {
       waitprof_stalls(1000000, "still no frame from the game after 15 s");
       stall_again = 0;
     }
+    keep_render_size(now);
     u32 w = g_vr.frame_w;
     if (w == last) {
       sceKernelUsleep(1000);
@@ -1143,6 +1212,7 @@ static void game_loop(void) {
     }
     last = w;
     struct vr_frame f = g_vr.frame[w & 3];
+    note_eye_size(&f);
     note_pair(&f);
     if (!g_vr_mode && vr_mode_on() != 0) {
       sceKernelUsleep(100000);
@@ -1174,20 +1244,7 @@ static void game_loop(void) {
       if (!gen1_queue_ready()) {
         /* Hmd2 sets its GPU queue up (which composing runs on) at its first frame: the first
          * frames go out blank (a game whose frames are all copied, Beat Saber) */
-        for (int e = 0; e < 2; e++) {
-          if (f.layer[0].kind == LAYER_SCREEN) { /* compose.c's virtual screen */
-            win[e].w = t->w, win[e].h = t->h;
-            win[e].left = win[e].right = 0.40f;
-            win[e].up = win[e].down = 0.40f * (float)t->h / (float)t->w;
-          } else {
-            vr_eye_window(&f.layer[0], e, &win[e]);
-          }
-          win[e].x = win[e].y = 0;
-          if (win[e].w > t->w)
-            win[e].w = t->w;
-          if (win[e].h > t->h)
-            win[e].h = t->h;
-        }
+        compose_windows(&f, t, win);
         static u32 nb;
         LOG_FIRST(nb, 1, "vr2: no GPU queue yet: a blank frame first");
       } else if (compose_frame(&f, t, win) != 0) {

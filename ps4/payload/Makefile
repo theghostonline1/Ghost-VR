@@ -6,7 +6,7 @@ else
 endif
 CFLAGS := -O2 -Wall
 SRCS := main.c pt.c prepare.c selfpager.c fself.c rdna2gcn.c
-HDRS := pt.h prepare.h selfpager.h fself.h rdna2gcn.h rdna2gcn_tables.h
+HDRS := pt.h prepare.h selfpager.h fself.h rdna2gcn.h rdna2gcn_tables.h ../../core/engine_scan.h
 
 tgovr.elf: $(SRCS) $(HDRS) ../agent/build/agent.elf
 	$(CC) $(CFLAGS) -o $@ $(SRCS) -lkernel_sys

@@ -12,7 +12,7 @@ SRCS := core.c table.c defaults.c hmd.c vrtracker.c camera.c move.c system.c sen
 OBJS := $(SRCS:%.c=build/%.o) build/gvr_stats.o build/psvr1_optics.o build/rdna2gcn.o
 CORE := ../../core
 HDRS := agent.h psvr1.h vr.h vr2.h hooks_decl.h nids_gen.h hooks.inc defaults.inc imports.inc \
-	mirror_gcn.h mirror_nv12_gcn.h compose_gcn.h
+	mirror_gcn.h mirror_nv12_gcn.h compose_gcn.h warp.h
 
 all: build/agent.elf
 
@@ -25,8 +25,9 @@ mirror_gcn.h: mirror.s ../tools/gcn_asm.py
 mirror_nv12_gcn.h: mirror_nv12.s ../tools/gcn_asm.py
 	python3 ../tools/gcn_asm.py mirror_nv12.s $@ k_mirror_nv12_gcn
 
-compose_gcn.h: compose.s ../tools/gcn_asm.py
-	python3 ../tools/gcn_asm.py compose.s $@ k_compose_gcn
+# the compositor, written in C (../gpu/compose.c), compiled for the PS4's GPU (gfx701)
+compose_gcn.h: ../gpu/compose.c ../tools/gcn_cc.py
+	GCN_ENTRY=compose_main python3 ../tools/gcn_cc.py ../gpu/compose.c $@ k_compose_gcn
 
 build/rdna2gcn.o: ../payload/rdna2gcn.c ../payload/rdna2gcn.h ../payload/rdna2gcn_tables.h compat/string.h
 	@mkdir -p build

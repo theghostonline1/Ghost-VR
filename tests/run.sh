@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Host tests for core/: builds each tests/test_*.c with every core/*.c and runs it.
-set -euo pipefail
+# no pipefail: each test is "test | tail -1; [ PIPESTATUS ] || fail=1", and with pipefail set -e ended
+# the whole run at the first failing test, hiding every test after it (11-07)
+set -eu
 cd "$(dirname "$0")/.."
 out=${TMPDIR:-/tmp}/ghostvr-tests
 mkdir -p "$out"
@@ -33,6 +35,10 @@ cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -I"$out" 
   awk '/^#define BUS_MAIN/,/^} g_social/' $a/system.c; awk '/^s32 h_sceVideoOutSubmitFlip\(/,/^}/' $a/system.c; } > "$out/flip_src.inc"
 cc -arch x86_64 -std=gnu11 -O1 -g -w -fno-omit-frame-pointer -fsanitize=address,undefined -I$a -I"$out" -Icore -o "$out/test_flip" \
     tests/ps4/test_flip.c && "$out/test_flip" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# TGOVR's compositor (ps4/gpu/compose.c, the GPU code) and warp through Hmd2's tables, simulated:
+# geometry always; picture quality with GVR_COMPOSE_REFS=<3840x2160 ppm>[:...] (research/06 5a)
+cc -std=gnu11 -O2 -Wall -Wno-unused-function -I$a -o "$out/test_compose" tests/ps4/test_compose.c -lm &&
+    "$out/test_compose" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # TGOVR's list of waits going on (waitprof.c) with real threads
 cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -Icore -o "$out/test_waitprof" \
     tests/ps4/test_waitprof.c $a/waitprof.c && "$out/test_waitprof" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1

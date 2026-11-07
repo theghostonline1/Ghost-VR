@@ -41,6 +41,7 @@
 #include <ps5/kernel.h>
 
 #include "pt.h"
+#include "../../core/engine_scan.h"
 
 #define OUT_DIR "/data/tgovr"
 #include "prepare.h"
@@ -81,7 +82,10 @@ struct a_header {
   uint32_t profile;
   char title_id[16];
   uint32_t firmware;
+  uint32_t ue4_pct;         /* the agent keeps a UE4 game's r.ScreenPercentage at least here */
+  uint64_t ue4_value[4];    /* the statics holding the address of its value (engine_patch) */
 };
+_Static_assert(offsetof(struct a_header, ue4_value) == 120, "agent header");
 struct a_shared_head {
   uint64_t log_wpos;
   uint32_t log_lock, boot_done, cmd, cmd_seq;
@@ -595,6 +599,13 @@ static long call_in_game4(pid_t pid, uint64_t fn, uint64_t a0, uint64_t a1, uint
 /* ---- loading ---- */
 static uint32_t profile_for(const char *tid);
 
+/* what engine_patch found in this game (research/06 5b) */
+static struct {
+  uint32_t ue4_pct;
+  int ue4_n;
+  uint64_t ue4_value[4];
+} g_engine;
+
 static int load_agent(pid_t pid) {
   const Elf64_Ehdr *eh = (const Elf64_Ehdr *)agent_elf;
   const Elf64_Phdr *ph = (const Elf64_Phdr *)(agent_elf + eh->e_phoff);
@@ -664,6 +675,9 @@ static int load_agent(pid_t pid) {
   }
   hdr->profile = profile_for(g_title);
   hdr->firmware = g_fw->version;
+  hdr->ue4_pct = g_engine.ue4_n ? g_engine.ue4_pct : 0;
+  for (int i = 0; i < 4; i++)
+    hdr->ue4_value[i] = i < g_engine.ue4_n ? g_engine.ue4_value[i] : 0;
   memset(hdr->title_id, 0, sizeof hdr->title_id);
   memcpy(hdr->title_id, g_title, strlen(g_title) < 15 ? strlen(g_title) : 15);
   if (hdr->gcn && g_gcn.magic == GCN_MAGIC) {
@@ -1680,6 +1694,100 @@ static void move_off_mem_traps(pid_t pid) {
   pt_tid = keep;
 }
 
+/* ---- the engines' render size (research/06 5b) ----
+ * A PS4 game draws its eyes at a size its engine sets, nothing in the PS VR API. Two engines carry
+ * most PS VR games (Unity 73, UE4 67 of the 162 whose engine is known), and each keeps that size in
+ * one place this finds in the game's code (core/engine_scan.h) while the game is held at its first
+ * stop:
+ *  - Unity: every call and tail jump to its SetRenderScale (the script setters jump) goes through 13
+ *    bytes of padding that multiply the requested scale (Beat Saber 1.4 x 1.5 = 2.1: 2016x2268 an
+ *    eye, from 1344x1512). Unity checks the memory for it and keeps the old scale if it won't fit.
+ *  - UE4 (off unless OUT_DIR/render.txt asks, "ue4 160"): the statics where its PS VR plugin keeps
+ *    the address of r.ScreenPercentage's value go to the agent, which keeps that value at least
+ *    there while the game runs (vr2.c). UE4 checks no memory first: Moss took 200 (3840x2160 from
+ *    2592x1458) at 60 fps, then its graphics memory needed 282 MB more than the console had left and
+ *    it stopped with a fatal error (11-07).
+ * OUT_DIR/render.txt: "unity 1.25" / "ue4 160" change them, "off" leaves every game at its own
+ * size; profile flag 0x8000 does that for one title. */
+static void engine_patch(pid_t pid) {
+  static pid_t done = -1;
+  if (done == pid)
+    return;
+  done = pid;
+  memset(&g_engine, 0, sizeof g_engine);
+  float unity = 1.5f;
+  unsigned ue4 = 0; /* UE4 runs out of memory: opt-in */
+  FILE *f = fopen(OUT_DIR "/render.txt", "r");
+  if (f) {
+    char line[64];
+    while (fgets(line, sizeof line, f)) {
+      float v;
+      if (!strncmp(line, "off", 3))
+        unity = 1.0f, ue4 = 0;
+      else if (sscanf(line, "unity %f", &v) == 1 && v >= 1.0f && v <= 2.0f)
+        unity = v;
+      else if (sscanf(line, "ue4 %f", &v) == 1 && v >= 0 && v <= 300)
+        ue4 = (unsigned)v;
+    }
+    fclose(f);
+  }
+  if (profile_for(g_title) & 0x8000) {
+    say("render size: the game's own (profile 0x8000)");
+    return;
+  }
+  if (!g_eboot_end)
+    find_eboot_text(pid);
+  size_t size = g_eboot_end > EBOOT_BASE ? g_eboot_end - EBOOT_BASE : 0;
+  uint8_t *b = size && size <= 0x20000000 ? malloc(size) : NULL;
+  if (!b) {
+    say("render size: no copy of the game's code (%zu bytes)", size);
+    return;
+  }
+  for (size_t at = 0; at < size; at += 4 << 20) {
+    size_t n = size - at < (4u << 20) ? size - at : 4u << 20;
+    if (kernel_proc_copyout(pid, EBOOT_BASE + at, b + at, n) != 0) {
+      say("render size: the game's code at 0x%lx can't be read", (unsigned long)(EBOOT_BASE + at));
+      free(b);
+      return;
+    }
+  }
+  struct es_mem m = {b, EBOOT_BASE, size};
+  g_engine.ue4_n = es_ue4_cvar_values(&m, "r.ScreenPercentage", g_engine.ue4_value, 4);
+  if (g_engine.ue4_n && !ue4)
+    say("render size: UE4, its own size (render.txt \"ue4 160\" raises it; no memory check, it may stop a game)");
+  if (g_engine.ue4_n && ue4) {
+    g_engine.ue4_pct = ue4;
+    say("render size: UE4, r.ScreenPercentage kept at least at %u (its value's address in %d statics, the first "
+        "0x%lx)", ue4, g_engine.ue4_n, (unsigned long)g_engine.ue4_value[0]);
+  }
+  uint64_t fn, calls[8];
+  int nc = es_unity_set_render_scale(&m, &fn, calls, 8);
+  if (nc && unity > 1.0f) {
+    uint64_t cave = es_cave(&m, 13, fn), factor = es_find_float(&m, unity);
+    if (!cave || !factor) {
+      say("render size: Unity SetRenderScale at 0x%lx (%d calls), but no padding (0x%lx) or no %.2f (0x%lx) for "
+          "the stub: its own size", (unsigned long)fn, nc, (unsigned long)cave, unity, (unsigned long)factor);
+    } else {
+      uint8_t stub[13], back[13];
+      es_unity_stub(stub, cave, fn, factor);
+      int ok = kernel_proc_copyin(pid, stub, cave, 13) == 0 && kernel_proc_copyout(pid, cave, back, 13) == 0 &&
+               !memcmp(stub, back, 13);
+      for (int c = 0; ok && c < nc; c++) {
+        int32_t rel = (int32_t)((int64_t)cave - (int64_t)(calls[c] + 5)), got = 0;
+        ok = kernel_proc_copyin(pid, &rel, calls[c] + 1, 4) == 0 &&
+             kernel_proc_copyout(pid, calls[c] + 1, &got, 4) == 0 && got == rel;
+      }
+      say("render size: Unity SetRenderScale at 0x%lx: %d calls and jumps through a stub at 0x%lx that multiplies the scale "
+          "by %.2f -> %s", (unsigned long)fn, nc, (unsigned long)cave, unity, ok ? "ok" : "FAILED");
+    }
+  } else if (nc) {
+    say("render size: Unity, its own scale (render.txt)");
+  }
+  if (!g_engine.ue4_n && !nc)
+    say("render size: neither UE4's nor Unity's found: the game's own");
+  free(b);
+}
+
 /* With OUT_DIR/dump_code present, the game's eboot and sce_module files are copied to
  * OUT_DIR/dump/<TITLEID>/ while it is held at the first attach (a game that dies early). */
 static void copy_file(const char *from, const char *to) {
@@ -1982,6 +2090,7 @@ static int inject(pid_t pid) {
             bound ? "bound" : "not bound");
       pt_tid = keep;
       dump_code();
+      engine_patch(pid); /* before the game runs: Unity sizes its eye pictures as it starts */
       int er = inject_at_entry(pid, bound ? 5000 : 30000);
       if (er == -3)
         return -1;
@@ -2017,6 +2126,38 @@ static int inject(pid_t pid) {
   }
   say("no trap fired");
   return -1;
+}
+
+/* Checks (research/06): with OUT_DIR/peek.cmd holding "<address> <length>" (hex), that much of
+ * the game's memory is copied to OUT_DIR/peek.bin and the command file becomes peek.done (its first
+ * line the result). Read-only, on this thread, between the log relays, so the kernel R/W stays on
+ * one thread (LESSONS). Compose's eye pictures and Hmd2's headset buffers are logged with their
+ * addresses. */
+static void peek(pid_t pid) {
+  FILE *c = fopen(OUT_DIR "/peek.cmd", "r");
+  if (!c)
+    return;
+  unsigned long long addr = 0, len = 0;
+  int ok = fscanf(c, "%llx %llx", &addr, &len) == 2 && len > 0 && len <= (256ull << 20);
+  fclose(c);
+  FILE *o = ok ? fopen(OUT_DIR "/peek.bin", "wb") : NULL;
+  static uint8_t buf[1 << 20];
+  unsigned long long done = 0;
+  while (o && done < len) {
+    size_t n = len - done < sizeof buf ? (size_t)(len - done) : sizeof buf;
+    if (kernel_proc_copyout(pid, addr + done, buf, n) != 0 || fwrite(buf, 1, n, o) != n)
+      break;
+    done += n;
+  }
+  if (o)
+    fclose(o);
+  rename(OUT_DIR "/peek.cmd", OUT_DIR "/peek.done");
+  FILE *d = fopen(OUT_DIR "/peek.done", "a");
+  if (d) {
+    fprintf(d, "\n%s: %llu of %llu bytes at 0x%llx\n", done == len ? "copied" : "failed", done, len, addr);
+    fclose(d);
+  }
+  say("peek: %llu of %llu bytes at 0x%llx", done, len, addr);
 }
 
 /* Relay the agent's log and serve its requests until the game ends (0) or a newer injector
@@ -2086,6 +2227,7 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
       kernel_proc_copyin(pid, &zero, shared + offsetof(struct a_shared_head, repatch), 4);
     }
     if (ticks % 25 == 24) {
+      peek(pid);
       if (!g_avrec_done && g_av_patched && ticks < 25 * 20)
         av_mark_vr2_record(pid);
       repatch(pid, 0); /* the loader may bind the game's imports after the hooks went in */
