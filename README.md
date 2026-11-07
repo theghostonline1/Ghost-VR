@@ -38,8 +38,8 @@ If a game is cracked, the crack may be why it doesn't work. A legit copy may wor
 - A jailbroken PS5 with kstuff, an ELF loader on port 9021 (Payload Manager or elfldr) and
   ShadowMount+ (it installs the app and each PC game's Home tile)
 - PS VR2 and its Sense controllers, set up
-- Firmware: tested on **13.60**. PS4 games should also run on 13.42, 13.20, 13.00, 12.40,
-  12.20, 11.60, 11.40, 10.60, 10.20, 10.01, 9.00, 8.40, 7.61 and 5.50. PC games on other
+- Firmware: tested on **13.60**. PS4 games should also run on 13.42, 13.40, 13.20, 13.00, 12.40,
+  12.20, 12.02, 12.00, 11.60, 11.40, 10.60, 10.20, 10.01, 9.60, 9.00, 8.40, 7.61 and 5.50. PC games on other
   firmware haven't been tried yet.
 - For PC games, the game itself: from your Steam account, a folder on the console or a link
 
