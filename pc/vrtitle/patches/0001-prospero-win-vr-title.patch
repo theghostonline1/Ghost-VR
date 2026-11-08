@@ -88,7 +88,7 @@ index 4bd5855..f9354b7 100644
      /* A successful wire response is necessary, then confirm actual access.
       * Without one, /data that was already visible is still usable as before. */
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index e27f5d7..74178c7 100644
+index e27f5d7..4767e7b 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
 @@ -68,6 +68,8 @@
@@ -1083,7 +1083,7 @@ index e27f5d7..74178c7 100644
      _exit(3);
  }
  
-@@ -1615,6 +2532,82 @@ static int title_probe(void)
+@@ -1615,6 +2532,93 @@ static int title_probe(void)
      return 0;
  }
  #endif
@@ -1153,20 +1153,31 @@ index e27f5d7..74178c7 100644
 +    /* dup shares one open file, so it measures only the descriptor table. Wine's "Too many open files"
 +     * (B&S at 432 descriptors, Kayak VR at 769+, while Earth ran at 1552) is open(2) failing: each open
 +     * makes a new open file, which is what runs out. errno 24 is this process's limit, 23 the system's. */
++    /* In a tile /app0 doesn't resolve (errno 2, 0.9.12), so open the eboot through the sandbox path. */
++    static char sandbox_eboot[sizeof(sandbox_app0) + sizeof("/eboot.bin")];
++    const char *probe_path = "/app0/eboot.bin";
++    int probe = open(probe_path, O_RDONLY);
++    if (probe < 0 && sandbox_app0[0]) {
++        snprintf(sandbox_eboot, sizeof(sandbox_eboot), "%s/eboot.bin", sandbox_app0);
++        probe_path = sandbox_eboot;
++        probe = open(probe_path, O_RDONLY);
++    }
++    if (probe >= 0) close(probe);
 +    int opened = 0, open_err = 0;
 +    while (opened < (int)(sizeof(held) / sizeof(held[0]))) {
-+        const int fd = open("/app0/eboot.bin", O_RDONLY);
++        const int fd = open(probe_path, O_RDONLY);
 +        if (fd < 0) { open_err = errno; break; }
 +        held[opened++] = fd;
 +    }
 +    for (int i = 0; i < opened; i++) close(held[i]);
-+    PS5LOG_LOG("PW_WINE64 fds before wine=%d ceiling%s%d (dup stopped: errno %d) open files%s%d (open stopped: errno %d)",
-+               before, err ? "=" : ">=", fd_ceiling_measured, err, open_err ? "=" : ">=", before + opened, open_err);
++    PS5LOG_LOG("PW_WINE64 fds before wine=%d ceiling%s%d (dup stopped: errno %d) open files%s%d (open stopped: errno %d, %s)",
++               before, err ? "=" : ">=", fd_ceiling_measured, err, open_err ? "=" : ">=", before + opened, open_err,
++               probe_path);
 +}
  
  int main(int argc, char **argv)
  {
-@@ -1751,6 +2744,41 @@ int main(int argc, char **argv)
+@@ -1751,6 +2755,41 @@ int main(int argc, char **argv)
      }
      pw_hid_ps5_preload(hid_log);   /* before the /data grant changes the title's credentials */
      pw_osk_ps5_preload(osk_log);   /* the dialog's module is a system module too */
@@ -1208,7 +1219,7 @@ index e27f5d7..74178c7 100644
      {
          /* The grant shows the sandboxes and hides /app0: see pw_title_sandbox.h. */
          int library_status = open_library();
-@@ -1765,6 +2793,35 @@ int main(int argc, char **argv)
+@@ -1765,6 +2804,35 @@ int main(int argc, char **argv)
          ps5log_close(per_game_mode ? "per-game-bootstrap" : "data-helper-incomplete");
          return 1;
      }
@@ -1244,7 +1255,7 @@ index e27f5d7..74178c7 100644
      if (per_game_mode) {
          memset(&launch, 0, sizeof(launch));
          launch.mode = PW_WINE_LAUNCH_GAME;
-@@ -1773,12 +2830,23 @@ int main(int argc, char **argv)
+@@ -1773,12 +2841,23 @@ int main(int argc, char **argv)
      } else {
          (void)pw_wine_launch_parse(argc, argv, catalog, catalog_count, &launch);
      }
@@ -1268,7 +1279,7 @@ index e27f5d7..74178c7 100644
      if (launch.mode != PW_WINE_LAUNCH_GAME && single_program()) {
          /* A single-program title starts its profile as the launcher would. */
          for (uint32_t i = 0; i < catalog_count; i++)
-@@ -2173,6 +3241,9 @@ int main(int argc, char **argv)
+@@ -2173,6 +3252,9 @@ int main(int argc, char **argv)
      install_early_fault_report(&start);
      if (status == PW_OK)
          wine_dlsym_fn = (void *(*)(void *, const char *))(uintptr_t)pw_prx_lookup(start.descriptor, "dlsym");
@@ -1278,7 +1289,7 @@ index e27f5d7..74178c7 100644
      atexit(on_exit_report);
      if (status == PW_OK) {
          void (*set_sink)(void (*)(const char *, size_t)) = (void (*)(void (*)(const char *, size_t)))
-@@ -2219,7 +3290,21 @@ int main(int argc, char **argv)
+@@ -2219,7 +3301,21 @@ int main(int argc, char **argv)
                  (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_menu");
              PS5LOG_LOG("PW_WINE64 menu=%s", set_menu ? "l3+r3" : "unavailable");
          }
@@ -1300,7 +1311,7 @@ index e27f5d7..74178c7 100644
          pad_status = pw_pad_ps5_platform_ops(&pad_ops);
          if (pad_status == PW_OK)
              pad_status = pw_pad_ps5_open(&pad, &pad_ops, pad_open_map,
-@@ -2309,6 +3394,28 @@ int main(int argc, char **argv)
+@@ -2309,6 +3405,28 @@ int main(int argc, char **argv)
              void (*set_audio)(PwWineAudioSink, void *) = (void (*)(PwWineAudioSink, void *))
                  (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_audio_sink");
              int audio_status = set_audio ? pw_audio_ps5_platform_ops(&audio_ops) : PW_ERR_NOT_FOUND;
@@ -1329,7 +1340,7 @@ index e27f5d7..74178c7 100644
              /* The audio library sets up its connection with the system's
               * audio service under the process umask; with the private 077 the
               * port does not open (status state, measured after eba69f8). Open
-@@ -2317,8 +3424,8 @@ int main(int argc, char **argv)
+@@ -2317,8 +3435,8 @@ int main(int argc, char **argv)
              if (audio_status == PW_OK) audio_status = pw_audio_ps5_open_port(&audio_ops, &audio_port);
              if (audio_mask >= 0) (void)pw_title_ps5_umask((unsigned)audio_mask);
              if (audio_status == PW_OK) set_audio(wine_audio, NULL);
@@ -1340,7 +1351,7 @@ index e27f5d7..74178c7 100644
          }
          /* The game starts in its profile's working directory. A title
           * cannot chdir, so ntdll keeps a logical one (wine/ps5/pw_wine_cwd.h),
-@@ -2794,6 +3901,15 @@ int main(int argc, char **argv)
+@@ -2794,6 +3912,15 @@ int main(int argc, char **argv)
              restart_title(NULL, launch.cycle + 1u, "close-timeout");
              break;
          }
@@ -1356,7 +1367,7 @@ index e27f5d7..74178c7 100644
          if (tick % 60 == 0) {
              uint64_t v[16] = { 0 };
  
-@@ -2848,21 +3964,34 @@ int main(int argc, char **argv)
+@@ -2848,21 +3975,34 @@ int main(int argc, char **argv)
  
                  if (start.memory_stats) start.memory_stats(m, 10);
                  (void)sceKernelAvailableFlexibleMemorySize(&flexible);

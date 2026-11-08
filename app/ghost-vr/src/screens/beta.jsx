@@ -29,10 +29,11 @@ const WORKING = [
     + 'Beat Saber, Tetris Effect, Astro Bot Rescue Mission, Until Dawn: Rush of Blood, The Playroom VR'],
   ['PC VR', 'Half-Life: Alyx, Beat Saber, Pistol Whip, The Lab, Google Earth VR'],
   ['Flat games in VR', 'Stray (UEVR), Resident Evil 7 and Resident Evil 2 (REFramework)'],
+  ['Quest games, experimental', 'Open Brush, through Venture'],
 ];
 
 const NOT_YET = [
-  'Oculus Store, Quest and Viveport games',
+  'Oculus Store games, and Viveport games with Viveport’s licence check',
   '32-bit games and Windows Vulkan games',
   'Games with a known blocker on their page, like Resident Evil Requiem',
   'Flat2VR packs and VR mods, which haven’t been tested yet',

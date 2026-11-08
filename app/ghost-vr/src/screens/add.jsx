@@ -179,13 +179,15 @@ function FolderPicker({game, onPicked}) {
         <Text className="font-heavy text-[26px] text-snow">{choosing ? 'Pick the program' : 'Add from a folder'}</Text>
         <Text className="font-inter text-[16px] leading-[24px] text-soft w-[760px]">
           {choosing ? `The .exe Ghost VR starts for ${game.n}. Its VR files go in beside it.`
+            : path && game.t === 'quest' ? `Open the folder that holds ${game.n}’s .apk and its OBB files, then pick Use this folder.`
             : path ? `Open the folder that holds ${game.n}’s .exe, then pick Use this folder. To choose the program yourself, pick Pick the .exe.`
               : 'Copy the game’s folder to the console or a drive first, by FTP or from a PC. Then find it here.'}
         </Text>
         {path && !choosing ? (
           <View className="flex-row items-center gap-[14px]">
             <Button primary color={typeOf(game).color} icon="check" label="Use this folder" onPress={() => pick()} autoFocus />
-            <Button icon="file" label="Pick the .exe" onPress={() => setChoosing(true)} />
+            {/* A Quest game is its APK, there's no program to pick (detect.js questApk). */}
+            {game.t === 'quest' ? null : <Button icon="file" label="Pick the .exe" onPress={() => setChoosing(true)} />}
             <Text numberOfLines={1} className="font-mid text-[14px] text-muted w-[300px]">{path}</Text>
           </View>
         ) : null}
