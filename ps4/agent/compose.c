@@ -154,7 +154,10 @@ static void mask_init(void) {
         }
         u8 *p = m + ((size_t)j * MASK_N + i) * 4;
         p[0] = p[1] = p[2] = 0;
-        p[3] = (u8)((4 - seen) * 255 / 4);
+        /* a soft edge, not PS VR's outline (user 11-07: black rim, two semicircles) */
+        float tx = -MASK_TAN + 2.0f * MASK_TAN * ((float)i + 0.5f) / MASK_N;
+        float ty = -MASK_TAN + 2.0f * MASK_TAN * ((float)j + 0.5f) / MASK_N;
+        p[3] = (u8)(psvr1_soft_edge(e, tx, ty) * 255.0f + 0.5f);
         hidden += seen == 0;
       }
     make_tsharp_fmt(g_mask.tsharp[e], (u64)m, MASK_N, MASK_N, MASK_N, 10, 0);

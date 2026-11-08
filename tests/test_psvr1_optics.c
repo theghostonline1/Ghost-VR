@@ -36,6 +36,29 @@ int main(void) {
     printf("FAIL mirror\n");
     fails++;
   }
+  /* the soft edge: clear in the middle, dark well outside PS VR's view, smooth (no step past 0.1
+   * between neighbouring texels of a 384-texel mask over -1.9..1.9), the same for both eyes mirrored */
+  if (psvr1_soft_edge(0, 0, 0) != 0.0f || psvr1_soft_edge(0, 0.6f, 0.4f) != 0.0f || psvr1_soft_edge(0, -1.8f, 0) != 1.0f ||
+      psvr1_soft_edge(0, 1.4f, 1.4f) != 1.0f) {
+    printf("FAIL soft edge centre/outside\n");
+    fails++;
+  }
+  float worst = 0;
+  for (int j = 0; j < 384; j++)
+    for (int i = 1; i < 384; i++) {
+      float tx0 = -1.9f + 3.8f * (i - 1) / 384, tx1 = -1.9f + 3.8f * i / 384, ty = -1.9f + 3.8f * j / 384;
+      float d = psvr1_soft_edge(0, tx1, ty) - psvr1_soft_edge(0, tx0, ty);
+      if (d < 0) d = -d;
+      if (d > worst) worst = d;
+    }
+  if (worst > 0.1f) {
+    printf("FAIL soft edge step %.3f\n", worst);
+    fails++;
+  }
+  if (psvr1_soft_edge(0, -1.0f, 0.3f) != psvr1_soft_edge(1, 1.0f, 0.3f)) {
+    printf("FAIL soft edge mirror\n");
+    fails++;
+  }
   printf("%s: test_psvr1_optics (blue box out %.4f in %.4f up %.4f down %.4f)\n", fails ? "FAIL" : "ok",
          -minx, maxx, -miny, maxy);
   return fails != 0;

@@ -19,6 +19,7 @@ globalThis.__gvVersions = catalog.games.flatMap(game => [game, ...(game.v || [])
 globalThis.__gvData = key => gamedata[key] || {};
 globalThis.__gvNotes = [];
 globalThis.__gvSwapped = new Set();
+globalThis.__gvPrefs = {};
 globalThis.__gvFs = {
   readFile: path => readFileSync(path, 'utf8'),
   writeFile: (path, text) => writeFileSync(path, text),
@@ -31,7 +32,7 @@ const files = {
   'catalog.mjs': "export const VERSIONS = globalThis.__gvVersions, isPs4 = game => game.t === 'psvr';",
   'console.mjs': 'export const ON_CONSOLE = false;',
   'entry.mjs': 'export const gameData = key => globalThis.__gvData(key);',
-  'state.mjs': 'export const note = text => globalThis.__gvNotes.push(text), isSwapped = key => globalThis.__gvSwapped.has(key);',
+  'state.mjs': 'export const note = text => globalThis.__gvNotes.push(text), isSwapped = key => globalThis.__gvSwapped.has(key), prefs = globalThis.__gvPrefs, setPref = (k, v) => { globalThis.__gvPrefs[k] = v; };',
 };
 for (const [name, text] of Object.entries(files)) writeFileSync(join(stubs, name), text);
 const url = name => pathToFileURL(join(stubs, name)).href;
@@ -42,7 +43,7 @@ const code = readFileSync(join(app, 'data/tgovr.js'), 'utf8')
   .replace("'./entry.js'", `'${url('entry.mjs')}'`)
   .replace("'./state.js'", `'${url('state.mjs')}'`);
 writeFileSync(join(stubs, 'tgovr.mjs'), code);
-const {PROFILES, flagsOf, tgovrProfiles, writeGameProfiles, writeTgovrProfiles, tgovrAutoload, setTgovrAutoload, PLDMGR_AUTOLOAD, TGOVR_PAYLOAD} = await import(url('tgovr.mjs'));
+const {PROFILES, flagsOf, tgovrProfiles, writeGameProfiles, writeTgovrProfiles, tgovrAutoload, setTgovrAutoload, applyAutoloadDefault, handsOn, setHands, TGOVR_HANDS, PLDMGR_AUTOLOAD, TGOVR_PAYLOAD} = await import(url('tgovr.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -80,6 +81,7 @@ writeGameProfiles(gorn, root);
 const gornFiles = gorn.i.ps4.map(id => join(root, PROFILES, id));
 expect('every region of the game gets it', gornFiles.length > 0 && gornFiles.every(path => readFileSync(path, 'utf8') === '8\n'));
 globalThis.__gvSwapped = new Set();
+globalThis.__gvPrefs = {};
 writeGameProfiles(gorn, root);
 writeGameProfiles(astro, root);
 expect('swapped back: a game without flags has no files, one with flags has its own again',
@@ -102,6 +104,14 @@ expect('swapped back: a game without flags has no files, one with flags has its 
     readFileSync(join(root, PLDMGR_AUTOLOAD), 'utf8').split('!3000').length === 2);
   setTgovrAutoload(false, root);
   expect('off: back as it was', readFileSync(join(root, PLDMGR_AUTOLOAD), 'utf8') === 'repo/ftpsrv@e8cce5d1\nlocal/elfldr\n!5000\nlocal/nuvio\n');
+  // on by default (user 11-08): once, unless the player chose
+  expect('a choice made: left alone', !applyAutoloadDefault(root, false) && !tgovrAutoload(root).on);
+  expect('no choice yet: switched on, remembered', applyAutoloadDefault(root, undefined) && tgovrAutoload(root).on && globalThis.__gvPrefs.tgovrAutoload === true);
+  // hand tracking: off by default, a file TGOVR reads
+  mkdirSync(join(root, '/data/tgovr'), {recursive: true});
+  expect('hand tracking off by default', !handsOn(root));
+  expect('on: the file', setHands(true, root) && existsSync(join(root, TGOVR_HANDS)));
+  expect('off: gone', !setHands(false, root) && !existsSync(join(root, TGOVR_HANDS)));
 }
 
 rmSync(temp, {recursive: true, force: true});

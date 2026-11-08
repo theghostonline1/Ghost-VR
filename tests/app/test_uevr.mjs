@@ -152,15 +152,24 @@ expect('no pack build means the nightly', asked.some(u => u.endsWith('/repos/pra
 
 // No pack at all.
 ({home} = await install(3));
-expect('no profile for a game with none', !existsSync(join(home, 'uevr-profile')) && existsSync(join(home, 'uevr/UEVRBackend.dll')));
+const onlyOurs = folder => existsSync(folder) && readdirSync(folder).join() === 'user_script.txt';
+expect('no community profile for a game with none (only our settings)', onlyOurs(join(home, 'uevr-profile')) && existsSync(join(home, 'uevr/UEVRBackend.dll')));
 
 // A zip that isn't a profile, and a download that fails: the game still installs.
 ({home} = await install(4));
-expect('a zip with no profile in it is left out', !existsSync(join(home, 'uevr-profile')) && existsSync(join(home, 'uevr/UEVRBackend.dll')));
+expect('a zip with no profile in it is left out (only our settings)', onlyOurs(join(home, 'uevr-profile')) && existsSync(join(home, 'uevr/UEVRBackend.dll')));
 expect('and noted', globalThis.__gvNotes.some(note => note.includes('steam:4')));
 expect('no stage left by it', !existsSync(join(temp, 'games/4/.ghostvr-stage')));
 ({home} = await install(5));
 expect('a failed profile download costs only the profile', existsSync(join(home, 'uevr/UEVRBackend.dll')) && globalThis.__gvNotes.some(note => note.includes('steam:5')));
+
+// Highest settings for every Unreal game: our block first in user_script.txt, the profile's own after.
+expect('user_script.txt made where no profile has one', text(join(home, 'uevr-profile/user_script.txt')).startsWith('# Ghost VR: highest settings\nsg.ViewDistanceQuality 3'));
+const {withTopSettings, UEVR_TOP_SETTINGS} = await import(url('uevr.mjs'));
+const theirs = 'r.SomeProfileFix 1\n';
+const merged = withTopSettings(theirs);
+expect('profile lines kept after ours', merged.endsWith(theirs) && merged.startsWith(UEVR_TOP_SETTINGS[0]));
+expect('our block not repeated', withTopSettings(merged) === merged);
 
 rmSync(temp, {recursive: true, force: true});
 {

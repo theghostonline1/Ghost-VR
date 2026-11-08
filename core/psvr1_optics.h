@@ -15,4 +15,11 @@ enum { PSVR1_RED, PSVR1_GREEN, PSVR1_BLUE };
 /* 1 if PS VR showed view tangent (tx, ty) of eye 0 (left) / 1 (right) in channel ch. */
 int psvr1_visible(int eye, int ch, float tx, float ty);
 
+/* How much of view tangent (tx, ty) of eye 0 / 1 a soft edge hides, 0 (shown) to 1 (hidden): an
+ * ellipse through PS VR's visible extents along the middle row and column (red channel), clear
+ * inside 88% of it and fading to black just past it. The hard lens outline drew a black rim and two
+ * semicircles at the far sides inside PS VR2's wider view (user 11-07); this keeps the periphery PS
+ * VR games never drew dark without either. */
+float psvr1_soft_edge(int eye, float tx, float ty);
+
 #endif

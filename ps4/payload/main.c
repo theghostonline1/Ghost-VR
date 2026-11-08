@@ -86,9 +86,11 @@ struct a_header {
   uint32_t ue4_pct;         /* the agent keeps a UE4 game's r.ScreenPercentage at least here */
   uint64_t ue4_value[4];    /* the statics holding the address of its value (engine_patch) */
   uint32_t osd, render_pct; /* the resolution debug view (/data/ghostvr/osd), the render scale set (%) */
+  uint32_t hands;           /* hand tracking on (OUT_DIR/hands, the app's setting) */
 };
 _Static_assert(offsetof(struct a_header, ue4_value) == 120, "agent header");
 _Static_assert(offsetof(struct a_header, osd) == 152, "agent header");
+_Static_assert(offsetof(struct a_header, hands) == 160, "agent header");
 struct a_shared_head {
   uint64_t log_wpos;
   uint32_t log_lock, boot_done, cmd, cmd_seq;
@@ -683,6 +685,7 @@ static int load_agent(pid_t pid) {
   {
     struct stat st;
     hdr->osd = stat("/data/ghostvr/osd", &st) == 0;
+    hdr->hands = stat(OUT_DIR "/hands", &st) == 0;
     hdr->render_pct = g_engine.render_pct;
   }
   for (int i = 0; i < 4; i++)

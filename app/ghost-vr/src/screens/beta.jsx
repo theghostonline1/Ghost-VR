@@ -8,15 +8,20 @@ import {Button, px} from '../ui/kit.jsx';
 import {GlassIcon, EacMark, STATUS_ICON} from '../ui/badges.jsx';
 import {useNav} from '../ui/nav.jsx';
 import {BetaTag, Hints} from '../../ui.jsx';
-import {VERSION_LABEL} from '../version.js';
+import {BETA, VERSION_LABEL} from '../version.js';
 
 // A text node holds at most 255 bytes and a styled span 63 (embeddedReact's ER_TEXT_MAX and
 // ER_SPAN_TEXT_MAX), so the intro is two paragraphs and each label sits on its own line.
-const INTRO = [
+const INTRO = BETA ? [
   'I’ve decided to release an early build of Ghost VR as a beta so games can be tested. Quite a few games '
     + 'already work, and a beta makes it much faster to log errors.',
   'Please assume a game that hasn’t been tested may not work straight away. If you want most games to be '
     + 'playable, please wait for the main release. Thank you very much to the whole community for your understanding 🙂',
+] : [
+  'Ghost VR plays PS4 PS VR games and PC VR games on PS VR2. The games below are tested on my console, and the '
+    + 'list on theghostonline.dev/gvr shows what works for other players.',
+  'Anything else in the library may work too: give it a go, then press It works or send a report. The manual '
+    + 'is at theghostonline.dev/manual/ghost-vr. Thank you to the whole community 🙂',
 ];
 
 const WORKING = [
@@ -29,7 +34,7 @@ const WORKING = [
 const NOT_YET = [
   'Oculus Store, Quest and Viveport games',
   '32-bit games and Windows Vulkan games',
-  'Games with a known blocker on their page, like Resident Evil Requiem and WipEout',
+  'Games with a known blocker on their page, like Resident Evil Requiem',
   'Flat2VR packs and VR mods, which haven’t been tested yet',
 ];
 
@@ -74,7 +79,7 @@ export function BetaScreen({hide, covered}) {
       <View className={hide ? 'hidden' : 'absolute inset-0 bg-ink/90 items-center justify-center'}>
         <View className="rounded-3xl bg-panel/95 border border-white/20 px-[30px] py-[22px] gap-[13px]" style={{width: px(1180)}}>
           <View className="flex-row items-center gap-[14px]">
-            <Text className="font-heavy text-[24px] text-snow tracking-[-0.3px]">Ghost VR is in beta</Text>
+            <Text className="font-heavy text-[24px] text-snow tracking-[-0.3px]">{BETA ? 'Ghost VR is in beta' : 'About Ghost VR'}</Text>
             <BetaTag big />
             <View className="flex-1" />
             <Text className="font-semi text-[13px] text-muted">{VERSION_LABEL}</Text>

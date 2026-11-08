@@ -10,7 +10,7 @@ import {FileSystem} from '@ps5-react/core';
 import {VERSIONS, isPs4} from '../catalog/index.js';
 import {ON_CONSOLE} from './console.js';
 import {gameData} from './entry.js';
-import {isSwapped, note} from './state.js';
+import {isSwapped, note, prefs, setPref} from './state.js';
 
 export const PROFILES = '/data/tgovr/profiles';
 const FLAGS = /^[0-9a-f]{1,8}$/i;
@@ -104,3 +104,27 @@ export function setTgovrAutoload(on, root = ON_CONSOLE ? '' : null) {
   note(`tgovr: ${on ? 'starts with the console (Payload Manager autoload)' : 'loaded by hand again'}`);
   return true;
 }
+
+/** Start TGOVR with the console is on by default (user 11-08): once, on a console where it can be,
+ * unless the player chose in Settings (prefs.tgovrAutoload). */
+export function applyAutoloadDefault(root = ON_CONSOLE ? '' : null, chosen = prefs.tgovrAutoload) {
+  if (chosen !== undefined || root === null) return false;
+  const {possible, on} = tgovrAutoload(root);
+  if (!possible) return false;
+  if (!on) setTgovrAutoload(true, root);
+  setPref('tgovrAutoload', true);
+  return true;
+}
+
+// Hand tracking for games that followed the DualShock 4's light bar: off by default since 0.9.10 (four
+// games took the console down inside sceVrHandInitialize). TGOVR reads the file when it gets into a game.
+export const TGOVR_HANDS = '/data/tgovr/hands';
+export const handsOn = (root = ON_CONSOLE ? '' : null) => root !== null && FileSystem.exists(`${root}${TGOVR_HANDS}`);
+export function setHands(on, root = ON_CONSOLE ? '' : null) {
+  if (root === null) return false;
+  if (on) FileSystem.writeFile(`${root}${TGOVR_HANDS}`, 'on\n');
+  else if (FileSystem.exists(`${root}${TGOVR_HANDS}`)) FileSystem.remove(`${root}${TGOVR_HANDS}`);
+  note(`tgovr: hand tracking ${on ? 'on' : 'off'}`);
+  return handsOn(root);
+}
+

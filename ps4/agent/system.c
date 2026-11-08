@@ -1025,7 +1025,9 @@ static struct {
 static volatile u32 g_naudio, g_aux_silenced;
 static const u8 g_silence[2048 * 8 * 4]; /* the longest buffer: 2048 samples of 8 floats */
 
-static int is_aux(s32 h) { return h >= 0 && ((h >> 16) & 0xff) == AUDIO_AUX; }
+/* The TV mix plays when the game shows the TV its own picture (separate mode, a social screen port
+ * open: The Playroom VR's TV players heard nothing, user 11-08), silence otherwise. */
+static int is_aux(s32 h) { return h >= 0 && ((h >> 16) & 0xff) == AUDIO_AUX && g_social.port < 0; }
 
 s32 h_sceAudioOutOpen(s32 user, s32 type, s32 index, u32 len, u32 freq, u32 param) {
   s32 h = -1;
@@ -1039,7 +1041,7 @@ s32 h_sceAudioOutOpen(s32 user, s32 type, s32 index, u32 len, u32 freq, u32 para
   LOG("audio: Open(user 0x%x, type %d, len %u, %u Hz, format 0x%x) -> 0x%x%s", user, type, len,
       freq, param, h,
       moved ? " (as a main port: earphones only)"
-            : type == AUDIO_AUX && h >= 0 ? " (TV mix: played as silence)" : "");
+            : type == AUDIO_AUX && h >= 0 ? " (TV mix: silent unless the game shows the TV its own picture)" : "");
   u32 n = g_naudio;
   if (h >= 0 && n < 16) {
     g_audio[n].handle = h, g_audio[n].type = type;

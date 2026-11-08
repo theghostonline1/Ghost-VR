@@ -15,7 +15,7 @@ import {DATA_DIR, note} from './state.js';
 import {SHIPPING, chooseSteamDir, detectGame, scanFolder} from './detect.js';
 import {REAL_VR_DLL, matchRealVr, realVrRules, realVrSection} from './realvr.js';
 import {gameData} from './entry.js';
-import {UEVR_BUILD, UEVR_PROFILE, isUevrProfile, profileUrl, uevrPack} from './uevr.js';
+import {UEVR_BUILD, UEVR_PROFILE, isUevrProfile, profileUrl, uevrPack, withTopSettings} from './uevr.js';
 import {isArchive, keeps, modRecipe, pickAsset, recipeExe, takes} from './mods.js';
 import {publishTile, removeTile} from './tiles.js';
 import {tool} from './engine.js';
@@ -269,6 +269,15 @@ async function putUevrProfile(job, pack, root, home, update, report, placed) {
   placed.push({path: join(home, UEVR_PROFILE), original: false});
 }
 
+function putUevrTopSettings(root, home, placed) {
+  const folder = `${root}/${join(home, UEVR_PROFILE)}`;
+  const made = !FileSystem.exists(folder);
+  if (made) FileSystem.mkdir(folder, {recursive: true});
+  const file = `${folder}/user_script.txt`;
+  FileSystem.writeFile(file, withTopSettings(FileSystem.exists(file) ? FileSystem.readFile(file) : ''), {sync: true});
+  if (made) placed.push({path: join(home, UEVR_PROFILE), original: false});
+}
+
 async function putUevr(job, game, root, found, update, report, placed) {
   const home = dirOf(found.exe);
   // What an earlier install put here is replaced, not kept as the game's original.
@@ -282,6 +291,7 @@ async function putUevr(job, game, root, found, update, report, placed) {
     if (job.state !== 'running') throw error;
     note(`uevr profile ${game.k}: ${error?.message || error}`);
   }
+  putUevrTopSettings(root, home, placed);
   const backend = join(root, home, 'uevr');
   if (!update && FileSystem.exists(`${backend}/UEVRBackend.dll`)) return null;
   const {repo, tag, asset} = pack?.backend || UEVR_BUILD;

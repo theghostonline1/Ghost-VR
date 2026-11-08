@@ -758,6 +758,11 @@ void hand_wanted(void) {
         "this build");
     return;
   }
+  if (!tgovr_hdr.hands) {
+    LOG("hand: the game tracks a DualShock 4 by its light bar; hand tracking is off (Ghost VR > Settings > "
+        "PS VR GAMES > Hand tracking): the controller stays at its place");
+    return;
+  }
   LOG("hand: the game tracks a DualShock 4 by its light bar: hand tracking starts with the headset");
   u8 attr[64], thr[16];
   scePthreadAttrInit(attr);

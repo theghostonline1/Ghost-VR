@@ -16,6 +16,7 @@ import {DATA_DIR, note, prefs} from './state.js';
 import {makeEntry, entryIni, paramJson, gameData, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED} from './entry.js';
 import {tool} from './engine.js';
 import {gameBySteam} from '../catalog/index.js';
+import {UEVR_PROFILE, withTopSettings} from './uevr.js';
 import RELEASE from './runtimes.json';
 
 const ON_CONSOLE = Platform.OS === 'ps5';
@@ -164,9 +165,12 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '0.9.10-4';
+const FIX = '0.9.11-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 const OC_ZIP = '/app0/data/kit/opencomposite.zip';
+const REFW_ZIP = '/app0/data/kit/refw-settings.zip';
+const REFW_SETTINGS = 'reframework/autorun/ps5vr_settings.lua';
+const UEVR_DIR = /(^|\/)uevr$/;
 const FIX_MARK = '.ghostvr-fix';
 const OPENVR_DLL = /(^|\/)openvr_api\.dll$/i;
 
@@ -185,17 +189,21 @@ async function staged(zip, name) {
   return stage;
 }
 
-/** Runtimes and tiles without this level's PS5XR, and OpenVR games without its OpenComposite. */
+/** Runtimes and tiles without this level's PS5XR; games without its OpenComposite (OpenVR), settings
+ * script (RE Engine, pc/refw/ps5vr_settings.lua) or UEVR settings (uevr.js withTopSettings). */
 function behind() {
   const runtimes = [...names(RUNTIMES).filter(name => !name.includes('.')).map(name => `${RUNTIMES}/${name}`),
     ...gameTitles().map(title => `${HOMEBREW}/${title}`)]
     .filter(folder => FileSystem.exists(`${folder}/win`) && textOf(`${folder}/win/${FIX_MARK}`) !== FIX);
   const games = gameTitles().filter(title => textOf(`${GAMES}/${title}/${FIX_MARK}`) !== FIX).map(title => {
     const record = readJson(`${GAMES}/${title}/game.json`);
-    const dlls = (record?.files || []).map(file => file.path).filter(path => OPENVR_DLL.test(path))
-      .filter(path => FileSystem.exists(`${record.dir}/${path}`));
-    return {title, dir: record?.dir, dlls};
-  }).filter(game => game.dlls.length);
+    const paths = (record?.files || []).map(file => file.path).filter(path => FileSystem.exists(`${record.dir}/${path}`));
+    const dlls = paths.filter(path => OPENVR_DLL.test(path));
+    // a level down too (RE2 #115: the program under RESIDENT EVIL 2 DX12/, REFramework beside it)
+    const refw = paths.find(path => path === REFW_SETTINGS || path.endsWith(`/${REFW_SETTINGS}`)) || null;
+    const uevr = paths.filter(path => UEVR_DIR.test(path)).map(path => path.replace(UEVR_DIR, '').replace(/\/$/, ''));
+    return {title, dir: record?.dir, dlls, refw, uevr};
+  }).filter(game => game.dlls.length || game.refw || game.uevr.length);
   return {runtimes, games};
 }
 
@@ -453,15 +461,29 @@ export async function applyRuntimeFix() {
         done.push(folder.slice(folder.lastIndexOf('/') + 1));
       }
     }
-    if (games.length && FileSystem.exists(OC_ZIP)) {
-      const stage = await staged(OC_ZIP, 'opencomposite');
+    if (games.length) {
+      const oc = games.some(game => game.dlls.length) && FileSystem.exists(OC_ZIP) ? await staged(OC_ZIP, 'opencomposite') : null;
+      const refw = games.some(game => game.refw) && FileSystem.exists(REFW_ZIP) ? await staged(REFW_ZIP, 'refw-settings') : null;
       for (const game of games) {
-        for (const dll of game.dlls) {
+        const parts = [];
+        for (const dll of oc ? game.dlls : []) {
           const dir = dll.includes('/') ? dll.slice(0, dll.lastIndexOf('/')) : '';
-          await tool('copy', {from: stage, to: dir ? `${game.dir}/${dir}` : game.dir});
+          await tool('copy', {from: oc, to: dir ? `${game.dir}/${dir}` : game.dir});
+          parts.push('OpenComposite');
+        }
+        if (refw && game.refw) {
+          FileSystem.writeFile(`${game.dir}/${game.refw}`, FileSystem.readFile(`${refw}/ps5vr_settings.lua`), {sync: true});
+          parts.push('settings script');
+        }
+        for (const home of game.uevr) {
+          const folder = `${game.dir}/${home ? `${home}/` : ''}${UEVR_PROFILE}`;
+          FileSystem.mkdir(folder, {recursive: true});
+          const file = `${folder}/user_script.txt`;
+          FileSystem.writeFile(file, withTopSettings(FileSystem.exists(file) ? FileSystem.readFile(file) : ''), {sync: true});
+          parts.push('UEVR settings');
         }
         FileSystem.writeFile(`${GAMES}/${game.title}/${FIX_MARK}`, FIX, {sync: true});
-        done.push(`${game.title} OpenComposite`);
+        done.push(`${game.title} ${parts.join(' + ') || 'nothing to lay'}`);
       }
     }
     if (done.length) note(`fix ${FIX}: ${done.join(', ')}`);

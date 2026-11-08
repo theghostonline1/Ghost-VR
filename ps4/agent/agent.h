@@ -80,9 +80,14 @@ struct agent_header {
   /* written by the injector: the resolution debug view is on (/data/ghostvr/osd), and the render
    * scale it set for the game's engine, in percent (0 = the game's own) */
   u32 osd, render_pct;
+  /* written by the injector: hand tracking for light-bar games is on (/data/tgovr/hands, the app's
+   * Settings > PS VR GAMES > Hand tracking; off by default since 0.9.10: four games took the console
+   * down inside sceVrHandInitialize) */
+  u32 hands;
 };
 _Static_assert(__builtin_offsetof(struct agent_header, ue4_value) == 120, "agent header");
 _Static_assert(__builtin_offsetof(struct agent_header, osd) == 152, "agent header");
+_Static_assert(__builtin_offsetof(struct agent_header, hands) == 160, "agent header");
 extern struct agent_header tgovr_hdr; /* core.c */
 
 /* per-title behaviour (payload/profiles.c) */

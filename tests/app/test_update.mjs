@@ -17,6 +17,7 @@ const {isNewer, parseSums} = await import(join(temp, 'update.mjs'));
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
 expect('the same beta is not newer', !isNewer('v0.9.0-beta', '0.9.0'));
+expect('1.0.0 is newer than the last beta', isNewer('v1.0.0', '0.9.10') && !isNewer('v0.9.10-beta', '1.0.0'));
 expect('a later beta is newer', isNewer('v0.9.1-beta', '0.9.0') && isNewer('v0.10.0-beta', '0.9.0'));
 expect('the full release is newer', isNewer('v1.0.0', '0.9.0'));
 expect('an older one is not', !isNewer('v0.8.9', '0.9.0'));

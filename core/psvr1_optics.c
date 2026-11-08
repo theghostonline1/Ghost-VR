@@ -41,3 +41,37 @@ int psvr1_visible(int eye, int ch, float tx, float ty) {
   float x = tx * s, y = ty * s, cx = eye ? LENS_CX : -LENS_CX;
   return x >= cx - HALF_W && x <= cx + HALF_W && y >= -HALF_H && y <= HALF_H;
 }
+
+/* the last visible tangent from the centre along a direction, by bisection on the visible run */
+static float extent(int eye, float dx, float dy) {
+  float lo = 0.0f, hi = 2.5f;
+  for (int i = 0; i < 24; i++) {
+    float m = 0.5f * (lo + hi);
+    if (psvr1_visible(eye, PSVR1_RED, dx * m, dy * m))
+      lo = m;
+    else
+      hi = m;
+  }
+  return lo;
+}
+
+float psvr1_soft_edge(int eye, float tx, float ty) {
+  static float ext[2][4]; /* left, right, up, down */
+  static int have[2];
+  eye = eye ? 1 : 0;
+  if (!have[eye]) {
+    ext[eye][0] = extent(eye, -1, 0), ext[eye][1] = extent(eye, 1, 0);
+    ext[eye][2] = extent(eye, 0, -1), ext[eye][3] = extent(eye, 0, 1);
+    have[eye] = 1;
+  }
+  float u = tx / (tx < 0 ? -ext[eye][0] : ext[eye][1]), v = ty / (ty < 0 ? -ext[eye][2] : ext[eye][3]);
+  float r = root(u * u + v * v);
+  const float a = 0.88f, b = 1.04f; /* clear inside a, black past b */
+  if (r <= a)
+    return 0.0f;
+  if (r >= b)
+    return 1.0f;
+  float t = (r - a) / (b - a);
+  return t * t * (3.0f - 2.0f * t);
+}
+

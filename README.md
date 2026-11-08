@@ -18,7 +18,8 @@ Tested on my console:
 - **PS4 PS VR games, through TGOVR:** Superhot VR, Batman: Arkham VR, Star Wars: Squadrons,
   Farpoint, DOOM VFR, Moss, Beat Saber, Tetris Effect, Astro Bot Rescue Mission,
   Until Dawn: Rush of Blood, The Playroom VR. Head tracking, Sense controllers in place of
-  Move and Aim, and hand tracking for games that follow the DualShock 4's light bar.
+  Move and Aim, and hand tracking for games that follow the DualShock 4's light bar
+  (Settings > PS VR GAMES > Hand tracking).
 - **PC VR games:** Half-Life: Alyx, Beat Saber, Pistol Whip, The Lab, Google Earth VR.
 - **Flat PC games in VR:** Stray (UEVR), Resident Evil 7 and Resident Evil 2 (REFramework).
 
@@ -39,13 +40,13 @@ If a game is cracked, the crack may be why it doesn't work. A legit copy may wor
   ShadowMount+ (it installs the app and each PC game's Home tile)
 - PS VR2 and its Sense controllers, set up
 - Firmware: tested on **13.60**. PS4 games should also run on 13.42, 13.40, 13.20, 13.00, 12.60, 12.40,
-  12.20, 12.02, 12.00, 11.60, 11.40, 10.60, 10.20, 10.01, 9.60, 9.00, 8.40, 7.61 and 5.50. PC games on other
+  12.20, 12.02, 12.00, 11.60, 11.40, 10.60, 10.20, 10.01, 9.60, 9.00, 8.40, 7.61, 7.40 and 5.50. PC games on other
   firmware haven't been tried yet.
 - For PC games, the game itself: from your Steam account, a folder on the console or a link
 
 ## Manual
 
-New here? The [Ghost VR manual](https://theghostonline.dev/assets/manual/ghost-vr/) takes you from
+New here? The [Ghost VR manual](https://theghostonline.dev/manual/ghost-vr/) takes you from
 installing to playing, page by page, and explains how it all works under the hood.
 
 ## Install
@@ -54,9 +55,9 @@ installing to playing, page by page, and explains how it all works under the hoo
    [latest release](https://theghostonline.dev/theghostonline/Ghost-VR/releases).
 2. Unzip the app and copy the `PPSA99480` folder to `/data/homebrew/`. ShadowMount+ installs
    it as a "Ghost VR Beta" tile.
-3. Upload `tgovr.elf` to Payload Manager as `tgovr` and add it to autoload, so it's running
-   after every console start. PS4 games need it. You can also send it to port 9021 once
-   after each start.
+3. Upload `tgovr.elf` to Payload Manager as `tgovr`. PS4 games need it. The app adds it to
+   Payload Manager's autoload the first time it opens, so it's running after every console start
+   (Settings > PS VR GAMES turns that off). You can also send it to port 9021 once after each start.
 4. Open Ghost VR. The first PC game you install downloads the PC runtime it needs (about 300 MB)
    once.
 
@@ -70,6 +71,8 @@ installing to playing, page by page, and explains how it all works under the hoo
 | Showcase | On the game's page: pick a clip you recorded in that game and send it to #showcase on Discord. I watch each one before it goes up, and you can remove yours any time |
 | Swap hands | On a PS4 Move game's page, when your left hand is the right one in the game. It takes effect the next time the game starts |
 | Reports | [theghostonline.dev/gvr](https://theghostonline.dev/gvr/), every game players have marked or reported |
+| Hand tracking | Settings > PS VR GAMES. Off by default: a few games crash the console with it on |
+| Show the resolution | Settings > HEADSET. The game's size, what goes to the headset and the frame rate, in both eyes |
 | The beta notice | Settings > About this beta |
 
 ## Updates

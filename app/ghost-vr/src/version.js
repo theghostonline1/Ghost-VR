@@ -6,5 +6,5 @@ import app from '../app.json';
 
 const [major, minor] = app.version.split('.').map(Number);
 export const VERSION = `${major}.${Math.floor(minor / 100)}.${minor % 100}`;
-export const BETA = true;
+export const BETA = true; // 1.0 was withdrawn the same morning (user 11-08): still a beta
 export const VERSION_LABEL = BETA ? `${VERSION} Beta` : VERSION;

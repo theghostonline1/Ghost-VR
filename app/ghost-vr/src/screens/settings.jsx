@@ -12,12 +12,12 @@ import {GAMES, BUILT} from '../catalog/index.js';
 import {addCustomGame, getState, setPref, subscribe} from '../data/state.js';
 import {askText} from './keyboard.jsx';
 import {osdOn, refreshSound, setOsd} from '../data/tiles.js';
-import {setTgovrAutoload, tgovrAutoload} from '../data/tgovr.js';
+import {handsOn, setHands, setTgovrAutoload, tgovrAutoload} from '../data/tgovr.js';
 import {chooseDrive, drives, preferredDrive} from '../data/drives.js';
 import {signOutSteam, steamState, subscribeSteam} from '../data/steam.js';
 import {showToast} from '../app/events.js';
 import donateQr from '../../assets/donate-qr.png';
-import {VERSION_LABEL} from '../version.js';
+import {BETA, VERSION_LABEL} from '../version.js';
 import {fixesVersion} from '../data/fixes.js';
 
 const LEFT = 56, WIDTH = 820;
@@ -84,6 +84,7 @@ export function SettingsScreen({hide, covered}) {
   const toggle = useCallback(key => setPref(key, !state.prefs[key]), [state.prefs]);
   const [autoload, setAutoload] = useState(() => { try { return tgovrAutoload(); } catch { return {possible: false, on: false}; } });
   const [osd, setOsdState] = useState(() => { try { return osdOn(); } catch { return false; } });
+  const [hands, setHandsState] = useState(() => { try { return handsOn(); } catch { return false; } });
   const {prefs} = state;
   return (
     <FocusScope restoreFocus focusKey="screen-settings" inert={covered} onBack={() => { focusKey('tab:settings'); return true; }}>
@@ -107,18 +108,25 @@ export function SettingsScreen({hide, covered}) {
               focusKey="set-motion" onPress={() => toggle('motion')} />
             <Row icon="moon" label="Controller light" detail="The light bar takes the colour of the game you’re on" on={prefs.lightBar}
               focusKey="set-light" onPress={() => toggle('lightBar')} />
+            <Heading>PS VR GAMES</Heading>
             {autoload.possible ? (
               <>
-                <Heading>PS VR GAMES</Heading>
                 <Row icon="play" label="Start TGOVR with the console" detail="Payload Manager loads it once at start-up; off: load it by hand" on={autoload.on}
                   focusKey="set-tgovr" onPress={() => {
                     const on = !autoload.on;
-                    try { setTgovrAutoload(on); } catch (error) { showToast(error.message, {error: true}); return; }
+                    try { setTgovrAutoload(on); setPref('tgovrAutoload', on); } catch (error) { showToast(error.message, {error: true}); return; }
                     setAutoload(tgovrAutoload());
                     showToast(on ? 'TGOVR loads on its own from the next console start' : 'Load TGOVR by hand again from the next console start');
                   }} />
               </>
             ) : null}
+            <Row icon="person" label="Hand tracking" detail="For games that followed the DualShock 4’s light bar. Some games crash the console with it on"
+              on={hands} focusKey="set-hands" onPress={() => {
+                let on;
+                try { on = setHands(!hands); } catch (error) { showToast(error.message, {error: true}); return; }
+                setHandsState(on);
+                showToast(on ? 'Hand tracking on from the next PS VR game you start' : 'Hand tracking off');
+              }} />
             <Heading>PC GAMES</Heading>
             <Row icon="audio" label="Game sound on the TV too" detail="Off: only in the headset (or the controller with nothing plugged in)" on={!!prefs.tvSound}
               focusKey="set-tvsound" onPress={() => {
@@ -145,7 +153,7 @@ export function SettingsScreen({hide, covered}) {
             <Row icon="download" label="Download to" detail={target ? `${target.label} · ${freeText(target)}` : ''}
               focusKey="set-downloads" onPress={() => nav.push('downloadSettings')} />
             <Heading>ABOUT</Heading>
-            <Row icon="info" label="About this beta" detail="What works, what doesn’t yet, and how to tell us"
+            <Row icon="info" label={BETA ? 'About this beta' : 'About Ghost VR'} detail="What works, what doesn’t yet, and how to tell us"
               focusKey="set-beta" onPress={() => nav.push('beta')} />
             {/* Both cards take focus so the list scrolls down to them. */}
             <View focusKey="set-about" onPress={() => {}} className="gap-[8px] p-[20px] rounded-2xl bg-panel/90 border-2 border-line focused:border-snow"
