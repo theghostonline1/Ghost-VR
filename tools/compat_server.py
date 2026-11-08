@@ -165,6 +165,8 @@ class Store:
                 self.db.execute('ALTER TABLE reports ADD COLUMN fixed_in TEXT')
             if 'hidden' not in columns:
                 self.db.execute('ALTER TABLE reports ADD COLUMN hidden INTEGER DEFAULT 0')
+            if 'waiting' not in columns:   # the release whose logs would answer it (we asked for a new report)
+                self.db.execute('ALTER TABLE reports ADD COLUMN waiting TEXT')
             self.db.execute('CREATE TABLE IF NOT EXISTS showcase (id TEXT PRIMARY KEY, token TEXT, console TEXT, '
                             'key TEXT, name TEXT, type TEXT, title TEXT, clip TEXT, bytes INTEGER, seconds REAL, '
                             'app TEXT, added INTEGER, state TEXT, review_msg TEXT, public_msg TEXT)')
@@ -203,13 +205,14 @@ class Store:
     def reports(self, hidden=False):
         """Every report, newest first; hidden ones (taken off the public list) only when asked for."""
         with self.lock:
-            rows = self.db.execute('SELECT id, key, name, type, problem, app, added, logs, fixes, fixed_in, hidden '
+            rows = self.db.execute('SELECT id, key, name, type, problem, app, added, logs, fixes, fixed_in, hidden, waiting '
                                    'FROM reports ' + ('' if hidden else 'WHERE NOT hidden ') +
                                    'ORDER BY id DESC').fetchall()
         out = []
         for r in rows:
             report = {'id': r[0], 'key': r[1], 'name': r[2], 'type': r[3], 'problem': r[4], 'app': r[5], 'added': r[6],
-                      'logs': r[7].split(',') if r[7] else [], 'fixes': r[8] or '', 'fixed_in': r[9] or ''}
+                      'logs': r[7].split(',') if r[7] else [], 'fixes': r[8] or '', 'fixed_in': r[9] or '',
+                      'waiting': r[11] or ''}
             if r[10]:
                 report['hidden'] = True
             out.append(report)
@@ -238,6 +241,14 @@ class Store:
         """Marks reports as fixed by a release ('' clears it). Returns how many there were."""
         with self.lock:
             cur = self.db.executemany('UPDATE reports SET fixed_in = ? WHERE id = ?', [(version or None, i) for i in ids])
+            self.db.commit()
+            return cur.rowcount
+
+    def mark_waiting(self, version, ids):
+        """Marks reports as waiting for a new report from a release that logs what they didn't show ('' clears it).
+        Returns how many there were."""
+        with self.lock:
+            cur = self.db.executemany('UPDATE reports SET waiting = ? WHERE id = ?', [(version or None, i) for i in ids])
             self.db.commit()
             return cur.rowcount
 
@@ -1247,14 +1258,16 @@ def report_item(report, owner=False):
     app = f'<span class="app">{html.escape(report["app"])}</span>' if report['app'] else ''
     tag = {'fixed': f'<span class="tag fix">Fixed in {html.escape(report["fixed_in"])}</span>',
            'fix added': '<span class="tag fix">Fix added</span>',
-           'old': '<span class="tag">Older app, sent after the fix</span>'}.get(report['state'], '')
+           'old': '<span class="tag">Older app, sent after the fix</span>',
+           'waiting': f'<span class="tag wait">Waiting for a report from {html.escape(report.get("waiting", ""))}</span>'}.get(report['state'], '')
     return (f'<li class="{report["state"].replace(" ", "-")}"><span class="when">{when}</span><span class="what">{what}</span>'
             f'{app}{tag}<span class="logs">{links}</span></li>')
 
 
 def report_states(reports, changed, releases):
     """Sets each report's state: fixed (a release fixed it), fix added (its game's fix data changed after it
-    was sent), old (sent after its game's first fix from an app older than the newest at the time), or open."""
+    was sent), old (sent after its game's first fix from an app older than the newest at the time), waiting (its
+    logs didn't show the cause: a release that logs more asks for a new report), or open."""
     dates = sorted((when, version(number)) for number, when in releases.items())
     fixed_at = {}   # game -> when its first fix came out
     for r in reports:
@@ -1272,6 +1285,8 @@ def report_states(reports, changed, releases):
             r['state'] = 'fix added'
         elif r['key'] in fixed_at and r['added'] >= fixed_at[r['key']] and newest and not (app and app >= newest):
             r['state'] = 'old'
+        elif r.get('waiting'):
+            r['state'] = 'waiting'
         else:
             r['state'] = 'open'
     return reports
@@ -1289,7 +1304,7 @@ def page(store, fixes=None, owner=False):
     for key in works:
         name, kind = names.get(key, ('', ''))
         games.setdefault(key, {'name': name, 'type': kind, 'reports': []})
-    rows, fixing, try_again = [], 0, 0
+    rows, fixing, try_again, waiting = [], 0, 0, 0
     for key, game in sorted(games.items(), key=lambda item: (item[1]['name'] or item[0]).lower()):
         count = works.get(key, 0)
         states = {r['state'] for r in game['reports']}
@@ -1299,6 +1314,11 @@ def page(store, fixes=None, owner=False):
         if 'open' in states:
             status += '<span class="pill bad">Needs fixing</span>'
             fixing += 1
+        elif 'waiting' in states:   # its logs didn't show why: a newer release logs more
+            versions = sorted({r['waiting'] for r in game['reports'] if r['state'] == 'waiting'}, key=version)
+            status += '<span class="pill wait">Waiting for info</span>'
+            said = f'<small class="again">Send a report from {html.escape(versions[-1])} or newer</small>' + said
+            waiting += 1
         elif states:   # every report fixed, or sent from an older app after a fix
             status += (f'<span class="pill fix">Fixed in {html.escape(fixed_in)}</span>' if fixed_in
                        else '<span class="pill fix">Fix added</span>')
@@ -1311,7 +1331,7 @@ def page(store, fixes=None, owner=False):
                     f'<td><ul>{items}</ul></td></tr>')
     body = ''.join(rows) or '<tr><td colspan="3" class="empty">Nothing reported yet.</td></tr>'
     return PAGE.replace('{rows}', body).replace('{works}', str(sum(1 for c in works.values() if c))) \
-        .replace('{fixing}', str(fixing)).replace('{fixed}', str(try_again))
+        .replace('{fixing}', str(fixing)).replace('{fixed}', str(try_again)).replace('{waiting}', str(waiting))
 
 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1329,6 +1349,7 @@ td small{display:block;color:var(--muted);font-size:12px;margin-top:2px}tr:last-
 .pill{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12px;font-weight:600;margin:0 6px 2px 0;white-space:nowrap}
 td small.again{color:var(--accent)}
 .ok{background:#4cc38a22;color:var(--ok)}.bad{background:#ff8a5c22;color:var(--bad)}.fix{background:#8f7bff22;color:var(--accent)}
+.wait{background:#f2c94c22;color:#f2c94c}.tag.wait{border-color:#f2c94c55}li.waiting .what{color:var(--muted)}
 ul{list-style:none;margin:0;padding:0}li{display:flex;gap:10px;flex-wrap:wrap;padding:2px 0}
 .when{color:var(--muted);min-width:52px}.what{color:var(--soft)}.logs a{color:var(--accent);margin-right:8px;text-decoration:none}
 .logs a:hover{text-decoration:underline}.empty{color:var(--muted);text-align:center;padding:40px}
@@ -1337,8 +1358,8 @@ ul{list-style:none;margin:0;padding:0}li{display:flex;gap:10px;flex-wrap:wrap;pa
 @media(max-width:700px){th:nth-child(3),td:nth-child(3){display:none}}
 </style></head><body><main>
 <h1>Ghost <span>VR</span> compatibility</h1>
-<p class="lead">Sent by players from Ghost VR on their PS5. A game shows Works once a player confirms it plays in the headset. A problem is listed here so it can be fixed. The logs that come with a report are private. Only the developer can read them. When an update fixes it, the game says which version to try. After that, a report only counts when it comes from the newest Ghost VR.</p>
-<div class="stats"><div class="stat"><b>{works}</b><span>games work</span></div><div class="stat"><b>{fixing}</b><span>need fixing</span></div><div class="stat"><b>{fixed}</b><span>fixed, try again</span></div></div>
+<p class="lead">Sent by players from Ghost VR on their PS5. A game shows Works once a player confirms it plays in the headset. A problem is listed here so it can be fixed. The logs that come with a report are private. Only the developer can read them. When an update fixes it, the game says which version to try. After that, a report only counts when it comes from the newest Ghost VR. Waiting for info means the logs didn't show the cause yet, and a newer version logs more: a new report from it helps.</p>
+<div class="stats"><div class="stat"><b>{works}</b><span>games work</span></div><div class="stat"><b>{fixing}</b><span>need fixing</span></div><div class="stat"><b>{fixed}</b><span>fixed, try again</span></div><div class="stat"><b>{waiting}</b><span>waiting for info</span></div></div>
 <input id="q" placeholder="Find a game" autocomplete="off">
 <table><thead><tr><th>Game</th><th>Status</th><th>Problems reported</th></tr></thead><tbody id="rows">{rows}</tbody></table>
 </main><script>
@@ -1357,6 +1378,7 @@ def main():
     ap.add_argument('--works')
     ap.add_argument('--fixed', help='the release that fixed --reports, or - for not fixed')
     ap.add_argument('--reports', default='', help='report ids, comma separated')
+    ap.add_argument('--waiting', help='the release whose logs would answer --reports (a new report asked for), or - to clear')
     ap.add_argument('--hide', action='store_true', help='take --reports off the public list')
     ap.add_argument('--unhide', action='store_true', help='put --reports back on the public list')
     ap.add_argument('--forgejo', default='127.0.0.1:3000', help='the Forgejo that says who is signed in')
@@ -1389,6 +1411,14 @@ def main():
         if not ids:
             raise SystemExit('--fixed needs --reports')
         print(f'{store.mark_fixed("" if a.fixed == "-" else ".".join(map(str, version(a.fixed))), ids)} marked')
+        return
+    if a.waiting:
+        if a.waiting != '-' and not version(a.waiting):
+            raise SystemExit('--waiting takes a release like 0.9.12, or - to clear')
+        ids = [int(i) for i in a.reports.split(',') if i.strip()]
+        if not ids:
+            raise SystemExit('--waiting needs --reports')
+        print(f'{store.mark_waiting("" if a.waiting == "-" else ".".join(map(str, version(a.waiting))), ids)} waiting')
         return
     fixes = Fixes(a.data, a.fixes_repo, a.fixes_every)
     threading.Thread(target=fixes.run, daemon=True).start()

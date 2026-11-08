@@ -266,6 +266,24 @@ def fixed(base, data, cli, stopped, expect):
     subprocess.run(cli + ['--fixed', '-', '--reports', str(racer)], capture_output=True, text=True)
     expect('a mark can be cleared', next(r for r in json.loads(call(f'{base}/v1/reports.json')[1])['reports']
                                          if r['id'] == racer)['fixed_in'] == '')
+    reports = json.loads(call(f'{base}/v1/reports.json')[1])['reports']
+    racers = [r['id'] for r in reports if r['key'] == 'steam:2']
+    out = subprocess.run(cli + ['--waiting', 'v0.9.12', '--reports', ','.join(map(str, racers))],
+                         capture_output=True, text=True).stdout
+    page = call(f'{base}/')[1]
+    expect('reports marked waiting for info', out.strip() == f'{len(racers)} waiting'
+           and all(r['waiting'] == '0.9.12' for r in json.loads(call(f'{base}/v1/reports.json')[1])['reports']
+                   if r['key'] == 'steam:2'))
+    expect('its game waits for a newer report, not Needs fixing', 'Waiting for info' in row(page, 'Racer')
+           and 'Send a report from 0.9.12 or newer' in row(page, 'Racer') and 'Needs fixing' not in row(page, 'Racer')
+           and 'Waiting for a report from 0.9.12' in row(page, 'Racer'))
+    expect('the counts put it under waiting for info', re.search(r'<b>1</b><span>waiting for info', page)
+           and re.search(r'<b>1</b><span>need fixing', page))
+    call(f'{base}/v1/report', json.dumps({**stopped, 'app': '0.9.4'}).encode())
+    expect('a new report after it needs fixing again', 'Needs fixing' in row(call(f'{base}/')[1], 'Racer'))
+    subprocess.run(cli + ['--waiting', '-', '--reports', ','.join(map(str, racers))], capture_output=True, text=True)
+    expect('a waiting mark can be cleared', all(r['waiting'] == '' for r in json.loads(call(f'{base}/v1/reports.json')[1])['reports']
+                                                if r['id'] in racers))
     MAIN.update(sha='b' * 40, files={**FILES, 'modrecipes': {'steam:1465360': {'game': 'SnowRunner', 'v': 2}}})
     expect('fix data changed after the report is Fix added',
            until(lambda: 'Fix added</span><small class="again">' in row(call(f'{base}/')[1], 'SnowRunner')))
