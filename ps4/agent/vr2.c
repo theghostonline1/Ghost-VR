@@ -176,7 +176,14 @@ static struct {
   s64 spare, spare_end; /* hidden: the rest of that segment, for what the game can't fit */
   s64 keep;             /* hidden: RESERVE_HIDE at the top of its range, freed as VR starts */
   int took_back;        /* hidden: that hold came off the top of the game's own block (take_back) */
+  s64 hand_keep;        /* HAND_HOLD below it while hand tracking is on (vr2_hand_memory) */
 } g_res;
+/* Hand tracking's work memory comes from the game's own direct memory (hand.c game_dalloc), and a game
+ * that takes all of it left none (Moss #147, Statik #138: "no direct memory for hand tracking (62 MB)",
+ * the controller stayed at its place). With hand tracking on, the payload keeps this much more out of
+ * the game's free-memory answers (payload HOLD_HANDS) and it is held here until VrHand starts. */
+#define HAND_HOLD 0x4000000ul
+static volatile int g_hand_wanted;
 
 /* Some games have all their direct memory set aside, allocated but not yet mapped, before any of
  * their code runs. Squadrons sizes its use of it from the size it is told, so the top of that block
@@ -238,6 +245,13 @@ static int reserve_hidden(size_t total, size_t size) {
   LOG("mem: %lu MB direct memory, %lu MB reserved at 0x%lx, mapped at 0x%lx, %lu MB spare; %lu MB "
       "held for the PS VR2 libraries -> 0x%x at 0x%lx", total >> 20, size >> 20, phys, (u64)va,
       (g_res.spare_end - g_res.spare) >> 20, RESERVE_HIDE >> 20, krc, krc == 0 ? keep : 0);
+  if (tgovr_hdr.hands && total > RESERVE_HIDE + HAND_HOLD) {
+    s64 hk = 0;
+    int hrc = sceKernelAllocateDirectMemory((s64)(total - RESERVE_HIDE - HAND_HOLD), (s64)(total - RESERVE_HIDE),
+                                            HAND_HOLD, 0x10000, 0, &hk);
+    g_res.hand_keep = hrc == 0 ? hk : 0;
+    LOG("mem: hand tracking is on: %lu MB held for it -> 0x%x at 0x%lx", HAND_HOLD >> 20, hrc, hrc == 0 ? hk : 0);
+  }
   return 0;
 }
 
@@ -1289,6 +1303,11 @@ static void *vr2_thread(void *arg) {
         sceKernelReleaseDirectMemory(g_res.keep, RESERVE_HIDE));
     g_res.keep = 0;
   }
+  if (g_res.hand_keep && !g_hand_wanted) { /* no light-bar controller by now: the game gets it back */
+    LOG("mem: the %lu MB held for hand tracking goes to the game (no light-bar controller) -> 0x%x",
+        HAND_HOLD >> 20, sceKernelReleaseDirectMemory(g_res.hand_keep, HAND_HOLD));
+    g_res.hand_keep = 0;
+  }
   s64 fs = 0;
   size_t free_sz = 0;
   sceKernelAvailableDirectMemorySize(0, (s64)sceKernelGetDirectMemorySize(), 0x10000, &fs, &free_sz);
@@ -1333,3 +1352,15 @@ void vr2_start(void) {
 
 /* The game set up its PS VR reprojection. PS VR2 comes up once its frames flow (agent_tick). */
 void vr2_preload(void) {}
+
+/* hand.c: a game tracks a light-bar controller and hand tracking will start (keeps the hold), then, just
+ * before VrHand asks for its memory, the hold is freed into the game's range for it. */
+void vr2_hand_wanted(void) { g_hand_wanted = 1; }
+int vr2_hand_memory(void) {
+  if (!g_res.hand_keep)
+    return 0;
+  int rc = sceKernelReleaseDirectMemory(g_res.hand_keep, HAND_HOLD);
+  LOG("mem: the %lu MB held for hand tracking freed for it -> 0x%x", HAND_HOLD >> 20, rc);
+  g_res.hand_keep = 0;
+  return rc == 0;
+}

@@ -23,7 +23,26 @@ zip -qj9X "$kit/wininet-fix.zip" pc/winefix/out/wininet.dll
 fix=$(mktemp -d)
 mkdir -p "$fix/win/wine/lib/wine/x86_64-unix"
 cp pc/wineopenxr/out-unix/wineopenxr.prx "$fix/win/wine/lib/wine/x86_64-unix/"
-( cd "$fix" && zip -qr9X "$OLDPWD/$kit/runtime-fix.zip" win )
+# Each released runtime's ntdll.prx with the thread table's missing unregister call
+# (pc/vrtitle/patch_ntdll_unregister.py), under its original size: the app lays it only over a file of
+# exactly that size (tiles.js applyRuntimeFix), so a runtime built otherwise keeps its own.
+rel=${GVR_RUNTIME_RELEASE:-$HOME/Developer/theghostonline/releases/ghost-vr/0.9.0-beta}
+tool=${PS5_NATIVE_TOOL:-$HOME/Developer/NuvioPS5/pcvr/refs/boilerplate-3059751/build/host/ps5-native-tool}
+for runtime in kit012 pw020; do
+  part=""
+  for z in "$rel"/runtime-$runtime-*.zip; do
+    [[ $(unzip -Z1 "$z" | grep -cx 'win/wine/lib/wine/x86_64-unix/ntdll.prx') -gt 0 ]] && { part=$z; break; }
+  done
+  [[ -n "$part" ]] || { echo "no released $runtime ntdll.prx in $rel" >&2; exit 1; }
+  tmp=$(mktemp -d)
+  unzip -q -j "$part" win/wine/lib/wine/x86_64-unix/ntdll.prx -d "$tmp"
+  size=$(stat -f %z "$tmp/ntdll.prx")
+  python3 pc/vrtitle/patch_ntdll_unregister.py "$tmp/ntdll.prx" "$tool" >/dev/null
+  mkdir -p "$fix/ntdll/$size"
+  mv "$tmp/ntdll.prx" "$fix/ntdll/$size/"
+  rm -rf "$tmp"
+done
+( cd "$fix" && zip -qr9X "$OLDPWD/$kit/runtime-fix.zip" win ntdll )
 rm -rf "$fix"
 [[ -f engine/out/gv-tool.elf ]] && cp engine/out/gv-tool.elf "$kit/"
 # Mozilla's CA list, the date and hash Playden pins, for Steam's TLS (gv_steam.cpp).

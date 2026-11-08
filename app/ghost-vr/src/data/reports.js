@@ -125,8 +125,13 @@ export function explainRun(text, info = null) {
   }
   // Out of file descriptors: Wine says so, or a library load fails with c000011f (STATUS_TOO_MANY_OPENED_FILES),
   // which then reads as a missing DLL (Blade and Sorcery, reports 47, 59, 99; TMNT 67)
-  if (wine.some(line => /Too many open files|failed \(error c000011f\)/.test(line)))
-    return {exit, text: 'It ran out of open files (the console allows a title fewer than Windows does)'};
+  // Not a smaller limit than Windows': a title keeps 4000+ descriptors (Earth ran at 1552); what the console
+  // refuses is a new open file, and how many it allows is what the shell's start line now measures.
+  if (wine.some(line => /Too many open files|failed \(error c000011f\)/.test(line))) {
+    const limit = lines.map(line => /open files=(\d+) \(open stopped: errno (\d+)\)/.exec(line)).filter(Boolean).pop();
+    return {exit, text: `The console refused to open another file for it${limit
+      ? ` (it allows ${limit[1]} open files at once${limit[2] === '23' ? ' across the console' : ''})` : ''}`};
+  }
   const missing = wine.map(line => /import_dll Library (\S+) .*not found/.exec(line)?.[1]).filter(Boolean).pop();
   if (missing) return {exit, text: `It needs ${missing}, which isn’t beside the program`};
   if (wine.some(line => /Wine Mono is not installed/.test(line))) return {exit, text: 'The program is a .NET one (Wine has no .NET): pick the game’s own .exe'};

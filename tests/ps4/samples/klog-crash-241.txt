@@ -1,0 +1,210 @@
+
+# process pid=241, eboot.bin calls exit() exit_value=0.
+#
+# A user thread receives a fatal signal
+#
+# signal: 12 (SIGSYS)
+# thread ID: 102368
+# thread name: 
+# proc ID: 241
+# proc name: eboot.bin
+#
+# registers:
+# rax: 0000000000000000  rbx: 000000010041f445
+# rcx: 0000000000000000  rdx: 0000000000000000
+# rsi: 0000000000000000  rdi: 0000000000000000
+# rbp: 0000001065eaf730  rsp: 0000001065eaf6d8
+# r8 : 0000000000000000  r9 : 0000000000000000
+# r10: 000000000515ca11  r11: 0000000000000000
+# r12: 0000000080b2b800  r13: 0000000100403620
+# r14: 0000000000000001  r15: 0000000000000000
+# rip: 00000008000003ac  eflags: 00000246
+# lbf: ffffffffffffffff  lbt: ffffffffffffffff
+# lb0: ffffffffffffffff  lb1: ffffffffffffffff
+# lb2: 00000008000007a0  lb3: 0000000800017fd5
+# lb4: 0000000800009886  lb5: 000000080000987b
+# lb6: 00000008000097ed  lb7: 00000008000097b6
+#
+# backtrace:
+copyin:  has nonsleeping lock
+# 0000000100403650
+# 00000008000ba7e9
+# 00000008000ba9a3
+# 00000000801439cc
+# 0000000080163a98
+# 0000000080138726
+# 0000000080146312
+# 0000000000000000
+#
+# dynamic libraries:
+# /app0/eboot.bin
+#  xotext: 0000000100400000:000000010041c000 nsegs: 4
+#  fingerprint: ec464b036ac7b3f297ffb107f272e7e000000000
+
+#  xotext: 0000000800000000:0000000800048000 nsegs: 4
+#  fingerprint: dc088297572186a79f13c8e227026d0d00000000
+# /CjHZlV5gz8/common/lib/libSceLibcInternal.sprx
+#  xotext: 00000008000a4000:00000008001cc000 nsegs: 4
+#  fingerprint: acfdf1b620da82b65f2b9093d5a0a9c100000000
+# /CjHZlV5gz8/common/lib/libSceSysmodule.sprx
+#  xotext: 000000080026c000:0000000800278000 nsegs: 4
+#  fingerprint: 8c45c3c069fbe1d95e9a88f2f62aa8cd00000000
+# /CjHZlV5gz8/common/lib/libSceAmpr.sprx
+#  xotext: 0000000800298000:00000008002a0000 nsegs: 4
+#  fingerprint: aec7d89e504e6023892d713d5cba451400000000
+# /app0/sce_module/libc.prx
+#  xotext: 0000000080000000:00000000800cc000 nsegs: 4
+#  fingerprint: 5f73a9defd7d02be9079d4d6dbd9617455b4d62b
+# /CjHZlV5gz8/common/lib/libSceNet.sprx
+#  xotext: 00000008002ac000:00000008002e0000 nsegs: 4
+#  fingerprint: f25b9a2e61053dc416a646ceab6632ad00000000
+# /CjHZlV5gz8/common/lib/libSceIpmi.sprx
+#  xotext: 0000000800494000:000000080049c000 nsegs: 4
+#  fingerprint: 96d39272d7c609cff76f753d276da21500000000
+# /CjHZlV5gz8/common/lib/libSceMbus.sprx
+#  xotext: 00000008004b8000:00000008004c0000 nsegs: 4
+#  fingerprint: a2c5439419bf946a79a6f0bce126be2000000000
+# /CjHZlV5gz8/common/lib/libSceRegMgr.sprx
+#  xotext: 00000008004cc000:00000008004d0000 nsegs: 4
+#  fingerprint: 0b245022e8bc9934e28442182b3fcbc900000000
+# /CjHZlV5gz8/common/lib/libSceRtc.sprx
+#  xotext: 00000008004dc000:00000008004e0000 nsegs: 4
+#  fingerprint: e103bd528a759575de48c8805857b2f700000000
+# /CjHZlV5gz8/common/lib/libSceRazorCpu.sprx
+#  xotext: 00000008004ec000:00000008004f8000 nsegs: 4
+#  fingerprint: d57f718fa5b8959d1eecc424ccd5072100000000
+# /CjHZlV5gz8/common/lib/libSceAvSetting.sprx
+#  xotext: 0000000800508000:000000080051c000 nsegs: 4
+#  fingerprint: 4f2439c76201d2d1e7376b296ca1a7c200000000
+# /CjHZlV5gz8/common/lib/libSceVideoOut.sprx
+#  xotext: 000000080052c000:000000080054c000 nsegs: 4
+#  fingerprint: f80b437cdf7237ec46c67e1e86dde55b00000000
+# /CjHZlV5gz8/common/lib/libSceAgcDriver.sprx
+#  xotext: 0000000800564000:0000000800570000 nsegs: 4
+#  fingerprint: fcf82fa66a1664585ed1616a807e039400000000
+# /CjHZlV5gz8/common/lib/libSceAgc.sprx
+#  xotext: 0000000800588000:00000008005a0000 nsegs: 4
+#  fingerprint: 5e68175c31f4242884bd66d2ad5bce9a00000000
+
+#  xotext: 00000008005d4000:0000000800628000 nsegs: 4
+#  fingerprint: 639361d1b5fd08537b7910ea84bd106200000000
+# /CjHZlV5gz8/common/lib/libSceAudioIn.sprx
+#  xotext: 00000008009ac000:00000008009b4000 nsegs: 4
+#  fingerprint: 8fffd48e6389f4de9ede127590db49ab00000000
+# /CjHZlV5gz8/common/lib/libSceAjmi.sprx
+#  xotext: 00000008009c0000:00000008009c4000 nsegs: 4
+#  fingerprint: e3f558685353523bd9ad72d0fffd8f7500000000
+# /CjHZlV5gz8/common/lib/libSceAjm.native.sprx
+#  xotext: 00000008009d0000:00000008009dc000 nsegs: 4
+#  fingerprint: f14e37ba7b65da644ce56b54e039d14d00000000
+# /CjHZlV5gz8/common/lib/libScePad.sprx
+#  xotext: 00000008009f8000:0000000800a14000 nsegs: 4
+#  fingerprint: 087ecf8c6ab9ffdd4f497efaa261e6a700000000
+# /CjHZlV5gz8/common/lib/libSceNetCtl.sprx
+#  xotext: 0000000800a2c000:0000000800a34000 nsegs: 4
+#  fingerprint: a54bf0f72669bfd3d5262a7976da483900000000
+# /CjHZlV5gz8/common/lib/libSceSsl.sprx
+#  xotext: 0000000800a40000:0000000800b34000 nsegs: 4
+#  fingerprint: caf692eeab7cf888e48eb362f6fcc14400000000
+# /CjHZlV5gz8/common/lib/libSceHttpCache.sprx
+#  xotext: 0000000800bac000:0000000800bf4000 nsegs: 4
+#  fingerprint: 172f95bdc19fd462e743ec493e9037e700000000
+# /CjHZlV5gz8/common/lib/libSceHttp.sprx
+#  xotext: 0000000800c0c000:0000000800c3c000 nsegs: 4
+#  fingerprint: fca93e922486f48895b5485fb413c10000000000
+# /CjHZlV5gz8/common/lib/libSceHttp2.sprx
+#  xotext: 0000000800c54000:0000000800c80000 nsegs: 4
+#  fingerprint: 42063484c7d964df53b85acc2e1af58e00000000
+# /CjHZlV5gz8/common/lib/libSceNpCommon.sprx
+#  xotext: 0000000800c94000:0000000800cc8000 nsegs: 4
+#  fingerprint: 112fe1df76b730a7eeef45fea6f4c9b900000000
+# /CjHZlV5gz8/common/lib/libSceNpManager.sprx
+#  xotext: 0000000800ce4000:0000000800d28000 nsegs: 4
+#  fingerprint: 32c4520ba59a39a3872643ea48d68b5800000000
+# /CjHZlV5gz8/common/lib/libSceNpGameIntent.sprx
+#  xotext: 0000000800d48000:0000000800d4c000 nsegs: 4
+#  fingerprint: 232146f91a690ef7b25bd7b4c839c2bb00000000
+# /CjHZlV5gz8/common/lib/libSceNpWebApi2.sprx
+#  xotext: 0000000800d58000:0000000800d78000 nsegs: 4
+#  fingerprint: 294f847e5fa259ca461b5512abfd205600000000
+# /CjHZlV5gz8/common/lib/libSceSaveData.native.sprx
+#  xotext: 0000000800d88000:0000000800dbc000 nsegs: 4
+#  fingerprint: a45c4ceb698e39faf6d68a6ccd31c5f600000000
+
+#  xotext: 0000000800dd4000:0000000800e00000 nsegs: 4
+#  fingerprint: 1b72a8d2c8a28fb2cbc60e1f0fccc84e00000000
+# /CjHZlV5gz8/common/lib/libSceUserService.sprx
+#  xotext: 0000000800e28000:0000000800e38000 nsegs: 4
+#  fingerprint: bbdedf0423ebe6f6d6dd6d79b51c980300000000
+# /CjHZlV5gz8/common/lib/libSceCommonDialog.sprx
+#  xotext: 0000000800e48000:0000000800e4c000 nsegs: 4
+#  fingerprint: 22568759342d23850e6a3e1bdbe11d7d00000000
+# /CjHZlV5gz8/common/lib/libSceSysUtil.sprx
+#  xotext: 0000000800e58000:0000000800e5c000 nsegs: 4
+#  fingerprint: b0a877ec09c7a685bbbede67e1405fc000000000
+# /CjHZlV5gz8/common/lib/libSceKeyboard.sprx
+#  xotext: 0000000800e68000:0000000800e6c000 nsegs: 4
+#  fingerprint: 4fbbb1c361097c28279a9c239e1f754a00000000
+# /CjHZlV5gz8/common/lib/libSceMouse.sprx
+#  xotext: 0000000800e78000:0000000800e7c000 nsegs: 4
+#  fingerprint: c7c1933d2c89770b677c9c3e5c60586b00000000
+# /CjHZlV5gz8/common/lib/libSceHmd2.sprx
+#  xotext: 0000000800e88000:0000000800ef4000 nsegs: 4
+#  fingerprint: 7182611a5811a22409203b20647efee500000000
+# /CjHZlV5gz8/common/lib/libSceVrTracker2.sprx
+#  xotext: 0000000801420000:000000080152c000 nsegs: 4
+#  fingerprint: 6f193093c40307708bee9aac464e38a200000000
+# /mnt/sandbox/PPSA99196_000/app0/win/wine/lib/wine/x86_64-unix/ntdll.prx
+#  xotext: 0000000080118000:000000008018c000 nsegs: 4
+#  fingerprint: 1235210c547e8be8d2fcd0fe042fe80400000000
+# /mnt/sandbox/PPSA99196_000/app0/win/wine/lib/wine/x86_64-unix/wineserver.prx
+#  xotext: 000000008037c000:00000000803f4000 nsegs: 4
+#  fingerprint: 9856fb91cca6b4f1e088f03e5f3bcfd100000000
+# /mnt/sandbox/PPSA99196_000/app0/win/wine/lib/wine/x86_64-unix/win32u.prx
+#  xotext: 0000000080518000:00000000806a4000 nsegs: 4
+#  fingerprint: 34f26088c3f5a4c6c3039d9b4106196d00000000
+# /mnt/sandbox/PPSA99196_000/app0/win/wine/lib/wine/x86_64-unix/libfreetype.prx
+#  xotext: 00000000807e4000:0000000080850000 nsegs: 4
+#  fingerprint: d3862232b36fea7c1a62ad3ce0fe0cb000000000
+# /mnt/sandbox/PPSA99196_000/app0/win/wine/lib/wine/x86_64-unix/crypt32.prx
+#  xotext: 000000008088c000:0000000080890000 nsegs: 4
+#  fingerprint: 2bab405d7c63e9fe72e6edc124823da500000000
+# /mnt/sandbox/PPSA99196_000/app0/win/wine/lib/wine/x86_64-unix/libgnutls.prx
+#  xotext: 000000008089c000:00000000809c8000 nsegs: 4
+
+# /mnt/sandbox/PPSA99196_000/app0/win/wine/lib/wine/x86_64-unix/ws2_32.prx
+#  xotext: 0000000080b00000:0000000080b04000 nsegs: 4
+#  fingerprint: cf07afe240022438871ec768e679166c00000000
+# /mnt/sandbox/PPSA99196_000/app0/win/wine/lib/wine/x86_64-unix/wineopenxr.prx
+#  xotext: 0000000080b10000:0000000080b2c000 nsegs: 4
+#  fingerprint: 79ba34b7e916856cf145be7bc2ed798100000000
+# /mnt/sandbox/PPSA99196_000/app0/win/wine/lib/wine/x86_64-unix/winevulkan.prx
+#  xotext: 0000000080b64000:0000000080c4c000 nsegs: 4
+#  fingerprint: 9be4083f2f0363a996b2edf6219b854100000000
+# /mnt/sandbox/PPSA99196_000/app0/win/wine/lib/wine/x86_64-unix/libvulkan.prx
+#  xotext: 0000000080c94000:0000000081418000 nsegs: 4
+#  fingerprint: 9e1f0f7f9593f3add5853d9b9694921200000000
+mDBG: Sending signal(pid: 241, tid: 102368, signo: 0xc)
+[dce-otg:2829 ERR]<0>0
+<118>[Syscore App] App Crash : PID=0xf1, reason=0xc
+<118>[Syscore App] Syscore Event Queue Push : SCE_SYSCORE_EVENT_APP_CRASH
+[dce-otg:2829 ERR]<0>0
+[dce-otg:2829 ERR]<0>0
+[dce-otg:2829 ERR]<0>0
+[dce-otg:2829 ERR]<0>0
+[dce-otg:2829 ERR]<0>0
+[dce-otg:2829 ERR]<0>0
+<118>[Syscore App] Syscore Event Queue Pop : SCE_SYSCORE_EVENT_APP_CRASH
+
+<118>[SceLncService] AppCrash: pid={0x000000f1} appId={0x0000e018} appLocalPid={0x1e018240}
+<118>[CRS][coredump_seq] prepare() pid=0x000000f1, appId=0x0000e018, localPid=0x1e018240, path=devlog/system/sce_coredumps.0/PPSA99196_1793691503/prosperocore-1793691503-0x000000f1-eboot.bin.prosperodmp
+<118>[CRS][coredump_seq] hasProcess=true
+<118>[CRS][coredump_seq] canCoredump=false
+<118>[CRS][coredump_seq] needsShellUiCoredump=false
+<118>[CRS][coredump_seq] needsToNotifyCoredumpUi=false, needsProgressBar=true
+<118>[CRS][coredump_seq] needsToNotifyHost=false
+<118>[CRS][coredump_seq] canPostCoredumpInfo=false
+<118>[CRS][coredump_seq] canKill=true
+<118>[CRS][coredump_seq] canContinue=false
+<118>[CRS][coredump_seq] needsToNotifyWatcher=false
+<118>[CRS][coredump_seq] killing app (appId=0x0000e018) ...

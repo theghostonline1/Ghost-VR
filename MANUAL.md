@@ -234,6 +234,9 @@ square and triangle and the triggers do what they do on the DualSense, and optio
 | A tile you just added isn't on Home | Close Ghost VR. The console installs tiles when no app is open |
 | A game with Easy Anti-Cheat | It's marked in the list and never started. Its anti-cheat can't run here |
 | No sound from a PC game on the TV | Turn on **Settings > PC GAMES > Game sound on the TV too** |
+| Every PC game stops at once with "Something went wrong" or `mount flag / attribute error` on `ntdll.prx` | Update to 0.9.12 or newer and open the app once. 0.9.10 and 0.9.11 unpacked the shared Wine files without the permission a game needs to load them, and the app now fixes that when it starts |
+| A PC game's page says the console refused to open another file for it | Send a report from that game's page. The page says how many files the console let it open, which is what I need to see |
+| A PS4 game ends and you don't know why | Send a report from its page right away. TGOVR now keeps what the console itself said about the game's end (a crash, the game quitting, or the console closing it) |
 
 > **Cracked copies.** If a game is cracked, the crack may be why it doesn't work. A legit copy may work.
 

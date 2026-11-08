@@ -118,6 +118,32 @@ async function fetchArt(url, destination) {
   }
 }
 
+/** Every file and folder under `folder` open to every user and executable (see OPEN_MARK); the count. */
+function openTree(folder) {
+  let count = 0;
+  FileSystem.chmod(folder, 0o777);
+  for (const entry of FileSystem.readDir(folder)) {
+    const path = `${folder}/${entry.name}`;
+    if (entry.isDirectory) count += openTree(path);
+    else { FileSystem.chmod(path, 0o777); count++; }
+  }
+  return count;
+}
+
+/** Runtimes whose files aren't open to the games yet, opened (once each: the mark). */
+export function openRuntimes() {
+  const done = [];
+  for (const name of names(RUNTIMES).filter(name => !name.includes('.'))) {
+    const root = `${RUNTIMES}/${name}`;
+    if (!FileSystem.exists(`${root}/win`) || FileSystem.exists(`${root}/${OPEN_MARK}`)) continue;
+    const count = openTree(root);
+    FileSystem.writeFile(`${root}/${OPEN_MARK}`, String(count), {sync: true});
+    done.push(`${name} (${count})`);
+  }
+  if (done.length) note(`runtime files opened to the games: ${done.join(', ')}`);
+  return done;
+}
+
 // A title's files open to every user, as the console's services need them. gv-tool leaves win/ so.
 function openToAll(folder) {
   FileSystem.chmod(folder, 0o777);
@@ -165,8 +191,16 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '0.9.11-1';
+const FIX = '0.9.12-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
+// The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
+// a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
+const NTDLL = 'win/wine/lib/wine/x86_64-unix';
+// A runtime the unpacker wrote has every file 0666 (PS5 React's archives.cpp), and a title can't load a
+// module without an execute bit: 0.9.10's shared Wine then failed every PC game on such a console with
+// `load_prx failed due to 0xd` / rtld's "mount flag / attribute error" (reports 133-156). The mark says
+// a runtime's files are open to the games.
+const OPEN_MARK = '.ghostvr-open';
 const OC_ZIP = '/app0/data/kit/opencomposite.zip';
 const REFW_ZIP = '/app0/data/kit/refw-settings.zip';
 const REFW_SETTINGS = 'reframework/autorun/ps5vr_settings.lua';
@@ -187,6 +221,13 @@ async function staged(zip, name) {
     for (const entry of names(stage)) if (entry.startsWith('.ps5-react')) FileSystem.remove(`${stage}/${entry}`);
   }
   return stage;
+}
+
+/** The fix's ntdll folder for the shipped ntdll.prx in `folder` (a runtime or a tile's copy), by its size;
+ * null when the file there is no build the fix was made from (or already the patched one). */
+export function ntdllFor(stage, folder) {
+  const size = FileSystem.stat(`${folder}/${NTDLL}/ntdll.prx`)?.size;
+  return size && FileSystem.exists(`${stage}/ntdll/${size}/ntdll.prx`) ? `${stage}/ntdll/${size}` : null;
 }
 
 /** Runtimes and tiles without this level's PS5XR; games without its OpenComposite (OpenVR), settings
@@ -401,7 +442,8 @@ export async function reclaimTileWine(titles = gameTitles(), level = shellLevel(
     const tile = `${HOMEBREW}/${title}`;
     if (!FileSystem.exists(`${tile}/win`) || textOf(`${tile}/${SHELL_MARK}`).trim() !== level) continue;
     const runtime = /^runtime[ \t]*=[ \t]*(\S+)/m.exec(textOf(`${GAMES}/${title}/entry.ini`))?.[1];
-    if (!runtime || !FileSystem.exists(`${RUNTIMES}/${runtime}/win/wine/lib/wine/x86_64-unix/ntdll.prx`)) continue;
+    if (!runtime || !FileSystem.exists(`${RUNTIMES}/${runtime}/${NTDLL}/ntdll.prx`) ||
+        !FileSystem.exists(`${RUNTIMES}/${runtime}/${OPEN_MARK}`)) continue;
     await tool('rmtree', {path: `${tile}/win`});
     done.push(title);
   }
@@ -431,6 +473,11 @@ async function applyShellFix() {
 export async function applyRuntimeFix() {
   if (!ON_CONSOLE) return;
   try {
+    openRuntimes();   // first: the tiles' own Wine only goes once their runtime's loads
+  } catch (error) {
+    note(`runtime files: ${error?.message || error}`);
+  }
+  try {
     await applyWininetFix();
   } catch (error) {
     note(`wininet fix: ${error?.message || error}`);
@@ -456,9 +503,11 @@ export async function applyRuntimeFix() {
     if (runtimes.length && FileSystem.exists(FIX_ZIP)) {
       const stage = await staged(FIX_ZIP, 'runtime-fix');
       for (const folder of runtimes) {
+        const ntdll = ntdllFor(stage, folder);   // read before anything is copied
         await tool('copy', {from: `${stage}/win`, to: `${folder}/win`});
+        if (ntdll) await tool('copy', {from: ntdll, to: `${folder}/${NTDLL}`});
         FileSystem.writeFile(`${folder}/win/${FIX_MARK}`, FIX, {sync: true});
-        done.push(folder.slice(folder.lastIndexOf('/') + 1));
+        done.push(folder.slice(folder.lastIndexOf('/') + 1) + (ntdll ? ' ntdll' : ''));
       }
     }
     if (games.length) {
@@ -533,6 +582,7 @@ async function ensureRuntime(name, progress) {
     FileSystem.removeTree(piece);
   }
   FileSystem.writeFile(`${stage}/.ghostvr-runtime`, RELEASE.tag, {sync: true});
+  FileSystem.writeFile(`${stage}/${OPEN_MARK}`, String(openTree(stage)), {sync: true});
   const retired = `${TRASH}/runtime-${name}-${Date.now()}`;
   if (FileSystem.exists(root)) {
     FileSystem.mkdir(TRASH, {recursive: true});

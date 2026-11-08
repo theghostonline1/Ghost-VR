@@ -147,7 +147,16 @@ export function HomeScreen({hide, covered}) {
     timer.current = setTimeout(() => { spot.set(game); lightFor(game); }, spot.get() ? SETTLE_MS : 0);
   }, [spot]);
   const open = useCallback(game => nav.push('game', {key: game.k}), [nav]);
-  const more = useCallback(type => { nav.selectTab('library'); setTimeout(() => focusKey(`side:${type}`), 30); }, [nav]);
+  // The row's whole list in the Library. Through the Library tab's own focus, which selects it (topbar.jsx):
+  // switching the tab first dropped focus into the bar as Home went, and the tab it landed on selected
+  // itself (minjushka 11-08: Settings opened, then the card did nothing). The side item is focused once
+  // the Library has drawn it.
+  const more = useCallback(type => {
+    if (!focusKey('tab:library')) nav.selectTab('library');
+    const until = Date.now() + 2000;
+    const step = () => { if (!focusKey(`side:${type}`) && Date.now() < until) setTimeout(step, 30); };
+    setTimeout(step, 30);
+  }, [nav]);
 
   const onAction = useCallback(action => {
     const game = focused.current;

@@ -648,6 +648,7 @@ static void *game_dalloc(size_t size) {
 }
 
 static int start(void) {
+  vr2_hand_memory(); /* the hold kept out of the game's reach for this (vr2.c HAND_HOLD) */
   void *work = game_dalloc(HAND_WORK);
   g_pool = game_dalloc(POOL_SIZE);
   LOG("hand: work memory %p, pool %p (the game's direct memory)", work, g_pool);
@@ -764,6 +765,7 @@ void hand_wanted(void) {
     return;
   }
   LOG("hand: the game tracks a DualShock 4 by its light bar: hand tracking starts with the headset");
+  vr2_hand_wanted();
   u8 attr[64], thr[16];
   scePthreadAttrInit(attr);
   scePthreadAttrSetstacksize(attr, 256 * 1024);

@@ -294,8 +294,11 @@ JSValue js_poll(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
 JSValue js_call(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   const char *name = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
   const char *args = argc > 1 ? JS_ToCString(ctx, argv[1]) : nullptr;
+  // The eboot upload lives beside the showcase's (gv_showcase.cpp); 0.9.10 and 0.9.11 sent it to Steam's
+  // calls, which answered "Unknown call eboot.upload.start", so no report's eboot.bin ever arrived.
+  const bool showcase = name && (std::string(name).rfind("showcase.", 0) == 0 || std::string(name).rfind("eboot.", 0) == 0);
   const std::string reply = !name ? "{\"error\":\"No call named\"}"
-      : std::string(name).rfind("showcase.", 0) == 0 ? gv_showcase::call(name, args ? args : "{}")
+      : showcase ? gv_showcase::call(name, args ? args : "{}")
       : gv_steam::call(name, args ? args : "{}");
   if (args) JS_FreeCString(ctx, args);
   if (name) JS_FreeCString(ctx, name);

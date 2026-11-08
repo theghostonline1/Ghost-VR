@@ -46,7 +46,9 @@ def main():
             errors.append(f"{where}: a mod needs a name, author and page")
         if game.get("s") == "parked" and not game.get("w"):
             errors.append(f"{where}: parked without a reason")
-        unknown = set(game) - set("kntmswcfqpyiavx") - {"drm"}
+        unknown = set(game) - set("kntmswcfqpyiavxl") - {"drm"}   # l: Steam's launch entry (build_catalog --launch)
+        if "l" in game and not (isinstance(game["l"], list) and len(game["l"]) == 2 and game["l"][0]):
+            errors.append(f"{where}: a launch entry is [program, arguments]")
         if unknown:
             errors.append(f"{where}: unknown fields {unknown}")
         if game["t"] == "psvr" and game.get("i", {}).get("ps4") and not all(

@@ -19,8 +19,11 @@ globalThis.__gv = {
     readFile: path => { if (!files.has(path)) throw new Error('none'); return files.get(path); },
     writeFile: (path, text) => { files.set(path, text); },
     remove: path => { files.delete(path); },
-    readDir: path => (dirs.get(path) || []).map(name => ({name, isDirectory: true})),
+    readDir: path => (dirs.get(path) || []).map(name => ({name, isDirectory: !files.has(`${path}/${name}`)})),
+    chmod: (path, mode) => { globalThis.__gv.chmods.push([path, mode]); },
+    stat: path => (files.has(path) ? {size: files.get(path).length} : dirs.has(path) ? {size: 0} : null),
   },
+  chmods: [],
   Http: {request: async () => ({json: () => ({status: 0, games})})},
   notes: [],
   tools: [],
@@ -38,7 +41,7 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {UEVR_PROFILE, withTopSettings} from './uevr.js';", "const UEVR_PROFILE = 'uevr-profile', withTopSettings = x => x;")
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshOverrides, refreshSound, refreshLaunchArgs, reclaimTileWine, refreshSettings, setOsd, osdOn, shellBehind} = await import(join(temp, 'tiles.mjs'));
+const {registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshOverrides, refreshSound, refreshLaunchArgs, reclaimTileWine, refreshSettings, setOsd, osdOn, shellBehind, openRuntimes, ntdllFor} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -126,6 +129,11 @@ files.set('/data/ghostvr/games/FAKE79001/entry.ini', '[game]\nruntime = kit012\n
 files.set('/data/ghostvr/games/FAKE79002/entry.ini', '[game]\nruntime = pw020\n');
 files.set('/data/ghostvr/runtime/kit012/win/wine/lib/wine/x86_64-unix/ntdll.prx', 'prx');
 globalThis.__gv.tools.length = 0;
+// 0.9.12: not before the runtime's files are open to the games (reports 133-156: the unpacker's 0666
+// files, `load_prx failed due to 0xd`), so a console whose runtime would refuse keeps its working copy
+expect('Wine: a tile keeps its copy while its runtime\'s files aren\'t open to the games',
+  (await reclaimTileWine(['FAKE79000'], '1700000')).length === 0 && globalThis.__gv.tools.length === 0);
+files.set('/data/ghostvr/runtime/kit012/.ghostvr-open', '1761');
 const reclaimed = await reclaimTileWine(['FAKE79000', 'FAKE79001', 'FAKE79002'], '1700000');
 expect('Wine: only the tile on the kit\'s shell with its runtime\'s Wine there loses its copy', reclaimed.join() === 'FAKE79000' &&
   JSON.stringify(globalThis.__gv.tools) === JSON.stringify([['rmtree', {path: '/data/homebrew/FAKE79000/win'}]]));
@@ -143,6 +151,33 @@ files.set('/data/ghostvr/games/FAKE79003/entry.ini', '[game]\nmethod = refw\nste
 const RE2 = {'steam:883710': {settings: ['re2_fw_config.txt VR_AlternateFrameRendering=true']}};
 expect('settings: the game\'s own data line too (RE2 AFR), with the class line', refreshSettings(['FAKE79003'], key => RE2[key]).join() === 'FAKE79003' &&
   files.get('/data/ghostvr/games/FAKE79003/entry.ini').includes('FirstPerson_Enabled=true\nre2_fw_config.txt VR_AlternateFrameRendering=true\nre2_fw_config.txt VR_ForceAntiAliasing=false'));
+// Reports 133-156 (0.9.11): every file of a runtime the unpacker wrote is opened to the games, once,
+// folders included; a runtime with the mark, or with no Wine, is left alone.
+dirs.set('/data/ghostvr/runtime', ['pw020', 'kit012', 'venture-0201', 'kit012.part']);
+dirs.set('/data/ghostvr/runtime/pw020', ['win', '.ghostvr-runtime']);
+files.set('/data/ghostvr/runtime/pw020/.ghostvr-runtime', 'v0.9.0-beta');
+dirs.set('/data/ghostvr/runtime/pw020/win', ['wine']);
+dirs.set('/data/ghostvr/runtime/pw020/win/wine', ['ntdll.prx', 'kernel32.dll']);
+files.set('/data/ghostvr/runtime/pw020/win/wine/ntdll.prx', 'prx');
+files.set('/data/ghostvr/runtime/pw020/win/wine/kernel32.dll', 'dll');
+dirs.set('/data/ghostvr/runtime/venture-0201', ['venture.jar']);
+globalThis.__gv.chmods.length = 0;
+const opened = openRuntimes();
+const modes = globalThis.__gv.chmods;
+expect('runtime files: pw020 opened (3 files), kit012 already marked, venture has no Wine',
+  opened.join() === 'pw020 (3)' && files.get('/data/ghostvr/runtime/pw020/.ghostvr-open') === '3');
+expect('runtime files: every file and folder 0777',
+  ['/data/ghostvr/runtime/pw020', '/data/ghostvr/runtime/pw020/win', '/data/ghostvr/runtime/pw020/win/wine',
+    '/data/ghostvr/runtime/pw020/win/wine/ntdll.prx', '/data/ghostvr/runtime/pw020/win/wine/kernel32.dll']
+    .every(path => modes.some(([p, m]) => p === path && m === 0o777)));
+expect('runtime files: once', openRuntimes().length === 0);
+// The thread table fix: the patched ntdll is laid only over the shipped file of the size it was made from.
+const stage = '/data/ghostvr/cache/runtime-fix-x';
+files.set(`${stage}/ntdll/3/ntdll.prx`, 'patched');
+files.set('/data/homebrew/FAKE79009/win/wine/lib/wine/x86_64-unix/ntdll.prx', 'dev-build');
+expect('ntdll: a shipped one of the matching size gets the fix', ntdllFor(stage, '/data/ghostvr/runtime/kit012') === `${stage}/ntdll/3`);
+expect('ntdll: another build keeps its own', ntdllFor(stage, '/data/homebrew/FAKE79009') === null);
+expect('ntdll: no Wine, nothing', ntdllFor(stage, '/data/ghostvr/runtime/venture-0201') === null);
 // The resolution view's switch: /data/ghostvr/osd, which PS5XR and TGOVR look for.
 expect('resolution view on: the flag file', setOsd(true) === true && files.has('/data/ghostvr/osd') && osdOn());
 expect('and off', setOsd(false) === false && !files.has('/data/ghostvr/osd'));

@@ -46,6 +46,7 @@
 #define OUT_DIR "/data/tgovr"
 #include "prepare.h"
 #include "eboot_keep.h"
+#include "kernel_end.h"
 
 static const struct fw_profile *g_fw; /* this console's firmware profile (core/fw/firmware.h) */
 static struct gcn_file g_gcn;
@@ -1985,6 +1986,8 @@ static void log_big_maps(pid_t pid) {
 #define DMEM_POOL_EXPAND 0xc020a801u
 #define DMEM_SIZE 0x4008800aul
 #define HOLD_TOP 0x2000000ull /* agent vr2.c RESERVE_HIDE */
+#define HOLD_HANDS 0x4000000ull /* agent vr2.c HAND_HOLD, below it while hand tracking is on */
+static uint64_t g_hold = HOLD_TOP; /* this game's: HOLD_TOP, plus HOLD_HANDS with OUT_DIR/hands */
 
 static int asks_available_dmem(const struct reg *r) {
   return r->r_rax == SYS_IOCTL && (uint32_t)r->r_rsi == DMEM_AVAILABLE;
@@ -2038,26 +2041,29 @@ static void narrow_question(pid_t pid, const struct reg *r) {
   const char *why = "not the game's code";
   if (game_code_at(pid, caller)) {
     top = game_dmem_size();
-    why = !top ? "its size can't be read" : top <= 2 * HOLD_TOP || q[0] >= top - HOLD_TOP ||
-          q[1] <= top - HOLD_TOP ? "it doesn't reach the top" : NULL;
+    why = !top ? "its size can't be read" : top <= 2 * g_hold || q[0] >= top - g_hold ||
+          q[1] <= top - g_hold ? "it doesn't reach the top" : NULL;
   }
   if (why) {
     say("entry: direct memory question from 0x%lx (0x%lx-0x%lx), left as it is: %s", (long)caller,
         (long)q[0], (long)q[1], why);
     return;
   }
-  end = top - HOLD_TOP;
+  end = top - g_hold;
   int rc = pt_copyin(pid, &end, r->r_rdx + 8, 8);
   say("entry: the game asks what direct memory is free (0x%lx-0x%lx, from 0x%lx): the search ends "
       "at 0x%lx, %lu MB below the top of its %lu MB, for the PS VR2 hold%s", (long)q[0], (long)q[1],
-      (long)caller, (long)end, (unsigned long)(HOLD_TOP >> 20), (unsigned long)(top >> 20),
+      (long)caller, (long)end, (unsigned long)(g_hold >> 20), (unsigned long)(top >> 20),
       rc == 0 ? "" : " (write failed)");
 }
 
 /* The game is attached and stopped, maybe before its entry point. 0 = agent loaded there (or at
  * the game's first memory call), 1 = neither came in wait_ms (use the traps), -1 = the load
  * failed, -3 = the game ended. */
+#define BUSY_START_MS 60000 /* the entry wait for a game whose start-up is busy before its entry point */
 static int inject_at_entry(pid_t pid, int wait_ms) {
+  struct stat hands_st;
+  g_hold = HOLD_TOP + (stat(OUT_DIR "/hands", &hands_st) == 0 ? HOLD_HANDS : 0);
   uint64_t entry = eboot_entry();
   uint8_t orig = 0, bp = 0xcc;
   int have_bp = entry && pt_copyout(pid, entry, &orig, 1) == 0 && pt_copyin(pid, &bp, entry, 1) == 0;
@@ -2113,12 +2119,25 @@ static int inject_at_entry(pid_t pid, int wait_ms) {
     } else if (sig == SIGTRAP && tracing) {
       if (++syscalls >= 20000) {
         tracing = 0;
+        /* still busy before its entry point: its start-up just takes longer (Densha de GO, report 143) */
+        if (wait_ms < BUSY_START_MS) {
+          wait_ms = BUSY_START_MS;
+          say("entry: 20000 system calls before the entry point: waiting up to %d ms for it", wait_ms);
+        }
       } else if (r.r_rax == SYS_IOCTL && (uint32_t)r.r_rsi == DMEM_POOL_EXPAND) {
         uint64_t in[4] = {0, 0, 0, 0}, caller = 0;
         pt_copyout(pid, r.r_rdx, in, sizeof in);
         pt_copyout(pid, r.r_rbp + 8, &caller, 8);
         say("entry: pool expand from 0x%lx: length 0x%lx, from 0x%lx to 0x%lx, alignment 0x%x",
             (long)caller, (long)in[0], (long)in[1], (long)in[2], (unsigned)in[3]);
+        /* A pool of gigabytes is set up page by page before the entry point: Densha de GO's 5.2 GB
+         * took its start past the 5 s wait (report 143: "not reached in 5000 ms", 20000 system calls),
+         * and the traps after that never caught it (report 82: 43 s from its pool expand). */
+        if (in[0] >= (1ull << 30) && wait_ms < BUSY_START_MS) {
+          wait_ms = BUSY_START_MS;
+          say("entry: a pool of %lu MB comes first: waiting up to %d ms for the entry point",
+              (unsigned long)(in[0] >> 20), wait_ms);
+        }
       } else if (asks_available_dmem(&r)) {
         narrow_question(pid, &r);
       }
@@ -2454,6 +2473,11 @@ int main(void) {
     int quit = serve(pid, proc, adopted);
     restore_av_service();
     unmount_libs(1);
+    if (!quit) {
+      /* why it went, from the kernel while its lines are still in the buffer (kernel_end.c) */
+      usleep(500000);
+      kernel_end_say(pid, g_title);
+    }
     done = pid;
     reset_game_state();
     if (quit)

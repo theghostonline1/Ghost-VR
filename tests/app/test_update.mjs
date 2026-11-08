@@ -19,6 +19,7 @@ const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' 
 expect('the same beta is not newer', !isNewer('v0.9.0-beta', '0.9.0'));
 expect('1.0.0 is newer than the last beta', isNewer('v1.0.0', '0.9.10') && !isNewer('v0.9.10-beta', '1.0.0'));
 expect('a later beta is newer', isNewer('v0.9.1-beta', '0.9.0') && isNewer('v0.10.0-beta', '0.9.0'));
+expect('two-digit patch: 0.9.11-beta after 0.9.10', isNewer('v0.9.11-beta', '0.9.10') && !isNewer('v0.9.11-beta', '0.9.11') && !isNewer('v0.9.10-beta', '0.9.11'));
 expect('the full release is newer', isNewer('v1.0.0', '0.9.0'));
 expect('an older one is not', !isNewer('v0.8.9', '0.9.0'));
 const sums = parseSums(`${'a'.repeat(64)}  Ghost-VR-PPSA99480.zip\n${'B'.repeat(64)} *tgovr.elf\nnot a line\n`);

@@ -59,6 +59,10 @@ cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -Icore -o
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DFREE_AFTER=0 -Ips4/payload \
     -o "$out/test_eboot_keep" tests/ps4/test_eboot_keep.c ps4/payload/eboot_keep.c ps4/payload/fself.c &&
     "$out/test_eboot_keep" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# TGOVR's read of the kernel log when a game goes (ps4/payload/kernel_end.c), on a real crash block
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ips4/payload \
+    -o "$out/test_kernel_end" tests/ps4/test_kernel_end.c ps4/payload/kernel_end.c &&
+    "$out/test_kernel_end" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # PS5XR's compositor on this Mac's GPU (MoltenVK) with a null headset (tests/pc); skipped without
 # Homebrew's vulkan-loader and molten-vk. GVR_VALIDATION=1 adds the Khronos validation layer
 # (vulkan-validationlayers; set VK_LAYER_PATH to its explicit_layer.d).

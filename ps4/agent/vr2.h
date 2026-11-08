@@ -23,6 +23,8 @@ void *vr2_dalloc_type(size_t size, size_t align, int type);
 size_t vr2_room(void); /* what vr2_dalloc can still give: the reserve's free part, else free direct memory */
 int vr2_has_reserve(void);
 int vr2_half_rate(void);
+void vr2_hand_wanted(void); /* hand.c: keep the hand tracking hold past VR start */
+int vr2_hand_memory(void);  /* hand.c: free that hold for VrHand (1 if there was one) */
 void vr2_notify(const char *msg);
 /* waits going on (waitprof.c): noted as each starts, listed when the game stops sending frames */
 #define WAIT_EQUEUE 100 /* sceKernelWaitEqueue, for waitprof_enter */

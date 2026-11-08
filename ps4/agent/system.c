@@ -13,6 +13,7 @@
  * the stall report says which flip_args it got and when, against the frames it handed over. */
 static struct { u64 at; s64 arg; u8 owed; } g_fliplog[8];
 static volatile u32 g_fliplog_n, g_flips_raised;
+static volatile u32 g_mirror_flips_dropped; /* the console's flip events for the mirror's flips (WaitEqueue) */
 
 #define EVFILT_USER_ (-11)
 #define EVFILT_VIDEO_OUT_ (-13)
@@ -97,10 +98,23 @@ static void *vblank_thread(void *arg) {
         next_ns = t * 1000;
     }
     u32 k = __atomic_fetch_add(&g_vr.vblanks, 1, __ATOMIC_RELAXED);
+    /* A game whose frames stop before PS VR2 starts never reaches vr2.c's stall report: No Heroes
+     * Allowed (report 144) handed over 3 frames, stopped its reprojection 65 ms later and hung, with
+     * nothing in the log to say where. Once, the same list of where its threads wait. */
+    {
+      static u32 said;
+      u64 lf = g_vr.last_frame_us, t = now_us();
+      if (!said && g_vr.frames_in && g_vr.vr2_started != VR2_BUILD && lf && t > lf && t - lf > 10000000u) {
+        said = 1;
+        waitprof_stalls(1000000, "no frame from the game for 10 s (PS VR2 not started yet)");
+      }
+    }
     if (now_us() - last_report > 60000000) {
       last_report = now_us();
       LOG("status: %u refreshes, %u frames from the game, %u tracker reads", k + 1,
           g_vr.frames_in, g_vr.tracker_reads);
+      if (g_mirror_flips_dropped)
+        LOG("status: %u flip events of the TV mirror's kept from the game", g_mirror_flips_dropped);
       defaults_report();
     }
     if (g_vr.start_eq)
@@ -299,8 +313,39 @@ s32 h_sceKernelWaitEqueue(void *eq, u8 *ev, s32 num, s32 *out, u32 *timo) {
   u64 *fp = (u64 *)__builtin_frame_address(0), *cf = (u64 *)fp[0];
   u64 up = cf && !((u64)cf & 7) && (u64)cf - (u64)fp < 0x100000 ? cf[1] : 0;
   int slot = waitprof_enter(WAIT_EQUEUE, (u64)__builtin_return_address(0), up, (u64)eq);
-  s32 rc = CALL_ORIG(s32(*)(void *, u8 *, s32, s32 *, u32 *), sceKernelWaitEqueue, eq, ev, num, out,
-                     timo);
+  /* The TV mirror flips the game's main port (mirror.c), and the console raises a flip event on the
+   * game's queue for each of those flips, beside the one TGOVR raises per refresh shown (vblank_thread).
+   * PS VR's reprojection made only the latter, so a game that counts flips counted both: WipEout, two
+   * flips a frame, ran at 80 fps on 160 events a second once the mirror ran (report 141: 1200 flip
+   * waits answered in 10 s before, 1600 after), and half rate showed its frames unevenly ("less
+   * fluid"). While the mirror owns the port those are dropped; a wait left with none waits again. */
+  s32 rc;
+  u32 left = tv;
+  for (int round = 0;; round++) {
+    rc = CALL_ORIG(s32(*)(void *, u8 *, s32, s32 *, u32 *), sceKernelWaitEqueue, eq, ev, num, out,
+                   timo ? &left : 0);
+    if (rc != 0 || !ev || !out || eq != g_vr.flip_eq || !g_vr.vr_active || g_vr.flip_vo != g_main_port ||
+        now_us() - g_vr.mirror_flip_us > 300000)
+      break;
+    s32 kept = 0;
+    for (s32 i = 0; i < *out; i++) {
+      u8 *e = ev + (u64)i * 32;
+      if (*(s16 *)(e + 8) == EVFILT_VIDEO_OUT_ && (*(u64 *)e >> 48) == 6) {
+        __atomic_fetch_add(&g_mirror_flips_dropped, 1, __ATOMIC_RELAXED);
+        continue;
+      }
+      if (kept != i)
+        memcpy(ev + (u64)kept * 32, e, 32);
+      kept++;
+    }
+    *out = kept;
+    if (kept || round >= 64)
+      break;
+    if (timo) {
+      u64 spent = now_us() - t0;
+      left = spent >= tv ? 0 : (u32)(tv - spent);
+    }
+  }
   waitprof_leave(slot);
   if (g_vr.vr_active) {
     u64 t1 = now_us();
@@ -1002,8 +1047,32 @@ s32 h_sceSystemServiceReceiveEvent(u8 *ev) {
   return CALL_ORIG(s32(*)(u8 *), sceSystemServiceReceiveEvent, ev);
 }
 
-s32 h_sceSystemServiceSetOutOfVrPlayAreaFlag(s32 f) { return 0; }
-s32 h_sceSystemServiceSetOutOfVrPlayZoneWarning(s32 f) { return 0; }
+/* Neptunia VIIR #142 said "out of play area" while every tracker answer said tracking, inside the play
+ * area (GetPlayAreaWarningInfo: 0) with the camera straight: the game's own rule. Where the head was in
+ * its space each time it changes its mind says which rule. */
+static void say_play_area(const char *call, s32 f, s32 *last, u32 *said) {
+  if (f != *last && *said < 16) {
+    struct tracked dev;
+    vr_device_pose(VRT_DEVICE_HMD, g_vr.hmd_tracker_handle ? g_vr.hmd_tracker_handle : 0x0f000000, 0, &dev);
+    LOG("system: %s(%d): the game says the player is %s its play area, head at %f %f %f in its space", call, f,
+        f ? "out of" : "in", dev.pose.pos[0], dev.pose.pos[1], dev.pose.pos[2]);
+    (*said)++;
+  }
+  *last = f;
+}
+
+s32 h_sceSystemServiceSetOutOfVrPlayAreaFlag(s32 f) {
+  static s32 last = -1;
+  static u32 said;
+  say_play_area("SetOutOfVrPlayAreaFlag", f, &last, &said);
+  return 0;
+}
+s32 h_sceSystemServiceSetOutOfVrPlayZoneWarning(s32 f) {
+  static s32 last = -1;
+  static u32 said;
+  say_play_area("SetOutOfVrPlayZoneWarning", f, &last, &said);
+  return 0;
+}
 
 s32 h_sceUserServiceGetParentalMorpheus(s32 user, u8 *restricted) {
   if (restricted)

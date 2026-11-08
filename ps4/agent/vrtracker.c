@@ -140,6 +140,8 @@ s32 h_sceVrTrackerGetPlayAreaWarningInfo(struct vrt_play_area_warning *w) {
   u32 size = w->size;
   memset(w, 0, sizeof *w);
   w->size = size;
+  static u32 n;
+  LOG_FIRST(n, 1, "vrt: GetPlayAreaWarningInfo -> inside the play area (the game asks; always inside)");
   return 0;
 }
 

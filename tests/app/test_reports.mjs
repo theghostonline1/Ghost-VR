@@ -176,7 +176,7 @@ expect('report 115: the DLL it needs', said(115) === 'It needs MFReadWrite.dll, 
 expect('report 117: a .NET helper picked', said(117).startsWith('The program is a .NET one'));
 expect('report 119: graphics memory ran out, then the fault', said(119).startsWith('It ran out of graphics memory, then stopped (page fault in '));
 expect('report 102 and 125: closed by itself, no error', /^It closed by itself [0-9.]+ s in/.test(said(102)) && /^It closed by itself/.test(said(125)));
-expect('report 47: out of file descriptors, not a missing DLL', said(47).startsWith('It ran out of open files'));
+expect('report 47: out of file descriptors, not a missing DLL', said(47).startsWith('The console refused to open another file'));
 expect('a program in Steam\'s DRM wrapper that closes by itself says so', /^It closed by itself [0-9.]+ s in: its program is wrapped in Steam's DRM/.test(explainRun(run(125), {steamstub: true})?.text || ''));
 }
 expect('a run still going says nothing', explainRun('REC seq=1 t=5.0 PW_WINE64 alive tick=60') === null);

@@ -84,6 +84,7 @@ int waitprof_enter(int kind, u64 site, u64 caller, u64 arg) { (void)kind, (void)
 void waitprof_leave(int slot) { (void)slot; }
 void hmd_distortion_flipped(s64 arg) { (void)arg; }
 static s32 g_main_port = 0x4e100200;
+static volatile u32 g_mirror_flips_dropped;
 #include "flip_src.inc"
 
 /* one wait as the game's Job1 makes it: the flip_arg its flip event carries, or -2 for none */
@@ -144,6 +145,23 @@ int main(void) {
   h_sceKernelWaitEqueue(Q, ev, 4, &n, &t);
   EXPECT("event udata and count as the console's", n == 1 && *(u64 *)(ev + 24) == 0x1234 &&
          ((*(u64 *)(ev + 16) >> 12) & 0xf) == 1 && (s64)(*(u64 *)(ev + 16)) >> 16 == 41);
+
+  /* WipEout (report 141): the console's own flip event for each of the mirror's flips reached the game
+   * beside TGOVR's one per refresh, so it counted extra flips (160 a second) and ran at 80 fps */
+  g_ev[1].ident = 6ull << 48, g_ev[1].filter = EVFILT_VIDEO_OUT_, g_ev[1].data = 999ull << 16;
+  g_now += 1, g_vr.mirror_flip_us = g_now, g_vr.vbl_flip_arg = 350, g_vr.vr_active = 1;
+  g_ev[1].pending = 1;
+  EXPECT("WipEout: the mirror's own flip event alone is not a flip for the game", game_wait() == -2 &&
+         g_mirror_flips_dropped == 1 && !g_ev[1].pending);
+  g_ev[1].pending = 1;
+  trigger(Q, FLIP_USER_ID, 0);
+  n = 0;
+  rc = h_sceKernelWaitEqueue(Q, ev, 4, &n, &t);
+  EXPECT("WipEout: beside TGOVR's, only TGOVR's is handed over", rc == 0 && n == 1 &&
+         (s64)(*(u64 *)(ev + 16)) >> 16 == 350 && g_mirror_flips_dropped == 2);
+  g_now += 400000;   /* mirror stopped: the console's flip events are the game's again */
+  g_ev[1].pending = 1;
+  EXPECT("no mirror: the console's flip event goes to the game", game_wait() == 999 && g_mirror_flips_dropped == 2);
 
   printf("%s: %d failed\n", fails ? "FAIL" : "PASS", fails);
   return fails != 0;

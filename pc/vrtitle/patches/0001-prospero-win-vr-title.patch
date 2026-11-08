@@ -62,7 +62,7 @@ index deed9ca..552a1d1 100644
  
  #endif
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 65a2111..1a6a628 100644
+index 65a2111..e363768 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
 @@ -50,13 +50,17 @@
@@ -1100,7 +1100,7 @@ index 65a2111..1a6a628 100644
      _exit(3);
  }
  
-@@ -891,8 +1845,78 @@ static int start_thread(void (*entry)(void *), void *arg, size_t stack_bytes)
+@@ -891,8 +1845,88 @@ static int start_thread(void (*entry)(void *), void *arg, size_t stack_bytes)
      return status;
  }
  
@@ -1167,8 +1167,18 @@ index 65a2111..1a6a628 100644
 +    }
 +    for (int i = 0; i < n; i++) close(held[i]);
 +    fd_ceiling_measured = before + n;
-+    PS5LOG_LOG("PW_WINE64 fds before wine=%d ceiling%s%d (dup stopped: errno %d)", before, err ? "=" : ">=",
-+               fd_ceiling_measured, err);
++    /* dup shares one open file, so it measures only the descriptor table. Wine's "Too many open files"
++     * (B&S at 432 descriptors, Kayak VR at 769+, while Earth ran at 1552) is open(2) failing: each open
++     * makes a new open file, which is what runs out. errno 24 is this process's limit, 23 the system's. */
++    int opened = 0, open_err = 0;
++    while (opened < (int)(sizeof(held) / sizeof(held[0]))) {
++        const int fd = open("/app0/eboot.bin", O_RDONLY);
++        if (fd < 0) { open_err = errno; break; }
++        held[opened++] = fd;
++    }
++    for (int i = 0; i < opened; i++) close(held[i]);
++    PS5LOG_LOG("PW_WINE64 fds before wine=%d ceiling%s%d (dup stopped: errno %d) open files%s%d (open stopped: errno %d)",
++               before, err ? "=" : ">=", fd_ceiling_measured, err, open_err ? "=" : ">=", before + opened, open_err);
 +}
 +
  int main(int argc, char **argv)
@@ -1179,7 +1189,7 @@ index 65a2111..1a6a628 100644
      static char prefix[PW_WINE_LIBRARY_PATH + PW_APP_ID_CAPACITY], desktop[24], view[8] = "window";
      static char radv_cache[PW_WINE_LIBRARY_PATH + 16];
      enum { WINE64_FIXED_ENV_COUNT = 7,
-@@ -958,19 +1982,95 @@ int main(int argc, char **argv)
+@@ -958,19 +1992,95 @@ int main(int argc, char **argv)
      ps5log_config_defaults(&log_config);
      if (ps5log_load_config(ps5log_default_conf_paths, ps5log_default_conf_path_count,
                             &log_config, NULL) == 0)
@@ -1276,7 +1286,7 @@ index 65a2111..1a6a628 100644
      if (launch.mode != PW_WINE_LAUNCH_GAME) run_launcher();
      wine_argv[1] = launch.executable;
      /* The game's profile: its prefix, desktop, scaling and input. A bare
-@@ -1150,6 +2250,9 @@ int main(int argc, char **argv)
+@@ -1150,6 +2260,9 @@ int main(int argc, char **argv)
                 start.segment_count, start.module_start_result, start.adopted != NULL,
                 start.virtual_stats != NULL);
      install_early_fault_report(&start);
@@ -1286,7 +1296,7 @@ index 65a2111..1a6a628 100644
      atexit(on_exit_report);
      if (status == PW_OK) {
          void (*set_sink)(void (*)(const char *, size_t)) = (void (*)(void (*)(const char *, size_t)))
-@@ -1168,7 +2271,21 @@ int main(int argc, char **argv)
+@@ -1168,7 +2281,21 @@ int main(int argc, char **argv)
              rumble = (int (*)(uint32_t *, uint32_t *))
                  (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_rumble");
          }
@@ -1308,7 +1318,7 @@ index 65a2111..1a6a628 100644
          pad_status = pw_pad_ps5_platform_ops(&pad_ops);
          if (pad_status == PW_OK)
              pad_status = pw_pad_ps5_open(&pad, &pad_ops, pad_open_map,
-@@ -1205,10 +2322,32 @@ int main(int argc, char **argv)
+@@ -1205,10 +2332,32 @@ int main(int argc, char **argv)
              void (*set_audio)(PwWineAudioSink, void *) = (void (*)(PwWineAudioSink, void *))
                  (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_audio_sink");
              int audio_status = set_audio ? pw_audio_ps5_platform_ops(&audio_ops) : PW_ERR_NOT_FOUND;
@@ -1343,7 +1353,7 @@ index 65a2111..1a6a628 100644
          }
          /* The game starts in its profile's working directory. A title
           * cannot chdir, so ntdll keeps a logical one (wine/ps5/pw_wine_cwd.h),
-@@ -1398,6 +2537,15 @@ int main(int argc, char **argv)
+@@ -1398,6 +2547,15 @@ int main(int argc, char **argv)
              restart_title(NULL, launch.cycle + 1u, "close-timeout");
              break;
          }
@@ -1359,7 +1369,7 @@ index 65a2111..1a6a628 100644
          if (tick % 60 == 0) {
              uint64_t v[16] = { 0 };
  
-@@ -1452,19 +2600,33 @@ int main(int argc, char **argv)
+@@ -1452,19 +2610,33 @@ int main(int argc, char **argv)
  
                  if (start.memory_stats) start.memory_stats(m, 8);
                  (void)sceKernelAvailableFlexibleMemorySize(&flexible);
