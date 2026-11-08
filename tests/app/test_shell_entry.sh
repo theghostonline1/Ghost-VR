@@ -6,15 +6,18 @@
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd -- "$here/../.." && pwd)
-base=$repo/pc/prospero-win-v020
+base=$repo/pc/prospero-win
+rev=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["prospero_win"]["revision"])' "$repo/pc/upstream.json")
 work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gv-shell.XXXXXX")" && pwd -P)
 tree=$work/pw
-git -C "$base" worktree add --quiet --detach "$tree" HEAD
+git -C "$base" worktree add --quiet --detach "$tree" "$rev"
 trap 'git -C "$base" worktree remove --force "$tree"; rm -rf "$work"' EXIT
 git -C "$tree" apply "$repo/pc/vrtitle/patches/0001-prospero-win-vr-title.patch"
 
-# The block, from its opening #ifdef to the #endif before the helper exchange.
-awk '/^#ifdef PW_VR_SHELL$/ && !on && seen++ == 2 {on=1} /Complete the one-shot helper exchange/ {on=0} on' \
+# The block, from its opening #ifdef (the one before "One shell eboot serves every game's Home tile")
+# to the #endif before the helper exchange.
+awk 'prev ~ /^#ifdef PW_VR_SHELL$/ && /^\/\* One shell eboot serves every game/ && !done {on=1; done=1; print prev}
+     /Complete the one-shot helper exchange/ {on=0} on {print} {prev=$0}' \
     "$tree/native/wine64_main.c" > "$work/tile_block.inc"
 grep -q 'static void tile_setup' "$work/tile_block.inc"
 root=$work/fs
@@ -162,6 +165,50 @@ rm -r "$ue/Racer/Binaries/Win64/uevr-profile" "$vrmod"
 "$work/harness" FAKE79007 "$work/none" > "$work/ue3.log"
 expect 'no profile, nothing made'       test ! -e "$vrmod"
 expect 'no profile, setup still fine'   grep -q 'setup done' "$work/ue3.log"
+
+# A Quest game (method quest): the tile starts Venture from its shared runtime folder with the game's
+# folder in the arguments (data/entry.js questArgs); no Steam emulator, nothing written into Venture's folder.
+kit012=$root/runtime/kit012
+mkdir -p "$kit012/pcvr/prefix/drive_c/windows" "$kit012/pcvr/prefix-update"
+echo reg > "$kit012/pcvr/prefix/system.reg"
+echo ini > "$kit012/pcvr/ps5xr.ini"
+ven=$root/runtime/venture-0201
+quest="$root/quest/Open Brush"
+mkdir -p "$ven" "$quest" "$root/games/FAKE79008"
+printf 'exe' > "$ven/venture-runtime.exe"
+printf 'apk' > "$quest/base.apk"
+cat > "$root/games/FAKE79008/entry.ini" <<INI
+[game]
+id = FAKE79008
+profile = fake79008
+name = Open Brush
+dir = $ven
+exe = venture-runtime.exe
+launcher =
+method = quest
+runtime = kit012
+overrides = d3d8,d3d9,d3d10core,d3d11,d3d12,d3d12core,dxgi=n;vulkan-1=b
+args = --runtime-worker --game "Z:${quest//\//\\}" --log "Z:${quest//\//\\}\\venture.log"
+graphics =
+winedebug = err+all,+loaddll,+dialog,+msgbox
+steam_appid =
+steam_dir =
+dlc_prefix =
+
+[env]
+MESA_VK_WSI_HEADLESS_SWAPCHAIN=true
+DXVK_CONFIG=dxvk.allowMemoryOvercommit=True
+
+[settings]
+INI
+"$work/harness" FAKE79008 "$work/none" > "$work/quest.log"
+qp=$p/profiles/fake79008.profile
+expect 'quest: set up'                 grep -q 'setup done' "$work/quest.log"
+expect 'quest: Venture is the program' "grep -qF 'venture-0201\\venture-runtime.exe' $qp"
+expect 'quest: game folder quoted'     "grep -qF 'arguments = --runtime-worker --game \"Z:' $qp && grep -qF 'Open Brush\"' $qp"
+expect 'quest: prospero-win takes it'  "$work/check $qp"
+expect 'quest: no emulator in Venture' test ! -e "$ven/steam_api64.dll"
+expect 'quest: Venture folder as is'   "test \$(ls -A $ven | wc -l) -eq 1"
 
 # OpenVR, a Steam DLL under the game, more env than prospero-win took before, launch options.
 hla="$root/pcvr/Half-Life Alyx (v1.5)"

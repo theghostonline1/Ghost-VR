@@ -1,29 +1,54 @@
 {
- "tag": "v0.9.0-beta",
- "base": "https://theghostonline.dev/theghostonline/Ghost-VR/releases/download/v0.9.0-beta",
+ "tag": "v0.9.13-beta",
+ "base": "https://theghostonline.dev/theghostonline/Ghost-VR/releases/download/v0.9.13-beta",
+ "current": "kit020",
  "runtimes": {
+  "kit020": [
+   {
+    "name": "runtime-kit020-1.zip",
+    "bytes": 199717217,
+    "sha256": "d348e39e8942de535e178cb0e9435095e5f9fc63cc6094e5b6f0be6755c1e63e"
+   },
+   {
+    "name": "runtime-kit020-2.zip",
+    "bytes": 114493580,
+    "sha256": "54e5550b0fec0ac28621de063ff1d76dc2b2c8624c7014bb0d0dda4d34a742bd"
+   }
+  ],
   "pw020": [
    {
     "name": "runtime-pw020-1.zip",
     "bytes": 199774228,
-    "sha256": "25c59520e0af9ef38b7e7fdd79ffe79d487b9014cfb874dbb33ce54f3de40a77"
+    "sha256": "25c59520e0af9ef38b7e7fdd79ffe79d487b9014cfb874dbb33ce54f3de40a77",
+    "url": "https://theghostonline.dev/theghostonline/Ghost-VR/releases/download/v0.9.0-beta/runtime-pw020-1.zip"
    },
    {
     "name": "runtime-pw020-2.zip",
     "bytes": 84954086,
-    "sha256": "9f7636e2f3aa7ad0db2c4ccf041ed14c872b0b647b9a085c0fb1672238194517"
+    "sha256": "9f7636e2f3aa7ad0db2c4ccf041ed14c872b0b647b9a085c0fb1672238194517",
+    "url": "https://theghostonline.dev/theghostonline/Ghost-VR/releases/download/v0.9.0-beta/runtime-pw020-2.zip"
    }
   ],
   "kit012": [
    {
     "name": "runtime-kit012-1.zip",
     "bytes": 199821409,
-    "sha256": "ee7ec76d80653fa52a1dd10c025f3c9933b047ceaa9a66017527b6614be461cd"
+    "sha256": "ee7ec76d80653fa52a1dd10c025f3c9933b047ceaa9a66017527b6614be461cd",
+    "url": "https://theghostonline.dev/theghostonline/Ghost-VR/releases/download/v0.9.0-beta/runtime-kit012-1.zip"
    },
    {
     "name": "runtime-kit012-2.zip",
     "bytes": 95885571,
-    "sha256": "41df4874e2a25bf7651733815cb5f91dd586e87fceb497a798cf820c8cb7af79"
+    "sha256": "41df4874e2a25bf7651733815cb5f91dd586e87fceb497a798cf820c8cb7af79",
+    "url": "https://theghostonline.dev/theghostonline/Ghost-VR/releases/download/v0.9.0-beta/runtime-kit012-2.zip"
+   }
+  ],
+  "venture-0201": [
+   {
+    "name": "venture-0201-gv3-1.zip",
+    "bytes": 75175089,
+    "sha256": "d2853dfdcc8093517cab80bc52abddcd277a49efeafbdd2d26b9ee1c3a2e3d5f",
+    "url": "https://theghostonline.dev/theghostonline/Ghost-VR/releases/download/v0.9.13-beta/venture-0201-gv3-1.zip"
    }
   ]
  }

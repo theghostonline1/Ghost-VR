@@ -1,30 +1,60 @@
 #!/usr/bin/env python3
-"""Give the direct-memory layer in the kit's ntdll.prx a larger run table.
+"""Give the direct-memory layer in the runtime's ntdll.prx a larger run table.
 
   patch_ntdll_runs.py NTDLL.PRX TOOL [capacity]
 
 prospero-win's pw_wine_dmem backs Wine's committed memory with the console's
 direct memory and keeps one table entry per run of it, in a static array of
-32768 (wine/ps5/pw_wine_dmem_ps5.c). A game that commits in many small pieces
-fills it while most memory is still free, and every commit after that fails:
-Half-Life: Alyx filled it at 1.7 GB, and its shader reflection, then the game,
-failed out of memory. The call that hands the table to pw_wine_dmem_init now
-goes to code in the text segment's padding that maps a larger table (6 MB of
-flexible memory for 262144 runs) and falls back to the static one if that
-mapping fails.
+32768 (wine/ps5/pw_wine_dmem_ps5.c, still 32768 in prospero-win 0.3 and
+Playden's kit 0.20). A game that commits in many small pieces fills it while
+most memory is still free, and every commit after that fails: Half-Life: Alyx
+filled it at 1.7 GB, and its shader reflection, then the game, failed out of
+memory. The call that hands the table to pw_wine_dmem_init now goes to code in
+the text segment's padding that maps a larger table (6 MB of flexible memory
+for 262144 runs) and falls back to the static one if that mapping fails.
 
-The module is the signed ntdll.prx of Playden's kit 0.12 runtime (f729534);
-the offsets are checked before anything is written. TOOL is the boilerplate's
-ps5-native-tool, which takes the ELF out of the signed module and signs the
-result again. The file is patched in place.
+Any runtime build: the call site is found by its code (lea table(%rip),%rdx;
+mov $0x8000,%ecx; mov $1,%r8d, once in the module), the module's mmap import
+by its symbol (the NID of "mmap" in the dynamic relocations), the cave right
+after the text segment's last byte. Nothing is written unless all three are
+found exactly once. TOOL is the boilerplate's ps5-native-tool, which takes the
+ELF out of the signed module and signs the result again. The file is patched
+in place; a module already patched is left as it is.
 """
-import os, struct, subprocess, sys
+import base64, hashlib, os, re, struct, subprocess, sys
 
-CALL_SITE = 0x63855        # lea runs(%rip),%rdx ; mov $0x8000,%ecx   (12 bytes)
-STATIC_RUNS = 0x1893c0
-GOT_MMAP = 0xa19e8         # the module's mmap import
-CAVE = 0x71640
 RUN_SIZE = 24
+SITE = re.compile(re.escape(b'\x48\x8d\x15') + b'(....)' + re.escape(b'\xb9\x00\x80\x00\x00\x41\xb8\x01\x00\x00\x00'),
+                  re.S)
+
+
+def nid(name):
+    h = hashlib.sha1(name.encode() + bytes.fromhex('518D64A635DED8C1E6B039B1C3E55230')).digest()[:8][::-1]
+    return base64.b64encode(h, b'+-').decode()[:11]
+
+
+def import_slots(d, phs, name):
+    """GOT slots the dynamic relocations bind to NAME (by NID, as Sony's modules name imports)."""
+    def fo(va):
+        for p in phs:
+            if p[0] == 1 and p[3] <= va < p[3] + p[5]:
+                return va - p[3] + p[2]
+        raise ValueError(hex(va))
+    dyn = next(p for p in phs if p[0] == 2)
+    tags = {}
+    for o in range(dyn[2], dyn[2] + dyn[5], 16):
+        t, v = struct.unpack_from('<qQ', d, o)
+        tags.setdefault(t, v)
+    strtab, symtab, want, out = fo(tags[5]), fo(tags[6]), {name, nid(name)}, set()
+    for at, size in ((tags.get(0x17), tags.get(2, 0)), (tags.get(7), tags.get(8, 0))):
+        for o in range(fo(at), fo(at) + size, 24) if at else ():
+            off, info, _ = struct.unpack_from('<QQq', d, o)
+            if info >> 32:
+                st = struct.unpack_from('<I', d, symtab + (info >> 32) * 24)[0]
+                if d[strtab + st:d.index(b'\0', strtab + st)].decode(errors='replace').split('#')[0] in want:
+                    out.add(off)
+    return sorted(out)
+
 
 prx, tool = sys.argv[1], sys.argv[2]
 cap = int(sys.argv[3]) if len(sys.argv) > 3 else 262144
@@ -34,23 +64,37 @@ d = bytearray(open(elf, 'rb').read())
 
 phoff = struct.unpack_from('<Q', d, 0x20)[0]
 phentsize, phnum = struct.unpack_from('<HH', d, 0x36)
-def phdr(i):
-    o = phoff + i * phentsize
-    return o, struct.unpack_from('<IIQQQQQQ', d, o)
-text = None
-for i in range(phnum):
-    o, (ptype, flags, off, va, pa, fsz, msz, align) = phdr(i)
-    if ptype == 1 and va == 0 and flags & 1:
-        text = (o, off, fsz)
+phs = [struct.unpack_from('<IIQQQQQQ', d, phoff + i * phentsize) for i in range(phnum)]
+text = next(((phoff + i * phentsize, p[2], p[5]) for i, p in enumerate(phs) if p[0] == 1 and p[3] == 0 and p[1] & 1),
+            None)
 assert text, 'no text segment'
 ph_o, text_off, text_fsz = text
 fo = lambda va: text_off + va
 
-expect = bytes.fromhex('488d15645b1200b900800000')
-if d[fo(CALL_SITE):fo(CALL_SITE) + 12] != expect:
+
+def refuse(why):
     os.unlink(elf)
-    sys.exit('%s: unexpected code at the call site, not patched' % prx)
-assert text_fsz <= CAVE and not any(d[fo(CAVE):fo(CAVE) + 0x80]), 'cave not free'
+    sys.exit('%s: %s, not patched' % (prx, why))
+
+
+sites = [m for m in SITE.finditer(d, text_off, text_off + text_fsz)]
+if not sites:
+    # Already patched: the site is a call into the cave at the old end of the text.
+    os.unlink(elf)
+    print('ntdll.prx: no static run table call (already patched?), left as it is')
+    sys.exit(0)
+if len(sites) != 1:
+    refuse('%d run table call sites' % len(sites))
+CALL_SITE = sites[0].start() - text_off
+STATIC_RUNS = CALL_SITE + 7 + struct.unpack('<i', sites[0].group(1))[0]
+slots = import_slots(d, phs, 'mmap')
+if len(slots) != 1:
+    refuse('mmap import slots %s' % [hex(x) for x in slots])
+GOT_MMAP = slots[0]
+CAVE = ((text_fsz + 15) & ~15) + 16   # a 16-byte gap after the text, as the first (console-run) patch had
+following = min(p[3] for p in phs if p[0] == 1 and p[3] > 0)
+if CAVE + 0x80 > following or any(d[fo(text_fsz):fo(CAVE) + 0x80]):
+    refuse('no free padding after the text segment')
 
 c = bytearray()
 def rip(target, insn_len_after_disp=0):
@@ -83,4 +127,5 @@ struct.pack_into('<QQ', d, ph_o + 0x20, new_size, new_size)   # p_filesz, p_mems
 open(elf, 'wb').write(d)
 subprocess.run([tool, 'self', '--sign', '--in', elf, '--out', prx], check=True, stdout=subprocess.DEVNULL)
 os.unlink(elf)
-print('ntdll.prx: run table of %d (cave %d bytes at 0x%x)' % (cap, len(c), CAVE))
+print('ntdll.prx: run table of %d (site 0x%x, table 0x%x, mmap slot 0x%x, cave %d bytes at 0x%x)' %
+      (cap, CALL_SITE, STATIC_RUNS, GOT_MMAP, len(c), CAVE))

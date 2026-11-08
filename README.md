@@ -22,13 +22,16 @@ Tested on my console:
   (Settings > PS VR GAMES > Hand tracking).
 - **PC VR games:** Half-Life: Alyx, Beat Saber, Pistol Whip, The Lab, Google Earth VR.
 - **Flat PC games in VR:** Stray (UEVR), Resident Evil 7 and Resident Evil 2 (REFramework).
+- **Quest games, experimental:** Open Brush, through Venture, the Quest emulator. Bring your own
+  APK and OBB files.
 
 Everything else in the library hasn't been tried yet. That's what the beta is for.
 
 Not yet:
 
 - Easy Anti-Cheat games. They're marked in the library and never run.
-- Oculus Store, Quest and Viveport games.
+- Oculus Store games, and Viveport games that use Viveport's licence check (they wait for the
+  Viveport app). Viveport games without it run like any PC game.
 - 32-bit games and Windows Vulkan games.
 - Flat2VR packs and VR mods are in the library but haven't been tested.
 

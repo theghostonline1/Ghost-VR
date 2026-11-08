@@ -4,7 +4,7 @@
 import {readdirSync, statSync} from 'node:fs';
 import {join, dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {chooseSteamDir, detectGame} from '../../app/ghost-vr/src/data/detect.js';
+import {chooseSteamDir, detectGame, questObbs} from '../../app/ghost-vr/src/data/detect.js';
 
 const samples = join(dirname(fileURLToPath(import.meta.url)), 'samples');
 const list = path => readdirSync(path).map(name => {
@@ -34,6 +34,7 @@ const CASES = [
   ['nested', 'openvr', 'openvr', 'My Game v1.2/bin/Game.exe'],
   ['no-vr', 'openvr', null, null],
 ];
+
 
 let failed = 0;
 for (const [folder, hint, method, exe, steamDir = ''] of CASES) {
@@ -137,6 +138,26 @@ for (const [folder, eac] of [['eac-folder', true], ['eac-launcher', true], ['ope
     console.log(`${ok ? 'ok  ' : 'FAIL'} ${what} steam_dir -> '${dir}'`);
   }
 }
-const total = CASES.length + REPORTS.length + 7;
+// Quest games (APK + OBBs), as trees: the APK is the "program"; OBBs beside it go in the plan.
+const QUEST = [
+  ['Open Brush APK', 'quest', {'OpenBrush_Quest_2.32.0.apk': 247257025}, 'OpenBrush_Quest_2.32.0.apk', []],
+  ['no catalog type', null, {'OpenBrush_Quest_2.32.0.apk': 247257025}, 'OpenBrush_Quest_2.32.0.apk', []],
+  ['a Quest pull (base.apk + OBB)', 'quest', {'com.camouflaj.manta/base.apk': 90000000,
+    'com.camouflaj.manta/split_config.arm64_v8a.apk': 20000000,
+    'com.camouflaj.manta/main.350961.com.camouflaj.manta.obb': 4000000000,
+    'com.camouflaj.manta/patch.350961.com.camouflaj.manta.obb': 100000000},
+    'com.camouflaj.manta/base.apk', ['main.350961.com.camouflaj.manta.obb', 'patch.350961.com.camouflaj.manta.obb']],
+  ['Windows game with a companion APK', 'openvr', {...unity('', 'Game', 'openvr_api.dll'), 'Companion.apk': 5000000},
+    'Game.exe', []],
+];
+for (const [label, hint, spec, exe, obbs] of QUEST) {
+  const found = await detectGame('', tree(spec), hint);
+  const gotObbs = found.method === 'quest' ? questObbs(found.scan, found.exe).sort() : [];
+  const ok = found.exe === exe && JSON.stringify(gotObbs) === JSON.stringify(obbs) &&
+    (found.method === 'quest') === (hint === 'quest' || hint === null);
+  if (!ok) failed += 1;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${label} -> ${found.method} ${found.exe} ${gotObbs.join(',')}`);
+}
+const total = CASES.length + REPORTS.length + 7 + QUEST.length;
 console.log(failed ? `${failed} of ${total} failed` : `${total} cases passed`);
 process.exit(failed ? 1 : 0);

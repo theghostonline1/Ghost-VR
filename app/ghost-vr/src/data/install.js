@@ -12,7 +12,7 @@
 //   expects. A community mod comes from its maker's GitHub releases, placed as its recipe says (mods.js).
 import {Archives, Downloads, FileSystem, Http} from '@ps5-react/core';
 import {DATA_DIR, note} from './state.js';
-import {SHIPPING, chooseSteamDir, detectGame, scanFolder} from './detect.js';
+import {SHIPPING, chooseSteamDir, detectGame, questObbs, scanFolder} from './detect.js';
 import {REAL_VR_DLL, matchRealVr, realVrRules, realVrSection} from './realvr.js';
 import {gameData} from './entry.js';
 import {UEVR_BUILD, UEVR_PROFILE, isUevrProfile, profileUrl, uevrPack, withTopSettings} from './uevr.js';
@@ -79,11 +79,16 @@ async function download(job, game, report) {
   return destination;
 }
 
+// A Quest game's APK is a zip too, but it is the game itself: it stays a file (Venture reads it).
+const isApk = file => /\.apk$/i.test(file);
+
 function verify(file, report) {
   report('verify', 0);
   const {kind, refusal} = Archives.inspect([file]);
   if (refusal) throw new Error(refusal);
-  if (!/^(zip|7z|rar|tar)/.test(kind)) throw new Error('That link isn’t a zip, 7z or rar of a game');
+  if (isApk(file) ? !/^zip/.test(kind) : !/^(zip|7z|rar|tar)/.test(kind)) {
+    throw new Error(isApk(file) ? 'That link’s APK isn’t a whole Android app' : 'That link isn’t a zip, 7z or rar of a game');
+  }
   report('verify', 1);
 }
 
@@ -93,6 +98,16 @@ async function unpack(job, game, file, report) {
   FileSystem.mkdir(`${base}/pc`, {recursive: true});
   job.detail.home = destination;
   report('unpack', 0);
+  if (isApk(file)) {
+    FileSystem.mkdir(destination, {recursive: true});
+    const name = file.slice(file.lastIndexOf('/') + 1);
+    if (FileSystem.exists(`${destination}/${name}`)) FileSystem.remove(`${destination}/${name}`);
+    FileSystem.rename(file, `${destination}/${name}`);
+    FileSystem.chmod(`${destination}/${name}`, 0o666);
+    for (const sidecar of [`${file}.complete`, `${file}.resume`]) if (FileSystem.exists(sidecar)) FileSystem.remove(sidecar);
+    report('unpack', 1);
+    return destination;
+  }
   await follow(job, Archives.extract({sources: [file], destination, maxBytes: 1024 ** 4}), snap => {
     report('unpack', 0, {bytes: snap.written});
   });
@@ -471,7 +486,29 @@ async function putVr(job, game, root, found, report) {
   else if (found.method === 'uevr') version = await putUevr(job, game, root, found, update, report, placed);
   else if (found.method === 'realvr') exe = await putRealVr(job, game, root, found, update, placed);
   else if (found.method === 'mod') version = await putMod(job, game, root, found, update, report, placed);
+  else if (found.method === 'quest') version = await putQuest(game, root, found, placed);
   return {placed, version, exe};
+}
+
+/** A Quest game's plan.json, the file Venture reads an installed game from (store.h, process.cpp): the
+ * package (from the APK's manifest, gv-tool apk), the APK, and its OBBs beside it. A folder Venture
+ * made itself (venture-cli install, Import) already has one, and it stays. */
+async function putQuest(game, root, found, placed) {
+  const home = dirOf(found.exe);
+  const plan = join(home, 'plan.json');
+  const info = await tool('apk', {path: `${root}/${found.exe}`});
+  if (!info?.package) throw new Error(`${found.exe} isn’t an Android app Ghost VR can read`);
+  if (!info.arm64 && !info.armv7) throw new Error(`${found.exe} has no ARM program for a Quest`);
+  if (!FileSystem.exists(`${root}/${plan}`)) {
+    const files = [{kind: 'apk', name: found.exe.slice(home ? home.length + 1 : 0)},
+      ...questObbs(found.scan, found.exe).map(name => ({kind: 'obb', name}))];
+    FileSystem.writeFile(`${root}/${plan}`, `${JSON.stringify({source: 'import', package: info.package,
+      version: info.versionName || '', versionCode: info.versionCode || 0, files})}\n`, {sync: true});
+    FileSystem.chmod(`${root}/${plan}`, 0o666);
+    placed.push({path: plan, original: false});
+  }
+  note(`install ${game.k}: Quest app ${info.package} ${info.versionName} (${info.versionCode})`);
+  return info.versionName || String(info.versionCode || '');
 }
 
 // Steam's program for a game Ghost VR downloaded from Steam (gv_steam.cpp writes it).
@@ -516,6 +553,7 @@ const unrealVr = (method, exe, args) => (method === 'openvr' || method === 'open
  * cross to PS5XR through OpenComposite's GL bridge. A program that imports Direct3D too stays on DXVK, and
  * so does a Unity player (its <name>_Data beside it): it imports OpenGL but loads Direct3D 11 itself. */
 async function programOf(root, exe) {
+  if (/\.apk$/i.test(exe)) return {graphics: ''};
   let api = {};
   try {
     api = await tool('api', {path: `${root}/${exe}`}) || {};
@@ -585,6 +623,8 @@ export async function runInstall(job, game, report) {
     overrides: recipe?.overrides || undefined,
     ...await programOf(root, exe),
     eac: found.scan.eac || undefined,
+    // Viveport's licence check, which asks the Viveport client (never on a PS5): recorded for the game page.
+    viveport_drm: found.scan.viveport != null || undefined,
     // The folder Ghost VR made for a download (Remove deletes it); none for a folder of the player's own.
     home: job.detail.home || before?.home || null,
     version: version || before?.version || null, tile: before?.tile || null,

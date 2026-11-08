@@ -40,26 +40,39 @@ console from its own firmware the first time TGOVR runs.
 
 | Component | License |
 | --- | --- |
-| [prospero-win](https://github.com/mpereiraesaa/prospero-win) v0.2.0 by mpereiraesaa: the tile's `eboot.bin`, rebuilt from its source with `pc/vrtitle/patches/0001-prospero-win-vr-title.patch` | GPL-3.0 |
+| [prospero-win](https://github.com/mpereiraesaa/prospero-win) by mpereiraesaa, as Playden's fork [leolobato/prospero-win](https://github.com/leolobato/prospero-win) commit 86d1917 (on v0.3.0): the tile's `eboot.bin`, rebuilt from that source with `pc/vrtitle/patches/0001-prospero-win-vr-title.patch` | GPL-3.0 |
 | [PS5-Lapy-JB-Daemon](https://github.com/mpereiraesaa/PS5-Lapy-JB-Daemon) (Copyright (c) 2026 Arksama, Team PHU), as in Playden's `third_party` (commit 66ab4f1), built for the `FAKE79` title rule | MIT |
-| prospero-win's `libc.prx` from its v0.2.0 package | as in that package |
+| prospero-win's `libc.prx` from Playden's runtime kit 0.20 | as in that kit |
 
-## The PC runtime (`runtime-pw020-*.zip`, `runtime-kit012-*.zip`)
+## The PC runtime (`runtime-kit020-*.zip`; `runtime-pw020-*.zip` and `runtime-kit012-*.zip` on v0.9.0-beta)
 
 Downloaded by the app the first time a PC game needs it. Each runtime carries prospero-win's own
 `LICENSE`, `LICENSES/`, `THIRD_PARTY.md` and `SOURCES.txt` in `licenses/prospero-win/`, which cover
 what its package ships: Wine (LGPL-2.1-or-later), Mesa and RADV (MIT), DXVK (zlib), GnuTLS
-(LGPL-2.1-or-later), llvm-mingw's runtime and the rest.
+(LGPL-2.1-or-later), llvm-mingw's runtime and the rest. `kit020` also carries the runtime kit's own
+licence files and `SOURCES.md` in `licenses/runtime-kit/` (vkd3d-proton, GStreamer, FFmpeg, Wine Mono
+and the rest of what the kit ships).
 
 | Component | License |
 | --- | --- |
-| Wine from [Playden](https://github.com/leolobato/playden-ps5)'s runtime kit 0.12 (`kit012`): Playden's prospero-win fork, [leolobato/prospero-win](https://github.com/leolobato/prospero-win) commit f729534, on Wine 490f6d5; `ntdll.prx` and `kernel32.dll` patched by `pc/vrtitle/patch_ntdll_runs.py` and `patch_kernel32.py` | LGPL-2.1-or-later |
+| Wine from [Playden](https://github.com/leolobato/playden-ps5)'s runtime kit 0.20 (`kit020`): Playden's prospero-win fork, [leolobato/prospero-win](https://github.com/leolobato/prospero-win) commit 86d1917; `ntdll.prx` patched by `pc/vrtitle/patch_ntdll_runs.py` and `patch_ntdll_unregister.py`, `kernel32.dll` by `patch_kernel32.py`, with the kit's [DXVK](https://github.com/doitsujin/dxvk) 2.6.2 and [vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton) 3.0.1 | LGPL-2.1-or-later; zlib; LGPL-2.1-or-later |
+| Wine from [Playden](https://github.com/leolobato/playden-ps5)'s runtime kit 0.12 (`kit012`, for Quest games): Playden's prospero-win fork, [leolobato/prospero-win](https://github.com/leolobato/prospero-win) commit f729534, on Wine 490f6d5; `ntdll.prx` and `kernel32.dll` patched by `pc/vrtitle/patch_ntdll_runs.py` and `patch_kernel32.py` | LGPL-2.1-or-later |
 | [PC5](https://github.com/bornaradusin/PC5) v1.0.0 template prefix, with [DXVK](https://github.com/doitsujin/dxvk) 2.6.2-prospero2 and [VKD3D-Proton](https://github.com/HansKristian-Work/vkd3d-proton) 2.14.1 | LGPL-2.1; zlib; LGPL-2.1-or-later |
 | [gbe_fork](https://github.com/Detanup01/gbe_fork) release-2026_09_27, `steam_api64.dll`, unmodified, with its `LICENSE` beside it | LGPL-3.0 |
 | wineopenxr (this repo, `pc/wineopenxr/`), after Proton's design; `include/dxvk-interop.h` and `include/vkd3d-proton-interop.h` copied from [Proton](https://github.com/ValveSoftware/Proton) commit e91ca2b | GPL-3.0-or-later; LGPL-2.1-or-later (the two headers) |
 | OpenXR loader 1.1.65 (The Khronos Group), `openxr_loader.dll` | Apache-2.0 |
 | OpenXR headers (The Khronos Group), `pc/ps5xr/third_party/openxr/include` | Apache-2.0 |
 | RE7 VR Reloaded 1.0.3 (`pc/games/re7/reloaded`), the Resident Evil 7 add-on, carried as in RE7-PSVR2 | as its author released it, no licence stated |
+
+## Quest games (`venture-0201-*.zip`)
+
+Downloaded by the app the first time a Quest game needs it.
+
+| Component | License |
+| --- | --- |
+| [Venture](https://github.com/Villagers654/Venture) 0.2.0.1 by Villagers654, its Windows package as released without its launcher (`venture.exe`, `WebView2Loader.dll`); `venture-runtime.exe` patched by `quest/venture_patch.py`. The components it bundles keep the licence files it ships, and its own `licenses/THIRD_PARTY_NOTICES.md` | GPL-3.0; each bundled component as in Venture's notices |
+| `ghostvr_jitmap.dll` (this repo, `quest/jitmap/`), loaded by `venture-runtime.exe` | GPL-3.0-or-later |
+| `java/ghostvr-quest.jar` (this repo, `quest/java/`): Venture's `ApkCache.java` changed to run its steps in-process, with Ghost VR's own classes | GPL-3.0 |
 
 ## Installed with games
 

@@ -984,6 +984,143 @@ static int do_titles(void) {
   return 0;
 }
 
+// --- apk: what a Quest game is, read from its APK ---------------------------------------------------
+// A Quest game added from a folder is an APK (and its OBBs). Venture needs the package name in the
+// game's plan.json; it and the version are in the APK's AndroidManifest.xml, compiled Android XML
+// inside the zip. path=<apk> -> ok {"package","versionCode","versionName","arm64","armv7"}.
+
+static uint32_t le32(const unsigned char *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint16_t le16(const unsigned char *p) { return (uint16_t)(p[0] | p[1] << 8); }
+
+/* One entry's bytes, inflated; NULL if absent. */
+static unsigned char *zip_entry(FILE *f, const char *want, int *size, int *arm64, int *armv7) {
+  unsigned char tail[65536 + 22];
+  if (fseeko(f, 0, SEEK_END) != 0) return NULL;
+  off_t length = ftello(f), from = length > (off_t)sizeof tail ? length - (off_t)sizeof tail : 0;
+  size_t got;
+  if (fseeko(f, from, SEEK_SET) != 0 || !(got = fread(tail, 1, sizeof tail, f)) || got < 22) return NULL;
+  long eocd = -1;
+  for (long i = (long)got - 22; i >= 0; i--)
+    if (le32(tail + i) == 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) return NULL;
+  uint32_t dir_size = le32(tail + eocd + 12), dir_at = le32(tail + eocd + 16);
+  if (dir_size > 64u << 20) return NULL;
+  unsigned char *dir = malloc(dir_size ? dir_size : 1);
+  if (!dir || fseeko(f, dir_at, SEEK_SET) != 0 || fread(dir, 1, dir_size, f) != dir_size) { free(dir); return NULL; }
+  unsigned char *out = NULL;
+  for (uint32_t at = 0; at + 46 <= dir_size && le32(dir + at) == 0x02014b50;) {
+    uint16_t method = le16(dir + at + 10), name_len = le16(dir + at + 28), extra = le16(dir + at + 30), note = le16(dir + at + 32);
+    uint32_t packed = le32(dir + at + 20), plain = le32(dir + at + 24), local = le32(dir + at + 42);
+    const char *name = (const char *)dir + at + 46;
+    if (at + 46 + name_len > dir_size) break;
+    if (name_len > 18 && !strncmp(name, "lib/arm64-v8a/", 14)) *arm64 = 1;
+    if (name_len > 20 && !strncmp(name, "lib/armeabi-v7a/", 16)) *armv7 = 1;
+    if (!out && name_len == strlen(want) && !memcmp(name, want, name_len) && packed < (32u << 20) && plain < (32u << 20)) {
+      unsigned char head[30];
+      if (fseeko(f, local, SEEK_SET) == 0 && fread(head, 1, 30, f) == 30 && le32(head) == 0x04034b50 &&
+          fseeko(f, local + 30 + le16(head + 26) + le16(head + 28), SEEK_SET) == 0) {
+        unsigned char *raw = malloc(packed ? packed : 1);
+        if (raw && fread(raw, 1, packed, f) == packed) {
+          if (method == 0) { out = raw; raw = NULL; *size = (int)packed; }
+          else if (method == 8) out = (unsigned char *)stbi_zlib_decode_noheader_malloc((const char *)raw, (int)packed, size);
+        }
+        free(raw);
+      }
+    }
+    at += 46 + name_len + extra + note;
+  }
+  free(dir);
+  return out;
+}
+
+/* A string of the manifest's pool as UTF-8. */
+static void axml_string(const unsigned char *xml, int size, uint32_t pool, uint32_t index, char *out, size_t capacity) {
+  out[0] = 0;
+  if (pool + 28 > (uint32_t)size) return;
+  uint32_t count = le32(xml + pool + 8), flags = le32(xml + pool + 16), start = le32(xml + pool + 20);
+  if (index >= count || pool + 28 + 4 * (index + 1) > (uint32_t)size) return;
+  uint32_t at = pool + start + le32(xml + pool + 28 + 4 * index);
+  size_t n = 0;
+  if (flags & 0x100) {   /* UTF-8: char count, byte count (1 or 2 bytes each), bytes */
+    if (at + 2 > (uint32_t)size) return;
+    at += (xml[at] & 0x80) ? 2 : 1;
+    uint32_t bytes = xml[at];
+    if (bytes & 0x80) { bytes = ((bytes & 0x7f) << 8) | xml[at + 1]; at += 2; } else at += 1;
+    for (uint32_t i = 0; i < bytes && at + i < (uint32_t)size && n + 1 < capacity; i++) out[n++] = (char)xml[at + i];
+  } else {               /* UTF-16 */
+    if (at + 2 > (uint32_t)size) return;
+    uint32_t chars = le16(xml + at);
+    at += 2;
+    for (uint32_t i = 0; i < chars && at + 2 * i + 2 <= (uint32_t)size; i++) {
+      unsigned c = le16(xml + at + 2 * i);
+      if (c < 0x80 && n + 1 < capacity) out[n++] = (char)c;
+      else if (c < 0x800 && n + 2 < capacity) { out[n++] = (char)(0xc0 | c >> 6); out[n++] = (char)(0x80 | (c & 0x3f)); }
+      else if (n + 3 < capacity) { out[n++] = (char)(0xe0 | c >> 12); out[n++] = (char)(0x80 | ((c >> 6) & 0x3f)); out[n++] = (char)(0x80 | (c & 0x3f)); }
+    }
+  }
+  out[n] = 0;
+}
+
+static void json_text(char *out, size_t capacity, const char *in) {
+  size_t n = 0;
+  for (const unsigned char *c = (const unsigned char *)in; *c && n + 7 < capacity; c++) {
+    if (*c == '"' || *c == '\\') { out[n++] = '\\'; out[n++] = (char)*c; }
+    else if (*c < 0x20) n += (size_t)snprintf(out + n, capacity - n, "\\u%04x", *c);
+    else out[n++] = (char)*c;
+  }
+  out[n] = 0;
+}
+
+static int do_apk(void) {
+  const char *path = arg("path");
+  FILE *f = fopen(path, "rb");
+  if (!f) return fail("apk: %s: %s", path, strerror(errno));
+  int size = 0, arm64 = 0, armv7 = 0;
+  unsigned char *xml = zip_entry(f, "AndroidManifest.xml", &size, &arm64, &armv7);
+  fclose(f);
+  if (!xml || size < 8 || le16(xml) != 0x0003) { free(xml); return fail("apk: %s has no Android manifest", path); }
+  char package[256] = "", version_name[128] = "";
+  long long version_code = -1;
+  uint32_t pool = 0;
+  for (uint32_t at = 8; at + 8 <= (uint32_t)size;) {
+    uint16_t type = le16(xml + at), header = le16(xml + at + 2);
+    uint32_t chunk = le32(xml + at + 4);
+    if (chunk < 8 || at + chunk > (uint32_t)size) break;
+    if (type == 0x0001 && !pool) pool = at;
+    if (type == 0x0102 && pool && at + 36 <= (uint32_t)size) {   /* start element */
+      char element[64];
+      axml_string(xml, size, pool, le32(xml + at + 20), element, sizeof element);
+      if (!strcmp(element, "manifest")) {
+        uint16_t first = le16(xml + at + 24), step = le16(xml + at + 26), count = le16(xml + at + 28);
+        for (uint32_t i = 0; i < count; i++) {
+          uint32_t a = at + 16 + first + i * step;
+          if (a + 20 > (uint32_t)size) break;
+          char key[64];
+          axml_string(xml, size, pool, le32(xml + a + 4), key, sizeof key);
+          uint32_t raw = le32(xml + a + 8), data = le32(xml + a + 16);
+          uint8_t kind = xml[a + 15];
+          if (!strcmp(key, "package")) axml_string(xml, size, pool, raw != 0xffffffffu ? raw : data, package, sizeof package);
+          else if (!strcmp(key, "versionName") && (raw != 0xffffffffu || kind == 3))
+            axml_string(xml, size, pool, raw != 0xffffffffu ? raw : data, version_name, sizeof version_name);
+          else if (!strcmp(key, "versionCode")) version_code = kind >= 0x10 && kind <= 0x1f ? (long long)data : -1;
+        }
+        break;
+      }
+    }
+    at += type == 0x0003 ? header : chunk;
+  }
+  free(xml);
+  for (const char *c = package; *c; c++)
+    if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '.' || *c == '_'))
+      return fail("apk: %s: odd package name", path);
+  if (!package[0]) return fail("apk: %s: no package name in its manifest", path);
+  char name_json[256];
+  json_text(name_json, sizeof name_json, version_name);
+  say("ok {\"package\":\"%s\",\"versionCode\":%lld,\"versionName\":\"%s\",\"arm64\":%s,\"armv7\":%s}", package,
+      version_code < 0 ? 0 : version_code, name_json, arm64 ? "true" : "false", armv7 ? "true" : "false");
+  return 0;
+}
+
 int main(void) {
   signal(SIGPIPE, SIG_IGN);
   char line[PATH_MAX * 2 + 64], verb[32];
@@ -999,6 +1136,7 @@ int main(void) {
   static const struct { const char *name; int (*run)(void); } verbs[] = {
     {"art", do_art}, {"copy", do_copy}, {"allow", do_allow}, {"remove", do_remove}, {"rmtree", do_rmtree}, {"launch", do_launch},
     {"api", do_api}, {"exports", do_exports}, {"clips", do_clips}, {"crashes", do_crashes}, {"titles", do_titles},
+    {"apk", do_apk},
   };
   for (size_t i = 0; i < sizeof verbs / sizeof verbs[0]; i++)
     if (!strcmp(verb, verbs[i].name)) return verbs[i].run();

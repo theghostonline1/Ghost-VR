@@ -1,23 +1,33 @@
 #!/usr/bin/env bash
-# Builds prospero-win v0.2.0's title (eboot.bin) on macOS, the way
+# Builds the prospero-win title (eboot.bin) on macOS, the way the fork's
 # tools/build_native.sh does on Linux: boilerplate 9c0b994's link layout,
 # CRT and native tool, payload SDK v0.42, clang 18 (Homebrew llvm@18).
 #
 #   build_title.sh <out dir> [extra cflags...]
 #
 # Extra cflags carry the VR title's switches (-DPW_VR_TITLE=1 ...).
+# The source is pc/upstream.json's prospero_win revision (Playden's fork:
+# upstream's releases plus the fixes Playden's kits carry) with this repo's
+# title patch. The source list comes from that revision's own build script,
+# so files a newer prospero-win adds are built without a change here.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 pcvr=$(cd -- "$here/.." && pwd)
-# The source: PW_SOURCE as it is, or a fresh worktree of prospero-win v0.2.0 with
+lock() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d[sys.argv[2]][sys.argv[3]])' \
+    "$pcvr/upstream.json" "$1" "$2"; }
+# The source: PW_SOURCE as it is, or a fresh worktree of the pinned revision with
 # this repo's title patch, removed afterwards. Never a shared, already-patched
 # tree: one title's patch left there once shipped in another title (LESSONS).
 if [[ -n ${PW_SOURCE:-} ]]; then
     root=$PW_SOURCE
 else
-    base=$pcvr/prospero-win-v020
+    base=$pcvr/prospero-win
+    rev=$(lock prospero_win revision)
+    [[ -d $base/.git || -f $base/.git ]] || git clone --quiet "$(lock prospero_win repo)" "$base"
+    git -C "$base" cat-file -e "$rev^{commit}" 2>/dev/null ||
+        git -C "$base" fetch --quiet "$(lock prospero_win repo)" "$rev"
     root=$(mktemp -d "${TMPDIR:-/tmp}/pw-title.XXXXXX")
-    git -C "$base" worktree add --quiet --detach "$root" HEAD
+    git -C "$base" worktree add --quiet --detach "$root" "$rev"
     trap 'git -C "$base" worktree remove --force "$root"' EXIT
     git -C "$root" apply "$here/patches/0001-prospero-win-vr-title.patch"
 fi
@@ -29,6 +39,8 @@ sdk=$PS5_PAYLOAD_SDK
 native=$foundation/tooling/native
 tool=$foundation/build/host/ps5-native-tool
 layout=$native/ps5-pie-high.ld
+pin=$(sed -n 's/^pin=//p' "$root/tools/build_native.sh")
+[[ $pin == 9c0b994* ]] || { echo "prospero-win now pins foundation $pin: add it to deps.sh" >&2; exit 2; }
 out=$1; shift
 extra=("$@")
 build=$out/obj
@@ -36,23 +48,25 @@ rm -rf -- "$build"; mkdir -p "$build/import-stubs"
 
 cc=(sh "$foundation/tooling/prospero-clang18")
 build_id=$(git -C "$root" rev-parse --short HEAD)-vr
-common=(-DPW_BUILD_ID=\""$build_id"\" -ffile-prefix-map="$root"=prospero-win -O2 -Wall -Wextra -Werror -ffunction-sections -fdata-sections
+common=(-DPW_BUILD_ID=\""$build_id"\" -ffile-prefix-map="$root"=prospero-win -O2 -Wall -Wextra -Werror
+        -ffunction-sections -fdata-sections
         -I"$root/include" -I"$root/src" -I"$root/native" -I"$root/native/ps5log"
+        -I"$root/third_party/mbedtls-publication/include" -I"$root/third_party/mbedtls-publication"
+        -DMBEDTLS_CONFIG_FILE=\"pw_publication_config.h\" -DPW_MANAGED_DESCRIPTOR_REQUIRED=0
         -DPW_WINE64_SCRIPT=0 -DPW_WINE64_SECONDS=0 -DPW_WINE64_SCRIPT_CYCLES=2 -DPW_WINE64_WAIT_WATCHDOG=0
+        -DPW_FIXED_PROFILE=\"\" -DPW_WINE64_ROOT_DATA=\"/data/prospero-win\"
+        -DPW_WINE64_ROOT_SANDBOX=\"/download0/prospero-win\" -DPW_TITLE_PROBE=0
         "${extra[@]}")
-sources=(
-    native/wine64_main.c native/pw_diagnostics.c native/pw_audio_ps5.c native/pw_pad_ps5.c native/pw_agc_ps5.c
-    native/pw_agc_submit_lifecycle.c native/pw_videoout_ps5.c native/pw_data_mount.c
-    native/pw_lapy_elevation.c
-    native/pw_wine_display.c native/pw_wine_library.c native/pw_hid_ps5.c native/pw_wine_prefix.c
-    src/pw_result.c src/pw_wine_start.c src/pw_wine_launch.c src/pw_game_profile.c src/pw_prefix_temp.c
-    src/pw_app_profile.c src/pw_profile_catalog.c src/pw_launcher_render.c src/pw_present.c
-    src/pw_pad.c src/pw_game_menu.c src/pw_hid.c src/pw_spinner.c src/pw_script_input.c src/pw_tsc_calibrate.c
-    wine/ps5/pw_wine_prx.c
-)
+# The compiled title ID is only the fallback (the title asks the kernel); a title may name its own.
+[[ " ${extra[*]} " == *" -DPW_TITLE_ID="* ]] || common+=(-DPW_TITLE_ID=\"PPSA99995\")
+# The title's sources, as its build script lists them.
+sources=()
+while read -r word; do
+    [[ -n $word ]] && sources+=("$word")
+done < <(awk '/^sources=\(/{f=1;next} f&&/^\)/{exit} f' "$root/tools/build_native.sh" | tr -s ' \t' '\n\n')
+(( ${#sources[@]} > 20 )) || { echo "no source list in $root/tools/build_native.sh" >&2; exit 2; }
 objects=()
 for source in "${sources[@]}"; do
-    [[ -f $root/$source ]] || continue   # v0.2.0 may not have every later file
     object="$build/${source//\//_}.o"
     "${cc[@]}" -std=c11 "${common[@]}" -c "$root/$source" -o "$object"
     objects+=("$object")
@@ -71,13 +85,13 @@ objects+=("$build/ps5log.o" "$build/ps5log_ps5_net.o" ${PW_EXTRA_OBJECTS:-})
     -o "$build/import-stubs/libSceAgcDriver.so" "$build/agc-driver-import.o"
 
 # lld binds each import to the first library that defines it, and the SDK's
-# libkernel_stub_weak.so (soname libkernel_web.sprx), libkernel_sys.so and
-# libkernel_web.so define what libkernel.so does. A glob that sorts them first
-# (Homebrew bash 5.3 does) gives a title that crashes at its first kernel call
-# on FW 12.40, so they are left out.
-sdk_libs=()
+# other libkernel stubs (libkernel_stub_weak.so is soname libkernel_web.sprx,
+# libkernel_sys.so, libkernel_web.so) define what libkernel.so does. A title
+# that binds to them crashes at its first kernel call (FW 12.40, 13.60), so
+# libkernel.so goes first and the others are left out, as build_native.sh does.
+sdk_libs=("$sdk/target/lib/libkernel.so")
 for library in "$sdk"/target/lib/*.so; do
-    case ${library##*/} in *_stub_weak.so|libkernel_sys.so|libkernel_web.so) ;; *) sdk_libs+=("$library") ;; esac
+    case ${library##*/} in libkernel*.so) ;; *) sdk_libs+=("$library") ;; esac
 done
 "$sdk/bin/prospero-lld" -T "$layout" --eh-frame-hdr -e _start \
     -o "$build/llvm-pie.elf" "$build/app_crt.o" "${objects[@]}" \
@@ -91,4 +105,5 @@ done
 /opt/homebrew/opt/llvm@18/bin/llvm-readelf --dyn-syms "$build/llvm-pie.elf" |
     awk '$7 == "UND" { print $8 }' | sort -u > "$build/PW_DYNAMIC_IMPORTS.txt"
 ! grep -qx strcasestr "$build/PW_DYNAMIC_IMPORTS.txt" || { echo "strcasestr is banned" >&2; exit 2; }
+git -C "$root" rev-parse HEAD > "$out/PROSPERO_WIN_REVISION"
 shasum -a 256 "$out/eboot.bin"

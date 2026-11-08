@@ -12,7 +12,8 @@ const source = join(here, '../../app/ghost-vr/src/data');
 const temp = mkdtempSync(join(tmpdir(), 'gv-entry-'));
 const data = readFileSync(join(source, 'gamedata.json'), 'utf8');
 const code = readFileSync(join(source, 'entry.js'), 'utf8').replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;')
-  .replace("import GAME_DATA from './gamedata.json';", `const GAME_DATA = ${data};`);
+  .replace("import GAME_DATA from './gamedata.json';", `const GAME_DATA = ${data};`)
+  .replace("import RELEASE from './runtimes.json';", "const RELEASE = {current: 'kit020'};");
 writeFileSync(join(temp, 'entry.mjs'), code);
 const {makeEntry, entryIni, paramJson} = await import(join(temp, 'entry.mjs'));
 
@@ -37,7 +38,7 @@ const re9 = entryIni(entry({k: 'steam:3764200', n: 'Resident Evil Requiem', i: {
 expect('Requiem: class only', re9.includes('dinput8=n,b;mfreadwrite=n') && has(re9, 'runtime = pw020') &&
   has(re9, 're2_fw_config.txt VR_ForceAntiAliasing=false') && has(re9, 'profile = fake79003'));
 expect('RE7 DLC prefix', has(ini7, 'dlc_prefix = re_dlc_stm_'));
-expect('REFramework stays on its first Wine', has(ini7, 'runtime = pw020'));
+expect('REFramework stays on pw020 (kit020: TLS on the driver thread)', has(ini7, 'runtime = pw020'));
 
 const hla = entry({k: 'steam:546560', n: 'Half-Life: Alyx', i: {steam: 546560}}, 'openvr', 'game/bin/win64/hlvr.exe');
 const iniH = entryIni(hla);
@@ -45,7 +46,7 @@ expect('OpenComposite: DXVK_NO_VR', has(iniH, 'DXVK_NO_VR=1'));
 expect('OpenComposite: override', iniH.includes('openvr_api=n'));
 expect('HL:A options are data', iniH.includes('args = -vr -novid'));
 expect('HL:A Steam folder', has(iniH, 'steam_dir = game/bin/win64'));
-expect('HL:A on the newer Wine', has(iniH, 'runtime = kit012'));
+expect('HL:A on the current runtime', has(iniH, 'runtime = kit020'));
 
 const plain = entry({k: 'steam:450390', n: 'The Lab\nInjected = x', i: {steam: 450390}}, 'openvr', 'TheLab.exe');
 const iniP = entryIni(plain);
@@ -69,5 +70,18 @@ const modEntry = makeEntry({k: 'steam:681280', n: 'Descenders', i: {steam: 68128
   {dir: '/data/pcvr/Descenders', exe: 'Descenders.exe', method: 'mod', tile: 'FAKE79004', overrides: 'winhttp=n,b', args: '-vrmode OpenVR'});
 expect('mod: OpenComposite and the recipe overrides', modEntry.overrides.endsWith(';openvr_api=n;winhttp=n,b'));
 expect('mod: recipe arguments', modEntry.args === '-vrmode OpenVR' && entryIni(modEntry).includes('method = mod'));
+// A Quest game: Venture from the shared runtime folder, the game's folder (spaces and all) in its arguments.
+const quest = makeEntry({k: 'quest:open-brush', n: 'Open Brush', i: {steam: 1634870}},
+  {dir: '/mnt/ext1/Quest Games/Open Brush', exe: 'OpenBrush_Quest_2.32.0.apk', method: 'quest', tile: 'FAKE79005'},
+  '/data/ghostvr/runtime');
+const questIni = entryIni(quest);
+expect('quest: Venture from its runtime folder', quest.dir === '/data/ghostvr/runtime/venture-0201' &&
+  quest.exe === 'venture-runtime.exe');
+expect('quest: worker, game folder and log', quest.args ===
+  '--runtime-worker --game "Z:\\mnt\\ext1\\Quest Games\\Open Brush" --log "Z:\\mnt\\ext1\\Quest Games\\Open Brush\\venture.log"');
+expect('quest: no Steam emulator', quest.steam_appid === '' && has(questIni, 'steam_appid = '));
+expect('quest: on the default Wine', quest.runtime === 'kit012' && has(questIni, 'method = quest'));
+const nested = makeEntry({k: 'quest:x', n: 'X', i: {}}, {dir: '/data/q', exe: 'com.x/base.apk', method: 'quest', tile: 'FAKE79006'});
+expect('quest: an APK in a subfolder is the game folder', nested.args.startsWith('--runtime-worker --game "Z:\\data\\q\\com.x"'));
 console.log(failed ? `${failed} failed` : 'entry: all passed');
 process.exit(failed ? 1 : 0);

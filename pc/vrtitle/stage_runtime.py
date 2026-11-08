@@ -3,7 +3,7 @@
 # Copyright (C) 2026 theghostonline
 """The shared PC VR runtime, /data/ghostvr/runtime/<name> on the console:
 
-  win/                 Wine and Mesa, with wineopenxr; tiles hard-link this folder as app0/win
+  win/                 Wine, Mesa and OpenAL Soft, with wineopenxr; tile shells load it from here
   pcvr/prefix          the template prefix a game's own prefix is copied from
   pcvr/prefix-update   the prefix's files that follow the runtime (wineopenxr)
   pcvr/steam           the Steam API emulator
@@ -12,11 +12,14 @@
 
 stage.py already makes all of this for a tile: this runs it once with no game and moves the parts.
 """
-import os, shutil, subprocess, sys
+import json, os, shutil, subprocess, sys
 
 here = os.path.dirname(os.path.abspath(__file__))
 pc = os.path.dirname(here)
 RUNTIMES = {'pw020': [], 'kit012': ['--runtime', os.path.join(pc, 'dl', 'playden-kit-0.12-runtime')]}
+# The current one: pc/upstream.json's kit (deps.sh fetches it to dl/<kit zip name>-runtime).
+KIT = json.load(open(os.path.join(pc, 'upstream.json')))['kit']
+RUNTIMES[KIT['name']] = ['--runtime', os.path.join(pc, 'dl', os.path.basename(KIT['url'])[:-4] + '-runtime')]
 
 
 def main():

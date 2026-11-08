@@ -7,7 +7,7 @@
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 pcvr=$(cd -- "$here/.." && pwd)
-pw=$pcvr/prospero-win-v020
+pw=$pcvr/prospero-win-src   # the locked prospero-win revision, unpatched (deps.sh)
 ps5xr=${PS5XR_ROOT:-$( [ -d "$pcvr/ps5xr" ] && echo "$pcvr/ps5xr" || echo "$pcvr/../ps5xr" )}
 core=${GVR_CORE:-$pcvr/../core}
 foundation=$pcvr/refs/boilerplate-3059751

@@ -34,14 +34,14 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {coverOf, loadHero} from '../art.js';", 'const coverOf = () => null, loadHero = () => null;')
   .replace("import {typeOf} from '../theme.js';", 'const typeOf = () => null;')
   .replace("import {DATA_DIR, note, prefs} from './state.js';", "const DATA_DIR = '/data/ghostvr', note = text => globalThis.__gv.notes.push(text), prefs = {};")
-  .replace("import {makeEntry, entryIni, paramJson, gameData, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED} from './entry.js';",
-    "const makeEntry = null, entryIni = null, paramJson = null, gameData = () => ({}), OLD_WINEDEBUG = ['err+all,+loaddll'], WINEDEBUG = 'err+all,+loaddll,+dialog,+msgbox', OVERRIDES_ADDED = ['vulkan-1=b'], SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']};")
+  .replace("import {makeEntry, entryIni, paramJson, gameData, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE} from './entry.js';",
+    "const makeEntry = null, entryIni = null, paramJson = null, gameData = () => ({}), OLD_WINEDEBUG = ['err+all,+loaddll'], WINEDEBUG = 'err+all,+loaddll,+dialog,+msgbox', OVERRIDES_ADDED = ['vulkan-1=b'], SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']}, RUNTIME = {refw: 'pw020', quest: 'kit012', default: 'kit020'}, VENTURE = 'venture-0201', VENTURE_EXE = 'venture-runtime.exe';")
   .replace("import {tool} from './engine.js';", 'const tool = async (name, args) => { globalThis.__gv.tools.push([name, args]); };')
   .replace("import {gameBySteam} from '../catalog/index.js';", 'const gameBySteam = () => null;')
   .replace("import {UEVR_PROFILE, withTopSettings} from './uevr.js';", "const UEVR_PROFILE = 'uevr-profile', withTopSettings = x => x;")
-  .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {};')
+  .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {runtimes: {kit020: [], pw020: []}};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshOverrides, refreshSound, refreshLaunchArgs, reclaimTileWine, refreshSettings, setOsd, osdOn, shellBehind, openRuntimes, ntdllFor} = await import(join(temp, 'tiles.mjs'));
+const {registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshOverrides, refreshSound, refreshLaunchArgs, reclaimTileWine, refreshSettings, setOsd, osdOn, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -62,6 +62,9 @@ expect('a removed tile\'s leftover row counts as gone', await registration('FAKE
 dirs.set('/data/ghostvr/games', ['FAKE79000']);
 games = [row('FAKE79000'), row('FAKE79001', {path: '/data/elsewhere/FAKE79001'})];
 expect('a free number skips ShadowMount\'s rows', await freeTitle() === 'FAKE79002');
+dirs.set('/data/prospero-win/prefixes', ['fake79002', 'hla', 'xrtest']);
+expect('a removed tile\'s Wine prefix keeps its number taken', await freeTitle() === 'FAKE79003');
+dirs.delete('/data/prospero-win/prefixes');
 
 // 58: prospero-win's index named none of the tiles, so the shell opened its launcher
 dirs.set('/data/ghostvr/games', ['FAKE79000', 'FAKE79001']);
@@ -151,6 +154,28 @@ files.set('/data/ghostvr/games/FAKE79003/entry.ini', '[game]\nmethod = refw\nste
 const RE2 = {'steam:883710': {settings: ['re2_fw_config.txt VR_AlternateFrameRendering=true']}};
 expect('settings: the game\'s own data line too (RE2 AFR), with the class line', refreshSettings(['FAKE79003'], key => RE2[key]).join() === 'FAKE79003' &&
   files.get('/data/ghostvr/games/FAKE79003/entry.ini').includes('FirstPerson_Enabled=true\nre2_fw_config.txt VR_AlternateFrameRendering=true\nre2_fw_config.txt VR_ForceAntiAliasing=false'));
+// prospero-win moved on (kit020): tiles on older runtimes move once the new one is in, and only then
+// take the kit's shell; runtimes no tile names go.
+files.set('/data/ghostvr/games/FAKE79000/entry.ini', '[game]\nmethod = refw\nruntime = kit012\n');
+files.set('/data/ghostvr/games/FAKE79001/entry.ini', '[game]\nmethod = openvr\nruntime = kit012\n');
+files.set('/data/ghostvr/games/FAKE79002/entry.ini', '[game]\nmethod = uevr\nruntime = kit020\n');
+files.set('/data/ghostvr/games/FAKE79004/entry.ini', '[game]\nmethod = quest\nruntime = kit012\n');
+expect('runtime: a Quest tile stays on kit012', runtimeMoves(['FAKE79004']).length === 0);
+const three = ['FAKE79000', 'FAKE79001', 'FAKE79002'];
+expect('runtime: tiles on older runtimes are found', JSON.stringify(runtimeMoves(three)) ===
+  JSON.stringify([{title: 'FAKE79000', from: 'kit012', to: 'pw020'}, {title: 'FAKE79001', from: 'kit012', to: 'kit020'}]));
+for (const t of three) files.set(`/data/homebrew/${t}/eboot.bin`, 'eboot');
+expect('shell: a tile still on an older runtime keeps its shell', shellBehind(three, '1800000').join() === '/data/homebrew/FAKE79002');
+expect('runtime: nothing moves before the runtime is in', switchRuntimes(runtimeMoves(three), () => false).length === 0 &&
+  files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes('runtime = kit012'));
+expect('runtime: moved once it is in', switchRuntimes(runtimeMoves(three), name => name === 'kit020' || name === 'pw020').length === 2 &&
+  files.get('/data/ghostvr/games/FAKE79000/entry.ini') === '[game]\nmethod = refw\nruntime = pw020\n' &&
+  files.get('/data/ghostvr/games/FAKE79001/entry.ini') === '[game]\nmethod = openvr\nruntime = kit020\n' && runtimeMoves(three).length === 0);
+expect('shell: then every tile takes the kit\'s shell', shellBehind(three, '1800000').length === 3);
+dirs.set('/data/ghostvr/runtime', ['pw020', 'kit012', 'kit020', 'kit020.part', 'venture-0201']);
+files.set('/data/ghostvr/games/FAKE79000/entry.ini', '[game]\nmethod = refw\nruntime = pw020\n');
+expect('runtime: Wine runtimes no tile names go (not the current one), nothing else', retiredRuntimes(three, name => name !== 'venture-0201').join() === 'kit012');
+expect('runtime: a kept runtime no tile uses goes too', retiredRuntimes(['FAKE79001'], name => name !== 'venture-0201').join() === 'pw020,kit012');
 // Reports 133-156 (0.9.11): every file of a runtime the unpacker wrote is opened to the games, once,
 // folders included; a runtime with the mark, or with no Wine, is left alone.
 dirs.set('/data/ghostvr/runtime', ['pw020', 'kit012', 'venture-0201', 'kit012.part']);

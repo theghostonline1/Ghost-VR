@@ -13,7 +13,7 @@ import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';
 import {coverOf, loadHero} from '../art.js';
 import {typeOf} from '../theme.js';
 import {DATA_DIR, note, prefs} from './state.js';
-import {makeEntry, entryIni, paramJson, gameData, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED} from './entry.js';
+import {makeEntry, entryIni, paramJson, gameData, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE} from './entry.js';
 import {tool} from './engine.js';
 import {gameBySteam} from '../catalog/index.js';
 import {UEVR_PROFILE, withTopSettings} from './uevr.js';
@@ -25,6 +25,8 @@ export const GAMES = `${DATA_DIR}/games`;
 const RUNTIMES = `${DATA_DIR}/runtime`;
 const ALLOW_LIST = `${DATA_DIR}/title-rule/allow-list`;
 const TRASH = `${DATA_DIR}/trash`;
+// prospero-win's Wine prefixes, one per profile (a tile's profile is its number in lower case).
+const PREFIXES = '/data/prospero-win/prefixes';
 const SHELL = '/app0/data/kit/shell.zip';
 const SHADOWMOUNT = 'http://127.0.0.1:10101';
 const FIRST = 79000;
@@ -82,9 +84,13 @@ async function register(title) {
 
 /** A tile number nothing uses: no folder of ours or the console's, and no row in ShadowMount's list,
  * which keeps rows for titles whose folders are gone or elsewhere (report 70: "Another title already
- * uses FAKE79002" on a new install, where only the folders had been checked). */
+ * uses FAKE79002" on a new install, where only the folders had been checked). Nor a number whose Wine
+ * prefix is still there: a tile's prefix is named after it and outlives Remove (the game's saves are in
+ * it), and the shell only sets a prefix up when there is none, so a new game would start in the old
+ * one's registry and files (11-08: a Quest game reusing FAKE79004 got a prefix without PS5XR). */
 async function freeTitle() {
-  const taken = new Set([...names(GAMES), ...names(HOMEBREW), ...names('/user/app')]);
+  const taken = new Set([...names(GAMES), ...names(HOMEBREW), ...names('/user/app'),
+    ...names(PREFIXES).filter(name => /^fake79\d{3}$/.test(name)).map(name => name.toUpperCase())]);
   try {
     const list = await shadowMount('/api/v1/games');
     for (const row of Array.isArray(list?.games) ? list.games : []) if (row?.title_id) taken.add(row.title_id);
@@ -191,7 +197,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '0.9.12-1';
+const FIX = '0.9.13-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 // The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
 // a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
@@ -426,6 +432,64 @@ async function applyWininetFix() {
   note(`wininet fix: ${targets.length} copies (${targets.map(dir => dir.split('/').slice(0, 5).join('/')).join(', ')})`);
 }
 
+// prospero-win moves on (pc/upstream.json, tools/upstream): a tile follows the runtime its method is on
+// in this release (entry.js RUNTIME). The runtime downloads in the background as the app starts; a tile
+// changes runtime, and only then takes the kit's shell (built for that runtime's Wine), once the runtime
+// is all in, so a stopped download leaves every tile as it was. Runtimes no tile names any more go
+// afterwards (about 800 MB each).
+const lineOf = (text, key) => new RegExp(`^${key}[ \\t]*=[ \\t]*(\\S+)`, 'm').exec(text)?.[1];
+const runtimeReady = name => FileSystem.exists(`${RUNTIMES}/${name}/win/wine/lib/wine/x86_64-unix/ntdll.prx`);
+
+/** Tiles on a runtime other than the one their method is on now: {title, from, to}. */
+export function runtimeMoves(titles = gameTitles()) {
+  return titles.map(title => {
+    const text = textOf(`${GAMES}/${title}/entry.ini`);
+    return {title, from: lineOf(text, 'runtime'), to: RUNTIME[lineOf(text, 'method')] || RUNTIME.default};
+  }).filter(move => move.from && move.from !== move.to);
+}
+
+/** Moves the tiles whose runtime is in; returns the moved titles. */
+export function switchRuntimes(moves = runtimeMoves(), ready = runtimeReady) {
+  const done = [];
+  for (const {title, from, to} of moves) {
+    if (!ready(to)) continue;
+    const path = `${GAMES}/${title}/entry.ini`;
+    FileSystem.writeFile(path, textOf(path).replace(/^runtime[ \t]*=.*$/m, `runtime = ${to}`), {sync: true});
+    done.push(`${title} ${from}->${to}`);
+  }
+  if (done.length) note(`runtime: ${done.join(', ')}`);
+  return done;
+}
+
+/** prospero-win runtimes (a folder with Wine's ntdll) that no tile names, other than the current one: a
+ * kept runtime (pw020 for REFramework, kit012 for Quest) comes down again when a game needs it, rather
+ * than holding 800 MB on every console. Never another kind of folder kept there (Venture, for Quest
+ * games, is a Windows program's folder). */
+export function retiredRuntimes(titles = gameTitles(), ready = runtimeReady) {
+  const used = new Set([RUNTIME.default,
+    ...titles.map(title => lineOf(textOf(`${GAMES}/${title}/entry.ini`), 'runtime'))]);
+  return names(RUNTIMES).filter(name => !name.includes('.') && !used.has(name) && ready(name));
+}
+
+async function moveRuntimes() {
+  for (const to of new Set(runtimeMoves().map(move => move.to))) {
+    try {
+      await ensureRuntime(to, () => {});
+    } catch (error) {
+      note(`runtime ${to}: ${error?.message || error}`);
+    }
+  }
+  switchRuntimes();
+  if (runtimeMoves().length) return;
+  for (const name of retiredRuntimes()) {
+    const retired = `${TRASH}/runtime-${name}-${Date.now()}`;
+    FileSystem.mkdir(TRASH, {recursive: true});
+    FileSystem.rename(`${RUNTIMES}/${name}`, retired);
+    await tool('rmtree', {path: retired});
+    note(`runtime ${name} removed (no tile uses it)`);
+  }
+}
+
 // The shell (eboot.bin and its helpers, kit shell.zip) is unpacked into a tile only when the tile is
 // made, so a shell fix never reached a tile already on Home (gbe_fork's settings are written by it:
 // HARD BULLET's "Not Logged On"). Each tile's mark names the shell.zip it has, by the zip's size.
@@ -451,10 +515,11 @@ export async function reclaimTileWine(titles = gameTitles(), level = shellLevel(
   return done;
 }
 
-/** Tiles whose shell isn't the kit's. */
+/** Tiles whose shell isn't the kit's, among those on their runtime (the kit's shell is built for it). */
 export function shellBehind(titles = gameTitles(), level = shellLevel()) {
   if (level === '-1') return [];
-  return titles.map(title => `${HOMEBREW}/${title}`)
+  const moving = new Set(runtimeMoves(titles).map(move => move.title));
+  return titles.filter(title => !moving.has(title)).map(title => `${HOMEBREW}/${title}`)
     .filter(tile => FileSystem.exists(`${tile}/eboot.bin`) && textOf(`${tile}/${SHELL_MARK}`).trim() !== level);
 }
 
@@ -481,6 +546,11 @@ export async function applyRuntimeFix() {
     await applyWininetFix();
   } catch (error) {
     note(`wininet fix: ${error?.message || error}`);
+  }
+  try {
+    await moveRuntimes();
+  } catch (error) {
+    note(`runtime move: ${error?.message || error}`);
   }
   try {
     await applyShellFix();
@@ -545,13 +615,25 @@ export async function applyRuntimeFix() {
 // comes from the release's own files the first time a PC game needs it: runtimes.json, which
 // engine/release.py writes with each file's size and SHA-256. It is unpacked beside its place and
 // renamed in, so a stopped download never looks like a runtime; a newer release's runtime replaces it.
-async function ensureRuntime(name, progress) {
+const fetching = {};
+function ensureRuntime(name, progress, probe = 'win') {
+  fetching[name] ||= fetchRuntime(name, progress, probe).finally(() => { delete fetching[name]; });
+  return fetching[name];
+}
+
+async function fetchRuntime(name, progress, probe) {
   const root = `${RUNTIMES}/${name}`;
   const mark = `${root}/.ghostvr-runtime`;
-  if (FileSystem.exists(`${root}/win`) && (!FileSystem.exists(mark) || textOf(mark) === RELEASE.tag)) return;
   const files = RELEASE.runtimes?.[name];
+  // The PC runtimes are marked with the release they came from: a runtime kept from an older release
+  // (pc/upstream.json keep) lists its parts by full URL and its mark is that release's tag, so a newer app
+  // doesn't download it again. Venture (published with a later release, its files named by version) is
+  // marked with its file names, so a new Venture build replaces the old one.
+  const version = probe !== 'win' ? (files || []).map(file => file.name).join(' ') || RELEASE.tag
+    : files?.[0]?.url ? files[0].url.split('/').slice(-2, -1)[0] : RELEASE.tag;
+  if (FileSystem.exists(`${root}/${probe}`) && (!FileSystem.exists(mark) || textOf(mark) === version)) return;
   if (!ON_CONSOLE) return;
-  if (!files?.length) throw new Error(`Ghost VR’s PC runtime (${name}) isn’t on this console`);
+  if (!files?.length) throw new Error(`Ghost VR’s ${probe === 'win' ? 'PC runtime' : 'Quest runtime'} (${name}) isn’t on this console`);
   const folder = `${DATA_DIR}/downloads`;
   FileSystem.mkdir(folder, {recursive: true});
   const total = files.reduce((sum, file) => sum + file.bytes, 0);
@@ -559,7 +641,7 @@ async function ensureRuntime(name, progress) {
   const zips = [];
   for (const file of files) {
     const destination = `${folder}/${file.name}`;
-    const task = Downloads.enqueue({url: `${RELEASE.base}/${file.name}`, destination, rejectHtml: true,
+    const task = Downloads.enqueue({url: file.url || `${RELEASE.base}/${file.name}`, destination, rejectHtml: true,
       recoverCompleted: true, expectedBytes: file.bytes, sha256: file.sha256});
     const off = task.subscribe(snap => progress(0.4 + 0.12 * (before + (snap.written || 0)) / total));
     try { await task.done; } finally { off(); }
@@ -581,7 +663,7 @@ async function ensureRuntime(name, progress) {
     mergeInto(piece, stage);
     FileSystem.removeTree(piece);
   }
-  FileSystem.writeFile(`${stage}/.ghostvr-runtime`, RELEASE.tag, {sync: true});
+  FileSystem.writeFile(`${stage}/.ghostvr-runtime`, version, {sync: true});
   FileSystem.writeFile(`${stage}/${OPEN_MARK}`, String(openTree(stage)), {sync: true});
   const retired = `${TRASH}/runtime-${name}-${Date.now()}`;
   if (FileSystem.exists(root)) {
@@ -591,7 +673,7 @@ async function ensureRuntime(name, progress) {
   FileSystem.rename(stage, root);
   if (FileSystem.exists(retired)) await tool('rmtree', {path: retired});
   for (const zip of zips) for (const path of [zip, `${zip}.complete`, `${zip}.resume`]) if (FileSystem.exists(path)) FileSystem.remove(path);
-  note(`runtime ${name} ${RELEASE.tag} installed`);
+  note(`runtime ${name} ${version} installed`);
 }
 
 async function buildTile(game, record, title, progress) {
@@ -605,7 +687,7 @@ async function buildTile(game, record, title, progress) {
   const face = faceOf();
   const installed = record.tile ? await registration(title).catch(() => null) === 'ready' : false;
 
-  const entry = makeEntry(game, {...record, tile: title});
+  const entry = makeEntry(game, {...record, tile: title}, RUNTIMES);
   if (prefs.tvSound && !entry.env.includes(TV_SOUND)) entry.env = [...entry.env, TV_SOUND];
   const ini = entryIni(entry);
   FileSystem.writeFile(`${home}/entry.ini`, ini, {sync: true});
@@ -624,6 +706,8 @@ async function buildTile(game, record, title, progress) {
   progress(0.4);
 
   await ensureRuntime(entry.runtime, progress);
+  // A Quest game: Venture too (about 90 MB), beside the PC runtime it runs on.
+  if (record.method === 'quest') await ensureRuntime(VENTURE, progress, VENTURE_EXE);
   await applyRuntimeFix();
   // The shell loads Wine from the runtime's folder (0.9.10): no 414 MB copy per tile.
   const wine = `${RUNTIMES}/${entry.runtime}/win`;

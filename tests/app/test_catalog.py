@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-TYPES = {"psvr", "ps5vr", "openvr", "openxr", "uevr", "refw", "realvr", "mod", "other"}
+TYPES = {"psvr", "ps5vr", "openvr", "openxr", "uevr", "refw", "realvr", "mod", "quest", "other"}
 STATUS = {"works", "fails", "untested", "parked"}
 
 
@@ -17,7 +17,7 @@ def main():
     games = heads + [v for g in heads for v in g.get("v", [])]
     errors = []
     for head in heads:
-        names = {"psvr": "ps4", "ps5vr": "ps5"}
+        names = {"psvr": "ps4", "ps5vr": "ps5", "quest": "quest"}
         kinds = [names.get(g["t"], "pc") for g in [head] + head.get("v", [])]
         if len(kinds) != len(set(kinds)):
             errors.append(f"{head['k']}: two versions for one platform")

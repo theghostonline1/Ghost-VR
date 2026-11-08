@@ -15,3 +15,4 @@ engine/out/
 app/ghost-vr/data/kit/
 pc/out/
 tests/local.env
+quest/out/

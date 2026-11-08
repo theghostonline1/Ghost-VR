@@ -4,7 +4,7 @@
 // values as classes): the card band, focus ring, glows and the controller's light follow it. PS VR2
 // is white like a PS5 box's band, so what sits on it is dark (ink).
 
-export const TYPE_ORDER = ['psvr', 'ps5vr', 'openvr', 'openxr', 'uevr', 'refw', 'realvr', 'mod', 'other'];
+export const TYPE_ORDER = ['psvr', 'ps5vr', 'openvr', 'openxr', 'uevr', 'refw', 'realvr', 'mod', 'quest', 'other'];
 
 export const TYPES = {
   psvr: {label: 'PS VR', band: 'PS VR', color: '#3d7dff', rgb: [61, 125, 255], section: 'PS VR'},
@@ -15,6 +15,7 @@ export const TYPES = {
   refw: {label: 'REFramework', band: 'REFRAMEWORK', color: '#f04848', rgb: [240, 72, 72], section: 'REFramework'},
   realvr: {label: 'R.E.A.L. VR', band: 'R.E.A.L. VR', color: '#f0479a', rgb: [240, 71, 154], section: 'R.E.A.L. VR'},
   mod: {label: 'VR mod', band: 'VR MOD', color: '#c6e03a', rgb: [198, 224, 58], section: 'VR mods (Flat2VR)', ink: '#0d0c16'},
+  quest: {label: 'Quest', band: 'QUEST', color: '#a77bff', rgb: [167, 123, 255], section: 'Quest (Venture, experimental)'},
   other: {label: 'Other', band: 'OTHER', color: '#f5b82e', rgb: [245, 184, 46], section: 'More VR'},
 };
 

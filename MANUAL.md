@@ -155,6 +155,13 @@ Games from your own Steam account start without the Steam client: Ghost VR puts 
 place, and knows the launch options Steam would use for over 1,100 VR games (like the `-vr` some need
 to start in VR). Your saves stay yours.
 
+### Viveport games
+
+A Viveport game runs like any other PC game: copy its folder over and use **Add from a folder**.
+Some Viveport games have Viveport's licence check, which waits for the Viveport app. A PS5 can't run
+that app, so those games may stop before their menu. Ghost VR spots the check when you add the game
+and says so on its page.
+
 
 ## Flat PC games in VR
 
@@ -169,6 +176,29 @@ install the game.
 > **Picture settings for RE Engine games.** REFramework games get TAA on and film grain, chromatic aberration and depth of field off. In the lenses, those flat-screen camera effects read as noise and blur.
 
 Flat2VR packs and other VR mods are in the list too, but haven't been tested yet.
+
+
+## Quest games (experimental)
+
+Ghost VR can run Meta Quest games. A Quest game is an Android app, so Ghost VR runs it in
+**Venture**, the Quest emulator, and Venture talks to PS VR2 the way a PC game does.
+
+> **Experimental.** Open Brush, the free painting app, runs on the console at a steady 40 frames a second once it has warmed up. Other Quest games haven't been tried yet. Tell me how yours goes with **Report a problem**.
+
+1. **Get your own copy** of the game: its `.apk` and, for bigger games, its `.obb` files. They come
+   from your own Quest (developer mode, then copy them off) or your own Meta library.
+2. **Put them in one folder** on the console or a USB drive, the OBB files beside the APK, as a Quest
+   keeps them.
+3. **Find the game** in Ghost VR (Library > Quest) and use **Add from a folder**.
+4. **Close Ghost VR** so its tile appears on Home, then start it from the tile.
+
+> **The first start takes a minute.** The first time, the game's Java is turned into a form the PS5 can run, and Venture translates the game's code as it goes, so it starts slowly and speeds up after a minute or two. The first Quest game also downloads Venture (about 70 MB) and, if it isn't there yet, the Wine runtime Quest games use.
+
+### If apps stop opening after a Quest game
+
+If Ghost VR or another folder app won't open after a long Quest session ("m_is_pkg" in the error),
+load ShadowMount+ again from Payload Manager. No restart needed. Ghost VR already avoids the cause it
+found (see [The PC track](pc-track.html#quest-games-venture)), so this should be rare.
 
 
 ## The app
@@ -355,6 +385,7 @@ PC games run in **prospero-win**, a port of Wine to the PS5. Ghost VR builds on 
 | **A tile per game** | ShadowMount+ installs each PC game as its own app on Home. Every tile shares one shell, and since 0.9.10 one copy of Wine too, instead of 414 MB each |
 | **A Steam emulator** | Games start without the Steam client, which can't run beside a game here. Ghost VR also knows each game's Steam launch options for over 1,100 VR games |
 | **Fixes in Wine** | Like Google Earth VR's crash in Wine's internet code, and many in the shell: file limits, memory, sound on the TV, controller input |
+| **The newest prospero-win** | The runtime is built from the newest prospero-win and Playden's runtime kit (prospero-win 0.3 with kit 0.20 since 0.9.13), with Wine, DXVK and vkd3d-proton from the kit. A newer one reaches your games by itself: the app downloads it in the background and moves each game over |
 
 ### PS5XR
 
@@ -378,6 +409,20 @@ OpenGL games like Google Earth VR.
 - **REFramework** runs Resident Evil games in VR. On the PS5 its normal stereo mode lost Leon's body in
   RE2's right eye (only his head was drawn there), so RE2 draws one eye per frame, and RE2 and RE3
   start in REFramework's first-person mode.
+
+### Quest games: Venture
+
+Quest games are Android apps for an ARM chip. **Venture** (by Villagers654) runs them on a PC: it
+translates their ARM code as it goes, runs their Java, and speaks OpenXR, so on the console it runs in
+Wine like a PC game and PS5XR answers. Getting it to run on a PS5 took a layer of its own:
+
+| | |
+|---|---|
+| **Translated code in one pool** | Venture asks for 1 GB of memory for every thread it translates. On the PS5 that ran out after a dozen threads, so Ghost VR hands translated code out of one shared pool instead |
+| **A guest memory area that fits** | Venture wants 1 TB for the game's memory, more than a PS5 title can reserve. Ghost VR sizes it to the largest gap Wine leaves (384 GB) |
+| **Java on the console** | Venture converts a game's Java with a second program, which Wine on the PS5 can't start. Ghost VR does the conversion inside the game's own Java machine |
+| **Writing into itself** | Venture writes the game's signal frames through a call that fails in the PS5's single-process Wine, so Ghost VR copies them directly |
+| **Apps keep opening** | Venture's code cache filled the console's file cache and pushed out the page where ShadowMount+ keeps its app-launch hook. With the cache off, folder apps keep opening, at the same frame rate |
 
 
 ## Resolution

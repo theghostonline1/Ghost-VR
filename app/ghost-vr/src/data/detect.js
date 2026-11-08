@@ -9,6 +9,8 @@
 //   a R.E.A.L. VR folder                 R.E.A.L. VR
 //   a program R.E.A.L. VR's installer    R.E.A.L. VR, with a build in <data>/mods/realvr (realvr.js)
 //   has a setup for
+//   an .apk (and its .obb files)         a Quest game, through Venture (quest track): the APK beside
+//                                        its OBBs, the way a Quest keeps them (Android/obb/<package>)
 // A VR DLL inside Unreal's own plugin folder (Engine/Binaries/ThirdParty) is weak evidence: flat
 // Unreal games ship it too, so it only counts when the catalog says the game is native VR.
 
@@ -38,7 +40,7 @@ const parent = path => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')
  * the rules of a R.E.A.L. VR build on the console (realVrRules), when there is one. */
 export async function scanFolder(root, list, pause = null, realvr = null) {
   const scan = {openvr: [], openxr: [], steam: [], rechunk: null, shipping: [], engine: false, realvr: null,
-    realvrGame: null, exes: [], eac: false};
+    realvrGame: null, exes: [], eac: false, apks: [], obbs: [], viveport: null};
   const queue = [{dir: '', depth: 0}];
   let walked = 0;
   while (queue.length && walked < MAX_DIRS) {
@@ -69,8 +71,12 @@ export async function scanFolder(root, list, pause = null, realvr = null) {
       if (file === 'openvr_api.dll') scan.openvr.push(dir);
       else if (file === 'openxr_loader.dll') scan.openxr.push(dir);
       else if (file === 'steam_api64.dll') scan.steam.push(dir);
+      // Viveport's DRM: its SDK's licence library beside a game (PLAN M9, research/08-viveport.md).
+      else if (file === 'viveport_api64.dll' || file === 'viveport_api.dll') scan.viveport = scan.viveport ?? dir;
       else if (file === 're_chunk_000.pak') scan.rechunk = scan.rechunk ?? dir;
       else if (REAL_VR_FILE.test(name)) scan.realvr = scan.realvr ?? dir;
+      else if (file.endsWith('.apk')) scan.apks.push({path, dir, size: entry.size || 0});
+      else if (file.endsWith('.obb')) scan.obbs.push({path, dir, size: entry.size || 0});
       else if (file.endsWith('.exe')) {
         if (SHIPPING.test(name)) scan.shipping.push(path);
         if (!HELPER_EXE.test(name)) {
@@ -96,6 +102,8 @@ export function methodsIn(scan) {
   if (scan.openxr.some(dir => !inPlugin(dir))) strong.push('openxr');
   else if (scan.openxr.length) weak.push('openxr');
   if (scan.shipping.length && scan.engine) strong.push('uevr');
+  // An APK is a Quest game, unless the folder is a Windows game that carries one (a companion app).
+  if (scan.apks.length && !scan.exes.length && !scan.shipping.length) strong.push('quest');
   return {strong, weak};
 }
 
@@ -136,6 +144,7 @@ function namedFor(exes, name) {
  * `name` (the catalog's) picks the game's own programs first. */
 export function chooseExe(scan, method, name = null) {
   if (method === 'realvr' && scan.realvrGame) return scan.realvrGame.exe;
+  if (method === 'quest') return questApk(scan);
   const shipping = namedFor(scan.shipping.map(path => ({path})), name).map(exe => exe.path);
   if (method !== 'refw' && shipping.length) return [...shipping].sort((a, b) => a.length - b.length)[0];
   const home = method === 'refw' ? [scan.rechunk]
@@ -151,6 +160,20 @@ export function chooseExe(scan, method, name = null) {
     if (found) return found;
   }
   return biggest(exes.filter(exe => home.includes(exe.dir))) || biggest(exes);
+}
+
+/** A Quest game's APK: base.apk when there is one (a Quest's own name for it), else the biggest; a split
+ * APK's config.*.apk parts are never it. */
+export function questApk(scan) {
+  const apks = scan.apks.filter(apk => !/(^|\/)(split_)?config\.[^/]*\.apk$/i.test(apk.path));
+  return apks.find(apk => /(^|\/)base\.apk$/i.test(apk.path))?.path ||
+    [...apks].sort((a, b) => b.size - a.size)[0]?.path || null;
+}
+
+/** The OBB files that go with a Quest game's APK: those in its folder. */
+export function questObbs(scan, apk) {
+  const home = parent(apk || '');
+  return scan.obbs.filter(obb => obb.dir === home).map(obb => obb.path.slice(home ? home.length + 1 : 0));
 }
 
 /** The folder of the program's steam_api64.dll, where the shell puts the Steam emulator: beside the

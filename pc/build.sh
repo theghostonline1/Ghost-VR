@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Builds what every PC VR tile shares:
 #   ./build.sh shell              out/shell: the one title eboot, Lapy helper and its module
-#   ./build.sh runtime pw020      out/runtime/pw020: prospero-win v0.2.0's Wine and the games' shared files
-#   ./build.sh runtime kit012     out/runtime/kit012: the same on Playden's Wine 0.12 (big games' memory fixes)
+#   ./build.sh runtime            out/runtime/<kit>: upstream.json's kit (Playden's build of prospero-win:
+#                                 its Wine, DXVK, Mesa and OpenAL Soft) and the games' shared files
+#   ./build.sh runtime kit012|pw020   the older runtimes, for comparison runs
 # Run ./deps.sh once first. Needs LLVM 18 (Homebrew llvm@18), mingw-w64, CMake, Ninja and Python 3.
 # A game's tile is made on the console by the Ghost VR app from out/shell, see engine/build_kit.sh.
 set -euo pipefail
 cd "$(dirname "$0")"
 P=$PWD
 O=$P/out
-WHAT=${1:?usage: ./build.sh shell | ./build.sh runtime pw020|kit012}
+WHAT=${1:?usage: ./build.sh shell | ./build.sh runtime [name]}
+KIT_NAME=$(python3 -c 'import json; print(json.load(open("upstream.json"))["kit"]["name"])')
+KIT_DIR=dl/$(python3 -c 'import json,os; print(os.path.basename(json.load(open("upstream.json"))["kit"]["url"])[:-4])')-runtime
 mkdir -p "$O"
 export LLVM_CONFIG=${LLVM_CONFIG:-/opt/homebrew/opt/llvm@18/bin/llvm-config}
 
@@ -17,7 +20,7 @@ export LLVM_CONFIG=${LLVM_CONFIG:-/opt/homebrew/opt/llvm@18/bin/llvm-config}
 helper() {
     (cd refs/leolobato_playden-ps5/third_party/PS5-Lapy-JB-Daemon &&
         python3 tools/build_owned_daemon.py --sdk "$P/refs/sdk/ps5-payload-sdk" \
-            --logging-client "$P/prospero-win-v020/native/ps5log" --elf-helper \
+            --logging-client "$P/prospero-win-src/native/ps5log" --elf-helper \
             --title-rule FAKE79 --allow-list /data/ghostvr/title-rule/allow-list)
 }
 case $WHAT in
@@ -27,11 +30,11 @@ shell)
     helper
     cp refs/leolobato_playden-ps5/third_party/PS5-Lapy-JB-Daemon/build/owned_root_helper-FAKE79-rule/lapy.elf "$O/shell/"
     mkdir -p "$O/shell/sce_module"
-    cp dl/pw020/PPSA99995/sce_module/libc.prx "$O/shell/sce_module/"
-    cp dl/pw020/PPSA99995/mesa-zink-manifest.json "$O/shell/"
+    cp "$KIT_DIR/title/sce_module/libc.prx" "$O/shell/sce_module/"
+    cp "$KIT_DIR/title/win/mesa-zink-manifest.json" "$O/shell/"
     ;;
 runtime)
-    NAME=${2:?usage: ./build.sh runtime pw020|kit012}
+    NAME=${2:-$KIT_NAME}
     wineopenxr/build_unix.sh wineopenxr/out-unix
     wineopenxr/build_pe.sh wineopenxr/out-pe
     nullmedia/build.sh

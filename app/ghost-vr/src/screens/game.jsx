@@ -47,13 +47,14 @@ const HOW = {
   refw: 'An RE Engine game made for flat screens. Ghost VR adds REFramework, which has the VR mode.',
   realvr: 'A flat game with Luke Ross’s R.E.A.L. VR mod. The mod is yours to bring, in the game’s folder.',
   mod: 'A flat game with a community VR mod. Ghost VR fetches the mod from its maker’s release page and puts it beside the game.',
+  quest: 'Experimental. A Meta Quest game: Ghost VR runs its Android build in Venture, the Quest emulator, on PS VR2. Bring your own copy: the APK and its OBB files, from your Quest or your Meta library.',
   other: 'Ghost VR doesn’t run this kind of game yet.',
 };
 
 const OTHER_HOW = {
   viveport: 'A Viveport game. Add your own copy and Ghost VR runs it like a SteamVR game.',
   libovr: 'This game only speaks the Oculus SDK, which Ghost VR can’t run yet.',
-  quest: 'A Quest game. These need the Quest emulator, which isn’t part of Ghost VR yet.',
+  quest: 'A Quest game. Add your own APK and its OBB files with Add from a folder, and Ghost VR runs it in Venture, the Quest emulator.',
   mod: 'This game needs a community VR mod that Ghost VR doesn’t install. Add the game with the mod in place to try it.',
 };
 
@@ -72,6 +73,7 @@ const PC_FIX = [
 const PC_EXTRA = {
   uevr: 'UEVR joins the game once it has started. Give the menu a few seconds to come up in the headset.',
   realvr: 'R.E.A.L. VR’s files have to be in the game’s folder before you add it.',
+  quest: 'The first start turns the game’s Java into a form the PS5 can run and can take a minute. Put the OBB files beside the APK, as a Quest keeps them.',
 };
 const GUIDE = {
   psvr: {
@@ -475,6 +477,8 @@ export function GameScreen({params, hide, covered}) {
               </View>
             ) : null}
             {game.drm ? <Text className="font-mid text-[15px] text-warn">{`Has ${game.drm}. Add your own copy.`}</Text> : null}
+            {/* research/08-viveport.md: without the Viveport app the SDK's licence check never answers. */}
+            {info?.viveport_drm ? <Text className="font-mid text-[15px] text-warn">This copy has Viveport’s licence check, which waits for the Viveport app. A PS5 can’t run that app, so the game may stop before its menu.</Text> : null}
             {game.x?.length ? <Text numberOfLines={2} className="font-mid text-[15px] text-soft">
               {`VR mod: ${game.x.map(([name, author]) => (author ? `${name} by ${author}` : name)).join(', ')}`}
             </Text> : null}

@@ -1,0 +1,19 @@
+{
+ "_": "What the PC runtime is built from. tools/upstream/check.py compares this with Playden's newest release and moves it; build.sh, deps.sh and engine/release.py read it.",
+ "prospero_win": {
+  "repo": "https://github.com/leolobato/prospero-win.git",
+  "revision": "86d19170cbe251794c3a286f2864492edd6803a4",
+  "upstream_repo": "https://github.com/mpereiraesaa/prospero-win.git",
+  "upstream_release": "v0.3.0"
+ },
+ "kit": {
+  "name": "kit020",
+  "playden_release": "v0.11.0-beta.1",
+  "url": "https://github.com/leolobato/playden-ps5/releases/download/v0.11.0-beta.1/playden-kit-0.20.zip",
+  "runtime_revision": "86d1917-kit-0.20"
+ },
+ "keep": {
+  "pw020": "REFramework games (entry.js RUNTIME.refw): on kit020 REFramework's dinput8.dll reads its thread-local data on Wine's in-process gamepad driver thread, which has none (console 11-08). Its parts stay on the release they came with; the routine tries REFramework on each new kit and drops this when RE2 runs.",
+  "kit012": "Quest games (entry.js RUNTIME.quest): Venture's 384 GiB guest arena and the wineopenxr Vulkan path were checked on the console in kit012's Wine only (11-08). Its parts stay on v0.9.0-beta; move Quest to the new kit once Open Brush runs there."
+ }
+}

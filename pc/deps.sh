@@ -11,7 +11,7 @@ cd "$(dirname "$0")"
 mkdir -p refs dl
 
 clone() { # url commit-or-tag dir
-    [ -d "$3/.git" ] && return
+    { [ -e "$3/.git" ] || [ -n "$(ls -A "$3" 2>/dev/null)" ]; } && return   # cloned, or put there already
     git clone --quiet "$1" "$3"
     git -C "$3" checkout --quiet "$2"
 }
@@ -19,12 +19,22 @@ fetch() { # url file
     [ -f "$2" ] || curl -fL --retry 3 -o "$2" "$1"
 }
 
-# prospero-win v0.2.0 (GPL-3.0): the title's source, with the VR title patch.
-if [ ! -d prospero-win-v020 ]; then
-    clone https://github.com/mpereiraesaa/prospero-win.git v0.2.0 prospero-win-v020
-    git -C prospero-win-v020 apply "$PWD/vrtitle/patches/0001-prospero-win-vr-title.patch"
+# prospero-win (GPL-3.0) at upstream.json's revision: Playden's fork, upstream's releases plus the fixes
+# its kits carry. prospero-win/ is the clone; prospero-win-src/ a clean checkout of the locked revision
+# (wineopenxr's headers, the helper's logging client). build_title.sh patches its own fresh worktree.
+lock() { python3 -c 'import json,sys; print(json.load(open("upstream.json"))[sys.argv[1]][sys.argv[2]])' "$1" "$2"; }
+PW_REPO=$(lock prospero_win repo); PW_REV=$(lock prospero_win revision)
+[ -e prospero-win/.git ] || git clone --quiet "$PW_REPO" prospero-win
+git -C prospero-win cat-file -e "$PW_REV^{commit}" 2>/dev/null || git -C prospero-win fetch --quiet "$PW_REPO" "$PW_REV"
+if [ -e prospero-win-src/.git ]; then
+    git -C prospero-win-src checkout --quiet --detach "$PW_REV"
+else
+    git -C prospero-win worktree add --quiet --detach "$PWD/prospero-win-src" "$PW_REV"
 fi
-# Its released package (Wine, DXVK, Mesa and the runtime the tile carries).
+# The runtime kit Playden packaged from that revision: Wine, DXVK, Mesa, OpenAL Soft (fetch_kit_runtime.py).
+KIT_URL=$(lock kit url); KIT_DIR=dl/$(basename "$KIT_URL" .zip)-runtime
+grep -qs "$(lock kit runtime_revision)" "$KIT_DIR/REVISION" || python3 vrtitle/fetch_kit_runtime.py "$KIT_URL" "$KIT_DIR"
+# prospero-win v0.2.0's released package: the title app's layout stage.py starts from (its Wine is replaced).
 fetch https://github.com/mpereiraesaa/prospero-win/releases/download/v0.2.0/prospero-win-v0.2.0.zip dl/prospero-win-v0.2.0.zip
 [ -d dl/pw020/PPSA99995 ] || { mkdir -p dl/pw020; unzip -q dl/prospero-win-v0.2.0.zip -d dl/pw020; }
 

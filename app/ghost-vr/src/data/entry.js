@@ -4,6 +4,7 @@
 // game does differently from another is data in here, built from the class defaults below (one per
 // VR method, COMPAT.md "Per-title data profiles") and the few per-game lines in gamedata.json.
 import GAME_DATA from './gamedata.json';
+import RELEASE from './runtimes.json';
 import {liveFix} from './fixes.js';
 
 /* Wine's own lines in every PC game's log: errors, the DLLs it loads, and each dialog's caption and
@@ -26,6 +27,7 @@ export const REFW_SETTINGS = ['re2_fw_config.txt VR_ForceAntiAliasing=false', 'r
 export const SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']};
 
 export const CLASS = {
+  quest: {overrides: '', env: [], settings: []},
   openvr: {overrides: 'openvr_api=n', env: ['DXVK_NO_VR=1'], settings: []},
   openxr: {overrides: '', env: [], settings: []},
   uevr: {overrides: 'version=n,b', env: [], settings: []},
@@ -36,30 +38,58 @@ export const CLASS = {
 
 const COMMON_ENV = ['MESA_VK_WSI_HEADLESS_SWAPCHAIN=true', 'DXVK_CONFIG=dxvk.allowMemoryOvercommit=True'];
 
-// prospero-win's two Wine builds; a method that hasn't run on the newer one stays on its first.
-export const RUNTIME = {refw: 'pw020', default: 'kit012'};
+// The PC runtime every method is on: runtimes.json's `current` (engine/release.py writes it from
+// pc/upstream.json's kit, the newest prospero-win build Playden ships). Tiles made on an older one move
+// to it as the app starts (tiles.js moveRuntimes).
+// REFramework games stay on pw020 (prospero-win v0.2.0's Wine): on kit020 RE2 ended 2 s in, REFramework's
+// dinput8.dll reading its thread-local data on Wine's in-process gamepad driver thread, which has none
+// (console 11-08: "page fault on read access to 0000000000000018" at dinput8+0x21dd6, thread installing
+// winexinput.sys; the same tile on pw020 with the new shell ran at 34 fps handed). pc/upstream.json `keep`
+// carries pw020's release parts on; tools/upstream's routine tries REFramework on every new kit.
+// Quest games (Venture) stay on kit012: Venture is only verified there and needs its address layout
+// (a 384 GiB guest arena below 1 TiB, the Quest session 11-08).
+export const RUNTIME = {refw: 'pw020', quest: 'kit012', default: RELEASE.current || 'kit012'};
+
+// Quest games run in Venture (github.com/Villagers654/Venture, GPL-3.0), patched for the console
+// (quest/: its guest arena, the jitmap shim, the APK's Java converted in the game's JVM), shared by
+// every Quest tile the way Wine is: <data>/runtime/<VENTURE>, from runtimes.json like the PC runtime.
+export const VENTURE = 'venture-0201';
+export const VENTURE_EXE = 'venture-runtime.exe';
+const windowsPath = path => `Z:${path.replace(/\//g, '\\')}`;
+const folderOf = path => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
+
+/** Venture's arguments for a Quest game: its folder (the APK, its OBBs and plan.json) and a log beside
+ * them. --runtime-worker: Venture's supervisor would start the game as a child process, which a title
+ * can't. */
+export function questArgs(found) {
+  const home = [found.dir, folderOf(found.exe || '')].filter(Boolean).join('/');
+  const win = windowsPath(home);
+  return `--runtime-worker --game "${win}" --log "${win}\\venture.log"`;
+}
 
 export const gameData = key => liveFix('gamedata', key) || GAME_DATA[key] || {};
 
 /** One game's entry from what the install found: dir, exe, method, source, tile. */
-export function makeEntry(game, found) {
+export function makeEntry(game, found, runtimes = '/data/ghostvr/runtime') {
   const data = gameData(game.k);
   const klass = CLASS[found.method];
+  const quest = found.method === 'quest';
   const overrides = [OVERRIDES, klass.overrides, found.overrides, data.overrides].filter(Boolean).join(';');
   const entry = {
     id: found.tile,
     profile: data.profile || found.tile.toLowerCase(),
     name: game.n,
-    dir: found.dir,
-    exe: data.exe || found.exe,
+    // A Quest tile starts Venture from its shared folder; the game's folder is in its arguments.
+    dir: quest ? `${runtimes}/${VENTURE}` : found.dir,
+    exe: quest ? VENTURE_EXE : data.exe || found.exe,
     launcher: data.launcher || '',
     method: found.method,
     runtime: data.runtime || RUNTIME[found.method] || RUNTIME.default,
     overrides,
-    args: data.args || found.args || '',
+    args: quest ? questArgs(found) : data.args || found.args || '',
     graphics: data.graphics || found.graphics || '',
     winedebug: WINEDEBUG,
-    steam_appid: game.i?.steam ? String(game.i.steam) : '',
+    steam_appid: !quest && game.i?.steam ? String(game.i.steam) : '',
     steam_dir: data.steam_dir || found.steam_dir || '',
     dlc_prefix: data.dlc_prefix || '',
     env: [...COMMON_ENV, ...klass.env, ...(data.env || [])],
