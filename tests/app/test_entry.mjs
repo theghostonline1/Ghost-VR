@@ -26,6 +26,7 @@ const ini7 = entryIni(re7);
 expect('every game: headless swapchain', has(ini7, 'MESA_VK_WSI_HEADLESS_SWAPCHAIN=true'));
 expect('every game: memory overcommit', has(ini7, 'DXVK_CONFIG=dxvk.allowMemoryOvercommit=True'));
 expect('REFramework: TAA setting', has(ini7, 're2_fw_config.txt VR_ForceAntiAliasing=false'));
+expect('REFramework: first person on (user 11-08)', has(ini7, 're2_fw_config.txt FirstPerson_Enabled=true'));
 expect('REFramework: no DXVK_NO_VR', !ini7.includes('DXVK_NO_VR'));
 expect('REFramework: dinput8 override', ini7.includes('dinput8=n,b'));
 expect('RE7 keeps its prefix and saves', has(ini7, 'profile = re7'));

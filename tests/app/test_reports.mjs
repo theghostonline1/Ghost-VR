@@ -39,7 +39,7 @@ const code = readFileSync(join(source, 'reports.js'), 'utf8')
   .replace("'./engine.js'", `'${url('engine.mjs')}'`)
   .replace("'./state.js'", `'${url('state.mjs')}'`);
 writeFileSync(join(stubs, 'reports.mjs'), code);
-const {collectLogs} = await import(url('reports.mjs'));
+const {collectLogs, ebootInfo, explainRun, reportBody, BODY_MAX} = await import(url('reports.mjs'));
 
 const line = (seq, t, text) => `REC seq=${seq} t=${t} ${text}`;
 // session-3: The Lab's run at t=200 over the start of an older ELDEN RING run at t=100.
@@ -56,6 +56,17 @@ put('data/prospero-win/logs/session-5.log', [
 put('data/prospero-win/logs/session-4.log', [
   line(5, 50, 'PW_WINE64 tile entry: /data/ghostvr/games/FAKE79002/entry.ini'), line(6, 51, 'gvr: stats old'),
 ].join('\n'));
+// The ring's order: next.txt says slot 4 is taken next, so slot 3 is the newest and 4 the oldest.
+put('data/prospero-win/logs/next.txt', '4\n');
+// FAKE79005 after a reboot: slot 2's run (t=40) is newer than slot 1's (t=5000, the boot before).
+put('data/prospero-win/logs/session-2.log', line(5, 40, 'PW_WINE64 tile entry: /data/ghostvr/games/FAKE79005/entry.ini profile=fake79005 dir=/data/pcvr/Five exe=five.exe launcher=') + '\n' + line(6, 41, 'gvr: after the reboot'));
+put('data/prospero-win/logs/session-1.log', line(5, 5000, 'PW_WINE64 tile entry: /data/ghostvr/games/FAKE79005/entry.ini profile=fake79005 dir=/data/pcvr/Five exe=five.exe launcher=') + '\n' + line(6, 5001, 'gvr: before the reboot'));
+put('data/ghostvr/games/FAKE79005/entry.ini', '[game]\nprofile = fake79005\ndir = /data/pcvr/Five\nexe = five.exe\n');
+// FAKE79004 reused (report 107): Beat Saber ran there (slot 0), then Synth Riders took the tile; its own
+// run is older (slot 7).
+put('data/prospero-win/logs/session-0.log', line(5, 60, 'PW_WINE64 tile entry: /data/ghostvr/games/FAKE79004/entry.ini profile=fake79004 dir=/mnt/usb0/Beat Saber exe=Beat Saber.exe launcher=') + '\n' + line(6, 61, 'gvr: beat saber'));
+put('data/prospero-win/logs/session-7.log', line(5, 30, 'PW_WINE64 tile entry: /data/ghostvr/games/FAKE79004/entry.ini profile=fake79004 dir=/data/homebrew/Synth Riders exe=SynthRiders.exe launcher=') + '\n' + line(6, 31, 'gvr: synth riders'));
+put('data/ghostvr/games/FAKE79004/entry.ini', '[game]\nprofile = fake79004\nname = Synth Riders\ndir = /data/homebrew/Synth Riders\nexe = SynthRiders.exe\n');
 put('data/ghostvr/games/FAKE79002/entry.ini', '[game]\nprofile = fake79002\ndir = /data/pcvr/Lab\nexe = bin/win64/TheLab.exe\nmethod = uevr\nruntime = kit012\n');
 put('data/pcvr/Lab/bin/win64/TheLab.exe', 'MZ');
 put('data/pcvr/Lab/bin/win64/dinput8.dll', 'MZ');
@@ -97,6 +108,20 @@ globalThis.__gvInstalled['steam:2'] = {tile: 'FAKE79003'};
 const boot = collectLogs({k: 'steam:2', t: 'openvr'}).logs?.['session.log'] || '';
 expect('PC: a run from the last boot left out', boot.includes('stats new') && !boot.includes('last boot'));
 expect('PC: a crash older than a week left out', !collectLogs({k: 'steam:2', t: 'openvr'}).logs?.['kernel.txt']);
+put('data/prospero-win/prefixes/fake79004/drive_c/users/prospero/AppData/LocalLow/Beat Games/Beat Saber/Player.log', "Mono path[0] = 'Z:/mnt/usb0/Beat Saber/Beat Saber_Data/Managed'\nbeat saber unity");
+put('data/prospero-win/prefixes/fake79004/drive_c/users/prospero/AppData/LocalLow/Kluge Interactive/SynthRiders/Player.log', "Mono path[0] = 'Z:/data/homebrew/Synth Riders/SynthRiders_Data/Managed'\nsynth unity");
+put('data/homebrew/Synth Riders/SynthRiders_Data/app.info', 'Kluge Interactive\nSynthRiders');
+globalThis.__gvInstalled['steam:5'] = {tile: 'FAKE79005'};
+const five = collectLogs({k: 'steam:5', t: 'openvr'}).logs?.['session.log'] || '';
+expect('PC: the newest slot by next.txt, not by uptime (a reboot restarts t=)', five.includes('after the reboot') && !five.includes('before the reboot'));
+globalThis.__gvInstalled['steam:885000'] = {tile: 'FAKE79004'};
+const synth = collectLogs({k: 'steam:885000', t: 'openvr'}).logs?.['session.log'] || '';
+expect('PC: a reused tile sends this game\'s run, not the game it had before (107)', synth.includes('synth riders') && !synth.includes('beat saber'));
+const synthUnity = collectLogs({k: 'steam:885000', t: 'openvr'}).logs?.['Player.log'] || '';
+expect('PC: Unity\'s log from the folder app.info names, not the tile\'s earlier game', synthUnity.includes('synth unity'));
+rmSync(join(root, 'data/homebrew/Synth Riders/SynthRiders_Data/app.info'));
+const synthScan = collectLogs({k: 'steam:885000', t: 'openvr'}).logs?.['Player.log'] || '';
+expect('PC: without app.info, only a Unity log of this game\'s folder', synthScan.includes('synth unity'));
 const moss = collectLogs({k: 'ps4:CUSA09760', t: 'psvr'}).logs;
 expect('PS4: last game is this one, after TGOVR\'s firmware and build', moss?.['agent.log']?.startsWith('tgovr: firmware 13.60\ntgovr: resident')
   && moss['agent.log'].includes('PS VR game: Moss') && !moss['agent.log'].includes('ASTRO'));
@@ -107,6 +132,13 @@ expect('PS4: another game played since, this one\'s run up to it', astro?.['agen
   && astro['agent.log'].includes('PS VR game: ASTRO BOT') && astro['agent.log'].includes('frames') && !astro['agent.log'].includes('Moss'));
 expect('PS4: the kernel\'s crash for the title', astro?.['kernel.txt']?.includes('abort is called'));
 expect('PS4: never played, nothing sent', collectLogs({k: 'ps4:CUSA00001', t: 'psvr'}).missing);
+expect('PS4: no eboot kept, no eboot.txt', !('eboot.txt' in moss));
+put('data/tgovr/eboot/CUSA09760.txt', 'title CUSA09760\nversion 01.00\nsource /mnt/sandbox/pfsmnt/CUSA09760-app0/eboot.bin 41 1\nformat SELF\nbytes 41943040\nsha256 abababababababababababababababababababababababababababababababab\n');
+const kept = collectLogs({k: 'ps4:CUSA09760', t: 'psvr'}).logs;
+expect('PS4: the eboot TGOVR kept goes as eboot.txt', kept?.['eboot.txt']?.includes('sha256 abababababababababababababababababababababababababababababababab')
+  && JSON.stringify(ebootInfo(kept['eboot.txt'])) === JSON.stringify({title: 'CUSA09760', bytes: 41943040, sha256: 'abababababababababababababababababababababababababababababababab'}));
+put('data/tgovr/eboot/CUSA12392.txt', 'title CUSA12392\nbytes 12\n');
+expect('PS4: a half-written eboot.txt is left out', !('eboot.txt' in (collectLogs({k: 'ps4:CUSA12392', t: 'psvr'}).logs || {})));
 // TGOVR 0.9.5's lines start with the time: a build line from an earlier load is the same line
 put('data/tgovr/agent.log', '03:00:00.000 tgovr: firmware 8.40\n03:00:00.002 tgovr: resident, agent 2 bytes\n'
   + '03:02:00.000 tgovr: resident, agent 2 bytes\n03:03:00.000 tgovr: PS VR game: Moss (CUSA09760, version 01.00)\n03:03:01.000 frames\n');
@@ -131,6 +163,32 @@ put('data/ghostvr/app.log', 'job link steam:7: Existing extraction has no matchi
 const stopped = collectLogs({k: 'steam:7', n: 'Racer', t: 'uevr'}, {source: 'link', error: 'Existing extraction'});
 expect('stopped install: app log and the error', stopped.install && stopped.logs['app.log'].includes('job link steam:7:')
   && stopped.logs['context.txt'].includes('install link stopped: Existing extraction'));
+
+// What ended a PC run, from testers' session logs (their folders cut to Z:\\game): reports 100-125.
+const run = n => readFileSync(new URL(`samples/runs/${n}.log`, import.meta.url), 'utf8');
+const said = n => explainRun(run(n))?.text || '';
+// the samples are testers' logs, kept out of the public repo: these cases run where they are
+const samples = (() => { try { readFileSync(new URL('samples/runs/100.log', import.meta.url)); return true; } catch { return false; } })();
+if (!samples) console.log('skip report samples (private)');
+if (samples) {
+expect('report 100: the fault named in the game\'s own vulkan-1.dll', said(100) === 'Wine stopped the game: page fault in vulkan-1.dll+0xb1e1');
+expect('report 115: the DLL it needs', said(115) === 'It needs MFReadWrite.dll, which isn’t beside the program');
+expect('report 117: a .NET helper picked', said(117).startsWith('The program is a .NET one'));
+expect('report 119: graphics memory ran out, then the fault', said(119).startsWith('It ran out of graphics memory, then stopped (page fault in '));
+expect('report 102 and 125: closed by itself, no error', /^It closed by itself [0-9.]+ s in/.test(said(102)) && /^It closed by itself/.test(said(125)));
+expect('report 47: out of file descriptors, not a missing DLL', said(47).startsWith('It ran out of open files'));
+expect('a program in Steam\'s DRM wrapper that closes by itself says so', /^It closed by itself [0-9.]+ s in: its program is wrapped in Steam's DRM/.test(explainRun(run(125), {steamstub: true})?.text || ''));
+}
+expect('a run still going says nothing', explainRun('REC seq=1 t=5.0 PW_WINE64 alive tick=60') === null);
+
+// Discord 11-07 ("Maxbytes", Iron Man): PS5 React refuses a request body over 1 MiB.
+const longRun = Array.from({length: 30000}, (_, i) => `12:00:${String(i % 60).padStart(2, '0')}.000 vr: frame ${i} "quoted" \\ é`).join('\n');
+const big = reportBody({key: 'ps4:CUSA1', problem: 'start'}, {'agent.log': longRun + longRun, 'context.txt': 'app 0.9.10', 'note.txt': 'no voice'});
+const sent = JSON.parse(big);
+expect('a long log is cut until the body fits 1 MiB', Buffer.byteLength(big, 'utf8') <= BODY_MAX && Buffer.byteLength(big, 'utf8') > BODY_MAX * 0.6);
+expect('it keeps the run\'s start and end, and the other logs whole', sent.logs['agent.log'].startsWith('12:00:00.000 vr: frame 0 ') &&
+  sent.logs['agent.log'].endsWith(longRun.slice(-40)) && sent.logs['note.txt'] === 'no voice' && sent.logs['context.txt'] === 'app 0.9.10');
+expect('a small report goes as it is', reportBody({key: 'x'}, {'a.log': 'hello'}) === JSON.stringify({key: 'x', logs: {'a.log': 'hello'}}));
 
 rmSync(temp, {recursive: true, force: true});
 console.log(failed ? `reports: ${failed} failed` : 'reports: all passed');

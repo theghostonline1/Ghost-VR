@@ -13,7 +13,8 @@ static struct {
   float amp[2];
   u64 amp_until[2];
   u32 vib_mode[2];
-  volatile u32 lock;
+  volatile u32 lock, poll_lock;
+  volatile u32 vr_polls; /* the VR thread polls (vr2.c game loop): the early poller can stop */
 } g_s = {.pad = {-1, -1}};
 
 static void lock(void) {
@@ -22,11 +23,14 @@ static void lock(void) {
 }
 static void unlock(void) { __atomic_store_n(&g_s.lock, 0, __ATOMIC_RELEASE); }
 
-/* Opens what is switched on (again every 2 s for controllers switched on later). VR thread. */
+/* Opens what is switched on (again every 2 s for controllers switched on later). A thread that
+ * libScePad takes for a PS5 one: the VR thread, or the early poller below. */
 void sense_poll(void) {
   u64 now = now_us();
   if (now < g_s.next_try || !scePadOpen || g_vr.user_id < 0)
     return;
+  if (__atomic_exchange_n(&g_s.poll_lock, 1, __ATOMIC_ACQUIRE))
+    return; /* the other poller is at it */
   g_s.next_try = now + 2000000;
   for (int side = 0; side < 2; side++) {
     if (g_s.pad[side] >= 0) {
@@ -62,6 +66,40 @@ void sense_poll(void) {
       g_s.amp_until[side] = 0;
       sense_vibrate(side, 0, 0);
     }
+  __atomic_store_n(&g_s.poll_lock, 0, __ATOMIC_RELEASE);
+}
+
+void sense_vr_thread_polls(void) { __atomic_store_n(&g_s.vr_polls, 1, __ATOMIC_RELEASE); }
+
+/* Before PS VR2 starts (it waits for the game's VR frames, vr2.c) a Move game has its menus and
+ * controller screens with nothing to press: Dreams with only the Sense controllers on sat on its
+ * camera screen for good (11-07). The pads need no PS VR2 library, so they open now on a thread of
+ * our own that libScePad takes for a PS5 one; poses come once VrTracker2 is in (sense_poll
+ * registers them then). */
+static void *early_thread(void *arg) {
+  (void)arg;
+  ps5compat_mark_thread();
+  ps5compat_pad();
+  LOG("sense: early poller up (Sense controllers for the game before PS VR2)");
+  for (u64 until = now_us() + 600000000ull; !g_s.vr_polls && now_us() < until;) {
+    sense_poll();
+    sceKernelUsleep(200000);
+  }
+  LOG("sense: early poller done (%s)", g_s.vr_polls ? "the VR thread polls now" : "timed out");
+  return 0;
+}
+
+void sense_start_early(void) {
+  static volatile u32 started;
+  if (g_s.vr_polls || __atomic_exchange_n(&started, 1, __ATOMIC_ACQ_REL))
+    return;
+  u8 attr[64], thr[16];
+  scePthreadAttrInit(attr);
+  scePthreadAttrSetstacksize(attr, 128 * 1024);
+  int rc = scePthreadCreate(thr, attr, early_thread, 0, "TGOVR sense");
+  scePthreadAttrDestroy(attr);
+  if (rc)
+    LOG("sense: early poller -> 0x%x", rc);
 }
 
 int sense_read(int side, u64 time, struct sense_state *out) {
@@ -117,14 +155,22 @@ void sense_vibrate(int side, float amp, u32 ms) {
   if (h < 0 || !scePadSetVibration)
     return;
   lock();
+  /* libScePad takes these only from a PS5 thread, and the game's Move calls come on its own: Beat
+   * Saber's rumble never reached the controllers (report 106, "vibration mode -> 0x80920003"). */
+  ps5compat_borrow(1);
   if (!g_s.vib_mode[side] && scePadSetVibrationMode) {
     s32 rc = scePadSetVibrationMode(h, 2);
-    LOG("sense: vibration mode (pad 0x%x) -> 0x%x", h, rc);
-    g_s.vib_mode[side] = 1;
+    static u32 nm;
+    LOG_FIRST(nm, 4, "sense: vibration mode (pad 0x%x) -> 0x%x", h, rc);
+    g_s.vib_mode[side] = rc == 0;
   }
   amp = amp < 0 ? 0 : amp > 1 ? 1 : amp;
   u8 m[2] = {(u8)(amp * 255), (u8)(amp * 255)};
-  scePadSetVibration(h, m);
+  s32 vrc = scePadSetVibration(h, m);
+  ps5compat_borrow(0);
+  static u32 nv;
+  if (vrc != 0)
+    LOG_FIRST(nv, 4, "sense: vibration (pad 0x%x, %u) -> 0x%x", h, m[0], vrc);
   g_s.amp[side] = amp;
   g_s.amp_until[side] = amp > 0 && ms ? now_us() + (u64)ms * 1000 : 0;
   unlock();

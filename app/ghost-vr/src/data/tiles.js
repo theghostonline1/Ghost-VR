@@ -12,9 +12,10 @@
 import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';
 import {coverOf, loadHero} from '../art.js';
 import {typeOf} from '../theme.js';
-import {DATA_DIR, note} from './state.js';
-import {makeEntry, entryIni, paramJson, OLD_WINEDEBUG, WINEDEBUG} from './entry.js';
+import {DATA_DIR, note, prefs} from './state.js';
+import {makeEntry, entryIni, paramJson, gameData, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED} from './entry.js';
 import {tool} from './engine.js';
+import {gameBySteam} from '../catalog/index.js';
 import RELEASE from './runtimes.json';
 
 const ON_CONSOLE = Platform.OS === 'ps5';
@@ -163,7 +164,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '0.9.4-1';
+const FIX = '0.9.10-4';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 const OC_ZIP = '/app0/data/kit/opencomposite.zip';
 const FIX_MARK = '.ghostvr-fix';
@@ -223,6 +224,114 @@ export function listTilesInIndex(titles = gameTitles()) {
 
 /** Tiles made with an older class winedebug get the current one: entry.ini is read at every start
  * and written only when the tile is made. A line someone set by hand is left alone. */
+// A PC game's sound goes to the player's voice port, which the system plays only in the headset (or on
+// the DualSense with nothing plugged into the headset); PW_VR_AUDIO=tv keeps the main port, the TV and
+// the headset (the shell, pw_audio_ps5.c). Settings > Game sound on the TV too (gvmlx, dek8504: no sound
+// without earbuds in the headset).
+export const TV_SOUND = 'PW_VR_AUDIO=tv';
+
+/** Each tile's [env] says TV_SOUND when the setting is on, and not when it's off. */
+export function refreshSound(titles = gameTitles(), on = !!prefs.tvSound) {
+  const done = [];
+  for (const title of titles) {
+    const path = `${GAMES}/${title}/entry.ini`;
+    const text = textOf(path);
+    if (!text) continue;
+    const lines = text.split('\n');
+    const has = lines.some(line => line.trim() === TV_SOUND);
+    if (has === on) continue;
+    let next;
+    if (on) {
+      const at = lines.findIndex(line => line.trim() === '[env]');
+      next = at < 0 ? [...lines.filter((l, i) => l || i < lines.length - 1), '[env]', TV_SOUND, ''] : [...lines.slice(0, at + 1), TV_SOUND, ...lines.slice(at + 1)];
+    } else {
+      next = lines.filter(line => line.trim() !== TV_SOUND);
+    }
+    FileSystem.writeFile(path, next.join('\n'), {sync: true});
+    done.push(title);
+  }
+  if (done.length) note(`sound on the TV ${on ? 'on' : 'off'}: ${done.join(', ')}`);
+  return done;
+}
+
+/** Class overrides added since a tile was made (OVERRIDES_ADDED), put on its overrides line once. */
+export function refreshOverrides(titles = gameTitles()) {
+  const done = [];
+  for (const title of titles) {
+    const path = `${GAMES}/${title}/entry.ini`;
+    const text = textOf(path);
+    const next = text.replace(/^overrides\s*=\s*(.*)$/m, (line, value) => {
+      const missing = OVERRIDES_ADDED.filter(add => !value.split(/[;,]/).some(part => part.startsWith(add.split('=')[0] + '=') || part === add.split('=')[0]));
+      return missing.length ? `overrides = ${[value.trim(), ...missing].filter(Boolean).join(';')}` : line;
+    });
+    if (next !== text) {
+      FileSystem.writeFile(path, next, {sync: true});
+      done.push(title);
+    }
+  }
+  if (done.length) note(`overrides ${OVERRIDES_ADDED.join(';')}: ${done.join(', ')}`);
+  return done;
+}
+
+/** The resolution debug view: PS5XR (PC games) and TGOVR (PS4 games) draw the game's eye size, what goes
+ * to the headset and the frame rate in both eyes while this file is there. */
+const OSD_FLAG = `${DATA_DIR}/osd`;
+export const osdOn = () => FileSystem.exists(OSD_FLAG);
+export function setOsd(on) {
+  if (on) FileSystem.writeFile(OSD_FLAG, 'resolution\n', {sync: true});
+  else if (FileSystem.exists(OSD_FLAG)) FileSystem.remove(OSD_FLAG);
+  note(`resolution view ${on ? 'on' : 'off'}`);
+  return osdOn();
+}
+
+/** Steam's VR entry arguments (the catalog's `l`) on a tile made without them: before 0.9.10 a folder of
+ * the player's own got none without a Steam sign-in (Paper Beast, report 80, needs -store steam). Only a
+ * tile with an empty args line that starts the same program. */
+export function refreshLaunchArgs(titles = gameTitles(), lookup = gameBySteam) {
+  const done = [];
+  const base = path => (path || '').split('/').pop().toLowerCase();
+  for (const title of titles) {
+    const path = `${GAMES}/${title}/entry.ini`;
+    const text = textOf(path);
+    const appid = /^steam_appid[ \t]*=[ \t]*(\d+)/m.exec(text)?.[1];
+    const exe = /^exe[ \t]*=[ \t]*(.*)$/m.exec(text)?.[1]?.trim();
+    const [steamExe, args] = Array.isArray(appid && lookup(appid)?.l) ? lookup(appid).l : [];
+    if (!args || !exe || base(exe) !== base(steamExe)) continue;
+    const next = text.replace(/^args[ \t]*=[ \t]*$/m, `args = ${args}`);
+    if (next !== text) {
+      FileSystem.writeFile(path, next, {sync: true});
+      done.push(`${title} (${args})`);
+    }
+  }
+  if (done.length) note(`Steam launch arguments: ${done.join(', ')}`);
+  return done;
+}
+
+/** Class settings added since a tile was made (SETTINGS_ADDED: REFramework's first-person mode) and
+ * the game's own data lines (RE2's AFR: REFramework's second-eye render drops Leon's body, console
+ * 11-08), put in its [settings] once; a line the tile has for that file and key stays as it is. */
+export function refreshSettings(titles = gameTitles(), data = gameData) {
+  const done = [];
+  for (const title of titles) {
+    const path = `${GAMES}/${title}/entry.ini`;
+    const text = textOf(path);
+    const method = /^method[ \t]*=[ \t]*(\S+)/m.exec(text)?.[1];
+    const lines = text.split('\n');
+    const at = lines.findIndex(line => line.trim() === '[settings]');
+    const has = line => lines.some((l, i) => i > at && l.trim().startsWith(line.slice(0, line.indexOf('=') + 1)));
+    const appid = /^steam_appid[ \t]*=[ \t]*(\d+)/m.exec(text)?.[1];
+    const wanted = [...(SETTINGS_ADDED[method] || []), ...(appid ? data(`steam:${appid}`)?.settings || [] : [])];
+    const missing = [...new Set(wanted)].filter(line => at < 0 || !has(line));
+    if (!missing.length) continue;
+    const next = at < 0 ? [...lines.filter((l, i) => l || i < lines.length - 1), '[settings]', ...missing, '']
+      : [...lines.slice(0, at + 1), ...missing, ...lines.slice(at + 1)];
+    FileSystem.writeFile(path, next.join('\n'), {sync: true});
+    done.push(title);
+  }
+  if (done.length) note(`settings added: ${done.join(', ')}`);
+  return done;
+}
+
 export function refreshWinedebug(titles = gameTitles()) {
   const done = [];
   for (const title of titles) {
@@ -268,6 +377,49 @@ async function applyWininetFix() {
   note(`wininet fix: ${targets.length} copies (${targets.map(dir => dir.split('/').slice(0, 5).join('/')).join(', ')})`);
 }
 
+// The shell (eboot.bin and its helpers, kit shell.zip) is unpacked into a tile only when the tile is
+// made, so a shell fix never reached a tile already on Home (gbe_fork's settings are written by it:
+// HARD BULLET's "Not Logged On"). Each tile's mark names the shell.zip it has, by the zip's size.
+const SHELL_MARK = '.ghostvr-shell';
+const shellLevel = () => String(sizeOf('/app0/data/kit', 'shell.zip'));
+
+/** A tile's own copy of Wine (414 MB, the console's storage has no hard links) goes once the tile has
+ * the kit's shell, which loads Wine from the runtime's folder when app0/win isn't there (console 11-08:
+ * Google Earth ran on kit012's copy, the same as on its own). Only when that runtime's Wine is there. */
+export async function reclaimTileWine(titles = gameTitles(), level = shellLevel()) {
+  const done = [];
+  if (level === '-1') return done;
+  for (const title of titles) {
+    const tile = `${HOMEBREW}/${title}`;
+    if (!FileSystem.exists(`${tile}/win`) || textOf(`${tile}/${SHELL_MARK}`).trim() !== level) continue;
+    const runtime = /^runtime[ \t]*=[ \t]*(\S+)/m.exec(textOf(`${GAMES}/${title}/entry.ini`))?.[1];
+    if (!runtime || !FileSystem.exists(`${RUNTIMES}/${runtime}/win/wine/lib/wine/x86_64-unix/ntdll.prx`)) continue;
+    await tool('rmtree', {path: `${tile}/win`});
+    done.push(title);
+  }
+  if (done.length) note(`Wine: ${done.length} tile copies removed, each tile uses its runtime's (${done.join(', ')})`);
+  return done;
+}
+
+/** Tiles whose shell isn't the kit's. */
+export function shellBehind(titles = gameTitles(), level = shellLevel()) {
+  if (level === '-1') return [];
+  return titles.map(title => `${HOMEBREW}/${title}`)
+    .filter(tile => FileSystem.exists(`${tile}/eboot.bin`) && textOf(`${tile}/${SHELL_MARK}`).trim() !== level);
+}
+
+async function applyShellFix() {
+  const level = shellLevel();
+  const tiles = shellBehind(gameTitles(), level);
+  if (!tiles.length) return;
+  const stage = await staged(SHELL, `shell-${level}`);
+  for (const tile of tiles) {
+    await tool('copy', {from: stage, to: tile});
+    FileSystem.writeFile(`${tile}/${SHELL_MARK}`, level, {sync: true});
+  }
+  note(`shell ${level}: ${tiles.map(tile => tile.slice(tile.lastIndexOf('/') + 1)).join(', ')}`);
+}
+
 export async function applyRuntimeFix() {
   if (!ON_CONSOLE) return;
   try {
@@ -275,7 +427,14 @@ export async function applyRuntimeFix() {
   } catch (error) {
     note(`wininet fix: ${error?.message || error}`);
   }
-  for (const [what, step] of [['profiles.lst', () => listTilesInIndex()], ['winedebug', () => refreshWinedebug()]]) {
+  try {
+    await applyShellFix();
+    await reclaimTileWine();
+  } catch (error) {
+    note(`shell fix: ${error?.message || error}`);
+  }
+  for (const [what, step] of [['profiles.lst', () => listTilesInIndex()], ['winedebug', () => refreshWinedebug()],
+    ['overrides', () => refreshOverrides()], ['sound', () => refreshSound()], ['launch', () => refreshLaunchArgs()], ['settings', () => refreshSettings()]]) {
     try {
       step();
     } catch (error) {
@@ -375,6 +534,7 @@ async function buildTile(game, record, title, progress) {
   const installed = record.tile ? await registration(title).catch(() => null) === 'ready' : false;
 
   const entry = makeEntry(game, {...record, tile: title});
+  if (prefs.tvSound && !entry.env.includes(TV_SOUND)) entry.env = [...entry.env, TV_SOUND];
   const ini = entryIni(entry);
   FileSystem.writeFile(`${home}/entry.ini`, ini, {sync: true});
   progress(0.1);
@@ -383,16 +543,19 @@ async function buildTile(game, record, title, progress) {
   const art = {cover: await fetchArt(coverOf(game)?.uri, `${home}/art/cover.jpg`), hero: await fetchArt(hero, `${home}/art/hero.jpg`)};
   progress(0.3);
 
-  if (!FileSystem.exists(tile)) await Archives.extract({sources: [SHELL], destination: tile, maxBytes: 64 * 1024 * 1024}).done;
+  if (!FileSystem.exists(tile)) {
+    await Archives.extract({sources: [SHELL], destination: tile, maxBytes: 64 * 1024 * 1024}).done;
+    FileSystem.writeFile(`${tile}/${SHELL_MARK}`, shellLevel(), {sync: true});
+  }
   FileSystem.mkdir(`${tile}/sce_sys`, {recursive: true});
   FileSystem.writeFile(`${tile}/entry.ini`, ini, {sync: true});
   progress(0.4);
 
   await ensureRuntime(entry.runtime, progress);
   await applyRuntimeFix();
+  // The shell loads Wine from the runtime's folder (0.9.10): no 414 MB copy per tile.
   const wine = `${RUNTIMES}/${entry.runtime}/win`;
-  if (FileSystem.exists(wine)) await tool('copy', {from: wine, to: `${tile}/win`});
-  else if (ON_CONSOLE) throw new Error(`Ghost VR’s PC runtime (${entry.runtime}) isn’t on this console`);
+  if (!FileSystem.exists(wine) && ON_CONSOLE) throw new Error(`Ghost VR’s PC runtime (${entry.runtime}) isn’t on this console`);
   progress(0.6);
 
   await tool('art', {out: `${tile}/sce_sys`, color: typeOf(game).color, ...art});

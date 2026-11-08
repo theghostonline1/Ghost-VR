@@ -256,6 +256,7 @@ static XrResult XRAPI_CALL x_CreateSession(XrInstance instance, const XrSessionC
     ps5xr_session *s = calloc(1, sizeof *s);
     if (!s)
         return XR_ERROR_OUT_OF_MEMORY;
+    s->osd_on = -1;
     s->magic = MAGIC_SESSION;
     s->inst = inst;
     s->state = XR_SESSION_STATE_UNKNOWN;
@@ -302,6 +303,11 @@ static XrResult XRAPI_CALL x_DestroySession(XrSession session)
     if (!s)
         return XR_ERROR_HANDLE_INVALID;
     debug_set_session(NULL);
+    if (s->out_cost.n >= 300 && s->grid_deg == 0) {
+        const double n = (double)s->out_cost.n;
+        output_learn(s->inst->app_name, s->out_scale, s->out_cost.app_ms / n, s->out_cost.comp_ms / n,
+                     s->out_cost.frame_ms / n, 1000.0 / psvr2_refresh_hz());
+    }
     psvr2_output_stop();
     vk_session_destroy(s);
     for (ps5xr_space *sp = s->spaces, *n; sp; sp = n) {
@@ -332,6 +338,7 @@ static XrResult XRAPI_CALL x_BeginSession(XrSession session, const XrSessionBegi
         return r;
     s->running = true;
     s->vis_frames = 0;
+    render_probe_start();
     XRLOG("session: running, %ux%u per eye, mode %d", s->eye_w, s->eye_h, s->mode);
     return XR_SUCCESS;
 }
@@ -934,6 +941,19 @@ static XrResult end_frame(ps5xr_session *s, const XrFrameEndInfo *info)
     psvr2_submit(buf, frame, disp_us, &dev, tl, tr);
     s->shown_index = buf;
     s->frames_ended++;
+    render_probe_frame(s->frames_ended);
+    /* what this launch costs, for the next one's output size (output_learn): after 10 s, with GPU times */
+    const uint64_t now_us = psvr2_now_us();
+    if (!s->out_cost.t0)
+        s->out_cost.t0 = now_us;
+    if (s->out_cost.last && now_us - s->out_cost.t0 > 10000000 && s->perf.app_gpu_ms > 0.0f &&
+        s->perf.comp_gpu_ms > 0.0f && now_us - s->out_cost.last < 100000) {
+        s->out_cost.app_ms += s->perf.app_gpu_ms;
+        s->out_cost.comp_ms += s->perf.comp_gpu_ms;
+        s->out_cost.frame_ms += (double)(now_us - s->out_cost.last) / 1000.0;
+        s->out_cost.n++;
+    }
+    s->out_cost.last = now_us;
     return XR_SUCCESS;
 }
 

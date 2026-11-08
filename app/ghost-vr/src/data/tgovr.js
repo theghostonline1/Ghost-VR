@@ -73,3 +73,34 @@ export function writeTgovrProfiles(root = ON_CONSOLE ? '' : null) {
     }
   }
 }
+
+// TGOVR loaded by hand after every console start (seamlessness list, 11-07): Payload Manager loads what
+// /data/pldmgr/autoload.txt lists at boot, once, before anything runs, which is the way TGOVR is safe to
+// load (LESSONS: one load per boot, never over a running one). Settings > Start TGOVR with the console
+// puts it last there, after a short wait, or takes it out; off by default.
+export const PLDMGR_AUTOLOAD = '/data/pldmgr/autoload.txt';
+export const TGOVR_PAYLOAD = '/data/pldmgr/payloads/local/tgovr/tgovr.elf';
+const ENTRY = 'local/tgovr';
+
+const lines = text => (text || '').split('\n').map(line => line.trim()).filter(Boolean);
+
+/** Whether this console can start TGOVR at boot (Payload Manager with TGOVR in it), and whether it does. */
+export function tgovrAutoload(root = ON_CONSOLE ? '' : null) {
+  if (root === null) return {possible: false, on: false};
+  const possible = FileSystem.exists(`${root}${PLDMGR_AUTOLOAD}`) && FileSystem.exists(`${root}${TGOVR_PAYLOAD}`);
+  let on = false;
+  try { on = possible && lines(FileSystem.readFile(`${root}${PLDMGR_AUTOLOAD}`)).includes(ENTRY); } catch { on = false; }
+  return {possible, on};
+}
+
+export function setTgovrAutoload(on, root = ON_CONSOLE ? '' : null) {
+  if (root === null || !tgovrAutoload(root).possible) return false;
+  const path = `${root}${PLDMGR_AUTOLOAD}`;
+  const all = lines(FileSystem.readFile(path));
+  // ours, and the wait line just before it that ours added
+  const kept = all.filter((line, i) => line !== ENTRY && !(line === '!3000' && all[i + 1] === ENTRY));
+  const next = on ? [...kept, '!3000', ENTRY] : kept;
+  FileSystem.writeFile(path, `${next.join('\n')}\n`);
+  note(`tgovr: ${on ? 'starts with the console (Payload Manager autoload)' : 'loaded by hand again'}`);
+  return true;
+}

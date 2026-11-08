@@ -111,6 +111,20 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX)
         sys.argv = ['build_ps5.py', '--app-dir', str(APP)]
         build_ps5.main()
+        mark_vr_app()
+
+
+def mark_vr_app():
+    """attribute3 0x400, the PS VR2 app flag: libScePad opens the Sense controllers (pad types 3 and 4)
+    only for a process that has it (gv_bridge.cpp). Without it the app got 0x80920001 for both
+    (console 11-08) and testers' Sense controllers did nothing in it; with it they open. TGOVR gives PS4
+    games the same flag (ps4/agent/ps5compat.c appinfo_with_vr2), PC tiles carry it in their param.json."""
+    import json
+    path = REACT / 'dist' / 'PPSA99480' / 'sce_sys' / 'param.json'
+    param = json.loads(path.read_text())
+    param['attribute3'] = int(param.get('attribute3') or 0) | 0x400
+    path.write_text(json.dumps(param, indent=2) + '\n')
+    print(f'param.json: attribute3 {param["attribute3"]:#x} (the Sense controllers open in the app)', flush=True)
 
 
 if __name__ == '__main__':

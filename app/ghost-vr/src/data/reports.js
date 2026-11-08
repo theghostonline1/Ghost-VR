@@ -7,7 +7,10 @@
 //             logs its VR method writes (UEVR and its loader, REFramework, OpenComposite, BepInEx), the
 //             game's own (Unity's Player.log, Unreal's Saved/Logs), the files in its folder, its install
 //             record and the app's own log
-//   PS4 game  TGOVR's agent.log from this game's last launch, with TGOVR's firmware and build lines
+//   PS4 game  TGOVR's agent.log from this game's last launch, with TGOVR's firmware and build lines, and
+//             eboot.txt: which eboot.bin the game ran (TGOVR keeps a copy). The server asks for the file
+//             itself when it has no copy with that SHA-256, and it goes in the background after the report
+//             (owner only, like the logs): a crash or a stall is then read in the game's own code
 //   both      context.txt: app, fixes, firmware, console model, game and runtime; kernel.txt, the
 //             kernel's own account of the game's newest crash (what killed it, registers, libraries)
 // Together they're what fixing a game has needed so far, so a report rarely needs a question back.
@@ -24,6 +27,7 @@ export const REPORTS_PAGE = 'theghostonline.dev/gvr';
 const SESSION_LOGS = '/data/prospero-win/logs';
 const PREFIXES = '/data/prospero-win/prefixes';
 const AGENT_LOG = '/data/tgovr/agent.log';
+const EBOOTS = '/data/tgovr/eboot';   // TGOVR's copies, <TITLEID>.bin + .txt (ps4/payload/eboot_keep.c)
 const CRASHES = '/data/ghostvr/crashes';
 const CRASH_AGE = 7 * 24 * 3600;
 const engine = globalThis.__ghostvr?.tail ? globalThis.__ghostvr : null;
@@ -49,23 +53,97 @@ const at = line => Number(/ t=([\d.]+)/.exec(line)?.[1] || 0);
 // go back in time, or jump ahead when they come from before the console last started.
 const sameRun = (before, after) => !at(after) || !at(before) || (at(after) >= at(before) - 1 && at(after) - at(before) < 900);
 
-/** The tile's newest run in the session-log ring: each run writes over the file from its start, so an
- * older run's lines follow it in the same file. */
-function sessionRun(tile) {
+/** The game a tile starts now, from its entry.ini: a tile id is reused when a game is removed and
+ * another installed (report 107: Synth Riders on FAKE79000 sent Beat Saber's run from before). */
+const entryGame = text => text ? {dir: iniValue(text, 'dir'), exe: iniValue(text, 'exe')} : null;
+const runGame = line => {
+  const m = / dir=(.*?) exe=(.*?)(?: launcher=|$)/.exec(line);
+  return m && {dir: m[1].trim(), exe: m[2].trim()};
+};
+
+/** The ring's slots, newest first: next.txt names the slot the next run takes. Uptime (t=) can't order
+ * them, it starts again at every boot. Without next.txt, every slot, newest by t=. */
+function slotsNewestFirst() {
+  const next = Number.parseInt(tail(`${SESSION_LOGS}/next.txt`, 64), 10);
+  if (!Number.isInteger(next) || next < 0 || next > 7) return null;
+  return Array.from({length: 8}, (_, k) => (next + 7 - k) % 8);
+}
+
+/** The tile's newest run of the game it starts now, from the session-log ring: each run writes over the
+ * file from its start, so an older run's lines follow it in the same file. */
+function sessionRun(tile, entryText = tail(`/data/ghostvr/games/${tile}/entry.ini`, 64 * 1024)) {
+  const game = entryGame(entryText);
+  const order = slotsNewestFirst();
   let best = null;
-  for (let n = 0; n < 8; n++) {
+  for (const n of order || [0, 1, 2, 3, 4, 5, 6, 7]) {
     const text = tail(`${SESSION_LOGS}/session-${n}.log`);
     if (!text) continue;
     const lines = text.split('\n');
-    const entry = lines.findIndex(line => line.includes(`/games/${tile}/entry.ini`));
+    const entry = lines.findIndex(line => {
+      if (!line.includes(`/games/${tile}/entry.ini`)) return false;
+      const ran = game && runGame(line);
+      return !ran || (ran.dir === game.dir && ran.exe === game.exe);
+    });
     if (entry < 0 || (best && at(lines[entry]) <= best.time)) continue;
     let start = entry;
     while (start > 0 && sameRun(lines[start - 1], lines[start])) start--;
     let end = entry + 1;
     while (end < lines.length && sameRun(lines[end - 1], lines[end])) end++;
     best = {time: at(lines[entry]), text: lines.slice(start, end).join('\n')};
+    if (order) break;   // the newest slot with a run of this game
   }
   return best?.text || null;
+}
+
+/** What ended a PC game's run, in a line a player can read: the tile only says "CE-108255-1" (its
+ * shell exits after Wine has), and the cause is the last thing Wine said (reports 100-102). A fault
+ * address is named as module+offset from the run's own loaddll lines. null for a normal quit. */
+export function explainRun(text, info = null) {
+  if (!text) return null;
+  const lines = text.split('\n');
+  const exit = lines.map(line => / (?:tile exit reason|vr shutdown why)=(\S+)/.exec(line)?.[1]).filter(Boolean).pop();
+  if (!exit) return null;
+  const modules = [];
+  for (const line of lines) {
+    const m = /Loaded L"(.+?)" at ([0-9A-Fa-f]+): (native|builtin)/.exec(line);
+    if (m) modules.push({name: m[1].split('\\').pop(), base: BigInt(`0x${m[2]}`)});
+  }
+  const where = hex => {
+    const at = BigInt(`0x${hex}`);
+    let best = null;
+    for (const mod of modules) if (mod.base <= at && (!best || mod.base > best.base)) best = mod;
+    return best && at - best.base < 0x10000000n ? `${best.name}+0x${(at - best.base).toString(16)}` : `0x${hex.replace(/^0+/, '')}`;
+  };
+  const wine = lines.filter(line => / WINE /.test(line)).map(line => line.replace(/^.* WINE (?:[0-9a-f]{4}:)?/, '').trim());
+  const fault = wine.filter(line => /^wine: Unhandled/.test(line)).pop();
+  const memory = wine.some(line => /DxvkMemoryAllocator: Memory allocation failed/.test(line));
+  if (fault) {
+    const m = /Unhandled (.+?) (?:on (?:read|write|execute) access to [0-9A-Fa-f]+ )?at address ([0-9A-Fa-f]+)/.exec(fault);
+    const stop = m ? `${m[1]} in ${where(m[2])}` : fault.replace(/^wine: /, '');
+    return {exit, text: memory ? `It ran out of graphics memory, then stopped (${stop}): lower its texture or quality settings`
+      : `Wine stopped the game: ${stop}`};
+  }
+  // Out of file descriptors: Wine says so, or a library load fails with c000011f (STATUS_TOO_MANY_OPENED_FILES),
+  // which then reads as a missing DLL (Blade and Sorcery, reports 47, 59, 99; TMNT 67)
+  if (wine.some(line => /Too many open files|failed \(error c000011f\)/.test(line)))
+    return {exit, text: 'It ran out of open files (the console allows a title fewer than Windows does)'};
+  const missing = wine.map(line => /import_dll Library (\S+) .*not found/.exec(line)?.[1]).filter(Boolean).pop();
+  if (missing) return {exit, text: `It needs ${missing}, which isn’t beside the program`};
+  if (wine.some(line => /Wine Mono is not installed/.test(line))) return {exit, text: 'The program is a .NET one (Wine has no .NET): pick the game’s own .exe'};
+  if (memory) return {exit, text: 'It ran out of graphics memory: lower its texture or quality settings'};
+  const times = lines.map(line => Number(/ t=([\d.]+)/.exec(line)?.[1] || 0)).filter(Boolean);
+  const secs = times.length ? times[times.length - 1] - times[0] : 0;
+  if (exit === 'wine-exit' && secs > 0 && secs < 15 && info?.steamstub)
+    return {exit, text: `It closed by itself ${secs.toFixed(1)} s in: its program is wrapped in Steam's DRM, which needs the Steam client running`};
+  if (exit === 'wine-exit' && secs > 0 && secs < 15) return {exit, text: `It closed by itself ${secs.toFixed(1)} s in, with no error from Wine`};
+  if (exit === 'fault') return {exit, text: 'The tile stopped on a fault'};
+  return null;
+}
+
+/** The newest run's ending for a PC game, or null. */
+export function lastRun(game) {
+  const info = installInfo(game);
+  return info?.tile ? explainRun(sessionRun(info.tile), info) : null;
 }
 
 /** Unity's own log for the tile's Wine profile, when the game wrote one. */
@@ -73,10 +151,18 @@ function unityLog(entryIni) {
   const profile = /^profile = (.+)$/m.exec(entryIni || '')?.[1]?.trim();
   if (!profile) return null;
   const low = `${PREFIXES}/${profile}/drive_c/users/prospero/AppData/LocalLow`;
+  // Unity writes LocalLow/<company>/<product>, named in <exe>_Data/app.info beside the program. The
+  // profile outlives a game when the tile is reused (report 107 sent Beat Saber's log for Synth Riders),
+  // so another game's folder there is not this one's.
+  const dir = iniValue(entryIni, 'dir'), exe = iniValue(entryIni, 'exe');
+  const info = dir && exe ? tail(`${dir}/${exe.replace(/\.exe$/i, '')}_Data/app.info`, 4096) : null;
+  const [company, product] = (info || '').split(/\r?\n/).map(part => part.trim());
+  if (company && product) return tail(`${low}/${company}/${product}/Player.log`, 512 * 1024);
+  const own = text => !/Z:\//.test(text.slice(0, 4096)) || text.slice(0, 4096).includes(`Z:${dir}/`);
   for (const company of list(low)) {
     for (const game of list(`${low}/${company.name}`)) {
       const text = tail(`${low}/${company.name}/${game.name}/Player.log`, 512 * 1024);
-      if (text) return text;
+      if (text && own(text)) return text;
     }
   }
   return null;
@@ -241,12 +327,15 @@ export function collectLogs(game, failed) {
     const logs = {'agent.log': agent, 'context.txt': context(game, [`title ${info.id}`])};
     const kernel = kernelCrash([info.id]);
     if (kernel) logs['kernel.txt'] = kernel;
+    const eboot = tail(`${EBOOTS}/${info.id}.txt`, 4096);
+    if (eboot && ebootInfo(eboot)) logs['eboot.txt'] = eboot;
     return {logs};
   }
   const tile = info.tile;
   const run = tile && sessionRun(tile);
   if (!run) return {logs: null, missing: 'Start it once from its tile first: the report sends the log of that run.'};
   const logs = {'session.log': run};
+  const ended = explainRun(run, info);
   const entry = tail(`/data/ghostvr/games/${tile}/entry.ini`, 64 * 1024);
   if (entry) logs['entry.ini'] = entry;
   const unity = unityLog(entry);
@@ -255,18 +344,118 @@ export function collectLogs(game, failed) {
   const kernel = kernelCrash([tile]);
   if (kernel) logs['kernel.txt'] = kernel;
   logs['context.txt'] = context(game, [`tile ${tile}`, `method ${iniValue(entry, 'method')}`, `runtime ${iniValue(entry, 'runtime')}`,
-    `runtime release ${tail(`/data/ghostvr/runtime/${iniValue(entry, 'runtime')}/.ghostvr-runtime`, 256) || 'dev'}`]);
+    `runtime release ${tail(`/data/ghostvr/runtime/${iniValue(entry, 'runtime')}/.ghostvr-runtime`, 256) || 'dev'}`,
+    ...(ended ? [`ended ${ended.text}`] : [])]);
   return {logs};
 }
 
 /** Sends the report; resolves with its number on the list. */
+/** What each log a report can carry holds, for the send screen (Leonard, 11-06: say what app.log has, let
+ * players leave logs out). context.txt always goes: the report means nothing without it. */
+export const LOG_ABOUT = {
+  'app.log': 'The app’s own log: installs and removals, pages you opened, folders you picked.',
+  'agent.log': 'TGOVR’s log of the game’s run: what it asked of PS VR and what it got.',
+  'session.log': 'The game’s run on Wine and the VR runtime, with Wine’s errors.',
+  'Player.log': 'The game’s own Unity log.',
+  'context.txt': 'App version, firmware and which game. Always sent.',
+  'entry.ini': 'How the game’s tile starts it.',
+  'files.txt': 'The names and sizes of the files in the game’s folder.',
+  'install.json': 'What the install found and put beside the game.',
+  'kernel.txt': 'The console’s crash record for the game.',
+  'note.txt': 'What you wrote.',
+  'eboot.txt': 'The game’s version, and its eboot.bin’s size and checksum.',
+  'opencomposite.log': 'OpenComposite’s log (OpenVR games).',
+  'ps5xr.ini': 'The VR runtime’s settings file.',
+  'reframework.log': 'REFramework’s log (RE Engine games).',
+  'uevr.log': 'UEVR’s log (Unreal games).',
+};
+export const ALWAYS_SENT = 'context.txt';
+
+// PS5 React's Http.request takes a request body of at most 1 MiB and throws "invalid method/body/maxBytes"
+// past it (native/shared/network_api.cpp): a long session's 1 MB agent.log alone went over (Iron Man,
+// Discord 11-07: "Maxbytes"). The body is kept under this, in UTF-8 bytes.
+export const BODY_MAX = 1000 * 1000;
+const utf8Length = text => {
+  let n = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c < 0xdc00) { n += 4; i++; } // a surrogate pair
+    else n += 3;
+  }
+  return n;
+};
+
+/** The report's body, its biggest logs cut (start and end kept) until it fits BODY_MAX. */
+export function reportBody(head, logs) {
+  let fitted = {...logs};
+  let body = JSON.stringify({...head, logs: fitted});
+  for (let round = 0; round < 24 && utf8Length(body) > BODY_MAX; round++) {
+    const name = Object.keys(fitted).sort((a, b) => fitted[b].length - fitted[a].length)[0];
+    const text = fitted[name];
+    const keep = Math.floor(text.length * 0.7), start = Math.floor(keep / 4);
+    fitted = {...fitted, [name]: `${text.slice(0, start)}\n[... cut to fit the report ...]\n${text.slice(text.length - (keep - start))}`};
+    body = JSON.stringify({...head, logs: fitted});
+  }
+  return body;
+}
+
 export async function sendReport(game, problem, logs) {
-  const body = JSON.stringify({key: game.k, name: game.n, type: game.t, problem, console: consoleId(), app: APP_VERSION,
-    fixes: fixesVersion(), logs});
+  const body = reportBody({key: game.k, name: game.n, type: game.t, problem, console: consoleId(), app: APP_VERSION,
+    fixes: fixesVersion()}, logs);
   const response = await Http.request(`${SERVER}/report`, {method: 'POST', body, maxBytes: 64 * 1024,
     headers: {'Content-Type': 'application/json'}});
   let reply = {};
   try { reply = await response.json(); } catch { /* not JSON */ }
   if (!response.ok) throw new Error(reply.error ? `The report wasn’t taken: ${reply.error}.` : 'Couldn’t reach theghostonline.dev. Try again later.');
+  if (reply.eboot?.kept) note(`eboot: report ${reply.id}: theghostonline.dev has this eboot.bin already`);
+  else if (reply.eboot?.url) sendEboot(ebootInfo(logs['eboot.txt']), reply.eboot, reply.id);
   return reply.id;
+}
+
+/** Takes the player's own report down from the list, with its logs (only the console that sent it can). */
+export async function deleteReport(id) {
+  const response = await Http.request(`${SERVER}/reports/${id}?console=${consoleId()}`, {method: 'DELETE', maxBytes: 16 * 1024});
+  let reply = {};
+  try { reply = await response.json(); } catch { /* not JSON */ }
+  if (!response.ok && response.status !== 404) throw new Error(reply.error ? `It wasn’t deleted: ${reply.error}.` : 'Couldn’t reach theghostonline.dev. Try again later.');
+  note(`report ${id} deleted${response.ok ? '' : ' (it was gone already)'}`);
+}
+
+/** {title, bytes, sha256} from TGOVR's eboot.txt, or null. */
+export function ebootInfo(text) {
+  const field = key => new RegExp(`^${key} (.+)$`, 'm').exec(text || '')?.[1]?.trim() || '';
+  const title = field('title'), bytes = Number(field('bytes')), sha256 = field('sha256');
+  return /^CUSA\d{5}$/.test(title) && bytes > 0 && /^[0-9a-f]{64}$/.test(sha256) ? {title, bytes, sha256} : null;
+}
+
+let ebootSending = false;
+/** The eboot.bin the server asked for, in parts by the app's native side, while the player goes on: it is
+ * only for reading a crash, so a stop just waits for the next report of this game, which carries on from
+ * what the server has. */
+async function sendEboot(info, ask, id) {
+  const mb = bytes => `${Math.round(bytes / 1048576)} MB`;
+  if (!info || !engine?.call || ebootSending) {
+    note(`eboot: report ${id}: not sent (${!info ? 'no eboot.txt' : !engine?.call ? 'no native side here' : 'another one is sending'})`);
+    return;
+  }
+  ebootSending = true;
+  try {
+    const started = JSON.parse(engine.call('eboot.upload.start', JSON.stringify({path: `${EBOOTS}/${info.title}.bin`, url: ask.url,
+      token: ask.token, offset: ask.received || 0, bytes: info.bytes, chunk: ask.chunk})));
+    if (started.error) throw new Error(started.error);
+    note(`eboot: report ${id}: sending ${info.title}'s eboot.bin, ${mb(info.bytes)}, from ${mb(ask.received || 0)}`);
+    for (;;) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      const state = JSON.parse(engine.call('eboot.upload.poll', '{}'));
+      if (state.error) throw new Error(state.error);
+      if (state.done) break;
+    }
+    note(`eboot: report ${id}: ${info.title}'s eboot.bin sent`);
+  } catch (error) {
+    note(`eboot: report ${id}: stopped: ${error.message}`);
+  } finally {
+    ebootSending = false;
+  }
 }

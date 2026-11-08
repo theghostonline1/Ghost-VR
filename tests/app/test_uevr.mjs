@@ -96,7 +96,7 @@ writeFileSync(join(stubs, 'install.mjs'), text(join(source, 'install.js'))
   .replace("'./mods.js'", `'${url('mods.mjs')}'`)
   .replace("'./detect.js'", `'${pathToFileURL(join(source, 'detect.js')).href}'`)
   .replace("'./realvr.js'", `'${pathToFileURL(join(source, 'realvr.js')).href}'`));
-const {runInstall, restoreFolder} = await import(url('install.mjs'));
+const {runInstall, restoreFolder, shippingUnder, catalogLaunch} = await import(url('install.mjs'));
 
 const BIN = 'Racer/Binaries/Win64';
 const install = async (id, source_ = 'folder') => {
@@ -136,6 +136,20 @@ expect('archive from the profile site', asked.some(u => u === 'https://firebases
 expect('its one folder is opened', text(join(home, 'uevr-profile/cameras.txt')) === 'nested');
 expect('no pack build means the nightly', asked.some(u => u.endsWith('/repos/praydog/UEVR-nightly/releases/latest')));
 
+// Report 130: the player picked Unreal's small launcher; a tile can't start a second program, so its
+// Shipping program goes instead.
+{
+  const path = join(temp, 'games', 'stub');
+  put(path, {'Subside/game/Subside.exe': 'stub', 'Subside/game/Subside/Binaries/Win64/Subside-Win64-Shipping.exe': 'exe',
+    'Subside/game/Engine/x': 'x'});
+  const job = {source: 'folder', state: 'running', detail: {path, exe: 'Subside/game/Subside.exe'}};
+  const rec = await runInstall(job, {k: 'steam:7', n: 'Subside', t: 'uevr', i: {}}, () => {});
+  expect('a picked Unreal launcher becomes its Shipping program', rec.exe === 'Subside/game/Subside/Binaries/Win64/Subside-Win64-Shipping.exe' &&
+    rec.picked_exe === rec.exe);
+  expect('a picked Shipping program stays', shippingUnder('a/B-Win64-Shipping.exe', ['a/B-Win64-Shipping.exe']) === null);
+  expect('a picked program with no Shipping under it stays', shippingUnder('Tool/tool.exe', ['Game/Binaries/Win64/G-Win64-Shipping.exe']) === null);
+}
+
 // No pack at all.
 ({home} = await install(3));
 expect('no profile for a game with none', !existsSync(join(home, 'uevr-profile')) && existsSync(join(home, 'uevr/UEVRBackend.dll')));
@@ -149,5 +163,16 @@ expect('no stage left by it', !existsSync(join(temp, 'games/4/.ghostvr-stage')))
 expect('a failed profile download costs only the profile', existsSync(join(home, 'uevr/UEVRBackend.dll')) && globalThis.__gvNotes.some(note => note.includes('steam:5')));
 
 rmSync(temp, {recursive: true, force: true});
+{
+  const beast = join(temp, 'games', 'beast');
+  put(beast, {'PaperBeast.exe': 'exe', 'PaperBeast_Data/x': 'x'});
+  const game = {k: 'steam:1232570', l: ['PaperBeast.exe', '-store steam']};
+  const got = catalogLaunch(game, beast, []);
+  expect('catalog launch: Steam\'s VR entry for a folder of the player\'s own (Paper Beast, report 80)', got?.exe === 'PaperBeast.exe' && got.args === '-store steam');
+  const deeper = catalogLaunch({l: ['Game/bin/Payday2.exe', '-vr']}, beast, [{path: 'copy/Game/bin/PAYDAY2.exe'}]);
+  expect('catalog launch: the one program of that name when the folder sits higher', deeper?.exe === 'copy/Game/bin/PAYDAY2.exe' && deeper.args === '-vr');
+  expect('catalog launch: none when two programs share the name', catalogLaunch({l: ['a.exe', '-vr']}, beast, [{path: 'x/a.exe'}, {path: 'y/a.exe'}]) === null);
+  expect('catalog launch: none without catalog data', catalogLaunch({}, beast, []) === null);
+}
 console.log(failed ? `uevr: ${failed} FAILED` : 'uevr: all passed');
 process.exit(failed ? 1 : 0);

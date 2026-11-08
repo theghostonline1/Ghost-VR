@@ -17,11 +17,16 @@ usage: compat_server.py --data <folder> [--port 8791] [--fixes-repo <Forgejo rep
   GET  /gvr/v1/works.json                        {schema, games: {key: consoles}}
   POST /gvr/v1/works?key=steam:450390&console=<id>&name=The%20Lab&type=openvr  it works on a console
   POST /gvr/v1/report                            JSON {key, name, type, problem, console, app, logs}
+  DELETE /gvr/v1/reports/<id>?console=<id>       the sender takes its own report down (logs too)
   GET  /gvr/v1/reports.json                      every report, newest first, without the logs, with the
                                                  release that fixed it (fixed_in) once there is one
                                                  (hidden ones only for the owner, marked hidden)
   GET  /gvr/v1/reports/<id>/<log name>           one log of a report, as text: owner only (theghostonline's
                                                  Forgejo session cookie, or Authorization: token <its token>)
+  PUT  /gvr/v1/eboots/<sha256>/data?offset=N     X-Token; the next part of a PS4 game's eboot.bin, when a
+                                                 report's answer asked for it ({eboot: {url, token, received,
+                                                 bytes, chunk}}; {eboot: {kept: true}} when it is here already)
+  GET  /gvr/v1/eboots/<sha256>.bin               that eboot.bin, whole and checked: owner only (as the logs)
   GET  /gvr/v1/fixes.json                        {schema, version, gamedata, modrecipes, uevrpacks}: the
                                                  community fixes as merged on the public repo's main branch
   GET  /gvr/v1/health
@@ -84,7 +89,7 @@ from pathlib import Path
 
 RATE_WINDOW = 3600
 RATE_MAX = {'works': 30, 'report': 10, 'showcase': 20}   # per client per hour
-KEY = re.compile(r'(steam|ps4|ps5|vive|meta|quest|mod):[\w.-]{1,80}')   # the catalog's keys
+KEY = re.compile(r'(steam|ps4|ps5|vive|meta|quest|mod|pc):[\w.-]{1,80}')   # the catalog's keys; pc: a game the player added by name
 CONSOLE = re.compile(r'[0-9a-f]{32}')
 LOG_NAME = re.compile(r'[\w.-]{1,40}')
 MAX_BODY = 3 * 1024 * 1024
@@ -128,6 +133,9 @@ PREVIEW_BYTES = 36 * 1024 * 1024
 PREVIEW_SECONDS = 180
 PREVIEW_KBPS = 3500
 HIDDEN = '\u2800'   # a masked link's text: Discord shows the video and not the link
+EBOOT_MAX = 512 * 1024 * 1024      # TGOVR keeps none bigger
+EBOOTS_BUDGET = 1536 * 1024 ** 2   # beside the showcase's 4 GB on a disk with about 6 GB free
+EBOOT_STALE = 7 * 24 * 3600        # a part-sent eboot nobody carries on with
 
 IPV4 = re.compile(r'\b(?!127\.0\.0\.1\b)(?:\d{1,3}\.){3}\d{1,3}\b')
 EMAIL = re.compile(r'[\w.+-]+@[\w-]+\.[\w.-]+')
@@ -206,6 +214,19 @@ class Store:
                 report['hidden'] = True
             out.append(report)
         return out
+
+    def remove_report(self, rid, console):
+        """The sender takes its report down: only the console that sent it (by its hash). Returns True if it went."""
+        with self.lock:
+            cur = self.db.execute('DELETE FROM reports WHERE id = ? AND console = ?', (rid, _hash(console)))
+            self.db.commit()
+            gone = cur.rowcount == 1
+        if gone:
+            try:
+                (self.logs / f'{rid}.json.gz').unlink()
+            except OSError:
+                pass
+        return gone
 
     def hide(self, ids, hidden=True):
         with self.lock:
@@ -591,6 +612,107 @@ class Showcase:
                 print(f'showcase {row["id"]} dropped: the upload stopped', flush=True)
 
 
+class Eboots:
+    """PS4 games' own programs (eboot.bin), so a report's crash or stall can be read in the game's code. TGOVR
+    keeps the eboot of each game it runs; a report carries eboot.txt (title, version, bytes, sha256) and the
+    file comes once, only when no copy with that SHA-256 is here: <data>/eboots/<sha256>.bin, whole and
+    checked, <sha256>.part while it comes. A later report of the same build sends nothing more. The files
+    are the games' code, so only the owner ever gets them back."""
+
+    def __init__(self, store, budget=EBOOTS_BUDGET):
+        self.folder = store.folder / 'eboots'
+        self.folder.mkdir(exist_ok=True)
+        self.budget = budget
+        self.lock = threading.Lock()
+        self.tokens = {}   # sha256 -> (hashed token, bytes, title): the upload going on for each
+
+    def path(self, sha):
+        return self.folder / f'{sha}.bin'
+
+    def part(self, sha):
+        return self.folder / f'{sha}.part'
+
+    def used(self):
+        return sum(p.stat().st_size for p in self.folder.iterdir() if p.suffix in ('.bin', '.part'))
+
+    def received(self, sha):
+        try:
+            return self.part(sha).stat().st_size
+        except OSError:
+            return 0
+
+    @staticmethod
+    def info(text):
+        """(title, bytes, sha256) from an eboot.txt, or None."""
+        fields = dict(line.split(' ', 1) for line in (text or '').splitlines() if ' ' in line)
+        title, size, sha = fields.get('title', ''), fields.get('bytes', ''), fields.get('sha256', '')
+        if not re.fullmatch(r'CUSA\d{5}', title) or not size.isdigit() or not re.fullmatch(r'[0-9a-f]{64}', sha):
+            return None
+        return title, int(size), sha
+
+    def offer(self, text):
+        """What the report's answer says about the file: {kept} when it's here, else where and how to send
+        it; None when it can't come (no eboot.txt, too big, no room)."""
+        info = self.info(text)
+        if not info:
+            return None
+        title, size, sha = info
+        if self.path(sha).exists():
+            return {'kept': True}
+        if not 0 < size <= EBOOT_MAX:
+            return None
+        with self.lock:
+            for p in self.folder.glob('*.part'):
+                if p.stat().st_mtime < time.time() - EBOOT_STALE:
+                    p.unlink(missing_ok=True)
+                    self.tokens.pop(p.stem, None)
+                    print(f'eboot {p.stem[:12]} dropped: the upload stopped', flush=True)
+            if self.used() - self.received(sha) + size > self.budget:
+                print(f'eboot {sha[:12]} {title} not asked for: the eboot space is full', flush=True)
+                return None
+            token = secrets.token_hex(16)
+            self.tokens[sha] = (_hash(token), size, title)   # a newer report's upload takes over
+            self.part(sha).touch()
+        return {'url': f'{SITE}/gvr/v1/eboots/{sha}/data', 'token': token, 'received': self.received(sha),
+                'bytes': size, 'chunk': SHOWCASE_PART}
+
+    def authorised(self, sha, token):
+        got = self.tokens.get(sha)
+        return bool(got) and secrets.compare_digest(got[0], _hash(token or ''))
+
+    def write(self, sha, offset, data):
+        """Adds a part at `offset` (one sent again after a lost answer is taken as there); the last part
+        checks the whole file against its SHA-256. Returns (bytes received, error)."""
+        with self.lock:
+            got = self.tokens.get(sha)
+            if not got:
+                return 0, 'no such upload'
+            _, size, title = got
+            have = self.received(sha)
+            if offset != have:
+                return have, None if offset + len(data) <= have else f'expected the part at {have}'
+            if have + len(data) > size:
+                return have, 'more than the eboot’s size'
+            with open(self.part(sha), 'ab') as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            have += len(data)
+            if have < size:
+                return have, None
+            digest = hashlib.sha256()
+            with open(self.part(sha), 'rb') as f:
+                for block in iter(lambda: f.read(1 << 20), b''):
+                    digest.update(block)
+            del self.tokens[sha]
+            if digest.hexdigest() != sha:
+                self.part(sha).unlink(missing_ok=True)
+                return 0, 'the file isn’t the one its sha256 names'
+            self.part(sha).rename(self.path(sha))
+            print(f'eboot {sha[:12]} {title} kept, {size >> 20} MB', flush=True)
+            return have, None
+
+
 class Previewer:
     """Makes the clips' previews, one at a time at the lowest priority, so the rest of the server keeps its
     core. A clip it can't make one for is posted with its own file."""
@@ -828,7 +950,9 @@ class Announcer:
             time.sleep(self.every)
 
 
-def make_handler(store, limits, fixes, showcase, admin=None):
+def make_handler(store, limits, fixes, showcase, admin=None, eboots=None):
+    eboots = eboots or Eboots(store)
+
     class Handler(BaseHTTPRequestHandler):
         server_version = 'gvr-compat'
         sys_version = ''
@@ -892,6 +1016,11 @@ def make_handler(store, limits, fixes, showcase, admin=None):
                         return self.send(404, {'ok': False, 'error': 'no such clip'})
                     return self.send(200, {'ok': True, 'state': row['state'], 'received': showcase.received(row),
                                            'page': clip_page(row) if row['state'] == 'public' else ''})
+                m = re.fullmatch(r'/gvr/v1/eboots/([0-9a-f]{64})\.bin', u.path)
+                if m:
+                    if not self.is_admin():
+                        return self.send(403, {'ok': False, 'error': 'eboots are private'}, private=True)
+                    return self.file(eboots.path(m.group(1)))
                 m = re.fullmatch(r'/gvr/v1/reports/(\d+)/([\w.-]+)', u.path)
                 if m:
                     if not self.is_admin():
@@ -932,8 +1061,57 @@ def make_handler(store, limits, fixes, showcase, admin=None):
                     return self.send(507, {'ok': False, 'error': 'the report list is full for now'})
                 rid = store.add_report(report, logs)
                 print(f'report {rid} {report["key"]} {report["problem"]}', flush=True)
-                return self.send(200, {'ok': True, 'id': rid})
+                answer = {'ok': True, 'id': rid}
+                eboot = eboots.offer(logs.get('eboot.txt')) if report['type'] == 'psvr' else None
+                if eboot:
+                    answer['eboot'] = eboot
+                return self.send(200, answer)
+            # The player deletes their own report (Leonard, 11-06): the console that sent it, and only that one.
+            m = re.fullmatch(r'/gvr/v1/reports/(\d+)', u.path)
+            if m and self.command == 'DELETE':
+                console = q.get('console', '')
+                if not CONSOLE.fullmatch(console):
+                    return self.send(400, {'ok': False, 'error': 'console required'})
+                if not store.remove_report(int(m.group(1)), console):
+                    return self.send(404, {'ok': False, 'error': 'no such report from this console'})
+                print(f'report {m.group(1)} deleted by its sender', flush=True)
+                return self.send(200, {'ok': True})
+            m = re.fullmatch(r'/gvr/v1/eboots/([0-9a-f]{64})/data', u.path)
+            if m and self.command == 'PUT':
+                return self.eboot_part(m.group(1), q)
             return self.send(404, {'ok': False, 'error': 'unknown endpoint'})
+
+        def eboot_part(self, sha, q):
+            length = int(self.headers.get('Content-Length') or 0)
+            if not 0 < length <= SHOWCASE_CHUNK or not q.get('offset', '').isdigit():
+                return self.refuse(400, 'a part needs an offset and at most 8 MB', 'eboot')
+            data = self.rfile.read(length)   # read first: an answer before the body breaks the sender's pipe
+            if len(data) != length:
+                return self.refuse(503, 'the part was cut off', 'eboot')   # 5xx: the app sends it again
+            if not eboots.authorised(sha, self.headers.get('X-Token')):
+                return self.refuse(404, 'no such upload', 'eboot')
+            have, error = eboots.write(sha, int(q['offset']), data)
+            if error:
+                return self.send(409 if have else 422, {'ok': False, 'error': error, 'received': have})
+            return self.send(200, {'ok': True, 'received': have})
+
+        def file(self, path):
+            """A whole file for the owner, sent a part at a time."""
+            try:
+                size = path.stat().st_size
+            except OSError:
+                return self.send(404, {'ok': False, 'error': 'not here'}, private=True)
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Length', str(size))
+            self.send_header('Content-Disposition', f'attachment; filename="{path.name}"')
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            if self.command == 'HEAD':
+                return None
+            with open(path, 'rb') as f:
+                shutil.copyfileobj(f, self.wfile, 1 << 20)
+            return None
 
         def refuse(self, code, error, what='showcase'):
             print(f'{what} refused: {error}', flush=True)

@@ -121,6 +121,7 @@ void waitprof_stalls(u64 min_us, const char *why) {
     n++;
   }
   LOG("stall: %u waiting%s", n, g_fly_full ? " (some waits weren't noted: the table was full)" : "");
+  flip_trace_report();
 }
 
 typedef s64 (*fn6)(u64, u64, u64, u64, u64, u64);

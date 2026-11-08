@@ -29,6 +29,8 @@ void vr2_notify(const char *msg);
 int waitprof_enter(int fn, u64 from, u64 up, u64 arg);
 void waitprof_leave(int slot);
 void waitprof_stalls(u64 min_us, const char *why);
+int vr2_tracking_live(void); /* PS VR2's head tracking has started (the VR thread runs) */
+void flip_trace_report(void); /* system.c: the flip events the game got, for a stall report */
 
 /* gen1.c */
 void gen1_install(const int handles[NLIBS]);
@@ -43,6 +45,7 @@ extern volatile u32 g_display_pitch; /* set by ps5compat.c for the linear headse
 /* ps5compat.c */
 void ps5compat_install(const int handles[NLIBS]);
 void ps5compat_mark_thread(void);
+void ps5compat_borrow(int on); /* this thread answers "PS5" to libScePad until borrow(0) */
 void ps5compat_allow_vr_layout(void);
 void ps5compat_pad(void);
 void ps5compat_install_hand(int handle);
@@ -90,6 +93,18 @@ void vr_move_imu_frame(const float pose_rot[4], float out[4]); /* the Move's sen
 void vr_reset_controller(u32 type, s32 handle);
 void vr_world_to_local(const float q[4], const float v[3], float out[3]);
 int move_side_of_handle(s32 handle);
+/* move.c: the lit Move spheres the PS Camera would see (camera.c draws them) */
+#define CAM_MAX_SPHERES 4
+struct cam_sphere {
+  float pos[3]; /* game space, metres */
+  float radius;
+  u8 rgb[3];
+};
+int move_camera_spheres(struct cam_sphere *out, int max);
+/* sense.c: the Sense controllers' buttons for a Move game before PS VR2 starts */
+void sense_start_early(void);
+void cq_spares_make(void); /* system.c: compute queues to lend once PS VR2 is in */
+void sense_vr_thread_polls(void); /* vr2.c: the VR thread polls from here on */
 
 /* mirror.c: the TV */
 void mirror_start(void);

@@ -116,6 +116,27 @@ for (const [folder, eac] of [['eac-folder', true], ['eac-launcher', true], ['ope
   if (!ok) failed += 1;
   console.log(`${ok ? 'ok  ' : 'FAIL'} steam-multi Steam's program -> steam_dir '${dir}'`);
 }
-const total = CASES.length + REPORTS.length + 4;
+// Where the Steam emulator goes: Unity's Plugins folder (Pistol Whip), Unreal's Steamworks folder
+// (Maskmaker, report 51), none for an Unreal-looking DLL of another program.
+{
+  const cases = [
+    ['Pistol Whip', unity('', 'Pistol Whip', 'openvr_api.dll', {'Pistol Whip_Data/Plugins/x86_64/steam_api64.dll': 300000}),
+      'Pistol Whip.exe', 'Pistol Whip_Data/Plugins/x86_64'],
+    ['report 51 Maskmaker', {'Maskmaker.exe': 200000, 'Maskmaker/Binaries/Win64/Maskmaker-Win64-Shipping.exe': 90000000,
+      'Engine/Binaries/ThirdParty/Steamworks/Steamv147/Win64/steam_api64.dll': 260000,
+      'Engine/Binaries/ThirdParty/OpenVR/OpenVRv1_5_17/Win64/openvr_api.dll': 600000},
+      'Maskmaker/Binaries/Win64/Maskmaker-Win64-Shipping.exe', 'Engine/Binaries/ThirdParty/Steamworks/Steamv147/Win64'],
+    ['a Unity game beside an Unreal tool', unity('', 'Game', 'openvr_api.dll', {
+      'Tool/Engine/Binaries/ThirdParty/Steamworks/Steamv147/Win64/steam_api64.dll': 1}), 'Game.exe', ''],
+  ];
+  for (const [what, spec, exe, want] of cases) {
+    const found = await detectGame('', tree(spec), 'openvr', null, null, what);
+    const dir = chooseSteamDir(found.scan, exe);
+    const ok = dir === want;
+    if (!ok) failed += 1;
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${what} steam_dir -> '${dir}'`);
+  }
+}
+const total = CASES.length + REPORTS.length + 7;
 console.log(failed ? `${failed} of ${total} failed` : `${total} cases passed`);
 process.exit(failed ? 1 : 0);

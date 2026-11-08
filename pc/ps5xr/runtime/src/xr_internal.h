@@ -22,6 +22,7 @@
 #include <stdint.h>
 
 #include "psvr2.h"
+#include "warp.h"
 #include "xr_log.h"
 
 #define PS5XR_RUNTIME_NAME "PS5XR (PlayStation VR2)"
@@ -117,6 +118,7 @@ typedef struct ps5xr_action {
     /* resolved at attach / profile change: bindings in the current profile */
     uint32_t bind_count;
     XrPath binds[MAX_BINDINGS];
+    uint32_t logged; /* input-change lines written for it (report logs) */
     /* state per subaction path index (sub_count, or 1 when none), plus [MAX_SUBACTIONS] = any */
     struct {
         bool active;
@@ -264,7 +266,17 @@ typedef struct ps5xr_session {
     VkPhysicalDeviceMemoryProperties memprops;
     /* output */
     uint32_t eye_w, eye_h;
+    warp_axis warp[2][2];        /* output warp per eye, across and down (warp.h); strength 0 = off */
+    int grid_deg;                /* debug: angle lines every grid_deg degrees (ps5xr.ini grid), -1 = test pattern */
+    float out_scale;             /* the output eye's scale this session (output_scale_for) */
+    struct { double app_ms, comp_ms, frame_ms; uint64_t n, t0, last; } out_cost; /* for output_learn */
     bool out_started;
+    /* the resolution debug view (/data/ghostvr/osd, or ps5xr.ini osd = 1): the game's eye image and
+     * the frame rate, drawn into both eyes after the compositor's fence */
+    int osd_on;                /* -1 not looked at yet, 0 off, 1 on */
+    uint64_t osd_checked_us, osd_t0_us, osd_frames0;
+    uint32_t osd_app_w, osd_app_h;
+    float osd_fps;
     VkBuffer out_buf[OUT_BUFFERS];
     VkDeviceMemory out_mem[OUT_BUFFERS];
     void *out_ptr[OUT_BUFFERS];
@@ -397,6 +409,18 @@ XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out,
 void vk_swapchain_destroy_all(ps5xr_session *s);
 
 void eye_size(uint32_t *w, uint32_t *h);
+void eye_size_at(float scale, uint32_t *w, uint32_t *h);
+float output_scale(void);
+float output_scale_for(const char *app);
+void output_learn(const char *app, float scale, double app_ms, double comp_ms, double frame_ms, double refresh_ms);
+float output_next(float scale, double app_ms, double comp_ms, double frame_ms, double refresh_ms, int *holds,
+                  int *could);
+/* xr_instance.c: the output warp's strength, and the size apps are told to render: the largest
+ * each game renders, found over its launches (render_probe_*) */
+float warp_strength(void);
+void render_size(const char *app, uint32_t *w, uint32_t *h);
+void render_probe_frame(uint64_t frames);
+void render_probe_start(void);
 
 /* config (/app0/ps5xr.ini) */
 float cfg_float(const char *key, float def);

@@ -18,7 +18,7 @@ const files = {
   'catalog.mjs': "export const gameByKey = key => ({k: key, n: 'Game', t: 'uevr'});",
   'console.mjs': 'export const ON_CONSOLE = false, addPreviewInstall = () => {}, refreshInstalled = () => {};',
   'install.mjs': 'export const folderFor = () => "game", runRemove = async () => {}, runInstall = (job, game, report) => globalThis.__gvRun(report);',
-  'state.mjs': "export const DATA_DIR = '/data/ghostvr', note = () => {};",
+  'state.mjs': "export const DATA_DIR = '/data/ghostvr', note = () => {}, setCustomType = () => {};",
   'steam.mjs': 'export const downloadApp = async () => {};',
   'drives.mjs': "export const drives = () => [], preferredDrive = () => ({base: '/data/ghostvr'});",
 };

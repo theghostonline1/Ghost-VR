@@ -553,6 +553,58 @@ int hand_palm(int hand, float pos[3]) {
   return 0;
 }
 
+/* ---------------------------------------------------------------- start trace */
+/* VrHand's calls into libSceHmd2 (E) and VrTracker2 (D) while it starts, each logged before it is
+ * made: Spice and Wolf (77), DOOM 3 VR, Keep Talking and Richie's Plank (104, 105) took the console
+ * down inside sceVrHandInitialize with agent.log (synced per line) ending at "credentials raised",
+ * while Senran Kagura (75) and the Playroom went on to "model 1". The last traced line names the
+ * call that never came back. The trampolines take six register arguments, as every Hmd2 and
+ * VrTracker2 function does, and the slots go back to the libraries once VrHand has started. */
+static struct trace_table g_trace;
+static volatile u32 g_trace_on, g_trace_lines;
+
+static s64 trace_call(u32 i, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
+  s64 (*fn)(u64, u64, u64, u64, u64, u64) = (void *)g_trace.e[i].orig;
+  static u8 seen[TRACE_MAX];
+  int log = g_trace_on && seen[i] < 3 && g_trace_lines < 120;
+  if (log) {
+    seen[i]++, g_trace_lines++;
+    LOG("hand: VrHand -> %s(0x%lx, 0x%lx, 0x%lx)", g_trace.e[i].nid, (unsigned long)a, (unsigned long)b,
+        (unsigned long)c);
+  }
+  s64 rc = fn(a, b, c, d, e, f);
+  if (log)
+    LOG("hand: VrHand <- %s 0x%lx", g_trace.e[i].nid, (unsigned long)rc);
+  return rc;
+}
+#define TR(i) \
+  static s64 tr_##i(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) { return trace_call(i, a, b, c, d, e, f); }
+TR(0) TR(1) TR(2) TR(3) TR(4) TR(5) TR(6) TR(7) TR(8) TR(9) TR(10) TR(11) TR(12) TR(13) TR(14) TR(15)
+TR(16) TR(17) TR(18) TR(19) TR(20) TR(21) TR(22) TR(23) TR(24) TR(25) TR(26) TR(27) TR(28) TR(29) TR(30) TR(31)
+#undef TR
+static void *const k_tramps[TRACE_MAX] = {
+    tr_0,  tr_1,  tr_2,  tr_3,  tr_4,  tr_5,  tr_6,  tr_7,  tr_8,  tr_9,  tr_10, tr_11, tr_12, tr_13, tr_14, tr_15,
+    tr_16, tr_17, tr_18, tr_19, tr_20, tr_21, tr_22, tr_23, tr_24, tr_25, tr_26, tr_27, tr_28, tr_29, tr_30, tr_31};
+
+static void trace_start(int lib) {
+  memset(&g_trace, 0, sizeof g_trace);
+  for (u32 i = 0; i < TRACE_MAX; i++)
+    g_trace.e[i].tramp = (u64)k_tramps[i];
+  u64 got = (u64)-1;
+  agent_call(CMD_TRACE, (u64)lib, (u64)"DE", (u64)&g_trace, 0, 3000, 0, &got);
+  g_trace_on = (s64)got > 0;
+  LOG("hand: tracing VrHand's %u VrTracker2/Hmd2 functions while it starts (%ld slots)", g_trace.n, (s64)got);
+}
+
+static void trace_stop(int lib) {
+  if (!g_trace_on)
+    return;
+  g_trace_on = 0;
+  for (u32 i = 0; i < g_trace.n; i++)
+    vr2_override(lib, g_trace.e[i].nid, (void *)g_trace.e[i].orig);
+  LOG("hand: VrHand's calls go straight to the libraries again (%u traced lines)", g_trace_lines);
+}
+
 /* ---------------------------------------------------------------- the library */
 static int load_lib(void) {
   agent_call(CMD_STAGE, LIB_VRHAND_INDEX, 0, 0, 0, 3000, 0, 0);
@@ -578,6 +630,7 @@ static int load_lib(void) {
   vr2_override(g_lib, NID_sceKernelWaitEqueue, (void *)wait_equeue);
   vr2_override(g_lib, "9R6W33Au4B4", (void *)read_model);
   agent_call(CMD_RESOLVE, 0, 0, 0, 0, 3000, 0, 0);
+  trace_start(g_lib);
   return sceVrHandInitialize && sceVrHandStart && sceVrHandStop && sceVrHandGetResult ? 0 : -1;
 }
 
@@ -628,6 +681,7 @@ static int start(void) {
     rc2 = sceVrHandStart(sp);
     LOG("hand: VrHandStart -> 0x%x", rc2);
   }
+  trace_stop(g_lib);
   if (!HAND_KEEP_CAMERA && cam == 0) {
     u64 back = (u64)-1;
     agent_call(CMD_CAMERA, 0, 0, 0, 0, 3000, 0, &back);

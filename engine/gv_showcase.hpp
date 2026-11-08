@@ -7,6 +7,9 @@
 //   showcase.upload.start   {path, titles, url, token, offset, bytes, chunk}, one at a time
 //   showcase.upload.poll    {sent, total} or {done: true}, or {error}
 //   showcase.upload.stop
+//   eboot.upload.start      {path, url, token, offset, bytes, chunk}: a PS4 game's eboot.bin that TGOVR kept
+//                           (/data/tgovr/eboot/<TITLEID>.bin) to the address a report's answer gave; it
+//                           takes the same slot as a clip (one upload at a time), .poll and .stop as theirs
 //   showcase.thumbs         {base}: where the clip thumbnails are served to the app's pictures, on
 //                           127.0.0.1 (PS5 React draws pictures only from http URLs)
 // The rest of the exchange (start, done, status, remove) is small JSON and stays in JavaScript

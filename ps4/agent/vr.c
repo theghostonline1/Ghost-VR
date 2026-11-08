@@ -96,9 +96,14 @@ static struct {
  * draws the controller's outline away from the controller. It goes out once the game has read
  * the head in the new seat. */
 static volatile u32 g_reset_owed, g_reset_after, g_hmd_reads;
+/* The event waits until the seat has held still this long: the tracker settles in the first seconds
+ * (Rick and Morty #128: re-seats at 0.06 m before the tracker had a height, after jumps of 0.06 and
+ * 0.55 m, and at its own ResetLocalCoordinate, four in 3 s) and Owlchemy's games take the player's
+ * height again on each event. Re-seats less than 2 s apart (1.37, 0.27 and 1.32 s there) owe the game one. */
+#define RESET_SETTLE_US 2000000
 
 int vr_reset_event(int take) {
-  if (!g_reset_owed || (s32)(g_hmd_reads - g_reset_after) < 0)
+  if (!g_reset_owed || (s32)(g_hmd_reads - g_reset_after) < 0 || now_us() - g_seat.changed < RESET_SETTLE_US)
     return 0;
   return take ? __atomic_exchange_n(&g_reset_owed, 0, __ATOMIC_ACQ_REL) : 1;
 }
@@ -741,6 +746,17 @@ void vr_move_pose(int side, u64 time, struct tracked *out) {
     out->pose.pos[2] -= 0.25f;
     out->status = VRT_STATUS_NOT_TRACKING;
     out->quality = 0;
+    /* Before PS VR2 tracks anything (no VR frame yet), a connected controller is reported as the
+     * headset is, at its place: Blood & Truth calibrates its Moves before VR and waited for them
+     * for good (report 90: Recalibrate of headset, DualShock 4 and Moves, then back to the
+     * DualShock 4 28 s later; Discord: can't get past the calibration). */
+    if (s.connected && !vr2_tracking_live()) {
+      static u32 said;
+      if (!said++)
+        LOG("move: no PS VR2 tracking yet: the Moves are reported tracked at the player's sides until it starts");
+      out->status = VRT_STATUS_TRACKING;
+      out->quality = 1;
+    }
     return;
   }
   float off[3], p[3], q[4];
@@ -859,10 +875,17 @@ static void vr_gun_pose(u64 time, struct tracked *out) {
       q[i] = q[i] * (1.0f - w) + held[i] * s * w;
     qnorm(q);
   }
+  /* The Aim's tracked sphere is at the front of the gun, just past the front grip, where the left hand
+   * holds it: with both hands on, the point is the left hand's (the player's own grip spacing), not
+   * 10 cm ahead of the trigger hand, which put the game's gun a grip length back towards the face
+   * (Bravo Team, js4050 11-07: "I have to fully extend my right arm to aim down sights"). */
+  static float front[3];
+  if (two)
+    memcpy(front, l.pos, sizeof front);
   float off[3], p[3];
   qrot(q, k_move_sphere, off);
   for (int i = 0; i < 3; i++)
-    p[i] = r.pos[i] + off[i];
+    p[i] = r.pos[i] + (front[i] - r.pos[i]) * w + off[i];
   memset(out, 0, sizeof *out);
   vr_tracker_to_game(p, q, &out->pose);
   float mv[3], ma[3];

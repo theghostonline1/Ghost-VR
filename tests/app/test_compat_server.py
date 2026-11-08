@@ -9,7 +9,7 @@ by one console or whole. A showcase clip goes up in parts (one sent twice), wait
 private review post that mentions the owner, goes public on the owner's ✅, plays in ranges and is taken
 off Discord and the disk when its sender removes it; a file that isn't a video and a second copy are
 refused; the owner is added to a new private support thread."""
-import json, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
+import hashlib, json, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SHA = 'a' * 40
 FILES = {'gamedata': {'steam:1': {'exe': 'a.exe'}}, 'modrecipes': {'steam:1465360': {'game': 'SnowRunner'}}, 'uevrpacks': {}}
 MAIN = {'sha': SHA, 'files': FILES}   # what main holds now; the test moves it
+OWNER_TOKEN = 'owner-token'
+AS_OWNER = {'Authorization': f'token {OWNER_TOKEN}'}
 RELEASED = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 10))
 
 
@@ -26,6 +28,11 @@ class Forgejo(BaseHTTPRequestHandler):
 
     def do_GET(self):
         sha, files = MAIN['sha'], MAIN['files']
+        if self.path == '/api/v1/user':   # the owner check: only the owner's token is theghostonline
+            ok = self.headers.get('Authorization') == f'token {OWNER_TOKEN}'
+            data = json.dumps({'login': 'theghostonline'} if ok else {'message': 'no'}).encode()
+            self.send_response(200 if ok else 401); self.send_header('Content-Length', str(len(data))); self.end_headers()
+            self.wfile.write(data); return
         if self.path == '/api/v1/repos/theghostonline/Ghost-VR/branches/main':
             body = {'commit': {'id': sha}}
         elif self.path == '/api/v1/repos/theghostonline/Ghost-VR/releases?limit=50':
@@ -126,7 +133,7 @@ def main():
     server = subprocess.Popen([sys.executable, '-I', str(ROOT / 'tools/compat_server.py'), '--data', data, '--port', str(port),
                                '--fixes-repo', f'http://127.0.0.1:{fake.server_port}/theghostonline/Ghost-VR',
                                '--discord', str(conf), '--discord-api', f'http://127.0.0.1:{discord.server_port}/api',
-                               '--showcase-every', '0.1', '--fixes-every', '0.2'],
+                               '--showcase-every', '0.1', '--fixes-every', '0.2', '--forgejo', f'127.0.0.1:{fake.server_port}'],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     base = f'http://127.0.0.1:{port}/gvr'
     failed = 0
@@ -151,12 +158,21 @@ def main():
         expect('a VR mod report is taken', code == 200)
         stored = json.loads(call(f'{base}/v1/reports.json')[1])['reports'][0]
         expect('the report keeps the fixes version', stored['fixes'] == SHA[:12])
-        expect('addresses scrubbed', 'x.x.x.x' in call(f'{base}/v1/reports/{stored["id"]}/session.log')[1])
+        expect('logs are private', call(f'{base}/v1/reports/{stored["id"]}/session.log')[0] == 403)
+        expect('addresses scrubbed', 'x.x.x.x' in call(f'{base}/v1/reports/{stored["id"]}/session.log', headers=AS_OWNER)[1])
         snow = row(call(f'{base}/')[1], 'SnowRunner')
         expect('fix data from before the report is not a fix', 'Needs fixing' in snow and 'Fix added' not in snow)
         stopped = {**report, 'key': 'steam:2', 'name': 'Racer', 'type': 'uevr', 'problem': 'install',
                    'logs': {'app.log': 'job link steam:2: Archives.extract failed'}}
         expect('a stopped install is taken with the app log', call(f'{base}/v1/report', json.dumps(stopped).encode())[0] == 200)
+        # the sender deletes its own report; another console can't, and the logs go with it
+        mine = json.loads(call(f'{base}/v1/report', json.dumps({**report, 'key': 'steam:9', 'name': 'Mine'}).encode())[1])['id']
+        expect('another console can\'t delete it', call(f'{base}/v1/reports/{mine}?console={"d" * 32}', method='DELETE')[0] == 404)
+        expect('no console, no delete', call(f'{base}/v1/reports/{mine}', method='DELETE')[0] == 400)
+        expect('its sender deletes it', call(f'{base}/v1/reports/{mine}?console={"c" * 32}', method='DELETE')[0] == 200)
+        expect('it is off the list and its logs are gone',
+               all(r['id'] != mine for r in json.loads(call(f'{base}/v1/reports.json')[1])['reports']) and
+               call(f'{base}/v1/reports/{mine}/session.log', headers=AS_OWNER)[0] == 404)
         other = {**stopped, 'logs': {'app.log': 'job link steam:3: other game'}}
         expect('a stopped install needs its own job line', call(f'{base}/v1/report', json.dumps(other).encode())[0] == 422)
         for console in ('d' * 32, 'e' * 32):
@@ -171,6 +187,7 @@ def main():
         fixed(base, data, cli, stopped, expect)
         showcase(base, data, expect)
         previews(base, data, expect)
+        eboots(base, data, expect)
     finally:
         server.terminate()
         fake.shutdown()
@@ -180,6 +197,44 @@ def main():
                and 'report refused:' in out)
     print(f'compat server: {failed} failed' if failed else 'compat server: all passed')
     return 1 if failed else 0
+
+
+def eboots(base, data, expect):
+    """A PS VR report's eboot.txt brings the game's eboot.bin once per SHA-256, in parts, owner only."""
+    blob = bytes(range(256)) * 12000 + b'end'   # 3 MB: two parts and a bit
+    sha = hashlib.sha256(blob).hexdigest()
+    txt = lambda digest: (f'title CUSA04301\nversion 01.00\nsource /mnt/sandbox/pfsmnt/CUSA04301-app0/eboot.bin {len(blob)} 1\n'
+                          f'format SELF\nbytes {len(blob)}\nsha256 {digest}\nkept 2026-11-07 15:00:00 UTC\n')
+    report = {'key': 'ps4:CUSA04301', 'name': 'Dreams', 'type': 'psvr', 'problem': 'controls', 'console': 'f' * 32,
+              'app': '0.9.9', 'fixes': SHA[:12], 'logs': {'agent.log': 'tgovr: PS VR game: Dreams (CUSA04301)', 'eboot.txt': txt(sha)}}
+    code, body = call(f'{base}/v1/report', json.dumps(report).encode())
+    offer = json.loads(body).get('eboot') or {}
+    expect('a PS VR report asks for its eboot', code == 200 and offer.get('received') == 0 and offer.get('bytes') == len(blob)
+           and offer.get('url', '').endswith(f'/gvr/v1/eboots/{sha}/data'))
+    url = offer.get('url', '').replace('https://theghostonline.dev/gvr', base)
+    part = lambda offset, chunk, token=offer.get('token'): call(f'{url}?offset={offset}', chunk, 'PUT', {'X-Token': token or ''})
+    step = offer.get('chunk', 2 * 1024 * 1024)
+    expect('a part without its token is refused', part(0, blob[:step], 'nope')[0] == 404)
+    expect('the first part is taken', json.loads(part(0, blob[:step])[1]).get('received') == step)
+    expect('a part sent again is taken as there', json.loads(part(0, blob[:step])[1]).get('received') == step)
+    expect('a part out of place is refused', part(step + 10, blob[step + 10:step + 20])[0] == 409)
+    expect('not the owner\'s until it is all here', call(f'{base}/v1/eboots/{sha}.bin', headers=AS_OWNER)[0] == 404)
+    code, body = part(step, blob[step:])
+    expect('the last part keeps it', code == 200 and json.loads(body).get('received') == len(blob)
+           and (Path(data) / 'eboots' / f'{sha}.bin').exists())
+    expect('nobody else can fetch it', call(f'{base}/v1/eboots/{sha}.bin')[0] == 403)
+    code, got = call(f'{base}/v1/eboots/{sha}.bin', headers=AS_OWNER, raw=True)
+    expect('the owner gets it byte for byte', code == 200 and got == blob)
+    again = json.loads(call(f'{base}/v1/report', json.dumps(report).encode())[1])
+    expect('a later report of the same build sends nothing', again.get('eboot') == {'kept': True})
+    wrong = hashlib.sha256(b'another build').hexdigest()
+    other = json.loads(call(f'{base}/v1/report', json.dumps({**report, 'logs': {**report['logs'], 'eboot.txt': txt(wrong)}}).encode())[1])
+    url2 = other['eboot']['url'].replace('https://theghostonline.dev/gvr', base)
+    call(f'{url2}?offset=0', blob[:step], 'PUT', {'X-Token': other['eboot']['token']})
+    code, body = call(f'{url2}?offset={step}', blob[step:], 'PUT', {'X-Token': other['eboot']['token']})
+    expect('a file that isn\'t its sha256 is thrown away', code == 422 and not list((Path(data) / 'eboots').glob(f'{wrong}.*')))
+    pc = {**report, 'key': 'steam:2', 'type': 'uevr', 'logs': {'session.log': 'tile entry: FAKE79003', 'eboot.txt': txt(wrong)}}
+    expect('a PC report gets no eboot ask', 'eboot' not in json.loads(call(f'{base}/v1/report', json.dumps(pc).encode())[1]))
 
 
 def row(page, name):
@@ -238,7 +293,11 @@ def showcase(base, data, expect):
         cut.sendall(f'PUT {path.path}?{path.query} HTTP/1.1\r\nHost: x\r\nX-Token: {started["token"]}\r\n'
                     f'Content-Length: 10\r\n\r\nef'.encode())
         cut.shutdown(socket.SHUT_WR)
-        answer = cut.recv(4096).decode(errors='replace')
+        cut.settimeout(10)
+        got = b''
+        while chunk := cut.recv(4096):   # the status line and the body can come in separate segments
+            got += chunk
+        answer = got.decode(errors='replace')
     expect('a part cut off on the way is answered 503, so the app sends it again', answer.startswith('HTTP/1.0 503')
            and 'cut off' in answer)
     expect('a part without the token is refused', call(f'{base}/v1/showcase/{sid}/data?offset=8', b'ef', 'PUT')[0] == 404)

@@ -5,6 +5,11 @@
  *   ping                          pong
  *   state                         session, fps, head and hand poses (LOCAL_FLOOR space)
  *   log                           the newest log lines
+ *   mirror                        "OK <bytes>\n" then the TV mirror's display buffers as Hmd2 writes them
+ *                                 (three 3840x2176 10-bit pictures, tiled)
+ *   mirrorcount                   how many of the mirror's pixels are near white (on the console)
+ *   osdbar <y>                    a white bar across both eyes at y (fraction of the height), < 0 off:
+ *                                 with mirrorcount, which rows the TV shows (for a TV-only banner)
  *   shot [scale]                  "OK <bytes>\n" then a binary PPM of the last
  *                                 frame sent to the headset (both eyes), 1/scale size
  *   press <hand> <buttons> [ms]   hold buttons: trigger,grip,a,b,x,y,menu,stick (or none)
@@ -146,6 +151,10 @@ static void cmd_state(int fd)
     sendf(fd, "head-tracker-space %s local_set %d\n", raw, s->local_set);
     sendf(fd, "hmd2 frames %lu errors %lu queue_full %lu\n", (unsigned long)st.frames, (unsigned long)st.errors,
           (unsigned long)st.queue_full);
+    uint64_t pool, used, largest;
+    psvr2_direct_memory(&pool, &used, &largest);
+    sendf(fd, "direct memory MB: pool %lu allocated %lu largest free %lu\n", (unsigned long)(pool >> 20),
+          (unsigned long)(used >> 20), (unsigned long)(largest >> 20));
     sendf(fd, "timing ms: wait %.1f app %.1f end %.1f interval %.1f\n", (double)s->tm_last[0],
           (double)s->tm_last[1], (double)s->tm_last[2], (double)s->tm_last[3]);
     sendf(fd, "profile %s\n", s->profile[1] ? path_str(s->inst, s->profile[1]) : "(none)");
@@ -222,6 +231,25 @@ static void handle(int fd, char *line)
         sendf(fd, ".\n");
     } else if (!strcmp(c, "shot")) {
         cmd_shot(fd, argc > 1 ? atoi(argv[1]) : 4);
+    } else if (!strcmp(c, "osdbar") && argc >= 2) {
+        extern float g_osd_bar;
+        g_osd_bar = (float)atof(argv[1]);
+        sendf(fd, "ok\n");
+    } else if (!strcmp(c, "mirrorcount")) { /* bright pixels (all three 10-bit channels > 700) in the TV mirror */
+        size_t n = 0;
+        const uint32_t *m = psvr2_mirror_buffer(&n);
+        unsigned long bright = 0;
+        for (size_t i = 0; m && i < n / 4; i++) {
+            const uint32_t p = m[i];
+            bright += (p & 0x3ffu) > 700 && ((p >> 10) & 0x3ffu) > 700 && ((p >> 20) & 0x3ffu) > 700;
+        }
+        sendf(fd, m ? "OK %lu\n" : "ERR no mirror\n", bright);
+    } else if (!strcmp(c, "mirror")) { /* "OK <bytes>\n" then the TV mirror's display buffer as it is */
+        size_t n = 0;
+        const void *m = psvr2_mirror_buffer(&n);
+        if (!m || !n) { sendf(fd, "ERR no mirror\n"); return; }
+        sendf(fd, "OK %zu\n", n);
+        send_all(fd, m, n);
     } else if (!strcmp(c, "press") && argc >= 3) {
         int h = hand_of(argv[1]);
         if (h < 0) { sendf(fd, "ERR hand\n"); return; }

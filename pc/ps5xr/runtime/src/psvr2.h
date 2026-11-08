@@ -9,7 +9,9 @@
  */
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
+#include "warp.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -78,10 +80,17 @@ void psvr2_get_info(psvr2_info *info);
  * pitch = 2 * eye_w texels). buffers are GPU addresses (= CPU addresses on
  * this console). 0 on success. */
 int psvr2_output_start(uint32_t eye_w, uint32_t eye_h, void *const *buffers, int count, int mode);
+/* Before psvr2_output_start: the output warp per eye (warp.h), handed to Hmd2 as its
+ * lookup tables with the buffers. Strength 0 = a rectilinear picture, as before.
+ * -1: no tables (the output has to stay rectilinear). */
+int psvr2_set_warp(const warp_axis warp[2][2], uint32_t eye_w, uint32_t eye_h);
+/* The process's direct memory: size, allocated, largest free block (bytes). */
+void psvr2_direct_memory(uint64_t *pool, uint64_t *allocated, uint64_t *largest_free);
 void psvr2_output_stop(void);
 int psvr2_output_mode(void);
 int psvr2_output_set_mode(int mode);
-float psvr2_refresh_hz(void);   /* the headset's refresh */
+float psvr2_refresh_hz(void);
+const void *psvr2_mirror_buffer(size_t *size); /* the TV mirror's display buffer, NULL when off */   /* the headset's refresh */
 float psvr2_frame_hz(void);     /* frames the app should render a second */
 
 /* Frame pacing: begins frame `frame` with Hmd2 and returns its predicted

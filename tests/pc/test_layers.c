@@ -22,7 +22,12 @@
 #include "ps5xr_host.h"
 #include "psvr2_null.h"
 
+void eye_size(uint32_t *w, uint32_t *h); /* xr_instance.c */
+
 static int failures;
+/* xr_instance.c: next launch's output scale from this one's costs */
+float output_next(float scale, double app_ms, double comp_ms, double frame_ms, double refresh_ms, int *holds,
+                  int *could);
 #define CHECK(c, ...)                                                                                                \
     do {                                                                                                             \
         if (!(c)) {                                                                                                  \
@@ -256,8 +261,10 @@ static void xr_init(void)
     XrViewConfigurationView vv[2] = {{XR_TYPE_VIEW_CONFIGURATION_VIEW}, {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
     uint32_t n;
     XR(xrEnumerateViewConfigurationViews(xi, sys, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 2, &n, vv));
-    eye_w = vv[0].recommendedImageRectWidth;
-    eye_h = vv[0].recommendedImageRectHeight;
+    /* Frames are drawn at the output eye's size (the recommended size is the probe's, research/06 7c). */
+    eye_size(&eye_w, &eye_h);
+    CHECK(vv[0].recommendedImageRectWidth >= 1984 && vv[0].recommendedImageRectHeight >= 2023, "recommended size %ux%u",
+          vv[0].recommendedImageRectWidth, vv[0].recommendedImageRectHeight);
 }
 
 typedef struct {
@@ -465,7 +472,11 @@ static void ref_ray(const XrView *views, int e, double x, double y, v3 *o, v3 *d
 {
     const XrFovf *f = &views[e].fov;
     const double l = tan(-f->angleLeft), r = tan(f->angleRight), u = tan(f->angleUp), dn = tan(-f->angleDown);
-    const double fx = x / eye_w, fy = y / eye_h;
+    double fx = x / eye_w, fy = y / eye_h;
+    if (g_null.warp[e][0].strength > 0) { /* a warped output: the pixel's rectilinear position */
+        fx = warp_u_of_w(&g_null.warp[e][0], fx);
+        fy = warp_u_of_w(&g_null.warp[e][1], fy);
+    }
     v3 v = {-l + fx * (l + r), u - fy * (u + dn), -1};
     v = v_scale(v, 1 / sqrt(v.x * v.x + v.y * v.y + v.z * v.z));
     *o = v_of(views[e].pose.position);
@@ -561,6 +572,13 @@ static int compare(const char *name, const uint8_t *out, const XrView *views, co
         *covered = cov;
     failures += bad != 0;
     return bad;
+}
+
+/* The output pixel of rectilinear position u (0..1) on an axis of eye e: through the warp when on. */
+static uint32_t out_px(int e, int axis, double u)
+{
+    const warp_axis *a = &g_null.warp[e][axis];
+    return (uint32_t)((a->strength > 0 ? warp_w_of_u(a, u) : u) * (axis ? eye_h : eye_w));
 }
 
 static const uint8_t *pixel(const uint8_t *out, int e, uint32_t x, uint32_t y)
@@ -714,13 +732,13 @@ int main(void)
     {
         /* Left eye: tangents out 1.8418 (left), in 0.9472 (right), 1.329 up and down; the quad's
          * centre is 0.0315 m right of the eye, so its pixel is (0.0315 + 1.8418) / 2.789 of the width. */
-        const uint32_t cx = (uint32_t)((0.0315 + 1.8418) / 2.789 * eye_w), cy = eye_h / 2;
-        const uint32_t hx = (uint32_t)(0.2 / 2.789 * eye_w), hy = (uint32_t)(0.1 / 2.658 * eye_h);
+        const uint32_t cx = out_px(0, 0, (0.0315 + 1.8418) / 2.789), cy = eye_h / 2;
+        const uint32_t left = out_px(0, 0, (0.0315 - 0.2 + 1.8418) / 2.789), top = out_px(0, 1, (1.329 - 0.1) / 2.658);
         CHECK(!memcmp(pixel(out, 0, cx, cy), (uint8_t[]){255, 0, 0, 255}, 4), "quad centre");
-        CHECK(!memcmp(pixel(out, 0, cx - hx + 3, cy), (uint8_t[]){255, 0, 0, 255}, 4), "quad left edge inside");
-        CHECK(!memcmp(pixel(out, 0, cx - hx - 3, cy), (uint8_t[]){40, 80, 120, 255}, 4), "quad left edge outside");
-        CHECK(!memcmp(pixel(out, 0, cx, cy - hy + 3), (uint8_t[]){255, 0, 0, 255}, 4), "quad top inside");
-        CHECK(!memcmp(pixel(out, 0, cx, cy - hy - 3), (uint8_t[]){40, 80, 120, 255}, 4), "quad top outside");
+        CHECK(!memcmp(pixel(out, 0, left + 3, cy), (uint8_t[]){255, 0, 0, 255}, 4), "quad left edge inside");
+        CHECK(!memcmp(pixel(out, 0, left - 3, cy), (uint8_t[]){40, 80, 120, 255}, 4), "quad left edge outside");
+        CHECK(!memcmp(pixel(out, 0, cx, top + 3), (uint8_t[]){255, 0, 0, 255}, 4), "quad top inside");
+        CHECK(!memcmp(pixel(out, 0, cx, top - 3), (uint8_t[]){40, 80, 120, 255}, 4), "quad top outside");
     }
 
     /* 3. The quadrant texture, turned and tilted in stage space, premultiplied blend: which way
@@ -928,17 +946,28 @@ int main(void)
         L[0] = (void *)&layer_proj;
         out = end(L, 1);
         const double ratio = (double)big.w / eye_w;
-        int worst = 0, lo = 255, hi = 0;
+        int worst = 0, lo = 255, hi = 0, worst_x = 0, worst_e = 0;
         for (int e = 0; e < 2; e++)
             for (uint32_t x = 0; x < eye_w; x++) {
                 const double centre = (x + 0.5) * ratio, reach = 0.25 * ratio;
-                const double mean = (to_lin(stripe_at(centre - reach, big.w)) + to_lin(stripe_at(centre + reach, big.w))) / 2;
+                double mean = (to_lin(stripe_at(centre - reach, big.w)) + to_lin(stripe_at(centre + reach, big.w))) / 2;
+                const warp_axis *a = &g_null.warp[e][0];
+                if (a->strength > 0) { /* layer.comp's footprint taps at the pixel's rectilinear positions */
+                    const double span = warp_du_dw(a, (x + 0.5) / eye_w) / eye_w * big.w;
+                    const int n = span <= 1 ? 1 : span <= 2 ? 2 : 3;
+                    mean = 0;
+                    for (int k = 0; k < n; k++)
+                        mean += to_lin(stripe_at(warp_u_of_w(a, (x + (k + 0.5) / n) / eye_w) * big.w, big.w)) / n;
+                }
                 const int want = (int)lround(to_enc(mean) * 255), got = pixel(out, e, x, eye_h / 2)[0];
+                if (abs(want - got) > worst)
+                    worst_x = (int)x, worst_e = e;
                 worst = abs(want - got) > worst ? abs(want - got) : worst;
                 lo = got < lo ? got : lo;
                 hi = got > hi ? got : hi;
             }
-        printf("filtered down 1.4x: stripes read %d..%d, worst %d from the reference\n", lo, hi, worst);
+        printf("filtered down 1.4x: stripes read %d..%d, worst %d from the reference (eye %d x %d)\n", lo, hi, worst,
+               worst_e, worst_x);
         CHECK(worst <= 2, "filtered base off the reference by %d", worst);
         CHECK(pixel(out, 0, eye_w / 2, eye_h / 2)[3] == 255, "filtered base opaque");
     }
@@ -957,6 +986,30 @@ int main(void)
             CHECK(!memcmp(pixel(out, e, eye_w * 3 / 4, eye_h / 4), (uint8_t[]){255, 255, 255, 255}, 4), "flipped base top-right");
             CHECK(!memcmp(pixel(out, e, eye_w / 4, eye_h * 3 / 4), (uint8_t[]){255, 0, 0, 255}, 4), "flipped base bottom-left");
         }
+    }
+
+    /* 16. The resolution debug view (the app's /data/ghostvr/osd; PW_PS5XR_OSD here): two lines of text on a
+     * darkened box in the lower middle of both eyes, the picture elsewhere as it was. */
+    {
+        setenv("PW_PS5XR_OSD", "1", 1);
+        frame_with_projection(stage_space);
+        draw(&proj, (texture[2]){quad4, quad4}, VK_FORMAT_R8G8B8A8_UNORM);
+        L[0] = (void *)&layer_proj;
+        out = end(L, 1);
+        for (int e = 0; out && e < 2; e++) {
+            int white = 0, dark = 0;
+            for (uint32_t y = eye_h * 64 / 100; y < eye_h * 70 / 100; y++)
+                for (uint32_t x = eye_w / 4; x < eye_w * 3 / 4; x++) {
+                    const uint8_t *p = pixel(out, e, x, y);
+                    white += p[0] == 255 && p[1] == 255 && p[2] == 255;
+                    dark += p[0] < 64 && p[1] < 64 && p[2] < 64;
+                }
+            CHECK(white > 50 && dark > 50, "osd: text on its box in the lower middle");
+            CHECK(!memcmp(pixel(out, e, eye_w / 4, eye_h / 4), pixel(out, e, eye_w / 4 + 1, eye_h / 4), 4) &&
+                      !memcmp(pixel(out, e, eye_w * 3 / 4, eye_h / 8), pixel(out, e, eye_w * 3 / 4 + 1, eye_h / 8), 4),
+                  "osd: the picture above it as it was");
+        }
+        unsetenv("PW_PS5XR_OSD");
     }
 
     /* 15. A flipped quad (OpenComposite's skybox override) through the layer pass, and one whose flip
@@ -980,6 +1033,129 @@ int main(void)
         ei.layerCount = 2;
         ei.layers = L;
         CHECK(xrEndFrame(ss, &ei) == XR_ERROR_SWAPCHAIN_RECT_INVALID, "a flip past the image's top");
+    }
+
+    /* The warp's tables against the compositor's formula (warp.h): Hmd2 looks the
+     * rectilinear position up (bilinear, entries at (i + 0.5) / n) and must land on the
+     * stored pixel the compositor drew that direction into. */
+    for (int e = 0; e < 2 && g_null.warp[0][0].strength > 0; e++)
+        for (int axis = 0; axis < 2; axis++) {
+            const warp_axis *a = &g_null.warp[e][axis];
+            const uint32_t n = axis ? eye_h : eye_w;
+            static float table[8192];
+            warp_table(a, table, n);
+            double worst = 0;
+            for (int k = 0; k <= 4000; k++) {
+                const double w = k / 4000.0, u = warp_u_of_w(a, w), at = u * n - 0.5;
+                const int i = at < 0 ? 0 : at >= n - 1 ? (int)n - 2 : (int)at;
+                const double fr = at < 0 ? 0 : at >= n - 1 ? 1 : at - i;
+                double got = table[i] + (table[i + 1] - table[i]) * fr;
+                if (at < 0 || at > n - 1) /* past the end entries Hmd2 clamps; the edge half-pixel */
+                    continue;
+                worst = fmax(worst, fabs(got - w) * n);
+            }
+            char name[64];
+            snprintf(name, sizeof name, "warp table eye %d %s", e, axis ? "down" : "across");
+            printf("%-34s %s (worst %.3f px, centre gain %.3f)\n", name, worst < 0.05 ? "ok" : "FAIL", worst,
+                   warp_centre_gain(a));
+            failures += worst >= 0.05;
+        }
+
+    /* The output size each game gets next launch (output_next), from launches measured on the console
+     * (11-04 and 11-06, 120 Hz): The Lab at 1.7x dropped to 60 with our 1.5 ms on its 7.4 ms; Earth holds
+     * its 60 lock with room to spare; RE7 holds 40 with little room. */
+    {
+        struct { const char *name; float scale; double app, comp, frame; float want_lo, want_hi; int holds, could; } c[] = {
+            {"The Lab at 1.7x: steps down", 1.7f, 7.4, 1.5, 16.7, 1.0f, 1.0f, 2, 1},
+            {"Earth at 1.7x: steps up", 1.7f, 10.5, 2.0, 16.7, 2.0f, 2.0f, 2, 2},
+            {"Earth at 2.5x: trims to keep 20% spare", 2.5f, 11.0, 3.0, 16.7, 2.2f, 2.2f, 2, 2},
+            {"RE7 at 1.7x: stays", 1.7f, 18.0, 2.0, 25.0, 1.7f, 1.7f, 3, 3},
+            {"a game near its limit: steps down to fit", 1.7f, 13.0, 2.0, 16.7, 1.0f, 1.3f, 2, 2},
+        };
+        for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+            int holds, could;
+            const float next = output_next(c[i].scale, c[i].app, c[i].comp, c[i].frame, 1000.0 / 120.0, &holds, &could);
+            const int ok = next >= c[i].want_lo - 1e-4f && next <= c[i].want_hi + 1e-4f && holds == c[i].holds &&
+                           could == c[i].could;
+            printf("%-34s %s (next %.2fx, holds 1 in %d, could 1 in %d)\n", c[i].name, ok ? "ok" : "FAIL", (double)next,
+                   holds, could);
+            failures += !ok;
+        }
+    }
+
+    /* 13. Input as Unity's OpenXR plugin asks for it: one action set per controller profile (Synth
+     * Riders, report 107). The touch set gets the Sense presses, the Vive set nothing, and the log
+     * names what each set has bound and the first presses with their binding. */
+    {
+        XrPath left, right, touch, vive;
+        XR(xrStringToPath(xi, "/user/hand/left", &left));
+        XR(xrStringToPath(xi, "/user/hand/right", &right));
+        XR(xrStringToPath(xi, "/interaction_profiles/oculus/touch_controller", &touch));
+        XR(xrStringToPath(xi, "/interaction_profiles/htc/vive_controller", &vive));
+        XrPath hands[2] = {left, right};
+        XrActionSet sets[2];
+        XrAction primary, trigger, pad;
+        XrActionSetCreateInfo sc = {XR_TYPE_ACTION_SET_CREATE_INFO};
+        strcpy(sc.actionSetName, "oculustouchcontroller");
+        strcpy(sc.localizedActionSetName, "touch");
+        XR(xrCreateActionSet(xi, &sc, &sets[0]));
+        strcpy(sc.actionSetName, "htcvivecontroller");
+        strcpy(sc.localizedActionSetName, "vive");
+        XR(xrCreateActionSet(xi, &sc, &sets[1]));
+        XrActionCreateInfo ac = {XR_TYPE_ACTION_CREATE_INFO};
+        ac.countSubactionPaths = 2;
+        ac.subactionPaths = hands;
+        ac.actionType = XR_ACTION_TYPE_BOOLEAN_INPUT;
+        strcpy(ac.actionName, "primarybutton");
+        strcpy(ac.localizedActionName, "primary");
+        XR(xrCreateAction(sets[0], &ac, &primary));
+        ac.actionType = XR_ACTION_TYPE_FLOAT_INPUT;
+        strcpy(ac.actionName, "trigger");
+        strcpy(ac.localizedActionName, "trigger");
+        XR(xrCreateAction(sets[0], &ac, &trigger));
+        ac.actionType = XR_ACTION_TYPE_BOOLEAN_INPUT;
+        strcpy(ac.actionName, "trackpadclicked");
+        strcpy(ac.localizedActionName, "pad");
+        XR(xrCreateAction(sets[1], &ac, &pad));
+        XrPath p[3];
+        XR(xrStringToPath(xi, "/user/hand/right/input/a/click", &p[0]));
+        XR(xrStringToPath(xi, "/user/hand/right/input/trigger/value", &p[1]));
+        XR(xrStringToPath(xi, "/user/hand/right/input/trackpad/click", &p[2]));
+        XrActionSuggestedBinding tb[2] = {{primary, p[0]}, {trigger, p[1]}}, vb[1] = {{pad, p[2]}};
+        XrInteractionProfileSuggestedBinding sb = {XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+        sb.interactionProfile = touch, sb.countSuggestedBindings = 2, sb.suggestedBindings = tb;
+        XR(xrSuggestInteractionProfileBindings(xi, &sb));
+        sb.interactionProfile = vive, sb.countSuggestedBindings = 1, sb.suggestedBindings = vb;
+        XR(xrSuggestInteractionProfileBindings(xi, &sb));
+        XrSessionActionSetsAttachInfo at = {XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
+        at.countActionSets = 2, at.actionSets = sets;
+        XR(xrAttachSessionActionSets(ss, &at));
+        XrActiveActionSet act[2] = {{sets[0], XR_NULL_PATH}, {sets[1], XR_NULL_PATH}};
+        XrActionsSyncInfo si = {XR_TYPE_ACTIONS_SYNC_INFO};
+        si.countActiveActionSets = 2, si.activeActionSets = act;
+        g_null.ctl[0].connected = g_null.ctl[1].connected = 1;
+        g_null.ctl[0].tracked = g_null.ctl[1].tracked = 1;
+        g_null.ctl[0].pose.quat[3] = g_null.ctl[1].pose.quat[3] = 1;
+        frame_with_projection(view_space);
+        XR(xrSyncActions(ss, &si));
+        g_null.ctl[1].buttons = PSVR2_BTN_A | PSVR2_BTN_TRIGGER;
+        g_null.ctl[1].trigger = 0.9f;
+        XR(xrSyncActions(ss, &si));
+        XrActionStateGetInfo gi = {XR_TYPE_ACTION_STATE_GET_INFO};
+        XrActionStateBoolean bs = {XR_TYPE_ACTION_STATE_BOOLEAN};
+        XrActionStateFloat fs = {XR_TYPE_ACTION_STATE_FLOAT};
+        gi.action = primary, gi.subactionPath = right;
+        XR(xrGetActionStateBoolean(ss, &gi, &bs));
+        const int a_ok = bs.isActive && bs.currentState && bs.changedSinceLastSync;
+        gi.action = trigger;
+        XR(xrGetActionStateFloat(ss, &gi, &fs));
+        const int t_ok = fs.isActive && fs.currentState > 0.85f;
+        gi.action = pad;
+        XR(xrGetActionStateBoolean(ss, &gi, &bs));
+        const int v_ok = !bs.isActive && !bs.currentState;
+        printf("%-34s %s (cross %d, trigger %d, Vive set idle %d)\n", "Unity's per-profile action sets", a_ok && t_ok && v_ok ? "ok" : "FAIL",
+               a_ok, t_ok, v_ok);
+        failures += !(a_ok && t_ok && v_ok);
     }
 
     XR(xrRequestExitSession(ss));

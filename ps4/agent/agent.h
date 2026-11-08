@@ -77,8 +77,12 @@ struct agent_header {
    * ue4_pct (0 = left alone), through the statics its PS VR plugin keeps the value's address in */
   u32 ue4_pct;
   u64 ue4_value[4];
+  /* written by the injector: the resolution debug view is on (/data/ghostvr/osd), and the render
+   * scale it set for the game's engine, in percent (0 = the game's own) */
+  u32 osd, render_pct;
 };
 _Static_assert(__builtin_offsetof(struct agent_header, ue4_value) == 120, "agent header");
+_Static_assert(__builtin_offsetof(struct agent_header, osd) == 152, "agent header");
 extern struct agent_header tgovr_hdr; /* core.c */
 
 /* per-title behaviour (payload/profiles.c) */
@@ -97,6 +101,7 @@ extern struct agent_header tgovr_hdr; /* core.c */
 #define PROFILE_OWN_RENDER_SIZE 0x8000 /* the game draws at its own size (no UE4/Unity render size raise) */
 #define PROFILE_NO_WARP 0x800    /* compose's eye pictures flat (rectilinear), no Hmd2 tables */
 #define PROFILE_COMPOSE_GRID 0x1000 /* compose draws a 10 degree grid over the picture (checks) */
+#define PROFILE_CAM_MIRROR 0x10000 /* camera.c draws the PS Camera's pictures mirrored: for comparison */
 u32 vr_profile(void);
 
 struct size_align {
@@ -116,6 +121,17 @@ struct size_align {
                       * answer in cmd_arg[3]: bytes, -1 not read, -2 buffer too small */
 #define CMD_CAMERA 11 /* injector: cmd_arg[0] = 1: let the game open the headset cameras (raise its
                        * credentials), 0: its own back; answer in cmd_arg[0] */
+#define CMD_TRACE 12 /* injector: module cmd_arg[0]'s imports from the libraries whose letters are in
+                      * (char *)cmd_arg[1] -> the trampolines of struct trace_table cmd_arg[2], each
+                      * NID's bound address kept in it; answer (imports pointed) in cmd_arg[0] */
+#define TRACE_MAX 32
+struct trace_table {
+  u32 n, pad;
+  struct {
+    char nid[16];
+    u64 orig, tramp;
+  } e[TRACE_MAX];
+};
 int agent_request(u32 cmd);
 /* A request with its arguments; one at a time (the hand thread asks while others may). k < 4:
  * cmd_arg[k] afterwards into *out. 0 = answered within wait_ms. */

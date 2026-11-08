@@ -21,7 +21,9 @@ const DEFAULTS = {
   favourites: [],
   recent: [],          // game keys, newest first
   swapped: [],         // PS4 games whose Move controllers go to the other hands (data/tgovr.js)
-  prefs: {sounds: true, vibration: true, motion: true, lightBar: true, music: false, installTo: 'data', guide: true},
+  sent: [],            // reports this console sent, newest first: {id, key}, so the player can delete them
+  custom: [],          // games the player added that the catalog doesn't list: {k: 'pc:<slug>', n, t}
+  prefs: {sounds: true, vibration: true, motion: true, lightBar: true, music: false, installTo: 'data', guide: true, tvSound: false},
 };
 
 function read() {
@@ -74,6 +76,33 @@ export function toggleFavourite(key) {
   const on = !isFavourite(key);
   change({...state, favourites: on ? [key, ...state.favourites] : state.favourites.filter(k => k !== key)});
   return on;
+}
+
+/** Games the player added by name (Leonard, 11-06: "add a game that isn't in the catalogue", as Steam's add a
+ * non-Steam game). Their type is 'other' until an install finds the VR method in the files. */
+export const customGames = () => state.custom || [];
+export function addCustomGame(name) {
+  const clean = String(name || '').trim().slice(0, 80);
+  if (!clean) return null;
+  const slug = clean.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'game';
+  let k = `pc:${slug}`;
+  for (let n = 2; customGames().some(g => g.k === k); n++) k = `pc:${slug}-${n}`;
+  const game = {k, n: clean, t: 'other', custom: true, i: {}};
+  change({...state, custom: [game, ...customGames()]});
+  return game;
+}
+export function setCustomType(key, type) {
+  if (!customGames().some(g => g.k === key && g.t !== type)) return;
+  change({...state, custom: customGames().map(g => (g.k === key ? {...g, t: type} : g))});
+}
+
+/** The reports this console sent for a game, newest first. */
+export const sentReports = key => (state.sent || []).filter(r => r.key === key);
+export function rememberReport(key, id) {
+  if (Number.isInteger(id)) change({...state, sent: [{id, key}, ...(state.sent || [])].slice(0, 200)});
+}
+export function forgetReport(id) {
+  change({...state, sent: (state.sent || []).filter(r => r.id !== id)});
 }
 
 export const isSwapped = key => state.swapped.includes(key);

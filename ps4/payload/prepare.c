@@ -231,6 +231,9 @@ int dump_firmware(const char *dir) {
   say("dump: %d of 6 files saved in %s", saved, dir);
   /* not needed for a profile, but hand tracking can be added from it */
   dump_lib(VRHAND_LIB, dir);
+  /* nor this, but the Sense controllers come through it: on 10.60 it refused their pads with
+   * 0x80920008 where 13.60's opens them (Batman, report 81) */
+  dump_lib("/system/common/lib/libScePad.sprx", dir);
   return saved;
 }
 

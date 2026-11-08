@@ -293,7 +293,11 @@ static int do_api(void) {
   const unsigned count = read_u16(head + pe + 6), optional = read_u16(head + pe + 20);
   const uint32_t table = pe + 24 + optional;
   const uint32_t imports = read_u32(head + pe + 24 + (read_u16(head + pe + 24) == 0x20b ? 112 : 96) + 8);
-  int opengl = 0, direct3d = 0;
+  int opengl = 0, direct3d = 0, steamstub = 0;
+  // Steam's DRM wrapper (SteamStub) adds a .bind section; the wrapped program needs the Steam client
+  // running and ends at once without it (no Wine error, no DLL unloads).
+  for (unsigned i = 0; table + (i + 1) * 40 <= (uint32_t)got && i < count; i++)
+    steamstub |= !memcmp(head + table + i * 40, ".bind\0", 6);
   if (table + count * 40 <= (uint32_t)got) {
     const off_t start = pe_offset(head + table, count, imports);
     for (int i = 0; start >= 0 && i < 512; i++) {
@@ -308,8 +312,8 @@ static int do_api(void) {
     }
   }
   close(file);
-  say("ok {\"opengl\":%s,\"direct3d\":%s,\"machine\":%u}", opengl ? "true" : "false", direct3d ? "true" : "false",
-      read_u16(head + pe + 4));
+  say("ok {\"opengl\":%s,\"direct3d\":%s,\"steamstub\":%s,\"machine\":%u}", opengl ? "true" : "false",
+      direct3d ? "true" : "false", steamstub ? "true" : "false", read_u16(head + pe + 4));
   return 0;
 }
 

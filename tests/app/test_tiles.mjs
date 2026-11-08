@@ -18,24 +18,27 @@ globalThis.__gv = {
     exists: path => files.has(path) || dirs.has(path),
     readFile: path => { if (!files.has(path)) throw new Error('none'); return files.get(path); },
     writeFile: (path, text) => { files.set(path, text); },
+    remove: path => { files.delete(path); },
     readDir: path => (dirs.get(path) || []).map(name => ({name, isDirectory: true})),
   },
   Http: {request: async () => ({json: () => ({status: 0, games})})},
   notes: [],
+  tools: [],
 };
 writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'utf8')
   .replace("import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';",
     "const {FileSystem, Http} = globalThis.__gv, Archives = {}, Downloads = {}, Platform = {OS: 'ps5'};")
   .replace("import {coverOf, loadHero} from '../art.js';", 'const coverOf = () => null, loadHero = () => null;')
   .replace("import {typeOf} from '../theme.js';", 'const typeOf = () => null;')
-  .replace("import {DATA_DIR, note} from './state.js';", "const DATA_DIR = '/data/ghostvr', note = text => globalThis.__gv.notes.push(text);")
-  .replace("import {makeEntry, entryIni, paramJson, OLD_WINEDEBUG, WINEDEBUG} from './entry.js';",
-    "const makeEntry = null, entryIni = null, paramJson = null, OLD_WINEDEBUG = ['err+all,+loaddll'], WINEDEBUG = 'err+all,+loaddll,+dialog,+msgbox';")
-  .replace("import {tool} from './engine.js';", 'const tool = null;')
+  .replace("import {DATA_DIR, note, prefs} from './state.js';", "const DATA_DIR = '/data/ghostvr', note = text => globalThis.__gv.notes.push(text), prefs = {};")
+  .replace("import {makeEntry, entryIni, paramJson, gameData, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED} from './entry.js';",
+    "const makeEntry = null, entryIni = null, paramJson = null, gameData = () => ({}), OLD_WINEDEBUG = ['err+all,+loaddll'], WINEDEBUG = 'err+all,+loaddll,+dialog,+msgbox', OVERRIDES_ADDED = ['vulkan-1=b'], SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']};")
+  .replace("import {tool} from './engine.js';", 'const tool = async (name, args) => { globalThis.__gv.tools.push([name, args]); };')
+  .replace("import {gameBySteam} from '../catalog/index.js';", 'const gameBySteam = () => null;')
   .replace("import {UEVR_PROFILE, withTopSettings} from './uevr.js';", "const UEVR_PROFILE = 'uevr-profile', withTopSettings = x => x;")
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {registration, freeTitle, listTilesInIndex, refreshWinedebug} = await import(join(temp, 'tiles.mjs'));
+const {registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshOverrides, refreshSound, refreshLaunchArgs, reclaimTileWine, refreshSettings, setOsd, osdOn, shellBehind} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -76,5 +79,72 @@ expect('old class winedebug refreshed, a hand-set one kept', refreshWinedebug().
   files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes('winedebug = err+all,+loaddll,+dialog,+msgbox\nargs') &&
   files.get('/data/ghostvr/games/FAKE79001/entry.ini').includes('+relay'));
 expect('and only once', refreshWinedebug().length === 0);
+
+// A shell fix reaches tiles already on Home: each tile's mark names the kit shell.zip it has.
+files.set('/data/homebrew/FAKE79000/eboot.bin', 'shell');
+files.set('/data/homebrew/FAKE79001/eboot.bin', 'shell');
+files.set('/data/homebrew/FAKE79001/.ghostvr-shell', '1608321');
+expect('HARD BULLET: a tile with an older or no shell mark is behind', shellBehind(['FAKE79000', 'FAKE79001'], '1611000').join() === '/data/homebrew/FAKE79000,/data/homebrew/FAKE79001');
+expect('a tile with the kit\'s shell is not', shellBehind(['FAKE79000', 'FAKE79001'], '1608321').join() === '/data/homebrew/FAKE79000');
+expect('no shell in the kit (the Mac preview): nothing', shellBehind(['FAKE79000'], '-1').length === 0);
+
+// Report 100: tiles made before vulkan-1=b get it on their overrides line once; a hand-set vulkan-1 stays.
+files.set('/data/ghostvr/games/FAKE79000/entry.ini', '[game]\noverrides = d3d8,d3d9,d3d10core,d3d11,d3d12,d3d12core,dxgi=n;openvr_api=n\nargs = \n');
+files.set('/data/ghostvr/games/FAKE79001/entry.ini', '[game]\noverrides = dxgi=n;vulkan-1=n\n');
+expect('vulkan-1=b added to an old tile, a hand-set one kept', refreshOverrides(['FAKE79000', 'FAKE79001']).join() === 'FAKE79000' &&
+  files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes('overrides = d3d8,d3d9,d3d10core,d3d11,d3d12,d3d12core,dxgi=n;openvr_api=n;vulkan-1=b\nargs'));
+expect('and only once', refreshOverrides(['FAKE79000', 'FAKE79001']).length === 0);
+
+// Settings > Game sound on the TV too: PW_VR_AUDIO=tv in every tile's [env], and out again.
+files.set('/data/ghostvr/games/FAKE79000/entry.ini', '[game]\nid = FAKE79000\n[env]\nDXVK_NO_VR=1\n');
+files.set('/data/ghostvr/games/FAKE79001/entry.ini', '[game]\nid = FAKE79001\n');
+expect('on: the line goes into [env], a tile without [env] gets one', refreshSound(['FAKE79000', 'FAKE79001'], true).join() === 'FAKE79000,FAKE79001' &&
+  files.get('/data/ghostvr/games/FAKE79000/entry.ini') === '[game]\nid = FAKE79000\n[env]\nPW_VR_AUDIO=tv\nDXVK_NO_VR=1\n' &&
+  files.get('/data/ghostvr/games/FAKE79001/entry.ini').endsWith('[env]\nPW_VR_AUDIO=tv\n'));
+expect('on again: nothing to write', refreshSound(['FAKE79000', 'FAKE79001'], true).length === 0);
+expect('off: the line goes, the rest stays', refreshSound(['FAKE79000'], false).join() === 'FAKE79000' &&
+  files.get('/data/ghostvr/games/FAKE79000/entry.ini') === '[game]\nid = FAKE79000\n[env]\nDXVK_NO_VR=1\n');
+// Report 80: a tile made without Steam's VR entry arguments gets them (catalog `l`), once, only when
+// its args line is empty and it starts Steam's program.
+const STEAM = {1232570: {l: ['PaperBeast.exe', '-store steam']}, 218620: {l: ['PAYDAY2.exe', '-vr']}};
+files.set('/data/ghostvr/games/FAKE79000/entry.ini', '[game]\nexe = PaperBeast.exe\nargs = \ngraphics = \nsteam_appid = 1232570\n');
+files.set('/data/ghostvr/games/FAKE79001/entry.ini', '[game]\nexe = payday2_win32_release.exe\nargs = \nsteam_appid = 218620\n');
+files.set('/data/ghostvr/games/FAKE79002/entry.ini', '[game]\nexe = PaperBeast.exe\nargs = -mine\nsteam_appid = 1232570\n');
+expect('Steam launch arguments: an empty args line gets them', refreshLaunchArgs(['FAKE79000', 'FAKE79001', 'FAKE79002'], id => STEAM[id]).join() === 'FAKE79000 (-store steam)' &&
+  files.get('/data/ghostvr/games/FAKE79000/entry.ini') === '[game]\nexe = PaperBeast.exe\nargs = -store steam\ngraphics = \nsteam_appid = 1232570\n');
+expect('another program or the tile\'s own arguments: left alone', files.get('/data/ghostvr/games/FAKE79001/entry.ini').includes('args = \n') &&
+  files.get('/data/ghostvr/games/FAKE79002/entry.ini').includes('args = -mine'));
+expect('and only once', refreshLaunchArgs(['FAKE79000'], id => STEAM[id]).length === 0);
+// 0.9.10: the shell loads Wine from its runtime's folder, so a tile on the kit's shell drops its copy;
+// a tile on an older shell, or whose runtime has no Wine, keeps it.
+for (const t of ['FAKE79000', 'FAKE79001', 'FAKE79002']) dirs.set(`/data/homebrew/${t}/win`, []);
+files.set('/data/homebrew/FAKE79000/.ghostvr-shell', '1700000');
+files.set('/data/homebrew/FAKE79001/.ghostvr-shell', '1608321');
+files.set('/data/homebrew/FAKE79002/.ghostvr-shell', '1700000');
+files.set('/data/ghostvr/games/FAKE79000/entry.ini', '[game]\nruntime = kit012\n');
+files.set('/data/ghostvr/games/FAKE79001/entry.ini', '[game]\nruntime = kit012\n');
+files.set('/data/ghostvr/games/FAKE79002/entry.ini', '[game]\nruntime = pw020\n');
+files.set('/data/ghostvr/runtime/kit012/win/wine/lib/wine/x86_64-unix/ntdll.prx', 'prx');
+globalThis.__gv.tools.length = 0;
+const reclaimed = await reclaimTileWine(['FAKE79000', 'FAKE79001', 'FAKE79002'], '1700000');
+expect('Wine: only the tile on the kit\'s shell with its runtime\'s Wine there loses its copy', reclaimed.join() === 'FAKE79000' &&
+  JSON.stringify(globalThis.__gv.tools) === JSON.stringify([['rmtree', {path: '/data/homebrew/FAKE79000/win'}]]));
+expect('Wine: nothing on the Mac preview (no shell in the kit)', (await reclaimTileWine(['FAKE79000'], '-1')).length === 0);
+// User 11-08: REFramework games start in first person; an RE2 tile made before gets the line once, a
+// tile that set the key itself keeps it.
+files.set('/data/ghostvr/games/FAKE79000/entry.ini', '[game]\nmethod = refw\n\n[settings]\nre2_fw_config.txt VR_AlternateFrameRendering=true\n');
+files.set('/data/ghostvr/games/FAKE79001/entry.ini', '[game]\nmethod = refw\n\n[settings]\nre2_fw_config.txt FirstPerson_Enabled=false\n');
+files.set('/data/ghostvr/games/FAKE79002/entry.ini', '[game]\nmethod = openvr\n');
+expect('first person: added to an REFramework tile\'s [settings]', refreshSettings(['FAKE79000', 'FAKE79001', 'FAKE79002']).join() === 'FAKE79000' &&
+  files.get('/data/ghostvr/games/FAKE79000/entry.ini') === '[game]\nmethod = refw\n\n[settings]\nre2_fw_config.txt FirstPerson_Enabled=true\nre2_fw_config.txt VR_AlternateFrameRendering=true\n');
+expect('first person: a tile\'s own value stays, and only once', files.get('/data/ghostvr/games/FAKE79001/entry.ini').includes('FirstPerson_Enabled=false') &&
+  refreshSettings(['FAKE79000', 'FAKE79001']).length === 0);
+files.set('/data/ghostvr/games/FAKE79003/entry.ini', '[game]\nmethod = refw\nsteam_appid = 883710\n\n[settings]\nre2_fw_config.txt VR_ForceAntiAliasing=false\n');
+const RE2 = {'steam:883710': {settings: ['re2_fw_config.txt VR_AlternateFrameRendering=true']}};
+expect('settings: the game\'s own data line too (RE2 AFR), with the class line', refreshSettings(['FAKE79003'], key => RE2[key]).join() === 'FAKE79003' &&
+  files.get('/data/ghostvr/games/FAKE79003/entry.ini').includes('FirstPerson_Enabled=true\nre2_fw_config.txt VR_AlternateFrameRendering=true\nre2_fw_config.txt VR_ForceAntiAliasing=false'));
+// The resolution view's switch: /data/ghostvr/osd, which PS5XR and TGOVR look for.
+expect('resolution view on: the flag file', setOsd(true) === true && files.has('/data/ghostvr/osd') && osdOn());
+expect('and off', setOsd(false) === false && !files.has('/data/ghostvr/osd'));
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

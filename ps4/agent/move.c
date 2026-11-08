@@ -36,6 +36,13 @@ int move_side_of_handle(s32 handle) {
   return right_hand(g_mv.m[i].index);
 }
 
+/* The Sense controllers are the PS VR2 player's: Moves another user opens (Dreams opens them for
+ * every signed-in user) read as not connected, as on a PS4 where that user has none. */
+static int players_move(u32 i) {
+  s32 u = g_vr.user_id >= 0 ? g_vr.user_id : g_mv.m[0].user;
+  return g_mv.m[i].user == u;
+}
+
 s32 h_sceMoveInit(void) {
   LOG("move: Init");
   g_mv.inited = 1;
@@ -62,6 +69,9 @@ s32 h_sceMoveOpen(s32 user, s32 type, s32 index) {
       g_mv.m[i].open = 1, g_mv.m[i].user = user, g_mv.m[i].type = type, g_mv.m[i].index = index;
       LOG("move: Open(user %d, type %d, index %d) -> 0x%x (%s Sense controller)", user, type,
           index, MOVE_HANDLE_BASE + i, right_hand(index) ? "right" : "left");
+      /* a Move game needs the buttons before its first VR frame (Dreams' controller and camera
+       * screens come first) */
+      sense_start_early();
       return MOVE_HANDLE_BASE + i;
     }
   return MOVE_ERR_MAX_CONTROLLERS;
@@ -85,7 +95,7 @@ static int read_one(s32 handle, struct move_data *d) {
   struct sense_state s;
   struct tracked t;
   memset(d, 0, sizeof *d);
-  if (!sense_read(side, 0, &s) || !s.connected) {
+  if (!players_move(i) || !sense_read(side, 0, &s) || !s.connected) {
     d->timestamp = (s64)now_us();
     d->counter = g_mv.m[i].counter;
     d->accelerometer[1] = 1.0f;
@@ -132,6 +142,7 @@ static int read_one(s32 handle, struct move_data *d) {
     o |= MOVE_BTN_SELECT;
   if (b & (L3 | R3))
     o |= side ? MOVE_BTN_START : MOVE_BTN_SELECT;
+  const u32 own = o;
   if (s.stick[1] > 0.6f)
     o |= MOVE_BTN_TRIANGLE;
   if (s.stick[1] < -0.6f)
@@ -140,6 +151,17 @@ static int read_one(s32 handle, struct move_data *d) {
     o |= MOVE_BTN_SQUARE;
   if (s.stick[0] > 0.6f)
     o |= MOVE_BTN_CIRCLE;
+  /* a game that reads its Moves says so, and which presses the stick made (VR Karts, report 114: its
+   * left stick pressed face buttons and no line showed through which controller) */
+  static u32 changes, first[MAX_MOVES];
+  if (!first[i & 3]) {
+    first[i & 3] = 1;
+    LOG("move: the game reads Move %u", i);
+  }
+  if ((u16)o != g_mv.m[i].last.buttons && changes < 40) {
+    changes++;
+    LOG("move: %u buttons 0x%x (0x%x of them from the stick)", i, o, o & ~own);
+  }
   u32 trig = s.trigger;
   if ((b & (L2 | R2)) && trig < 128)
     trig = 255;
@@ -180,13 +202,45 @@ s32 h_sceMoveSetLightSphere(s32 handle, u8 r, u8 g, u8 b) {
   u32 i = (u32)(handle - MOVE_HANDLE_BASE);
   if (i >= MAX_MOVES || !g_mv.m[i].open)
     return MOVE_ERR_INVALID_HANDLE;
-  g_mv.m[i].sphere[0] = r, g_mv.m[i].sphere[1] = g, g_mv.m[i].sphere[2] = b;
+  u8 *c = g_mv.m[i].sphere;
+  /* A lit sphere is for tracking: the Sense controllers go on VrTracker2 also for a game that finds
+   * the spheres in the camera's pictures itself instead of registering them (Dreams' MmTracker). */
+  if ((r | g | b) && !g_vr.wants_sense) {
+    g_vr.wants_sense = 1;
+    LOG("move: the game lights a sphere: Sense controllers tracked");
+  }
+  if (c[0] != r || c[1] != g || c[2] != b) {
+    static u32 n;
+    LOG_FIRST(n, 16, "move: 0x%x sphere %u %u %u", handle, r, g, b);
+  }
+  c[0] = r, c[1] = g, c[2] = b;
   return 0;
 }
 s32 h_sceMoveSetLightSphereForTracker(s32 handle, u8 r, u8 g, u8 b) {
   return h_sceMoveSetLightSphere(handle, r, g, b);
 }
 s32 h_sceMoveResetLightSphere(s32 handle) { return h_sceMoveSetLightSphere(handle, 0, 0, 0); }
+
+int move_camera_spheres(struct cam_sphere *out, int max) {
+  int n = 0;
+  for (u32 i = 0; i < MAX_MOVES && n < max; i++) {
+    const u8 *c = g_mv.m[i].sphere;
+    if (!g_mv.m[i].open || !players_move(i) || !(c[0] | c[1] | c[2]))
+      continue;
+    int side = right_hand(g_mv.m[i].index);
+    if (!sense_connected(side))
+      continue;
+    /* where the sphere is; a controller PS VR2 doesn't see is held at the player's side (vr.c),
+     * where a PS Camera would see it */
+    struct tracked t;
+    vr_move_pose(side, 0, &t);
+    memcpy(out[n].pos, t.pose.pos, 12);
+    out[n].radius = 0.0225f;
+    memcpy(out[n].rgb, c, 3);
+    n++;
+  }
+  return n;
+}
 
 s32 h_sceMoveSetVibration(s32 handle, u8 motor) {
   int side = move_side_of_handle(handle);

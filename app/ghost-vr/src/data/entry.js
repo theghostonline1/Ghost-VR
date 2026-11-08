@@ -12,13 +12,24 @@ import {liveFix} from './fixes.js';
 export const WINEDEBUG = 'err+all,+loaddll,+dialog,+msgbox';
 export const OLD_WINEDEBUG = ['err+all,+loaddll'];
 
-const OVERRIDES = 'd3d8,d3d9,d3d10core,d3d11,d3d12,d3d12core,dxgi=n';
+// vulkan-1 from Wine, never a copy beside the game: an old Windows Vulkan loader there was picked first
+// (the program's folder) and can't reach the console's driver; SUPERHOT VR's 2017 one crashed at its
+// +0xb1e1 when DXVK asked for Vulkan (report 100).
+const OVERRIDES = 'd3d8,d3d9,d3d10core,d3d11,d3d12,d3d12core,dxgi=n;vulkan-1=b';
+export const OVERRIDES_ADDED = ['vulkan-1=b'];
+
+// REFramework: its VR in RE2/RE3 is made for its first-person mode (user, 11-08: on by default; RE2 in
+// third person lost Leon's body in REFramework's normal stereo mode, 11-02). RE7/RE8 are first person
+// already and ignore the key.
+export const REFW_SETTINGS = ['re2_fw_config.txt VR_ForceAntiAliasing=false', 're2_fw_config.txt FirstPerson_Enabled=true'];
+/** Class settings added since a tile was made: put in its [settings] once, unless it names that key. */
+export const SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']};
 
 export const CLASS = {
   openvr: {overrides: 'openvr_api=n', env: ['DXVK_NO_VR=1'], settings: []},
   openxr: {overrides: '', env: [], settings: []},
   uevr: {overrides: 'version=n,b', env: [], settings: []},
-  refw: {overrides: 'dinput8=n,b;mfreadwrite=n', env: [], settings: ['re2_fw_config.txt VR_ForceAntiAliasing=false']},
+  refw: {overrides: 'dinput8=n,b;mfreadwrite=n', env: [], settings: REFW_SETTINGS},
   realvr: {overrides: 'openvr_api=n', env: ['DXVK_NO_VR=1'], settings: []},
   mod: {overrides: 'openvr_api=n', env: ['DXVK_NO_VR=1'], settings: []},
 };

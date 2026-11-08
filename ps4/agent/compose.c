@@ -16,6 +16,7 @@
  * in 2_10_10_10 like the headset buffer, half the memory of the old RGBA16F at more precision than
  * the games' 8-bit pictures have.
  * SPDX-License-Identifier: GPL-3.0-or-later */
+#include "osd_text.h" /* core/: the debug view's text */
 #include "vr2.h"
 #include "compose_gcn.h"
 #include "psvr1_optics.h"
@@ -411,6 +412,39 @@ void compose_windows(const struct vr_frame *f, const struct compose_target *t, s
   }
 }
 
+/* The resolution debug view (/data/ghostvr/osd, the injector's header): the size the game draws each
+ * eye at and the scale TGOVR set for its engine, what goes to the headset, the refresh and frames a
+ * second, in the lower middle of both composed eye pictures (2_10_10_10, linear) once the pass is done. */
+static void compose_osd(const struct vr_frame *f, const struct compose_target *t) {
+  static u64 t0, n0, frames;
+  static u32 fps;
+  u64 now = now_us();
+  frames++;
+  if (!t0 || now - t0 >= 1000000) {
+    if (t0)
+      fps = (u32)((frames - n0) * 1000000 / (now - t0));
+    t0 = now, n0 = frames;
+  }
+  const struct vr_layer *base = &f->layer[0];
+  u32 w = tsharp_width(base->tsharp[0]), h = tsharp_height(base->tsharp[0]);
+  float sx = base->uv[0].scale_x, sy = base->uv[0].scale_y;
+  u32 ew = sx > 0.01f && sx <= 1.0f ? (u32)(w * sx + 0.5f) : w, eh = sy > 0.01f && sy <= 1.0f ? (u32)(h * sy + 0.5f) : h;
+  char a[96], b[96];
+  agent_snprintf(a, sizeof a, "GAME %ux%u PER EYE  OUT %ux%u", ew, eh, t->w, t->h);
+  if (tgovr_hdr.render_pct)
+    agent_snprintf(b, sizeof b, "%u HZ  %u FPS  RENDER x%u.%02u", g_vr.refresh_hz, fps, tgovr_hdr.render_pct / 100,
+                   tgovr_hdr.render_pct % 100);
+  else
+    agent_snprintf(b, sizeof b, "%u HZ  %u FPS  RENDER x1.00", g_vr.refresh_hz, fps);
+  u32 scale = t->h / 380 < 2 ? 2 : t->h / 380, lh = osd_height(scale);
+  for (int e = 0; e < 2; e++) {
+    u32 *pix = (u32 *)((u8 *)t->mem + (u64)t->pitch * t->h * 4 * e);
+    u32 wa = osd_width(a, scale), wb = osd_width(b, scale), y = t->h * 64 / 100;
+    osd_line(pix, t->pitch, t->w, t->h, t->w > wa ? (t->w - wa) / 2 : 0, y, scale, a, OSD_RGB10A2);
+    osd_line(pix, t->pitch, t->w, t->h, t->w > wb ? (t->w - wb) / 2 : 0, y + lh + scale, scale, b, OSD_RGB10A2);
+  }
+}
+
 int compose_frame(const struct vr_frame *f, const struct compose_target *t,
                   struct eye_window out[2]) {
   static int broken; /* a pass that never finished: no more passes this session */
@@ -468,6 +502,8 @@ int compose_frame(const struct vr_frame *f, const struct compose_target *t,
       LOG("compose: the GPU never finished a pass: composing stops");
     }
   }
+  if (rc == 0 && done && tgovr_hdr.osd)
+    compose_osd(f, t);
   /* how long a pass takes, submit to done (an upper bound: the CPU polls every 50 us), every 10 s */
   static u64 sum, worst, n, at;
   if (rc == 0 && done) {

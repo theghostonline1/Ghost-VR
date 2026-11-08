@@ -31,6 +31,7 @@ int (*scePthreadGetname)(void *, char *) = name_stub;
 u64 (*sceKernelGetProcessTime)(void) = time_stub;
 struct vr_state g_vr;
 u64 vr2_module_of(u64 addr, const char **name) { *name = "eboot.bin"; return addr & ~0xffffull; }
+void flip_trace_report(void) {} /* system.c's, not under test here */
 
 /* the "kernel" call the hook wraps: holds the thread until released */
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;

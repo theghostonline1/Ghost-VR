@@ -32,15 +32,18 @@ static volatile u32 g_half_rate;
 int vr2_half_rate(void) { return g_half_rate; }
 
 /* ---------------------------------------------------------------- helpers */
+/* -> the import slots pointed (0: the module doesn't import it), -1 when the injector didn't answer */
 int vr2_override(int handle, const char *nid, void *fn) {
   if (handle < 0)
     return -1;
-  return agent_call(CMD_OVERRIDE, (u64)handle, (u64)nid, (u64)fn, 0, 3000, 4, 0);
+  u64 slots = (u64)-1;
+  return agent_call(CMD_OVERRIDE, (u64)handle, (u64)nid, (u64)fn, 0, 3000, 0, &slots) == 0 ? (int)(s64)slots : -1;
 }
 
 /* The same for the module whose code holds addr, found by the injector in the kernel's list */
 int vr2_override_in(u64 addr, const char *nid, void *fn) {
-  return agent_call(CMD_OVERRIDE, ~0ull, (u64)nid, (u64)fn, addr, 3000, 4, 0);
+  u64 slots = (u64)-1;
+  return agent_call(CMD_OVERRIDE, ~0ull, (u64)nid, (u64)fn, addr, 3000, 0, &slots) == 0 ? (int)(s64)slots : -1;
 }
 
 void vr2_notify(const char *msg) {
@@ -353,9 +356,14 @@ int h_sceKernelAllocateDirectMemory(s64 start, s64 end, size_t len, size_t align
       rc = CALL_ORIG(fn, sceKernelAllocateDirectMemory, g_res.spare, g_res.spare_end, len, align,
                      type, phys);
     while (rc != 0 && spare_grow());
-    LOG("mem: the game's %lu MB allocation goes to the extra segment (%lu MB of the reserve added "
-        "to it, %lu MB left) -> 0x%x at 0x%lx", len >> 20, (g_res.given - given0) >> 20,
-        g_res.size >> 20, rc, rc == 0 && phys ? *phys : 0);
+    /* KB and the memory type (Blood & Truth #60 on 12.02 spilled dozens of 64 KB blocks, logged as
+     * "0 MB", just before its GPU stopped: which kind of memory went there is the question) */
+    static u32 nspill;
+    static size_t spilled;
+    spilled += rc == 0 ? len : 0;
+    LOG_FIRST(nspill, 32, "mem: the game's %lu KB allocation (type %d, align 0x%lx) goes to the extra segment (%lu MB of "
+              "the reserve added to it, %lu MB left, %lu KB there in all) -> 0x%x at 0x%lx", len >> 10, type, align,
+              (g_res.given - given0) >> 20, g_res.size >> 20, spilled >> 10, rc, rc == 0 && phys ? *phys : 0);
     if (rc != 0 && keep_give())
       rc = CALL_ORIG(fn, sceKernelAllocateDirectMemory, start, end, len, align, type, phys);
     return rc;
@@ -709,6 +717,9 @@ static int tracker_init(void) {
 
 /* Head pose in VrTracker2 space at `time` (process time, us; 0 = now). Called by the game's
  * tracker hooks (vr.c) on game threads. */
+static volatile u32 g_tracking_live;
+int vr2_tracking_live(void) { return g_tracking_live; }
+
 int vr2_head_pose(u64 time, float pos[3], float quat[4]) {
   if (!g_tracker_ok)
     return 0;
@@ -737,6 +748,7 @@ int vr2_head_pose(u64 time, float pos[3], float quat[4]) {
     if (changes < 8)
       return 0;
     live = 1;
+    g_tracking_live = 1;
     LOG("vr2: head tracking live");
   }
   memcpy(pos, res + 0x60, 12);
@@ -1174,6 +1186,7 @@ static void game_loop(void) {
   u64 frame = 0, stall_again = 0;
   u32 last = g_vr.frame_w;
   LOG("vr2: game frames -> headset");
+  sense_vr_thread_polls();
   while (g_shared.cmd != CMD_QUIT) {
     u64 now = now_us();
     watch_headset(now);
@@ -1286,6 +1299,7 @@ static void *vr2_thread(void *arg) {
     return 0;
   }
   video_queues_make(); /* before the PS5 libraries: see video.c */
+  cq_spares_make();    /* the same for queues games map later: system.c */
   if (load_stack() != 0 || open_hmd() != 0) {
     LOG("vr2: the PS VR2 libraries could not be started");
     vr2_notify("TGOVR: the PS VR2 libraries didn't load in the game. Is kstuff loaded?");

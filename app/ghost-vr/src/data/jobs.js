@@ -8,7 +8,7 @@ import {FileSystem, Power} from '@ps5-react/core';
 import {gameByKey} from '../catalog/index.js';
 import {ON_CONSOLE, addPreviewInstall, refreshInstalled} from './console.js';
 import {folderFor, runInstall, runRemove} from './install.js';
-import {DATA_DIR, note} from './state.js';
+import {DATA_DIR, note, setCustomType} from './state.js';
 import {downloadApp} from './steam.js';
 import {drives, preferredDrive} from './drives.js';
 
@@ -93,7 +93,11 @@ const reporter = job => (step, progress, extra = {}) => {
 
 function runReal(job) {
   const run = job.source === 'remove' ? runRemove : runInstall;
-  return run(job, gameByKey(job.key), reporter(job));
+  return Promise.resolve(run(job, gameByKey(job.key), reporter(job))).then(record => {
+    // a game the player added by name takes the VR method its files showed
+    if (job.source !== 'remove' && record?.method) setCustomType(job.key, record.method);
+    return record;
+  });
 }
 
 // --- Steam --------------------------------------------------------------------------------------
@@ -107,7 +111,9 @@ async function runSteamDownload(job) {
   FileSystem.mkdir(`${base}/pc`, {recursive: true});
   await downloadApp(job, job.detail.appid, path, report);
   job.detail.path = job.detail.home = path;
-  return runInstall(job, game, report);
+  const record = await runInstall(job, game, report);
+  if (record?.method) setCustomType(job.key, record.method);
+  return record;
 }
 
 function runSteam(job) {

@@ -35,6 +35,10 @@ int sceKernelAllocateDirectMemory(int64_t start, int64_t end, size_t len, size_t
                                   int64_t *offset);
 int sceKernelMapDirectMemory(void **addr, size_t len, int prot, int flags, int64_t offset,
                              size_t align);
+size_t sceKernelGetDirectMemorySize(void);
+int sceKernelAvailableDirectMemorySize(int64_t start, int64_t end, size_t align, int64_t *start_out, size_t *size_out);
+typedef struct { int64_t start, end; int type; } dmem_query_info;
+int sceKernelDirectMemoryQuery(int64_t offset, int flags, dmem_query_info *info, size_t info_size);
 int sceKernelUsleep(unsigned usec);
 uint64_t sceKernelGetProcessTime(void);
 int sceUserServiceInitialize(const void *params);
@@ -341,7 +345,10 @@ static struct {
     uint32_t eye_w, eye_h, nbuf;
     uint8_t layers[MAX_BUFFERS][0x130] __attribute__((aligned(16)));
     layer_set_t sets[MAX_BUFFERS];
+    warp_axis warp[2][2];
+    float *warp_tables; /* GPU-visible: left across, left down, right across, right down, 64 KB apart */
     void *mirror_work, *mirror_disp;
+    size_t mirror_disp_size;
     void *tracker_work, *reproj_work, *reproj_disp; /* kept: a session can restart in one process */
     int mirror_want, mirror_on;
     uint64_t worn_checked;
@@ -1381,6 +1388,75 @@ static void tsharp_rgba8(uint32_t out[8], uint64_t gpu, uint32_t w, uint32_t h)
     out[3] = 4u | (5u << 3) | (6u << 6) | (7u << 9) | (9u << 28);
 }
 
+/* GFX10.3 1D 32_FLOAT T# for an Hmd2 lookup table, word for word as Horizon Call of
+ * the Mountain's (its Hmd2 frame records, research/06): only the address and size differ. */
+static void tsharp_table(uint32_t out[8], uint64_t gpu, uint32_t n)
+{
+    memset(out, 0, 32);
+    out[0] = (uint32_t)(gpu >> 8);
+    out[1] = (uint32_t)(gpu >> 40) | (22u << 20) | (((n - 1) & 3u) << 30);
+    out[2] = ((n - 1) >> 2) & 0xfffu;
+    out[3] = 4u | (8u << 28);
+    out[5] = 0x00700000;
+}
+
+/* The process's direct memory (CPU and GPU share it): its size, what is allocated (walking
+ * the allocations), and the largest free block at 64 KB alignment. */
+void psvr2_direct_memory(uint64_t *pool, uint64_t *allocated, uint64_t *largest_free)
+{
+    *pool = sceKernelGetDirectMemorySize();
+    *allocated = *largest_free = 0;
+    dmem_query_info q;
+    int64_t at = 0;
+    for (int n = 0; n < 100000 && at < (int64_t)*pool; n++) {
+        memset(&q, 0, sizeof q);
+        if (sceKernelDirectMemoryQuery(at, 1 /* the next allocation */, &q, sizeof q) != 0 || q.end <= at)
+            break;
+        *allocated += (uint64_t)(q.end - (q.start > at ? q.start : at));
+        at = q.end;
+    }
+    int64_t start = 0;
+    size_t size = 0;
+    if (sceKernelAvailableDirectMemorySize(0, (int64_t)*pool, 0x10000, &start, &size) == 0)
+        *largest_free = size;
+}
+
+int psvr2_set_warp(const warp_axis warp[2][2], uint32_t eye_w, uint32_t eye_h)
+{
+    memset(H.warp, 0, sizeof H.warp);
+    if (warp[0][0].strength <= 0.0f)
+        return 0;
+    if (eye_w > 16384 || eye_h > 16384 || (!H.warp_tables && !(H.warp_tables = direct_alloc(0x40000, 0x10000)))) {
+        XRLOG("psvr2: output warp off (%ux%u eye, tables %p)", eye_w, eye_h, (void *)H.warp_tables);
+        return -1;
+    }
+    memcpy(H.warp, warp, sizeof H.warp);
+    const uint32_t n[2] = {eye_w, eye_h};
+    for (int e = 0; e < 2; e++)
+        for (int axis = 0; axis < 2; axis++)
+            warp_table(&H.warp[e][axis], H.warp_tables + (e * 2 + axis) * 16384, n[axis]);
+    XRLOG("psvr2: output warp on (strength %.2f: %.2fx the detail across, %.2fx down in the middle; tables at %p)",
+          (double)warp[0][0].strength, warp_centre_gain(&warp[0][0]), warp_centre_gain(&warp[0][1]),
+          (void *)H.warp_tables);
+    return 0;
+}
+
+/* The registered layer's tables (libSceHmd2 sub_1bba0 / sub_1e980): +0x44 fsrEn, then per
+ * eye 0x60 bytes from +0x48: the across table's T#, the down table's T#, 32 unused bytes.
+ * Hmd2 checks each table holds at least the eye's width (height) and samples it with the
+ * eye's 0..1 rectilinear position. */
+static void warp_layer(uint8_t *layer)
+{
+    if (H.warp[0][0].strength <= 0.0f)
+        return;
+    const uint32_t n[2] = {H.eye_w, H.eye_h};
+    for (int e = 0; e < 2; e++)
+        for (int axis = 0; axis < 2; axis++)
+            tsharp_table((uint32_t *)(layer + 0x48 + e * 0x60 + axis * 0x20),
+                         (uint64_t)(uintptr_t)(H.warp_tables + (e * 2 + axis) * 16384), n[axis]);
+    layer[0x44] = 1;
+}
+
 static void mirror_apply(void)
 {
     if (!H.loaded || H.mirror_want == H.mirror_on)
@@ -1391,6 +1467,8 @@ static void mirror_apply(void)
             SizeAlign d = sceHmd2ReprojectionGetMirroringDisplayBufferSizeAlign();
             H.mirror_work = direct_alloc(w.size, w.align);
             H.mirror_disp = direct_alloc(d.size, d.align);
+            H.mirror_disp_size = H.mirror_disp ? d.size : 0;
+            XRLOG("psvr2: TV mirror buffers: work %zu bytes, display %zu bytes", (size_t)w.size, (size_t)d.size);
         }
         if (!H.mirror_work || !H.mirror_disp)
             return;
@@ -1410,6 +1488,13 @@ static void mirror_apply(void)
 void psvr2_set_dualsense(int use)
 {
     use_dualsense = use != 0;
+}
+
+/* The TV mirror's display buffer (ours, written by Hmd2), for the debug port's "mirror". */
+const void *psvr2_mirror_buffer(size_t *size)
+{
+    *size = H.mirror_on ? H.mirror_disp_size : 0;
+    return H.mirror_on ? H.mirror_disp : NULL;
 }
 
 void psvr2_set_mirror(int on)
@@ -1494,6 +1579,7 @@ int psvr2_output_start(uint32_t eye_w, uint32_t eye_h, void *const *buffers, int
         *(uint32_t *)H.layers[b] = 0x10; /* the same side-by-side texture twice */
         tsharp_rgba8((uint32_t *)(H.layers[b] + 0x04), (uint64_t)(uintptr_t)buffers[b], tw, th);
         tsharp_rgba8((uint32_t *)(H.layers[b] + 0x24), (uint64_t)(uintptr_t)buffers[b], tw, th);
+        warp_layer(H.layers[b]);
         H.sets[b].layers = H.layers[b];
         H.sets[b].count = 1;
         bufs[b].data = &H.sets[b];

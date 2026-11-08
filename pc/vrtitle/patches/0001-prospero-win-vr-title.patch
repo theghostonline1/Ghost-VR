@@ -62,10 +62,18 @@ index deed9ca..552a1d1 100644
  
  #endif
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 65a2111..9d2d733 100644
+index 65a2111..1a6a628 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -56,7 +56,9 @@
+@@ -50,13 +50,17 @@
+ #include <sys/mman.h>
+ #include <sys/resource.h>
+ #include <sys/stat.h>
++#include <sys/sysctl.h>
++#include <sys/user.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/socket.h>
  #include <time.h>
  #include <unistd.h>
  
@@ -75,7 +83,7 @@ index 65a2111..9d2d733 100644
  #define PW_APP_NAME "prospero-win-wine64"
  
  /* Where the title's Wine runtime can be seen: /app0 inside the sandbox;
-@@ -65,8 +67,44 @@
+@@ -65,8 +69,52 @@
  #define PW_WINE64_RUNTIME "/win/wine/lib/wine/x86_64-unix"
  /* Its 64-bit PE modules, among them the WoW64 CPU backends. */
  #define PW_WINE64_PE_RUNTIME "/win/wine/lib/wine/x86_64-windows"
@@ -88,7 +96,15 @@ index 65a2111..9d2d733 100644
 +/* The title this process is. One shell eboot serves every game's tile, so it
 + * comes from the tile's own param.json (read_title_id), not the build. */
 +static char title_id[16] = PW_TITLE_ID;
++#ifdef PW_VR_TITLE
++/* The runtime's own Wine (/data/ghostvr/runtime/<runtime>/win), last: a tile made without its own
++ * copy of win/ (414 MB each, the console's storage has no hard links) loads the one Ghost VR keeps.
++ * Set by tile_setup from the entry's runtime; empty until then. */
++static char tile_runtime_root[PATH_MAX];
++static const char *runtime_roots[] = { "/app0", sandbox_app0, tile_runtime_root };
++#else
 +static const char *runtime_roots[] = { "/app0", sandbox_app0 };
++#endif
 +static void find_sandbox_app0(void)
 +{
 +    struct stat st;
@@ -122,7 +138,7 @@ index 65a2111..9d2d733 100644
  /* The title's data: profiles/, input/, prefix/ and prefixes/<name>. */
  #define PW_WINE64_ROOT_DATA "/data/prospero-win"            /* when /data is granted */
  #define PW_WINE64_ROOT_SANDBOX "/download0/prospero-win"    /* sandbox fallback */
-@@ -235,9 +273,11 @@ static const PwPadKeyMap pad_open_map[] = { { PAD_CROSS, 0x20, 0, 0, "cross" } }
+@@ -235,10 +283,14 @@ static const PwPadKeyMap pad_open_map[] = { { PAD_CROSS, 0x20, 0, 0, "cross" } }
  
  
  int sceSystemServiceLoadExec(const char *path, char *const argv[]);
@@ -132,9 +148,12 @@ index 65a2111..9d2d733 100644
  int sceKernelGetModuleInfo(int32_t handle, void *info);
 +int sceUserServiceGetForegroundUser(int32_t *user);
  int sceKernelAvailableFlexibleMemorySize(size_t *bytes);
++int sceKernelAvailableDirectMemorySize(long start, long end, size_t align, long *phys, size_t *size);
++size_t sceKernelGetDirectMemorySize(void);
  
  /* libkernel's description of one mapping of the title's own address space
-@@ -385,6 +425,7 @@ static int audio_port = -1;
+  * (the layout every PS4 and PS5 SDK documents). */
+@@ -385,6 +437,7 @@ static int audio_port = -1;
  /* Grains played, and those with any sound in them. */
  static volatile unsigned long audio_grains, audio_audible;
  
@@ -142,7 +161,7 @@ index 65a2111..9d2d733 100644
  static int wine_audio(void *context, const int16_t *frames)
  {
      (void)context;
-@@ -602,15 +643,49 @@ static int capture_fd(int fd, PwFdForward *forward)
+@@ -602,15 +655,49 @@ static int capture_fd(int fd, PwFdForward *forward)
  
  static PwWineLaunch launch;
  
@@ -193,7 +212,7 @@ index 65a2111..9d2d733 100644
      if (!pw_wine_launch_argv(app, cycle, storage, sizeof(storage), next, PW_WINE_LAUNCH_ARGS)) {
          PS5LOG_LOG("PW_WINE64 restart refused: arguments do not fit");
          return;
-@@ -636,6 +711,865 @@ static void on_exit_report(void)
+@@ -636,6 +723,868 @@ static void on_exit_report(void)
  
  /* ---- library ------------------------------------------------------------ */
  
@@ -896,7 +915,9 @@ index 65a2111..9d2d733 100644
 +    snprintf(text, sizeof(text), "%s\n", entry.steam_appid);
 +    if (tile_write_text(path, text, 0) < 0) status = -1;
 +    snprintf(path, sizeof(path), "%s/steam_settings/configs.main.ini", api);
-+    if (tile_write_text(path, "[main::connectivity]\ndisable_lan_only=0\noffline=1\ndisable_networking=1\n", 0) < 0)
++    /* Logged on, as a PC with Steam running is, but with no network: offline=1 made BLoggedOn()
++     * false and Facepunch.Steamworks games quit at "InitClient: Not Logged On" (HARD BULLET). */
++    if (tile_write_text(path, "[main::connectivity]\ndisable_lan_only=0\noffline=0\ndisable_networking=1\n", 0) < 0)
 +        status = -1;
 +    /* The player's own edits stay. */
 +    snprintf(text, sizeof(text), "[user::general]\naccount_name=Player\nlanguage=%s\n", tile_steam_language());
@@ -964,6 +985,7 @@ index 65a2111..9d2d733 100644
 +        _exit(0);
 +    }
 +    snprintf(tile_kit, sizeof(tile_kit), TILE_RUNTIMES "/%s", entry.runtime);
++    snprintf(tile_runtime_root, sizeof(tile_runtime_root), "%s", tile_kit);
 +    snprintf(src, sizeof(src), "%s/pcvr", tile_kit);
 +    if (stat(src, &st) != 0 || !S_ISDIR(st.st_mode)) {
 +        PS5LOG_LOG("PW_WINE64 tile setup: no %s", src);
@@ -1059,7 +1081,7 @@ index 65a2111..9d2d733 100644
  /* Complete the one-shot helper exchange before loading profiles or starting
   * Wine. A failed or incomplete request closes this process to Home. */
  static int open_library(void)
-@@ -651,6 +1585,10 @@ static int open_library(void)
+@@ -651,6 +1600,10 @@ static int open_library(void)
                 mount.helper_errno, mount.data_after, mount.elevated_after, mount.waited_ms,
                 mount.settled_ms, status == 0 ? library_root : "unavailable");
      if (status != 0) return -1;
@@ -1070,7 +1092,7 @@ index 65a2111..9d2d733 100644
      status = pw_wine_library_load(&library, library_root);
      catalog_count = 0;
      for (uint32_t i = 0; i < library.count; i++) {
-@@ -835,6 +1773,7 @@ static void early_fault(int sig, siginfo_t *info, void *opaque)
+@@ -835,6 +1788,7 @@ static void early_fault(int sig, siginfo_t *info, void *opaque)
          }
      }
      pw_diagnostics_emergency(sig, (uintptr_t)(info ? info->si_addr : NULL), rip, segment, offset);
@@ -1078,8 +1100,77 @@ index 65a2111..9d2d733 100644
      _exit(3);
  }
  
-@@ -893,6 +1832,9 @@ static int start_thread(void (*entry)(void *), void *arg, size_t stack_bytes)
+@@ -891,8 +1845,78 @@ static int start_thread(void (*entry)(void *), void *arg, size_t stack_bytes)
+     return status;
+ }
  
++/* File descriptors: open now, and how many this process can really have. Blade and Sorcery and
++ * TMNT (reports 47, 59, 67, 99) stopped at "NtCreateFile Too many open files" with 400-475 open and
++ * RLIMIT_NOFILE at 12555: the real ceiling is lower and was never measured. */
++static int fds_open(int upto)
++{
++    int n = 0;
++    for (int fd = 0; fd < upto; fd++)
++        if (fcntl(fd, F_GETFD) != -1) n++;
++    return n;
++}
++
++/* What the open descriptors are, by kind, for the memory line: "reg 300 dir 2 sock 40 fifo 30 chr 9
++ * other 20" says where a pool would have to start. */
++static void fds_census(int upto, char *out, size_t size)
++{
++    int reg = 0, dir = 0, sock = 0, fifo = 0, chr = 0, other = 0;
++    for (int fd = 0; fd < upto; fd++) {
++        struct stat st;
++        if (fcntl(fd, F_GETFD) == -1) continue;
++        if (fstat(fd, &st) != 0) { other++; continue; }
++        if (S_ISREG(st.st_mode)) reg++;
++        else if (S_ISDIR(st.st_mode)) dir++;
++        else if (S_ISSOCK(st.st_mode)) sock++;
++        else if (S_ISFIFO(st.st_mode)) fifo++;
++        else if (S_ISCHR(st.st_mode)) chr++;
++        else other++;
++    }
++    snprintf(out, size, "reg %d dir %d sock %d fifo %d chr %d other %d", reg, dir, sock, fifo, chr, other);
++}
++
++/* Live threads in this process (one kinfo_proc per thread, each ki_structsize long): I Am Cat
++ * (report 110) hit "cannot register thread ... with the in-process server" (its table holds 1024)
++ * 87 s into its run, then hung; live threads or a table that isn't emptied, this says which. */
++static int threads_live(void)
++{
++    /* The process entry (KERN_PROC_PID) carries the count. The console's record is 1096 bytes, the SDK's
++     * struct 1088, so a buffer of sizeof(struct kinfo_proc) is too small; the fields up to ki_numthreads
++     * keep the SDK's layout (console 11-08: -1 with the SDK-sized buffer, the thread list refused). */
++    static unsigned char raw[4096];
++    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)getpid() };
++    size_t len = sizeof(raw);
++    int size = 0, n;
++    if (sysctl(mib, 4, raw, &len, NULL, 0) != 0) return -1000 - errno;
++    if (len >= sizeof(size)) memcpy(&size, raw, sizeof(size));
++    if (size < (int)(offsetof(struct kinfo_proc, ki_numthreads) + sizeof(int)) || (size_t)size > len)
++        return -2000 - (int)len;
++    memcpy(&n, raw + offsetof(struct kinfo_proc, ki_numthreads), sizeof(n));
++    return n;
++}
++
++static int fd_ceiling_measured;
++static void measure_fd_ceiling(void)
++{
++    static int held[4096]; /* enough to see a ceiling in the hundreds; more reads as ">=" */
++    int n = 0, err = 0;
++    const int before = fds_open(16384);
++    while (n < (int)(sizeof(held) / sizeof(held[0]))) {
++        const int fd = dup(0);
++        if (fd < 0) { err = errno; break; }
++        held[n++] = fd;
++    }
++    for (int i = 0; i < n; i++) close(held[i]);
++    fd_ceiling_measured = before + n;
++    PS5LOG_LOG("PW_WINE64 fds before wine=%d ceiling%s%d (dup stopped: errno %d)", before, err ? "=" : ">=",
++               fd_ceiling_measured, err);
++}
++
  int main(int argc, char **argv)
  {
 +#ifdef PW_VR_SHELL
@@ -1088,7 +1179,7 @@ index 65a2111..9d2d733 100644
      static char prefix[PW_WINE_LIBRARY_PATH + PW_APP_ID_CAPACITY], desktop[24], view[8] = "window";
      static char radv_cache[PW_WINE_LIBRARY_PATH + 16];
      enum { WINE64_FIXED_ENV_COUNT = 7,
-@@ -958,14 +1900,89 @@ int main(int argc, char **argv)
+@@ -958,19 +1982,95 @@ int main(int argc, char **argv)
      ps5log_config_defaults(&log_config);
      if (ps5log_load_config(ps5log_default_conf_paths, ps5log_default_conf_path_count,
                             &log_config, NULL) == 0)
@@ -1179,7 +1270,13 @@ index 65a2111..9d2d733 100644
      (void)pw_diagnostics_open(library_root, PW_BUILD_ID,
                                launch.app ? launch.app->id : "launcher", launch.cycle);
      PS5LOG_LOG("PW_WINE64 args argc=%d mode=%s profile=%s cycle=%u refused=%u", argc,
-@@ -1150,6 +2167,9 @@ int main(int argc, char **argv)
+                launch.mode == PW_WINE_LAUNCH_GAME ? "game" : "launcher",
+                launch.app ? launch.app->id : "-", (unsigned)launch.cycle, launch.refused);
++    measure_fd_ceiling();
+     if (launch.mode != PW_WINE_LAUNCH_GAME) run_launcher();
+     wine_argv[1] = launch.executable;
+     /* The game's profile: its prefix, desktop, scaling and input. A bare
+@@ -1150,6 +2250,9 @@ int main(int argc, char **argv)
                 start.segment_count, start.module_start_result, start.adopted != NULL,
                 start.virtual_stats != NULL);
      install_early_fault_report(&start);
@@ -1189,7 +1286,7 @@ index 65a2111..9d2d733 100644
      atexit(on_exit_report);
      if (status == PW_OK) {
          void (*set_sink)(void (*)(const char *, size_t)) = (void (*)(void (*)(const char *, size_t)))
-@@ -1168,7 +2188,21 @@ int main(int argc, char **argv)
+@@ -1168,7 +2271,21 @@ int main(int argc, char **argv)
              rumble = (int (*)(uint32_t *, uint32_t *))
                  (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_rumble");
          }
@@ -1211,7 +1308,7 @@ index 65a2111..9d2d733 100644
          pad_status = pw_pad_ps5_platform_ops(&pad_ops);
          if (pad_status == PW_OK)
              pad_status = pw_pad_ps5_open(&pad, &pad_ops, pad_open_map,
-@@ -1205,10 +2239,32 @@ int main(int argc, char **argv)
+@@ -1205,10 +2322,32 @@ int main(int argc, char **argv)
              void (*set_audio)(PwWineAudioSink, void *) = (void (*)(PwWineAudioSink, void *))
                  (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_audio_sink");
              int audio_status = set_audio ? pw_audio_ps5_platform_ops(&audio_ops) : PW_ERR_NOT_FOUND;
@@ -1246,7 +1343,7 @@ index 65a2111..9d2d733 100644
          }
          /* The game starts in its profile's working directory. A title
           * cannot chdir, so ntdll keeps a logical one (wine/ps5/pw_wine_cwd.h),
-@@ -1398,6 +2454,15 @@ int main(int argc, char **argv)
+@@ -1398,6 +2537,15 @@ int main(int argc, char **argv)
              restart_title(NULL, launch.cycle + 1u, "close-timeout");
              break;
          }
@@ -1262,7 +1359,35 @@ index 65a2111..9d2d733 100644
          if (tick % 60 == 0) {
              uint64_t v[16] = { 0 };
  
-@@ -1465,6 +2530,7 @@ int main(int argc, char **argv)
+@@ -1452,19 +2600,33 @@ int main(int argc, char **argv)
+ 
+                 if (start.memory_stats) start.memory_stats(m, 8);
+                 (void)sceKernelAvailableFlexibleMemorySize(&flexible);
++                /* dmem_free: the largest block of direct memory still free for the title,
++                 * what the GPU driver allocates from: HL:A's and Kayak VR's graphics memory
++                 * ran out (DxvkMemoryAllocator) with Wine's own dmem steady (reports 20, 119). */
++                char fd_kinds[96];
++                fds_census(fd_ceiling_measured > 0 ? fd_ceiling_measured + 64 : 4096, fd_kinds, sizeof fd_kinds);
++                long free_at = 0;
++                size_t free_big = 0;
++                if (sceKernelAvailableDirectMemorySize(0, (long)sceKernelGetDirectMemorySize(), 0x10000, &free_at, &free_big) != 0)
++                    free_big = 0;
+                 /* dmem_low: the part below 4 GiB, where an i386 guest's own
+                  * memory lives (2 GiB, or 4 GiB when large-address-aware). */
+                 PS5LOG_LOG("PW_WINE64 memory flexible_free=%zuK dmem=%lluK dmem_peak=%lluK runs=%llu "
+-                           "dmem_failures=%llu heap=%lluK heap_peak=%lluK dmem_low=%lluK dmem_low_peak=%lluK",
++                           "dmem_failures=%llu heap=%lluK heap_peak=%lluK dmem_low=%lluK dmem_low_peak=%lluK "
++                           "dmem_free=%zuK of %zuK fds=%d of %d (%s) threads=%d",
+                            flexible >> 10, (unsigned long long)(m[0] >> 10),
+                            (unsigned long long)(m[1] >> 10), (unsigned long long)m[2],
+                            (unsigned long long)m[3], (unsigned long long)(m[4] >> 10),
+                            (unsigned long long)(m[5] >> 10), (unsigned long long)(m[6] >> 10),
+-                           (unsigned long long)(m[7] >> 10));
++                           (unsigned long long)(m[7] >> 10), free_big >> 10,
++                           (size_t)sceKernelGetDirectMemorySize() >> 10,
++                           fds_open(fd_ceiling_measured > 0 ? fd_ceiling_measured + 64 : 4096), fd_ceiling_measured,
++                           fd_kinds, threads_live());
+             }
          }
      }
      PS5LOG_LOG("PW_WINE64 done status=%d stage=%d", status, start.stage);

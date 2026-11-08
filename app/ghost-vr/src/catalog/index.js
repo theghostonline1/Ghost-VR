@@ -8,6 +8,7 @@
 import data from './catalog.json';
 import {TYPE_ORDER} from '../theme.js';
 import {playersSayWorks, worksVersion} from '../data/works.js';
+import {customGames} from '../data/state.js';
 
 export const GAMES = data.games;
 export const BUILT = data.built;
@@ -32,7 +33,7 @@ export function familyOf(game) {
   return head ? [head, ...(head.v || [])] : [];
 }
 
-export const gameByKey = key => byKey.get(key) || null;
+export const gameByKey = key => byKey.get(key) || customGames().find(game => game.k === key) || null;
 export const gameByPs4 = id => byPs4.get(id) || null;
 export const gameByPs5 = id => byPs5.get(id) || null;
 export const gameBySteam = appid => bySteam.get(Number(appid)) || null;

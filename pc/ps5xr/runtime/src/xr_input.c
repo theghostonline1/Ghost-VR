@@ -237,6 +237,26 @@ void input_on_attach(ps5xr_session *s)
             }
         }
     XRLOG("input: controllers shown as %s", profile ? path_str(inst, profile) : "(none)");
+    /* What each set can hear in that profile: a game whose buttons do nothing (Synth Riders, report
+     * 107; Google Earth's tilt and rotate, 111) shows here whether its actions got any binding. */
+    for (uint32_t k = 0; k < s->attached_count; k++) {
+        char unbound[160] = "";
+        size_t used = 0;
+        uint32_t n = 0, bound = 0;
+        for (ps5xr_action *a = s->attached_sets[k]->actions; a; a = a->next) {
+            if (a->type == XR_ACTION_TYPE_VIBRATION_OUTPUT)
+                continue;
+            n++;
+            if (a->bind_count) {
+                bound++;
+                a->logged = 0;
+            } else if (used + strlen(a->name) + 3 < sizeof unbound) {
+                used += (size_t)snprintf(unbound + used, sizeof unbound - used, "%s%s", used ? ", " : "", a->name);
+            }
+        }
+        XRLOG("input: set '%s': %u of %u actions bound%s%s", s->attached_sets[k]->name, bound, n,
+              bound < n ? "; none for " : "", bound < n ? unbound : "");
+    }
     XrEventDataInteractionProfileChanged e = {XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED};
     e.session = (XrSession)s;
     inst_push_event(inst, &e, sizeof e);
@@ -446,8 +466,11 @@ static void update_state(ps5xr_session *s, ps5xr_action *a, int slot, int hand, 
     bool active = false, bval = false;
     float fval = 0, v2[2] = {0, 0};
     const bool prevb = a->st[slot].bval;
+    XrPath hit = XR_NULL_PATH; /* the binding the value came from */
     for (uint32_t i = 0; i < a->bind_count; i++) {
         src_val v = eval_source(s, a->binds[i]);
+        const bool b0 = bval;
+        const float f0 = fabsf(fval), m0 = v2[0] * v2[0] + v2[1] * v2[1];
         if (v.type == SRC_NONE || v.type == SRC_HAPTIC || v.type == SRC_POSE)
             continue;
         if (hand >= 0 && v.hand != hand)
@@ -482,6 +505,8 @@ static void update_state(ps5xr_session *s, ps5xr_action *a, int slot, int hand, 
         default:
             break;
         }
+        if (bval != b0 || fabsf(fval) > f0 || v2[0] * v2[0] + v2[1] * v2[1] > m0)
+            hit = a->binds[i];
     }
     if (a->type == XR_ACTION_TYPE_POSE_INPUT) {
         int h, k;
@@ -497,6 +522,28 @@ static void update_state(ps5xr_session *s, ps5xr_action *a, int slot, int hand, 
     st->v2changed = st->active && was_active && (v2[0] != st->v2[0] || v2[1] != st->v2[1]);
     if (st->bchanged || st->fchanged || st->v2changed)
         st->changed_at = now;
+    /* The first presses of each action, with the binding behind them: whether a press reaches the game
+     * at all, and as which action (a trigger counted twice, a button that does nothing). */
+    static uint32_t lines;
+    if (st->active && was_active && a->logged < 4 && lines < 400) {
+        const bool b = a->type == XR_ACTION_TYPE_BOOLEAN_INPUT && bval != st->bval;
+        const bool f = a->type == XR_ACTION_TYPE_FLOAT_INPUT && (fabsf(fval) > 0.5f) != (fabsf(st->fval) > 0.5f);
+        const float m = v2[0] * v2[0] + v2[1] * v2[1], m1 = st->v2[0] * st->v2[0] + st->v2[1] * st->v2[1];
+        const bool v = a->type == XR_ACTION_TYPE_VECTOR2F_INPUT && (m > 0.25f) != (m1 > 0.25f);
+        if (b || f || v) {
+            a->logged++, lines++;
+            char val[40];
+            if (b)
+                snprintf(val, sizeof val, "%s", bval ? "pressed" : "released");
+            else if (f)
+                snprintf(val, sizeof val, "%.2f", (double)fval);
+            else
+                snprintf(val, sizeof val, "%.2f,%.2f", (double)v2[0], (double)v2[1]);
+            XRLOG("input: %s/%s%s -> %s from %s", a->set->name, a->name,
+                  slot < MAX_SUBACTIONS ? (hand == 0 ? " left" : hand == 1 ? " right" : "") : "", val,
+                  hit ? path_str(s->inst, hit) : "-");
+        }
+    }
     st->bval = st->active ? bval : false;
     st->fval = st->active ? fval : 0.0f;
     st->v2[0] = st->active ? v2[0] : 0.0f;

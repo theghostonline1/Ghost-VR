@@ -8,6 +8,12 @@
 #define VBL_USER_ID 0x7a5b
 #define VBL_START_USER_ID 0x7a5c
 #define FLIP_USER_ID 0x7a5d
+/* The flip events the game was handed, newest last: when it stalls in WaitEqueue [flip] after
+ * leaving the headset (Squadrons 86-103: the blank flip's event delivered, then Job1 waited again),
+ * the stall report says which flip_args it got and when, against the frames it handed over. */
+static struct { u64 at; s64 arg; u8 owed; } g_fliplog[8];
+static volatile u32 g_fliplog_n, g_flips_raised;
+
 #define EVFILT_USER_ (-11)
 #define EVFILT_VIDEO_OUT_ (-13)
 
@@ -114,6 +120,7 @@ static void *vblank_thread(void *arg) {
        * frame. flip_arg says nothing about a new frame: WipEout's is the buffer index, 0 first. */
       if (shown_w && g_vr.flip_eq && g_vr.vr_active) {
         g_vr.flip_count++;
+        __atomic_fetch_add(&g_flips_raised, 1, __ATOMIC_RELAXED);
         sceKernelTriggerUserEvent(g_vr.flip_eq, FLIP_USER_ID, 0);
       }
     }
@@ -269,6 +276,23 @@ static void wait_report(u64 now) {
     }
 }
 
+void flip_trace_report(void) {
+  u64 now = now_us();
+  u32 n = g_fliplog_n;
+  char line[200];
+  u32 used = 0;
+  for (u32 i = n > 8 ? n - 8 : 0; i < n && used < sizeof line - 40; i++) {
+    const typeof(g_fliplog[0]) *f = &g_fliplog[i & 7];
+    used += (u32)agent_snprintf(line + used, sizeof line - used, "%s%ld%s %lu ms ago", used ? ", " : "", (long)f->arg,
+                          f->owed ? " (blank)" : "", (unsigned long)((now - f->at) / 1000));
+  }
+  line[used] = 0;
+  LOG("stall: flip events: %u raised, %u handed to the game; last: %s", g_flips_raised, n, used ? line : "none");
+  LOG("stall: frames' flip_args: %ld %ld %ld %ld (newest %u), shown %ld", (long)g_vr.frame[0].flip_arg,
+      (long)g_vr.frame[1].flip_arg, (long)g_vr.frame[2].flip_arg, (long)g_vr.frame[3].flip_arg, g_vr.frame_w & 3,
+      (long)g_vr.vbl_flip_arg);
+}
+
 s32 h_sceKernelWaitEqueue(void *eq, u8 *ev, s32 num, s32 *out, u32 *timo) {
   u64 t0 = now_us();
   u32 tv = timo ? *timo : 0;
@@ -314,8 +338,10 @@ s32 h_sceKernelWaitEqueue(void *eq, u8 *ev, s32 num, s32 *out, u32 *timo) {
         /* SCE_VIDEO_OUT_EVENT_FLIP; data: time 12 bits, count 4, the frame's flip_arg above. A
          * blank flip kept off the TV is owed first: the game waits for its own flip_arg. */
         s64 arg = g_vr.vbl_flip_arg;
+        u8 owed = 0;
         if (__atomic_exchange_n(&g_vr.owed_flip, 0, __ATOMIC_ACQ_REL)) {
           arg = g_vr.owed_flip_arg;
+          owed = 1;
           static u32 n;
           LOG_FIRST(n, 8, "videoout: flip event for the game's blank flip (arg %ld)", (long)arg);
         }
@@ -323,6 +349,9 @@ s32 h_sceKernelWaitEqueue(void *eq, u8 *ev, s32 num, s32 *out, u32 *timo) {
         *(s16 *)(e + 8) = EVFILT_VIDEO_OUT_;
         *(u64 *)(e + 16) = ((u64)arg << 16) | (1u << 12);
         *(u64 *)(e + 24) = g_vr.flip_udata;
+        u32 k = __atomic_fetch_add(&g_fliplog_n, 1, __ATOMIC_RELAXED);
+        g_fliplog[k & 7].at = now_us(), g_fliplog[k & 7].arg = arg;
+        g_fliplog[k & 7].owed = owed;
       }
     }
   return rc;
@@ -462,6 +491,7 @@ s32 h_sceVideoOutSubmitFlip(s32 vo, s32 index, u32 mode, s64 arg) {
     g_vr.owed_flip_arg = arg;
     g_vr.last_flip_dropped = 1;
     __atomic_store_n(&g_vr.owed_flip, 1, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&g_flips_raised, 1, __ATOMIC_RELAXED);
     s32 t = g_vr.flip_eq ? sceKernelTriggerUserEvent(g_vr.flip_eq, FLIP_USER_ID, 0) : -1;
     static u32 n;
     LOG_FIRST(n, 8, "videoout: game flip(port 0x%x, blank, mode %u, arg %ld) kept off the TV while "
@@ -564,6 +594,147 @@ static u8 g_cq_used[CQ_PIPES][CQ_QUEUES]; /* mapped by the game, where it asked 
 
 static int cq_psvr2(u32 p, u32 q) { return (p == 1 && q == 0) || (p == 2 && q < 2); }
 
+/* Once PS VR2's libraries are in the game the kernel refuses every new gen1 compute queue
+ * (0x80d170ff on all pipes; queues mapped before keep working). Videodec2 has its own fix (video.c);
+ * a game that maps a queue of its own late was left with one that runs nothing: Dreams maps its
+ * camera tracker's queue when the Moves come into use, and its camera thread then waited for ever
+ * on GPU work that went nowhere (11-07, `0x80d170ff` then 909 timed-out waits every 10 s). So two
+ * queues are mapped before the libraries load (vr2.c), on rings of our own, and lent to a game whose
+ * map is refused: at each DingDong the commands it added to its ring are copied onto ours, and its
+ * read pointer moves up to what was copied, so its ring always looks drained. */
+#define CQ_SPARES 2
+#define CQ_SPARE_DW 16384
+static struct {
+  s32 vqid;
+  u32 pipe, queue;
+  u32 *ring;
+  volatile u32 *rptr; /* ours, written by the GPU */
+  u32 wp;
+  volatile u32 lent;
+  u32 *g_ring, g_dw, g_wp; /* the game's */
+  volatile u32 *g_rptr;
+  u64 copied, dings;
+} g_cqs[CQ_SPARES];
+
+void cq_spares_make(void) {
+  static volatile u32 made;
+  if (__atomic_exchange_n(&made, 1, __ATOMIC_ACQ_REL))
+    return;
+  /* A game that doesn't import MapComputeQueue maps no queue later and needs no spare; mapping one
+   * through its original would call address 0 (the original is the game's import slot's). */
+  if (!orig_sceGnmMapComputeQueue) {
+    LOG("gnm: the game maps no compute queues: no spares");
+    return;
+  }
+  for (int k = 0; k < CQ_SPARES; k++) {
+    u32 p = 0, q = 0;
+    int found = 0;
+    for (int i = CQ_PIPES * CQ_QUEUES - 1; i >= 0 && !found; i--) {
+      p = (u32)i / CQ_QUEUES, q = (u32)i % CQ_QUEUES;
+      found = !cq_psvr2(p, q) && !g_cq_used[p][q];
+    }
+    u8 *m = found ? vr2_dalloc(CQ_SPARE_DW * 4 + 0x10000, 0x10000) : 0;
+    if (!m) {
+      LOG("gnm: spare compute queue %d: %s", k, found ? "no memory" : "no free queue");
+      return;
+    }
+    u32 *ring = (u32 *)m;
+    volatile u32 *rptr = (volatile u32 *)(m + CQ_SPARE_DW * 4);
+    *rptr = 0;
+    s32 rc = CALL_ORIG(s32(*)(u32, u32, void *, u32, void *), sceGnmMapComputeQueue, p, q, ring,
+                       CQ_SPARE_DW, (void *)rptr);
+    LOG("gnm: spare compute queue %d on pipe %u queue %u (%u dwords) -> 0x%x", k, p, q, CQ_SPARE_DW,
+        rc);
+    g_cq_used[p][q] = 1;
+    if (rc < 0)
+      continue;
+    g_cqs[k].vqid = rc, g_cqs[k].pipe = p, g_cqs[k].queue = q;
+    g_cqs[k].ring = ring, g_cqs[k].rptr = rptr, g_cqs[k].wp = 0;
+  }
+}
+
+static int cq_lend(void *ring, u32 dw, void *rptr) {
+  if (!ring || !dw)
+    return -1;
+  for (int k = 0; k < CQ_SPARES; k++)
+    if (g_cqs[k].vqid > 0 && !__atomic_exchange_n(&g_cqs[k].lent, 1, __ATOMIC_ACQ_REL)) {
+      g_cqs[k].g_ring = ring, g_cqs[k].g_dw = dw, g_cqs[k].g_wp = 0;
+      g_cqs[k].g_rptr = rptr;
+      if (rptr)
+        *(volatile u32 *)rptr = 0;
+      return k;
+    }
+  return -1;
+}
+
+static int cq_lent(u32 vqid) {
+  for (int k = 0; k < CQ_SPARES; k++)
+    if (g_cqs[k].lent && (u32)g_cqs[k].vqid == vqid)
+      return k;
+  return -1;
+}
+
+/* the game's ring from where we were up to `next` onto ours; 1 when there was something */
+static int cq_forward(int k, u32 next) {
+  u32 gdw = g_cqs[k].g_dw, n = (next % gdw + gdw - g_cqs[k].g_wp) % gdw;
+  if (!n)
+    return 0;
+  if (n >= CQ_SPARE_DW) {
+    static u32 nbig;
+    LOG_FIRST(nbig, 4, "gnm: lent queue %d: %u dwords at once, more than its ring", k, n);
+    n = CQ_SPARE_DW - 1;
+  }
+  for (u32 i = 0;; i++) {
+    u32 rp = *g_cqs[k].rptr % CQ_SPARE_DW;
+    if ((rp + CQ_SPARE_DW - g_cqs[k].wp - 1) % CQ_SPARE_DW >= n)
+      break;
+    if (i == 20000) {
+      LOG("gnm: lent queue %d: the GPU took nothing for 1 s (read %u, write %u)", k, rp, g_cqs[k].wp);
+      break;
+    }
+    sceKernelUsleep(50);
+  }
+  for (u32 i = 0; i < n; i++)
+    g_cqs[k].ring[(g_cqs[k].wp + i) % CQ_SPARE_DW] = g_cqs[k].g_ring[(g_cqs[k].g_wp + i) % gdw];
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  g_cqs[k].wp = (g_cqs[k].wp + n) % CQ_SPARE_DW;
+  g_cqs[k].g_wp = (g_cqs[k].g_wp + n) % gdw;
+  if (g_cqs[k].g_rptr)
+    *g_cqs[k].g_rptr = g_cqs[k].g_wp;
+  g_cqs[k].copied += n;
+  if (g_cqs[k].dings++ % 3600 == 0)
+    LOG("gnm: lent queue %d: %lu submissions, %lu dwords copied", k, g_cqs[k].dings, g_cqs[k].copied);
+  return 1;
+}
+
+s32 h_sceGnmDingDong(u32 vqid, u32 next) {
+  int k = cq_lent(vqid);
+  if (k < 0)
+    return CALL_ORIG(s32(*)(u32, u32), sceGnmDingDong, vqid, next);
+  if (!cq_forward(k, next))
+    return 0;
+  return CALL_ORIG(s32(*)(u32, u32), sceGnmDingDong, (u32)g_cqs[k].vqid, g_cqs[k].wp);
+}
+
+s32 h_sceGnmDingDongForWorkload(u32 vqid, u32 next, u64 workload) {
+  int k = cq_lent(vqid);
+  if (k < 0)
+    return CALL_ORIG(s32(*)(u32, u32, u64), sceGnmDingDongForWorkload, vqid, next, workload);
+  if (!cq_forward(k, next))
+    return 0;
+  return CALL_ORIG(s32(*)(u32, u32, u64), sceGnmDingDongForWorkload, (u32)g_cqs[k].vqid,
+                   g_cqs[k].wp, workload);
+}
+
+s32 h_sceGnmUnmapComputeQueue(u32 vqid) {
+  int k = cq_lent(vqid);
+  if (k < 0)
+    return CALL_ORIG(s32(*)(u32), sceGnmUnmapComputeQueue, vqid);
+  LOG("gnm: the game gave back lent queue %d (vqid 0x%x)", k, vqid);
+  __atomic_store_n(&g_cqs[k].lent, 0, __ATOMIC_RELEASE); /* ours stays mapped for the next one */
+  return 0;
+}
+
 static s32 cq_map(const char *what, u32 pipe, u32 queue, void *ring, u32 dw, void *rptr, u32 prio,
                   int with_prio) {
   u32 p = pipe, q = queue;
@@ -585,6 +756,15 @@ static s32 cq_map(const char *what, u32 pipe, u32 queue, void *ring, u32 dw, voi
   }
   if (rc >= 0 && p < CQ_PIPES && q < CQ_QUEUES)
     g_cq_used[p][q] = 1;
+  if (rc < 0) {
+    int k = cq_lend(ring, dw, rptr);
+    if (k >= 0) {
+      LOG("gnm: %s(pipe %u, queue %u, %u dwords) -> 0x%x, refused (PS VR2's libraries are in): "
+          "lent spare %d (pipe %u queue %u, vqid 0x%x)", what, pipe, queue, dw, rc, k, g_cqs[k].pipe,
+          g_cqs[k].queue, g_cqs[k].vqid);
+      return g_cqs[k].vqid;
+    }
+  }
   if (p == pipe && q == queue)
     LOG("gnm: %s(pipe %u, queue %u, %u dwords) -> 0x%x", what, pipe, queue, dw, rc);
   else
@@ -603,16 +783,33 @@ s32 h_sceGnmMapComputeQueueWithPriority(u32 pipe, u32 queue, void *ring, u32 dw,
 }
 
 /* ---------------------------------------------------------------- sysmodule */
+/* Modules this game has in now, as far as its own Load/Unload calls say. */
+static u8 g_mod_in[0x10000 / 8];
+
+/* IsLoaded's answer for the hooks below. A game that loads modules but never asks IsLoaded has no
+ * original to call (orig_ stays 0: WipEout jumped to address 0 at its first LoadModule, 11-08): then
+ * our own table answers, in for a module we saw loaded and not unloaded. */
+static s32 sysmodule_is_loaded(u16 id) {
+  if (orig_sceSysmoduleIsLoaded)
+    return CALL_ORIG(s32(*)(u16), sceSysmoduleIsLoaded, id);
+  return (g_mod_in[id >> 3] & (1u << (id & 7))) ? 0 : (s32)0x805a1001;
+}
+
 s32 h_sceSysmoduleLoadModule(u16 id) {
-  /* Some games load the same module again and again (Rush of Blood, 0x1e, all the time): once it
-   * is in, a repeat changes nothing, and waiting for a re-patch each time stalled the game. */
-  static u8 loaded[0x10000 / 8];
+  /* Some games load the same module again and again (Rush of Blood, 0x1e, all the time): while it
+   * is in, a repeat binds nothing new, and waiting for a re-patch each time stalled the game. But a
+   * module the game unloaded comes back with fresh bindings: Unity unloads the setup dialog (0xeb)
+   * after it and libSceHmd/VrTracker (0xd4, 0xed) when its VR device goes, and their next load
+   * bound the game to the console's own PS4 libraries (SUPERHOT 1.08, Job Simulator, VR Karts: the
+   * real setup dialog said the headset wasn't connected). So: re-patch unless it was in already. */
+  s32 before = sysmodule_is_loaded(id);
   s32 rc = CALL_ORIG(s32(*)(u16), sceSysmoduleLoadModule, id);
-  if (rc == 0 && (loaded[id >> 3] & (1u << (id & 7))))
-    return rc;
+  int was_in = before == 0 && (g_mod_in[id >> 3] & (1u << (id & 7)));
   if (rc == 0)
-    loaded[id >> 3] |= (u8)(1u << (id & 7));
-  LOG("sysmodule: LoadModule(0x%x) -> 0x%x", id, rc);
+    g_mod_in[id >> 3] |= (u8)(1u << (id & 7));
+  if (rc == 0 && was_in)
+    return rc;
+  LOG("sysmodule: LoadModule(0x%x) -> 0x%x%s", id, rc, before == 0 ? "" : " (loaded now)");
   /* Loading a module binds the game's imports from it, over our hooks: have the injector re-point
    * them before the game can call the real functions. */
   __atomic_store_n(&g_shared.repatch, 1, __ATOMIC_RELEASE);
@@ -622,10 +819,34 @@ s32 h_sceSysmoduleLoadModule(u16 id) {
   return rc;
 }
 
+s32 h_sceSysmoduleUnloadModule(u16 id) {
+  s32 rc = CALL_ORIG(s32(*)(u16), sceSysmoduleUnloadModule, id);
+  /* without IsLoaded to ask, an unload that worked counts as gone */
+  s32 still = orig_sceSysmoduleIsLoaded ? CALL_ORIG(s32(*)(u16), sceSysmoduleIsLoaded, id) : rc == 0 ? 1 : 0;
+  if (still != 0) /* really gone (a module loaded twice stays until its last unload) */
+    g_mod_in[id >> 3] &= (u8)~(1u << (id & 7));
+  static u32 n;
+  LOG_FIRST(n, 40, "sysmodule: UnloadModule(0x%x) -> 0x%x, %s", id, rc, still ? "gone" : "still in");
+  return rc;
+}
+
 s32 h_sceSysmoduleIsLoaded(u16 id) {
   s32 rc = CALL_ORIG(s32(*)(u16), sceSysmoduleIsLoaded, id);
+  /* every change of answer per module, not only the first 20 calls (a game polling one module
+   * hid the rest: SUPERHOT's 10 polls of 0xeb were the last lines) */
+  static struct { u16 id; s32 rc; } seen[32];
   static u32 n;
-  LOG_FIRST(n, 20, "sysmodule: IsLoaded(0x%x) -> 0x%x", id, rc);
+  for (u32 i = 0; i < 32; i++) {
+    if (i == n || seen[i].id == id) {
+      if (i < n && seen[i].rc == rc)
+        return rc;
+      if (i == n)
+        n++;
+      seen[i].id = id, seen[i].rc = rc;
+      LOG("sysmodule: IsLoaded(0x%x) -> 0x%x", id, rc);
+      return rc;
+    }
+  }
   return rc;
 }
 
@@ -641,6 +862,37 @@ s32 h_sceKernelLoadStartModule(const char *path, u64 argc, const void *argv, u32
       sceKernelUsleep(5000);
   }
   return h;
+}
+
+/* A game that starts another of its own programs (a hub launching each part) ends this process: PS VR
+ * Worlds' runs (reports 108, 116) ended 3 s into VR with no exit, abort or crash line. Said here, with
+ * the program and its first argument. */
+s32 h_sceSystemServiceLoadExec(const char *path, char *const argv[]) {
+  LOG("system: LoadExec(%s, %s) -> this process ends, the game goes on in that program", path ? path : "?",
+      argv && argv[0] ? argv[0] : "-");
+  return CALL_ORIG(s32(*)(const char *, char *const *), sceSystemServiceLoadExec, path, argv);
+}
+
+/* Add-ons the game looks for: DiRT Rally's VR mode was an add-on on PS4, and its runs (reports 84,
+ * 85) ended at "enter VR" with no PS VR call and no crash line. Passed through, said once each. */
+s32 h_sceAppContentGetAddcontInfoList(u32 label, void *list, u32 count, u32 *hits) {
+  s32 rc = CALL_ORIG(s32(*)(u32, void *, u32, u32 *), sceAppContentGetAddcontInfoList, label, list, count, hits);
+  static u32 n;
+  LOG_FIRST(n, 6, "appcontent: add-ons asked (room for %u) -> 0x%x, %u found", count, rc, hits ? *hits : 0);
+  if (rc == 0 && list && hits)
+    for (u32 i = 0; i < *hits && i < count && i < 8 && n <= 6; i++) {
+      const char *e = (const char *)list + (u64)i * 0x18; /* SceAppContentAddcontInfo: label[17], status */
+      LOG("appcontent:   %.16s status %u", e, *(const u32 *)(e + 0x14));
+    }
+  return rc;
+}
+
+s32 h_sceAppContentAddcontMount(u32 label, const void *entitlement, void *mount) {
+  s32 rc = CALL_ORIG(s32(*)(u32, const void *, void *), sceAppContentAddcontMount, label, entitlement, mount);
+  static u32 n;
+  LOG_FIRST(n, 8, "appcontent: mount add-on %.16s -> 0x%x%s%.16s", entitlement ? (const char *)entitlement : "?", rc,
+            rc == 0 && mount ? " at " : "", rc == 0 && mount ? (const char *)mount : "");
+  return rc;
 }
 
 /* ---------------------------------------------------------------- pad */
@@ -674,7 +926,10 @@ static void pad_trace(s32 handle, const char *what, s32 rc, const u8 *d) {
     LOG("pad: %s(0x%x) first read: buttons 0x%x connected %u count %u%s", what, handle, b, d[0x4c],
         d[0x68], aim_handle(handle) ? " (the Aim)" : handle == g_player ? " (tracked pad)" : "");
   } else if (b != t[k].buttons && t[k].changes++ < 40) {
-    LOG("pad: 0x%x buttons 0x%x connected %u count %u", handle, b, d[0x4c], d[0x68]);
+    /* with the sticks: VR Karts (report 114) saw its left stick press the face buttons, and the log
+     * couldn't say whether the presses came with stick movement */
+    LOG("pad: 0x%x buttons 0x%x connected %u count %u sticks %u,%u %u,%u", handle, b, d[0x4c], d[0x68], d[4], d[5],
+        d[6], d[7]);
   }
   t[k].buttons = b;
 }

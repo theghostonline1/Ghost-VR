@@ -38,6 +38,49 @@ static void sha256_block(uint32_t h[8], const uint8_t *p) {
   h[0] += a, h[1] += b, h[2] += c, h[3] += d, h[4] += e, h[5] += f, h[6] += g, h[7] += hh;
 }
 
+void sha256_begin(sha256_stream *s) {
+  static const uint32_t start[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                                    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+  memcpy(s->h, start, sizeof start);
+  s->n = 0;
+  s->len = 0;
+}
+
+void sha256_add(sha256_stream *s, const void *data, size_t len) {
+  const uint8_t *p = data;
+  s->len += len;
+  if (s->n) {
+    size_t k = 64 - s->n < len ? 64 - s->n : len;
+    memcpy(s->buf + s->n, p, k);
+    s->n += k, p += k, len -= k;
+    if (s->n < 64)
+      return;
+    sha256_block(s->h, s->buf);
+    s->n = 0;
+  }
+  for (; len >= 64; p += 64, len -= 64)
+    sha256_block(s->h, p);
+  memcpy(s->buf, p, len);
+  s->n = len;
+}
+
+void sha256_end(sha256_stream *s, uint8_t out[32]) {
+  uint8_t tail[128];
+  memset(tail, 0, sizeof tail);
+  memcpy(tail, s->buf, s->n);
+  tail[s->n] = 0x80;
+  size_t tl = s->n + 9 <= 64 ? 64 : 128;
+  uint64_t bits = s->len * 8;
+  for (int i = 0; i < 8; i++)
+    tail[tl - 1 - i] = (uint8_t)(bits >> (8 * i));
+  sha256_block(s->h, tail);
+  if (tl == 128)
+    sha256_block(s->h, tail + 64);
+  for (int i = 0; i < 8; i++)
+    for (int j = 0; j < 4; j++)
+      out[4 * i + j] = (uint8_t)(s->h[i] >> (24 - 8 * j));
+}
+
 void fself_sha256(const void *data, size_t len, uint8_t out[32]) {
   uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
                    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};

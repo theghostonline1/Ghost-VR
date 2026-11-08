@@ -45,6 +45,7 @@
 
 #define OUT_DIR "/data/tgovr"
 #include "prepare.h"
+#include "eboot_keep.h"
 
 static const struct fw_profile *g_fw; /* this console's firmware profile (core/fw/firmware.h) */
 static struct gcn_file g_gcn;
@@ -84,8 +85,10 @@ struct a_header {
   uint32_t firmware;
   uint32_t ue4_pct;         /* the agent keeps a UE4 game's r.ScreenPercentage at least here */
   uint64_t ue4_value[4];    /* the statics holding the address of its value (engine_patch) */
+  uint32_t osd, render_pct; /* the resolution debug view (/data/ghostvr/osd), the render scale set (%) */
 };
 _Static_assert(offsetof(struct a_header, ue4_value) == 120, "agent header");
+_Static_assert(offsetof(struct a_header, osd) == 152, "agent header");
 struct a_shared_head {
   uint64_t log_wpos;
   uint32_t log_lock, boot_done, cmd, cmd_seq;
@@ -604,6 +607,7 @@ static struct {
   uint32_t ue4_pct;
   int ue4_n;
   uint64_t ue4_value[4];
+  uint32_t render_pct; /* the scale set, for the resolution view (0 = the game's own) */
 } g_engine;
 
 static int load_agent(pid_t pid) {
@@ -676,6 +680,11 @@ static int load_agent(pid_t pid) {
   hdr->profile = profile_for(g_title);
   hdr->firmware = g_fw->version;
   hdr->ue4_pct = g_engine.ue4_n ? g_engine.ue4_pct : 0;
+  {
+    struct stat st;
+    hdr->osd = stat("/data/ghostvr/osd", &st) == 0;
+    hdr->render_pct = g_engine.render_pct;
+  }
   for (int i = 0; i < 4; i++)
     hdr->ue4_value[i] = i < g_engine.ue4_n ? g_engine.ue4_value[i] : 0;
   memset(hdr->title_id, 0, sizeof hdr->title_id);
@@ -840,6 +849,73 @@ static int stub_unbound(pid_t pid, const uint64_t handles[4], uint64_t stub) {
     }
     obj = next;
   }
+  return patched;
+}
+
+/* CMD_TRACE: module `handle`'s imports from libraries `letters` (their NID suffix, A = the first
+ * library the module names) go to the agent's trampolines in its struct trace_table at `table`, each
+ * NID's bound address kept there, so the agent can log the calls that module makes (VrHand's calls
+ * into libSceHmd2 and VrTracker2 as it starts: four games took the console down inside its start,
+ * agent.log ending at "credentials raised"). Returns the slots pointed. */
+static int trace_imports(pid_t pid, uint64_t handle, const char *letters, uint64_t table) {
+  struct {
+    uint32_t n, pad;
+    struct {
+      char nid[16];
+      uint64_t orig, tramp;
+    } e[32];
+  } t;
+  if (kernel_proc_copyout(pid, table, &t, sizeof t) != 0)
+    return -1;
+  t.n = 0;
+  intptr_t proc = kernel_get_proc(pid);
+  uint64_t obj = 0;
+  int patched = 0;
+  kernel_copyout(proc + 0x3e8, &obj, 8);
+  for (int n = 0; obj && n < 400; n++) {
+    uint8_t o[0x180];
+    if (kernel_copyout(obj, o, sizeof o) != 0)
+      break;
+    uint64_t next = *(uint64_t *)&o[0], dynsec = *(uint64_t *)&o[0x148];
+    uint64_t s6[0x60 / 8];
+    if (*(uint64_t *)&o[0x28] == handle && (dynsec >> 48) == 0xffff && kernel_copyout(dynsec, s6, sizeof s6) == 0) {
+      uint64_t mapbase = *(uint64_t *)&o[0x30], symsz = s6[6], strsz = s6[8], jmpsz = s6[10];
+      uint8_t *sym = malloc(symsz), *str = malloc(strsz + 1), *jr = malloc(jmpsz);
+      if (sym && str && jr && !kernel_copyout(s6[5], sym, symsz) && !kernel_copyout(s6[7], str, strsz) &&
+          !kernel_copyout(s6[9], jr, jmpsz)) {
+        str[strsz] = 0;
+        for (uint64_t k = 0; k + 24 <= jmpsz; k += 24) {
+          uint64_t off = *(uint64_t *)(jr + k), info = *(uint64_t *)(jr + k + 8);
+          const char *name = (const char *)str + *(uint32_t *)(sym + (info >> 32) * 24);
+          const char *h = strchr(name, '#');
+          if (!h || !h[1] || !strchr(letters, h[1]) || h - name > 15)
+            continue;
+          uint32_t i = 0;
+          while (i < t.n && strncmp(t.e[i].nid, name, (size_t)(h - name)) != 0)
+            i++;
+          uint64_t bound = 0;
+          if (kernel_proc_copyout(pid, mapbase + off, &bound, 8) != 0 || !bound)
+            continue;
+          if (i == t.n) {
+            if (t.n == 32 || !t.e[i].tramp)
+              continue;
+            memset(t.e[i].nid, 0, 16);
+            memcpy(t.e[i].nid, name, (size_t)(h - name));
+            t.e[i].orig = bound;
+            t.n++;
+          }
+          kernel_proc_copyin(pid, &t.e[i].tramp, mapbase + off, 8);
+          patched++;
+        }
+      }
+      free(sym);
+      free(str);
+      free(jr);
+    }
+    obj = next;
+  }
+  kernel_proc_copyin(pid, &t, table, sizeof t);
+  say("trace: module %lu imports from %s: %u functions, %d slots", (unsigned long)handle, letters, t.n, patched);
   return patched;
 }
 
@@ -1061,8 +1137,8 @@ static uint32_t profile_for(const char *tid) {
  * agent is in before it asks. A PS4 game without libSceHmd 15 s after it appeared is not one. */
 static struct {
   pid_t pid;
-  time_t first;
-  int verdict; /* 0 unknown, 1 VR, -1 not VR */
+  time_t first, checked;
+  int verdict; /* 0 unknown, 1 VR, -1 flat so far (looked at again each second), -2 a PS5 title */
 } g_seen[8];
 static unsigned g_seen_next;
 
@@ -1104,10 +1180,35 @@ static pid_t find_game(pid_t skip, char tid_out[16]) {
       ;
     if (k == 8) {
       k = g_seen_next++ % 8;
-      g_seen[k].pid = pid, g_seen[k].first = time(NULL), g_seen[k].verdict = 0;
+      g_seen[k].pid = pid, g_seen[k].first = time(NULL), g_seen[k].checked = 0, g_seen[k].verdict = 0;
     }
-    if (g_seen[k].verdict < 0)
+    if (g_seen[k].verdict == -2)
       continue;
+    /* A game that enters VR from a menu loads libSceHmd then, long after its first 15 s (Minecraft's
+     * "Enter VR" did nothing, 11-04): a flat one is looked at again once a second, and taken when it
+     * does. The agent gets in by the traps, as for a game whose PS VR dialog is already up. */
+    if (g_seen[k].verdict == -1) {
+      uint32_t late = 0;
+      time_t now = time(NULL);
+      if (now == g_seen[k].checked)
+        continue;
+      g_seen[k].checked = now;
+      if (kernel_dynlib_handle(pid, "libSceHmd.sprx", &late) != 0)
+        continue;
+      char lt[16] = {0}, title[128], ver[16];
+      uint8_t li[0x80];
+      memset(li, 0, sizeof li);
+      if (sceKernelGetAppInfo(pid, li) != 0)
+        continue;
+      memcpy(lt, li + 0x10, 9);
+      title_name(lt, title, sizeof title, ver, sizeof ver);
+      say("PS VR game: %s (%s, version %s), pid %d: it loaded libSceHmd %ld s after it started", title[0] ? title : "?",
+          lt, ver[0] ? ver : "?", pid, (long)(now - g_seen[k].first));
+      g_seen[k].verdict = 1;
+      memcpy(tid_out, lt, 16);
+      found = pid;
+      continue;
+    }
     uint8_t info[0x80];
     memset(info, 0, sizeof info);
     if (sceKernelGetAppInfo(pid, info) != 0)
@@ -1115,7 +1216,7 @@ static pid_t find_game(pid_t skip, char tid_out[16]) {
     char tid[16] = {0};
     memcpy(tid, info + 0x10, 9);
     if (strncmp(tid, "CUSA", 4) != 0) {
-      g_seen[k].verdict = -1; /* a PS5 title */
+      g_seen[k].verdict = -2; /* a PS5 title */
       continue;
     }
     uint32_t h = 0;
@@ -1137,7 +1238,7 @@ static pid_t find_game(pid_t skip, char tid_out[16]) {
       char title[128], ver[16];
       title_name(tid, title, sizeof title, ver, sizeof ver);
       g_seen[k].verdict = -1;
-      say("not a PS VR game: %s (%s, version %s), pid %d: no libSceHmd 15 s after it started, so it was left alone",
+      say("not a PS VR game: %s (%s, version %s), pid %d: no libSceHmd 15 s after it started, so it is left alone until it loads it",
           title[0] ? title : "?", tid, ver[0] ? ver : "?", pid);
     }
   }
@@ -1757,6 +1858,7 @@ static void engine_patch(pid_t pid) {
     say("render size: UE4, its own size (render.txt \"ue4 160\" raises it; no memory check, it may stop a game)");
   if (g_engine.ue4_n && ue4) {
     g_engine.ue4_pct = ue4;
+    g_engine.render_pct = ue4;
     say("render size: UE4, r.ScreenPercentage kept at least at %u (its value's address in %d statics, the first "
         "0x%lx)", ue4, g_engine.ue4_n, (unsigned long)g_engine.ue4_value[0]);
   }
@@ -1779,6 +1881,8 @@ static void engine_patch(pid_t pid) {
       }
       say("render size: Unity SetRenderScale at 0x%lx: %d calls and jumps through a stub at 0x%lx that multiplies the scale "
           "by %.2f -> %s", (unsigned long)fn, nc, (unsigned long)cave, unity, ok ? "ok" : "FAILED");
+      if (ok)
+        g_engine.render_pct = (uint32_t)(unity * 100.0f + 0.5f);
     }
   } else if (nc) {
     say("render size: Unity, its own scale (render.txt)");
@@ -2090,6 +2194,11 @@ static int inject(pid_t pid) {
             bound ? "bound" : "not bound");
       pt_tid = keep;
       dump_code();
+      {
+        char name[128], ver[16];
+        title_name(g_title, name, sizeof name, ver, sizeof ver);
+        keep_eboot(g_title, ver); /* for the game's reports: where in its code it crashed or stalled */
+      }
       engine_patch(pid); /* before the game runs: Unity sizes its eye pictures as it starts */
       int er = inject_at_entry(pid, bound ? 5000 : 30000);
       if (er == -3)
@@ -2188,7 +2297,7 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
       log_write(ring, n);
       rpos = sh.log_wpos;
     }
-    if (sh.cmd >= 2 && sh.cmd <= 11 && sh.cmd_seq != sh.cmd_ack) {
+    if (sh.cmd >= 2 && sh.cmd <= 12 && sh.cmd_seq != sh.cmd_ack) {
       if (sh.cmd == 2)
         say("resolved %d late imports", resolve_missing(pid));
       else if (sh.cmd == 5) {
@@ -2213,12 +2322,19 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
       else if (sh.cmd == 6) {
         char nid[16] = {0};
         kernel_proc_copyout(pid, sh.cmd_arg[1], nid, 15);
-        override_import(pid, sh.cmd_arg[0], nid, sh.cmd_arg[2], sh.cmd_arg[3]);
+        int64_t slots = override_import(pid, sh.cmd_arg[0], nid, sh.cmd_arg[2], sh.cmd_arg[3]);
+        kernel_proc_copyin(pid, &slots, shared + offsetof(struct a_shared_head, cmd_arg), 8);
       }
       else if (sh.cmd == 10)
         serve_model(pid, shared, sh.cmd_arg);
       else if (sh.cmd == 11)
         open_cameras(pid, shared, sh.cmd_arg[0]);
+      else if (sh.cmd == 12) {
+        char letters[8] = {0};
+        kernel_proc_copyout(pid, sh.cmd_arg[1], letters, 7);
+        int64_t got = trace_imports(pid, sh.cmd_arg[0], letters, sh.cmd_arg[2]);
+        kernel_proc_copyin(pid, &got, shared + offsetof(struct a_shared_head, cmd_arg), 8);
+      }
       kernel_proc_copyin(pid, &sh.cmd_seq, shared + offsetof(struct a_shared_head, cmd_ack), 4);
     }
     if (sh.repatch) {

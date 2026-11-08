@@ -154,13 +154,18 @@ export function chooseExe(scan, method, name = null) {
 }
 
 /** The folder of the program's steam_api64.dll, where the shell puts the Steam emulator: beside the
- * program, else the nearest one inside its folder (Unity keeps it in <Game>_Data/Plugins/x86_64). One
- * outside the program's folder belongs to another program (The Lab ships three), so none then. */
+ * program, else the nearest one inside its folder (Unity keeps it in <Game>_Data/Plugins/x86_64, Pistol
+ * Whip crashed with it left real), else Unreal's own Steamworks folder for an Unreal program (Maskmaker,
+ * report 51: the emulator went to the folder top, which nothing loads). One outside the program's folder
+ * otherwise belongs to another program (The Lab ships three), so none then. */
+const UNREAL_STEAM = /(^|\/)Engine\/Binaries\/ThirdParty\/Steamworks\/[^/]+\/Win64$/i;
 export function chooseSteamDir(scan, exe) {
   const home = parent(exe || '');
   if (scan.steam.includes(home)) return home;
   const inside = scan.steam.filter(dir => !home || dir.startsWith(`${home}/`));
-  return inside.sort((a, b) => a.length - b.length)[0] || '';
+  const shortest = list => [...list].sort((a, b) => a.length - b.length)[0] || '';
+  if (inside.length) return shortest(inside);
+  return SHIPPING.test(exe || '') ? shortest(scan.steam.filter(dir => UNREAL_STEAM.test(dir))) : '';
 }
 
 /** All of it at once, for one folder: {method, exe, steamDir, scan}. `name` is the catalog's. */

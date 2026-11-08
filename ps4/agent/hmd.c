@@ -116,8 +116,15 @@ s32 h_sceHmdGetFieldOfView(s32 handle, struct hmd_fov *fov) {
   if (!fov)
     return HMD_ERR_PARAMETER_NULL;
   *fov = *vr_title_fov();
-  LOG("hmd: GetFieldOfView(0x%x) -> %f %f %f %f", handle, fov->tan_out, fov->tan_in, fov->tan_top,
-      fov->tan_bottom);
+  /* only when it changes: PS VR Worlds asked 763 times in 16 s (report 108) */
+  static struct hmd_fov last;
+  static u32 said;
+  if (!said || memcmp(&last, fov, sizeof last)) {
+    said = 1;
+    last = *fov;
+    LOG("hmd: GetFieldOfView(0x%x) -> %f %f %f %f", handle, fov->tan_out, fov->tan_in, fov->tan_top,
+        fov->tan_bottom);
+  }
   return 0;
 }
 
@@ -573,7 +580,7 @@ struct hmd_ml_common {
 
 static s32 multilayer(const struct hmd_ml_layer *ls, u32 count, const struct hmd_ml_common *c,
                       const struct hmd_tracker_state *ts, s64 flip_arg, const char *what) {
-  if (!ls || !c || !c->frame_label || !ts)
+  if (!ls || !c || !c->frame_label)
     return HMD_ERR_PARAMETER_NULL;
   if (count < 1 || count > 4)
     return HMD_ERR_PARAMETER_INVALID;
@@ -601,11 +608,21 @@ s32 h_sceHmdReprojectionStartMultilayer(const struct hmd_ml_layer *ls, u32 count
   return multilayer(ls, count, c, ts, flip_arg, "StartMultilayer");
 }
 
+/* Multilayer2 takes no tracker state: the console's PS4 libSceHmd (13.60, 0x13750) hands its 4th
+ * argument on as the flip_arg (Multilayer's 5th) and its 5th as the option. Read as Multilayer's
+ * arguments, Ace Combat 7's flip counter became a pose pointer: SIGSEGV reading 0xc6d in memcpy on
+ * its ReprojectionAsyncTaskThreadPS4 (report 113). Its layers carry what a pose there would; the
+ * frame uses the head pose of now until that is read. */
 s32 h_sceHmdReprojectionStartMultilayer2(const struct hmd_ml_layer *ls, u32 count,
-                                                const struct hmd_ml_common *c,
-                                                const struct hmd_tracker_state *ts, s64 flip_arg,
+                                                const struct hmd_ml_common *c, s64 flip_arg,
                                                 void *option) {
-  return multilayer(ls, count, c, ts, flip_arg, "StartMultilayer2");
+  static u32 n;
+  if (ls && n++ < 2) {
+    const float *f = (const float *)(ls[0].rest); /* +0x48 .. +0x6c of the first layer */
+    LOG("hmd: Multilayer2 layer 0 +0x48: %f %f %f | %f %f %f %f | %f %f", f[0], f[1], f[2], f[3], f[4],
+        f[5], f[6], f[8], f[9]);
+  }
+  return multilayer(ls, count, c, 0, flip_arg, "StartMultilayer2");
 }
 
 /* Live capture / capture (development features): accepted, nothing captured. */

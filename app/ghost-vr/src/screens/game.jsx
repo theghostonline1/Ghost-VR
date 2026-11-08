@@ -21,16 +21,19 @@ import {installInfo, installedVersion, subscribeInstalled, usesEac} from '../dat
 import {uevrPack} from '../data/uevr.js';
 import {STEP_LABEL, enqueue, cancel, getJobs, subscribeJobs} from '../data/jobs.js';
 import {launch} from '../data/launch.js';
-import {isFavourite, note, prefs, setPref, subscribe, toggleFavourite, isSwapped, toggleSwapped} from '../data/state.js';
+import {isFavourite, note, prefs, setPref, subscribe, toggleFavourite, isSwapped, toggleSwapped, sentReports, rememberReport, forgetReport} from '../data/state.js';
 import {writeGameProfiles} from '../data/tgovr.js';
 import {steamState, subscribeSteam} from '../data/steam.js';
 import {sendWorks, sentWorks, subscribeWorks} from '../data/works.js';
 import {drives, preferredDrive} from '../data/drives.js';
-import {INSTALL_PROBLEM, PROBLEMS, REPORTS_PAGE, collectLogs, sendReport} from '../data/reports.js';
+import {ALWAYS_SENT, INSTALL_PROBLEM, LOG_ABOUT, PROBLEMS, REPORTS_PAGE, collectLogs, deleteReport, ebootInfo, lastRun, sendReport} from '../data/reports.js';
 import {showToast} from '../app/events.js';
 import {factsOf} from './home.jsx';
 import {ShowcasePanel} from './showcase.jsx';
 import {launch as launchSound, playLaunch} from '../../sounds.js';
+
+// The size eboot.txt gives, for the report dialog
+const ebootMb = text => `${Math.max(1, Math.round((ebootInfo(text)?.bytes || 0) / 1048576))} MB`;
 
 const LEFT = 56;
 
@@ -139,6 +142,15 @@ function ReportDialog({game, failed, color, onClose}) {
   const [sending, setSending] = useState(false);
   // The player's own words: "Plays, but needs a tweak" says nothing about which tweak (report 34)
   const [words, setWords] = useState('');
+  // Logs the player leaves out (press a log), and the one whose contents are shown
+  const [left, setLeft] = useState(() => new Set());
+  const [about, setAbout] = useState(null);
+  const toggleLog = name => setLeft(now => {
+    if (name === ALWAYS_SENT) return now;
+    const next = new Set(now);
+    if (next.has(name)) next.delete(name); else next.add(name);
+    return next;
+  });
   const write = async () => {
     const text = await askText(nav, {title: `${game.n}: what you saw`, value: words, placeholder: 'What happened, or what needs a tweak'});
     if (text != null) setWords(text.trim().slice(0, 2000));
@@ -147,14 +159,16 @@ function ReportDialog({game, failed, color, onClose}) {
     if (sending) return;
     setSending(true);
     try {
-      await sendReport(game, problem.key, words ? {...logs, 'note.txt': words} : logs);
+      const kept = Object.fromEntries(Object.entries(logs).filter(([name]) => !left.has(name)));
+      const id = await sendReport(game, problem.key, words ? {...kept, 'note.txt': words} : kept);
+      rememberReport(game.k, id);
       showToast(`Report sent. It’s on ${REPORTS_PAGE} with its logs.`);
       onClose();
     } catch (error) {
       setSending(false);
       showToast(error.message, {error: true});
     }
-  }, [game, problem, logs, words, onClose, sending]);
+  }, [game, problem, logs, words, onClose, sending, left]);
   if (missing) {
     return (
       <Dialog focusKey="report-dialog" title="No log to send yet" color={color} onClose={onClose}>
@@ -179,15 +193,24 @@ function ReportDialog({game, failed, color, onClose}) {
   return (
     <Dialog focusKey="report-send" title={problem.label} color={color} onClose={install ? onClose : () => setProblem(null)}>
       <Text className="font-inter text-[16px] leading-[24px] text-soft">
-        {`The report goes on ${REPORTS_PAGE} for everyone to see, with ${install ? 'the app’s log of the install' : 'these logs from the last run'}. Network addresses are taken out.`}
+        {`The report goes on ${REPORTS_PAGE} for everyone to see. ${install ? 'The app’s log of the install' : 'These logs from the last run'} go with it, and only theghostonline reads them. Network addresses are taken out.`}
       </Text>
+      {logs['eboot.txt'] && !left.has('eboot.txt') ? (
+        <Text className="font-inter text-[15px] leading-[22px] text-soft">
+          {`The game’s eboot.bin (${ebootMb(logs['eboot.txt'])}) goes too, the first time this version is reported, so a crash can be found in its code. It sends in the background and only theghostonline gets it.`}
+        </Text>
+      ) : null}
       <View className="flex-row flex-wrap gap-[8px]">
         {Object.keys(logs).map(name => (
-          <View key={name} className="h-[30px] px-[12px] justify-center rounded-full bg-raised border border-line">
-            <Text className="font-semi text-[13px] text-soft">{name}</Text>
+          <View key={name} focusKey={`report-log-${name}`} onPress={() => toggleLog(name)} onFocus={() => setAbout(name)}
+            className={`h-[30px] px-[12px] justify-center rounded-full border-2 focused:border-snow ${left.has(name) ? 'bg-transparent border-line' : 'bg-raised border-line'}`}>
+            <Text className={`font-semi text-[13px] ${left.has(name) ? 'text-muted' : 'text-soft'}`}>{left.has(name) ? `${name} (left out)` : name}</Text>
           </View>
         ))}
       </View>
+      <Text className="font-inter text-[14px] leading-[20px] text-muted" numberOfLines={2}>
+        {about ? `${about}: ${LOG_ABOUT[about] || 'A log from the run.'}${about === ALWAYS_SENT ? '' : ' Press to leave it out or put it back.'}` : 'Move onto a log to see what it holds; press it to leave it out.'}
+      </Text>
       {words ? (
         <Text className="font-inter text-[15px] leading-[22px] text-white" numberOfLines={3}>{`“${words}”`}</Text>
       ) : null}
@@ -197,6 +220,33 @@ function ReportDialog({game, failed, color, onClose}) {
         <Button focusKey="report-words" icon="subs" label={words ? 'Change what you wrote' : 'Say what you saw'} onPress={write} />
         <Button focusKey="report-confirm" primary color={color} icon="share" label={sending ? 'Sending…' : 'Send the report'}
           autoFocus onPress={send} disabled={sending} />
+      </View>
+    </Dialog>
+  );
+}
+
+/** Takes the player's own report off the list, logs too, after they say so. */
+function UnreportDialog({id, color, onClose}) {
+  const [busy, setBusy] = useState(false);
+  const remove = useCallback(async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await deleteReport(id);
+      forgetReport(id);
+      showToast(`Report #${id} is deleted, with its logs.`);
+      onClose();
+    } catch (error) {
+      setBusy(false);
+      showToast(error.message, {error: true});
+    }
+  }, [id, busy, onClose]);
+  return (
+    <Dialog focusKey="unreport-dialog" title={`Delete report #${id}?`} color={color} onClose={onClose}>
+      <Text className="font-inter text-[16px] leading-[24px] text-soft">{`It comes off ${REPORTS_PAGE}, and its logs are deleted on the server.`}</Text>
+      <View className="flex-row gap-[12px]">
+        <Button focusKey="unreport-keep" icon="back" label="Keep it" autoFocus onPress={onClose} />
+        <Button focusKey="unreport-confirm" primary color={color} icon="close" label={busy ? 'Deleting…' : 'Delete it'} onPress={remove} disabled={busy} />
       </View>
     </Dialog>
   );
@@ -293,6 +343,8 @@ export function GameScreen({params, hide, covered}) {
   const [asking, setAsking] = useState(false);
   const closeAsking = useCallback(() => setAsking(false), []);
   const [reporting, setReporting] = useState(false);
+  const [unreporting, setUnreporting] = useState(0);
+  const closeUnreporting = useCallback(() => setUnreporting(0), []);
   const closeReporting = useCallback(() => setReporting(false), []);
   const [showcasing, setShowcasing] = useState(false);
   const closeShowcase = useCallback(() => setShowcasing(false), []);
@@ -301,6 +353,8 @@ export function GameScreen({params, hide, covered}) {
 
   const job = jobs.find(j => j.key === game?.k && (j.state === 'queued' || j.state === 'running')) || null;
   const failed = jobs.filter(j => j.key === game?.k && j.state === 'failed').pop() || null;
+  // How its last run ended, when that wasn't a normal quit (the tile itself only shows CE-108255-1).
+  const ended = useMemo(() => (game && game.t !== 'psvr' && !job ? (() => { try { return lastRun(game); } catch { return null; } })() : null), [game, job]);
 
   const [sure, setSure] = useState(false);
   const play = useCallback(async () => {
@@ -358,8 +412,11 @@ export function GameScreen({params, hide, covered}) {
     buttons.push(<Button key="works" focusKey="act-works" icon="check" label="It works" onPress={() => setAsking(true)} />);
   }
   // PS VR games take Move 0 as either hand; a PS4 player held the wands the other way round, a Sense
-  // controller can't be (data/tgovr.js).
-  if (info && !job && game.t === 'psvr' && (game.c || []).some(c => c === 'move' || c === 'move_opt')) {
+  // controller can't be (data/tgovr.js). Offered unless the catalog says the game has no Move: 129 of its
+  // 370 PS VR games have no controller list, Vader Immortal among them (reports 123, 124: hands swapped,
+  // no button).
+  const controllers = game.c || [];
+  if (info && !job && game.t === 'psvr' && (!controllers.length || controllers.some(c => c === 'move' || c === 'move_opt'))) {
     buttons.push(<Button key="swap" focusKey="act-swap" icon="repeat" label={isSwapped(game.k) ? 'Hands swapped' : 'Swap hands'}
       onPress={() => {
         const on = toggleSwapped(game.k);
@@ -383,6 +440,11 @@ export function GameScreen({params, hide, covered}) {
   const stopped = !info && !job && failed && failed.error !== 'Cancelled';
   if ((info || stopped) && !job && game.t !== 'ps5vr' && game.t !== 'other') {
     buttons.push(<Button key="report" focusKey="act-report" icon="warning" label="Report a problem" onPress={() => setReporting(true)} />);
+  }
+  // The player's own newest report of this game can come down again, logs and all (Leonard, 11-06).
+  const mine = game ? sentReports(game.k)[0] : null;
+  if (mine) {
+    buttons.push(<Button key="unreport" focusKey="act-unreport" icon="close" label={`Delete my report #${mine.id}`} onPress={() => setUnreporting(mine.id)} />);
   }
 
   const how = game.t === 'other' ? OTHER_HOW[game.w] || HOW.other
@@ -422,6 +484,9 @@ export function GameScreen({params, hide, covered}) {
             {!job && failed && failed.error !== 'Cancelled' ? (
               <Text numberOfLines={2} className="font-semi text-[15px] text-bad">{`Last try stopped: ${failed.error}`}</Text>
             ) : null}
+            {!job && !failed && ended ? (
+              <Text numberOfLines={2} className="font-semi text-[15px] text-warn">{`Last time it ended: ${ended.text}`}</Text>
+            ) : null}
             <FocusScope focusKey="game-actions" wrap>
               {/* Wider than the text column, so Report a problem stays in this row beside the star. */}
               <View className="flex-row flex-wrap gap-[12px]" style={{width: px(1280 - 2 * LEFT)}}>{buttons}</View>
@@ -440,6 +505,7 @@ export function GameScreen({params, hide, covered}) {
         {asking ? <WorksDialog game={game} color={type.color} onClose={closeAsking} /> : null}
         {showcasing ? <ShowcasePanel game={game} onClose={closeShowcase} /> : null}
         {reporting ? <ReportDialog game={game} failed={info ? null : failed} color={type.color} onClose={closeReporting} /> : null}
+        {unreporting ? <UnreportDialog id={unreporting} color={type.color} onClose={closeUnreporting} /> : null}
       </View>
     </FocusScope>
   );

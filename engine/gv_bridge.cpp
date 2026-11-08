@@ -108,12 +108,29 @@ SenseState sense_read() {
   // Controllers switched on later are picked up: try the closed sides every 2 s.
   if ((sense.handle[0] < 0 || sense.handle[1] < 0) && now >= sense.next_try) {
     sense.next_try = now + 2000000;
-    if (sense.user < 0 && sceUserServiceGetInitialUser(&sense.user) != 0) sense.user = -1;
+    if (sense.user < 0 && sceUserServiceGetInitialUser(&sense.user) != 0) {
+      sense.user = -1;
+      static bool said;
+      if (!said) sense_log("no initial user yet");
+      said = true;
+    }
     for (int side = 0; side < 2 && sense.user >= 0; side++) {
       if (sense.handle[side] >= 0) continue;
-      int h = scePadOpen(sense.user, 3 + side, 0, nullptr);
-      if (h < 0) h = scePadGetHandle(sense.user, 3 + side, 0);
-      if (h < 0) continue;
+      const int opened = scePadOpen(sense.user, 3 + side, 0, nullptr);
+      const int h = opened >= 0 ? opened : scePadGetHandle(sense.user, 3 + side, 0);
+      if (h < 0) {
+        // 0.9.9 logged nothing here, so testers' "Sense does nothing in the app" left no trace: each
+        // side's refusal, once per distinct answer.
+        static int last[2] = {1, 1};
+        if (h != last[side]) {
+          last[side] = h;
+          char line[96];
+          std::snprintf(line, sizeof line, "%s Sense controller refused: open 0x%x, handle 0x%x (user %d)",
+                        side ? "right" : "left", unsigned(opened), unsigned(h), sense.user);
+          sense_log(line);
+        }
+        continue;
+      }
       sense.handle[side] = h;
       char line[64];
       std::snprintf(line, sizeof line, "%s Sense controller pad 0x%x", side ? "right" : "left", unsigned(h));
@@ -167,6 +184,13 @@ void sense_merge(RawPadSample &pad, const SenseState &s) {
 
 extern "C" int __wrap_scePadRead(int handle, RawPadSample *samples, int count) {
   int got = __real_scePadRead(handle, samples, count);
+  static bool first = true;
+  if (first) {   // whether the wrap runs at all (no sense: line in any 0.9.9 report)
+    first = false;
+    char line[80];
+    std::snprintf(line, sizeof line, "the app's pad reads come through (pad 0x%x, %d samples)", unsigned(handle), got);
+    sense_log(line);
+  }
   if (got > 0) last_pad = samples[got - 1];
   const SenseState s = sense_read();
   if (!s.active || count < 1) return got;

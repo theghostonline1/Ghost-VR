@@ -218,7 +218,11 @@ sceVideoOutConfigureOutputMode_
 sceVideoOutModeSetAny_
 sceVideoOutGetResolutionStatus
 sceSysmoduleLoadModule
+sceSysmoduleUnloadModule
 sceSysmoduleIsLoaded
+sceSystemServiceLoadExec
+sceAppContentGetAddcontInfoList
+sceAppContentAddcontMount
 sceKernelLoadStartModule
 scePadRead
 scePadReadState
@@ -255,6 +259,9 @@ sceAudioInHqOpen
 sceVideoOutAddFlipEvent
 sceGnmMapComputeQueue
 sceGnmMapComputeQueueWithPriority
+sceGnmDingDong
+sceGnmDingDongForWorkload
+sceGnmUnmapComputeQueue
 scePadSetTiltCorrectionState
 scePadSetAngularVelocityDeadbandState
 scePadSetVrTrackingMode

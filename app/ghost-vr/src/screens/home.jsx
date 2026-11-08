@@ -112,10 +112,14 @@ function buildRows() {
     if (games.length) rows.push({key, title, games: games.slice(0, SHELF_MAX), total: games.length, ...extra});
   };
   const {recent, favourites} = getState();
-  add('console', 'On this console', installedGames(), {color: '#4cc38a'});
+  // Past SHELF_MAX a row ends with a card to the Library's list of the same name (minjushka, Discord
+  // 11-07: 28 games on the console, 24 on Home and no way to the rest from there).
+  const more = (key, games) => (games.length > SHELF_MAX ? key : null);
+  const installed = installedGames(), favs = favourites.map(gameByKey).filter(Boolean), works = worksList();
+  add('console', 'On this console', installed, {color: '#4cc38a', more: more('console', installed)});
   add('recent', 'Played recently', recent.map(gameByKey).filter(Boolean));
-  add('favourites', 'Favourites', favourites.map(gameByKey).filter(Boolean), {color: '#f5b82e'});
-  add('works', 'Works now', worksList(), {color: '#4cc38a'});
+  add('favourites', 'Favourites', favs, {color: '#f5b82e', more: more('favourites', favs)});
+  add('works', 'Works now', works, {color: '#4cc38a', more: more('works', works)});
   for (const type of TYPE_ORDER) {
     const games = gamesOfType(type);
     add(type, TYPES[type].section, games, {color: TYPES[type].color, more: games.length > SHELF_MAX ? type : null});

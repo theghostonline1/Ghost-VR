@@ -42,7 +42,7 @@ const code = readFileSync(join(app, 'data/tgovr.js'), 'utf8')
   .replace("'./entry.js'", `'${url('entry.mjs')}'`)
   .replace("'./state.js'", `'${url('state.mjs')}'`);
 writeFileSync(join(stubs, 'tgovr.mjs'), code);
-const {PROFILES, flagsOf, tgovrProfiles, writeGameProfiles, writeTgovrProfiles} = await import(url('tgovr.mjs'));
+const {PROFILES, flagsOf, tgovrProfiles, writeGameProfiles, writeTgovrProfiles, tgovrAutoload, setTgovrAutoload, PLDMGR_AUTOLOAD, TGOVR_PAYLOAD} = await import(url('tgovr.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -84,6 +84,25 @@ writeGameProfiles(gorn, root);
 writeGameProfiles(astro, root);
 expect('swapped back: a game without flags has no files, one with flags has its own again',
   gornFiles.every(path => !existsSync(path)) && readFileSync(join(root, PROFILES, 'CUSA12431'), 'utf8') === '7\n');
+
+// Start TGOVR with the console: Payload Manager's autoload list gets it last, after a wait, and loses it again.
+{
+  const root = join(temp, 'pm');
+  expect('no Payload Manager: not offered', !tgovrAutoload(root).possible && !setTgovrAutoload(true, root));
+  mkdirSync(join(root, '/data/pldmgr/payloads/local/tgovr'), {recursive: true});
+  writeFileSync(join(root, PLDMGR_AUTOLOAD), 'repo/ftpsrv@e8cce5d1\nlocal/elfldr\n!5000\nlocal/nuvio\n');
+  expect('no TGOVR payload there: not offered', !tgovrAutoload(root).possible);
+  writeFileSync(join(root, TGOVR_PAYLOAD), 'elf');
+  expect('offered, off', tgovrAutoload(root).possible && !tgovrAutoload(root).on);
+  setTgovrAutoload(true, root);
+  expect('on: last, after a wait, the rest kept', readFileSync(join(root, PLDMGR_AUTOLOAD), 'utf8') ===
+    'repo/ftpsrv@e8cce5d1\nlocal/elfldr\n!5000\nlocal/nuvio\n!3000\nlocal/tgovr\n' && tgovrAutoload(root).on);
+  setTgovrAutoload(true, root);
+  expect('on again: still once, one wait', readFileSync(join(root, PLDMGR_AUTOLOAD), 'utf8').split('local/tgovr').length === 2 &&
+    readFileSync(join(root, PLDMGR_AUTOLOAD), 'utf8').split('!3000').length === 2);
+  setTgovrAutoload(false, root);
+  expect('off: back as it was', readFileSync(join(root, PLDMGR_AUTOLOAD), 'utf8') === 'repo/ftpsrv@e8cce5d1\nlocal/elfldr\n!5000\nlocal/nuvio\n');
+}
 
 rmSync(temp, {recursive: true, force: true});
 console.log(failed ? `tgovr: ${failed} failed` : 'tgovr: all passed');

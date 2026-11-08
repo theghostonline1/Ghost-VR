@@ -26,6 +26,14 @@ int (*sceKernelUsleep)(u32) = (int (*)(u32))usleep_stub;
 static u64 time_stub(void) { static u64 t; return t += 1000; }
 u64 (*sceKernelGetProcessTime)(void) = time_stub;
 struct vr_state g_vr;
+struct agent_header tgovr_hdr; /* the resolution view (compose_osd) stays off: osd 0 */
+int agent_snprintf(char *out, size_t n, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int r = vsnprintf(out, n, fmt, ap);
+  va_end(ap);
+  return r;
+}
 u32 vr_profile(void) { return PROFILE_PSVR2_FOV; } /* no lens mask: not what's tested */
 static struct hmd_fov g_fov = {1.2074f, 1.1813f, 1.2629f, 1.2629f}; /* Bravo Team's GetFieldOfView */
 const struct hmd_fov *vr_title_fov(void) { return &g_fov; }

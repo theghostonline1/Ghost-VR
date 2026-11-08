@@ -29,7 +29,7 @@ namespace steam = playden::steam;
 std::string ca_file = "/app0/data/kit/cacert.pem";
 
 struct Upload {
-  std::string path, url, token;
+  std::string path, url, token, what = "clip";   // what: the file's name in messages (a clip, an eboot.bin)
   std::uint64_t sent = 0, total = 0, chunk = 0;
   std::atomic<bool> cancel{false};
   bool running = false, done = false;
@@ -99,7 +99,7 @@ void wait(int tenths) {
 // app can start it again from what the server says it has.
 void *worker(void *) {
   const int file = ::open(upload.path.c_str(), O_RDONLY);
-  if (file < 0) { finish(std::string("Can't read the clip: ") + std::strerror(errno)); return nullptr; }
+  if (file < 0) { finish("Can't read the " + upload.what + ": " + std::strerror(errno)); return nullptr; }
   steam::HttpClient http(ca_file);
   std::vector<std::uint8_t> part;
   int failures = 0;
@@ -117,7 +117,7 @@ void *worker(void *) {
       if (got <= 0) break;
       have += static_cast<std::size_t>(got);
     }
-    if (have != part.size()) { ::close(file); finish("The clip changed or got shorter while it was sending."); return nullptr; }
+    if (have != part.size()) { ::close(file); finish("The " + upload.what + " changed or got shorter while it was sending."); return nullptr; }
     steam::HttpRequest request;
     request.method = steam::HttpMethod::kPut;
     request.url = upload.url + "?offset=" + std::to_string(at);
@@ -140,7 +140,7 @@ void *worker(void *) {
       const std::string text(response.body.begin(), response.body.end());
       const auto parsed = steam::json::Parse(text);
       const auto *error = parsed ? parsed->Find("error") : nullptr;
-      finish("The server refused the clip: " + (error && error->is_string() ? error->text() : std::to_string(response.status_code)));
+      finish("The server refused the " + upload.what + ": " + (error && error->is_string() ? error->text() : std::to_string(response.status_code)));
       return nullptr;
     }
     if (++failures >= 8) {
@@ -167,6 +167,9 @@ std::string text(const steam::json::Value *parsed, const char *key) {
   return value && value->is_string() ? value->text() : "";
 }
 
+std::string begin(const std::string &path, const std::string &url, const std::string &token, std::uint64_t offset,
+                  std::uint64_t bytes, std::uint64_t chunk, const std::string &what);
+
 std::string start(const std::string &args) {
   const auto parsed = steam::json::Parse(args);
   const auto *root = parsed ? &*parsed : nullptr;
@@ -175,11 +178,34 @@ std::string start(const std::string &args) {
   if (!game_clip(path, titles)) return error_reply("That clip wasn't recorded in this game.");
   if (url.rfind("https://theghostonline.dev/gvr/v1/showcase/", 0) != 0 || token.empty() || !chunk || chunk > 8 * 1024 * 1024)
     return error_reply("That isn't a showcase upload.");
+  return begin(path, url, token, offset, bytes, chunk, "clip");
+}
+
+// A PS4 game's eboot.bin as TGOVR kept it for its reports (/data/tgovr/eboot/<TITLEID>.bin), to the
+// address the report's answer gave for its SHA-256; nothing else goes this way.
+std::string start_eboot(const std::string &args) {
+  const auto parsed = steam::json::Parse(args);
+  const auto *root = parsed ? &*parsed : nullptr;
+  const std::string path = text(root, "path"), url = text(root, "url"), token = text(root, "token");
+  const std::uint64_t offset = number(root, "offset"), bytes = number(root, "bytes"), chunk = number(root, "chunk");
+  static const std::string dir = "/data/tgovr/eboot/", base = "https://theghostonline.dev/gvr/v1/eboots/";
+  const bool kept = path.size() == dir.size() + 13 && path.rfind(dir, 0) == 0 && all_of(path, dir.size(), 4, upper) &&
+                    all_of(path, dir.size() + 4, 5, digit) && path.compare(dir.size() + 9, 4, ".bin") == 0;
+  const bool to_eboots = url.size() == base.size() + 64 + 5 && url.rfind(base, 0) == 0 && all_of(url, base.size(), 64, hex) &&
+                         url.compare(base.size() + 64, 5, "/data") == 0;
+  if (!kept || !to_eboots || token.empty() || !chunk || chunk > 8 * 1024 * 1024) return error_reply("That isn't an eboot upload.");
+  return begin(path, url, token, offset, bytes, chunk, "eboot.bin");
+}
+
+std::string begin(const std::string &path, const std::string &url, const std::string &token, std::uint64_t offset,
+                  std::uint64_t bytes, std::uint64_t chunk, const std::string &what) {
   struct stat info {};
   if (::stat(path.c_str(), &info) != 0 || static_cast<std::uint64_t>(info.st_size) != bytes || offset > bytes)
-    return error_reply("The clip isn't the size it was when it was picked.");
+    return error_reply("The " + what + " isn't the size it was when it was picked.");
   std::lock_guard<std::mutex> lock(guard);
-  if (upload.running) return error_reply("A clip is already sending.");
+  if (upload.running)
+    return error_reply(upload.what == "clip" ? "A clip is already sending." : "A report is still sending the game’s eboot.bin. Try again in a minute.");
+  upload.what = what;
   upload.path = path;
   upload.url = url;
   upload.token = token;
@@ -299,6 +325,9 @@ void configure(const std::string &ca_bundle) { ca_file = ca_bundle; }
 
 std::string call(const std::string &name, const std::string &args) {
   if (name == "showcase.upload.start") return start(args);
+  if (name == "eboot.upload.start") return start_eboot(args);
+  if (name == "eboot.upload.poll") return poll();
+  if (name == "eboot.upload.stop") { upload.cancel = true; return "{}"; }
   if (name == "showcase.upload.poll") return poll();
   if (name == "showcase.upload.stop") { upload.cancel = true; return "{}"; }
   if (name == "showcase.thumbs") return thumbs();

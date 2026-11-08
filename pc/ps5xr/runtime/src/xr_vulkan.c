@@ -19,6 +19,9 @@
 #include <string.h>
 
 #include "layer_comp.h" /* SPIR-V of shaders/layer.comp */
+#include "osd_text.h"   /* core/: the debug view's text */
+#include <stdio.h>
+#include <sys/stat.h>
 
 /* RADV, linked into the title. A hosted build (wineopenxr.prx) has no RADV
  * of its own: the host's driver comes through xrSetVulkanLoaderPS5XR. */
@@ -397,44 +400,91 @@ static XrResult make_scratch(ps5xr_session *s, VkFormat format)
     return XR_SUCCESS;
 }
 
+static bool make_layer_pass(ps5xr_session *s);
+
+/* The output buffers at one size; on any failure the ones made are freed again. */
+static bool output_buffers(ps5xr_session *s)
+{
+    const VkDeviceSize size = (VkDeviceSize)s->eye_w * 2 * s->eye_h * 4;
+    for (int i = 0; i < OUT_BUFFERS; i++) {
+        VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bi.size = size;
+        bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        bool ok = s->vk.CreateBuffer(s->vk_device, &bi, NULL, &s->out_buf[i]) == VK_SUCCESS;
+        int32_t type = -1;
+        VkMemoryRequirements mr = {0};
+        if (ok) {
+            s->vk.GetBufferMemoryRequirements(s->vk_device, s->out_buf[i], &mr);
+            type = memory_type(s, mr.memoryTypeBits,
+                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                               VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            VkMemoryAllocateInfo ma = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            ma.allocationSize = mr.size;
+            ma.memoryTypeIndex = (uint32_t)type;
+            ok = type >= 0 && s->vk.AllocateMemory(s->vk_device, &ma, NULL, &s->out_mem[i]) == VK_SUCCESS &&
+                 s->vk.BindBufferMemory(s->vk_device, s->out_buf[i], s->out_mem[i], 0) == VK_SUCCESS &&
+                 s->vk.MapMemory(s->vk_device, s->out_mem[i], 0, VK_WHOLE_SIZE, 0, &s->out_ptr[i]) == VK_SUCCESS;
+        }
+        if (ok && ((uintptr_t)s->out_ptr[i] & 0xff)) {
+            XRLOG("vulkan: output buffer %d at %p is not 256-byte aligned", i, s->out_ptr[i]);
+            ok = false;
+        }
+        if (!ok) {
+            XRLOG("vulkan: no memory for output buffer %d at %ux%u", i, s->eye_w * 2, s->eye_h);
+            for (int k = 0; k <= i; k++) {
+                if (s->out_mem[k])
+                    s->vk.FreeMemory(s->vk_device, s->out_mem[k], NULL);
+                if (s->out_buf[k])
+                    s->vk.DestroyBuffer(s->vk_device, s->out_buf[k], NULL);
+                s->out_mem[k] = VK_NULL_HANDLE;
+                s->out_buf[k] = VK_NULL_HANDLE;
+                s->out_ptr[k] = NULL;
+            }
+            return false;
+        }
+        memset(s->out_ptr[i], 0, (size_t)size);
+        XRLOG("vulkan: output buffer %d: %ux%u at %p (memory type %d, %lu bytes)", i, s->eye_w * 2, s->eye_h,
+              s->out_ptr[i], type, (unsigned long)mr.size);
+    }
+    return true;
+}
+
 XrResult vk_output_start(ps5xr_session *s)
 {
     if (s->out_started)
         return XR_SUCCESS;
     if (!s->out_buf[0]) {
-        eye_size(&s->eye_w, &s->eye_h);
-        const VkDeviceSize size = (VkDeviceSize)s->eye_w * 2 * s->eye_h * 4;
-        for (int i = 0; i < OUT_BUFFERS; i++) {
-            VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-            bi.size = size;
-            bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-            bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-            if (s->vk.CreateBuffer(s->vk_device, &bi, NULL, &s->out_buf[i]) != VK_SUCCESS)
-                return XR_ERROR_RUNTIME_FAILURE;
-            VkMemoryRequirements mr;
-            s->vk.GetBufferMemoryRequirements(s->vk_device, s->out_buf[i], &mr);
-            int32_t type = memory_type(s, mr.memoryTypeBits,
-                                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-            if (type < 0)
-                return XR_ERROR_RUNTIME_FAILURE;
-            VkMemoryAllocateInfo ma = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-            ma.allocationSize = mr.size;
-            ma.memoryTypeIndex = (uint32_t)type;
-            if (s->vk.AllocateMemory(s->vk_device, &ma, NULL, &s->out_mem[i]) != VK_SUCCESS ||
-                s->vk.BindBufferMemory(s->vk_device, s->out_buf[i], s->out_mem[i], 0) != VK_SUCCESS ||
-                s->vk.MapMemory(s->vk_device, s->out_mem[i], 0, VK_WHOLE_SIZE, 0, &s->out_ptr[i]) != VK_SUCCESS)
-                return XR_ERROR_RUNTIME_FAILURE;
-            if ((uintptr_t)s->out_ptr[i] & 0xff) {
-                XRLOG("vulkan: output buffer %d at %p is not 256-byte aligned", i, s->out_ptr[i]);
-                return XR_ERROR_RUNTIME_FAILURE;
-            }
-            memset(s->out_ptr[i], 0, (size_t)size);
-            XRLOG("vulkan: output buffer %d: %ux%u at %p (memory type %d, %lu bytes)", i, s->eye_w * 2, s->eye_h,
-                  s->out_ptr[i], type, (unsigned long)mr.size);
+        /* this game's output scale (output_scale_for), stepping down to 1.3 and 1.0 when the game
+         * leaves too little memory */
+        const float want = output_scale_for(s->inst->app_name), steps[3] = {want, 1.3f, 1.0f};
+        bool made = false;
+        for (int k = 0; k < 3 && !made; k++) {
+            if (k && steps[k] >= want)
+                continue;
+            eye_size_at(steps[k], &s->eye_w, &s->eye_h);
+            made = output_buffers(s);
+            if (made)
+                s->out_scale = steps[k];
         }
+        if (!made)
+            return XR_ERROR_RUNTIME_FAILURE;
     }
+    /* The output warp (warp.h): Hmd2 gets its tables with the buffers, and every frame is
+     * then drawn by the layer pass, so the pass has to exist before the warp is promised. */
+    psvr2_info info;
+    psvr2_get_info(&info);
+    const float strength = warp_strength();
+    for (int e = 0; e < 2; e++)
+        warp_eye(info.fov, e, strength, s->warp[e]);
+    s->grid_deg = cfg_float("pattern", 0.0f) != 0.0f ? -1 : (int)cfg_float("grid", 0.0f);
+    if (strength > 0.0f && !(info.fov[0] > 0.0f && make_layer_pass(s))) {
+        XRLOG("compositor: output warp off (%s)", info.fov[0] > 0.0f ? "no layer pass" : "no headset field of view");
+        memset(s->warp, 0, sizeof s->warp);
+    }
+    if (psvr2_set_warp(s->warp, s->eye_w, s->eye_h) != 0)
+        memset(s->warp, 0, sizeof s->warp);
     if (psvr2_output_start(s->eye_w, s->eye_h, s->out_ptr, OUT_BUFFERS, s->mode) != 0)
         return XR_ERROR_RUNTIME_FAILURE;
     s->out_started = true;
@@ -818,12 +868,39 @@ typedef struct {
     float shape[4];
     float uv[4];         /* sub-image: offset, size (0..1) */
     float scale[4], bias[4];
-    int32_t mode[4];     /* type, flags, array layer */
+    int32_t mode[4];     /* type, flags, array layer, grid spacing in degrees */
+    float warp_x[4];     /* output warp across: atan(lo), atan(hi), lo, hi (edge tangents) */
+    float warp_y[4];     /* and down */
+    float warp_k[4];     /* strength, on */
 } layer_pass;
-_Static_assert(sizeof(layer_pass) == 176, "layer.comp push constants");
+_Static_assert(sizeof(layer_pass) == 224, "layer.comp push constants");
+
+/* A pose that moves nothing (within float error of a pose times its inverse). */
+static bool xp_is_identity(xpose a)
+{
+    return fabsf(a.q[0]) < 1e-5f && fabsf(a.q[1]) < 1e-5f && fabsf(a.q[2]) < 1e-5f && fabsf(a.p[0]) < 1e-5f &&
+           fabsf(a.p[1]) < 1e-5f && fabsf(a.p[2]) < 1e-5f;
+}
+
+/* The output warp of eye e into a pass (warp.h; all zero = off). */
+static void set_warp(const ps5xr_session *s, int e, layer_pass *pc)
+{
+    const warp_axis *a = s->warp[e];
+    if (a[0].strength <= 0.0f)
+        return;
+    for (int axis = 0; axis < 2; axis++) {
+        float *w = axis ? pc->warp_y : pc->warp_x;
+        w[0] = atanf(a[axis].lo);
+        w[1] = atanf(a[axis].hi);
+        w[2] = a[axis].lo;
+        w[3] = a[axis].hi;
+    }
+    pc->warp_k[0] = a[0].strength;
+    pc->warp_k[1] = 1.0f;
+}
 
 enum { LP_PROJECTION, LP_QUAD, LP_CYLINDER, LP_SHRINK };
-enum { LP_BLEND = 1, LP_UNPREMUL = 2, LP_INVERT = 4, LP_DECODE = 8 };
+enum { LP_BLEND = 1, LP_UNPREMUL = 2, LP_INVERT = 4, LP_DECODE = 8, LP_ALIGNED = 16 };
 
 /* One layer for one eye. */
 typedef struct {
@@ -1130,6 +1207,14 @@ static XrResult layer_jobs(ps5xr_session *s, const XrFrameEndInfo *info, const X
         pc->rect[3] = s->eye_h;
         if (type == LP_QUAD && !quad_rect(to_layer, shape[e][0], shape[e][1], tan[e], s->eye_w, s->eye_h, pc->rect))
             continue;
+        if (type == LP_QUAD && s->warp[e][0].strength > 0.0f) {
+            /* The box in rectilinear pixels -> the stored ones (each axis on its own). */
+            const uint32_t dim[2] = {s->eye_w, s->eye_h};
+            for (int k = 0; k < 4; k++) {
+                const double w = warp_w_of_u(&s->warp[e][k & 1], (double)pc->rect[k] / dim[k & 1]) * dim[k & 1];
+                pc->rect[k] = k < 2 ? (uint32_t)floor(w) : (uint32_t)fmin(ceil(w) + 1.0, (double)dim[k & 1]);
+            }
+        }
         memcpy(pc->tan, tan[e], sizeof pc->tan);
         set_rows(pc, to_layer);
         memcpy(pc->shape, shape[e], sizeof pc->shape);
@@ -1149,6 +1234,12 @@ static XrResult layer_jobs(ps5xr_session *s, const XrFrameEndInfo *info, const X
                       (f & XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT ? LP_UNPREMUL : 0) |
                       (f & XR_COMPOSITION_LAYER_INVERTED_ALPHA_BIT_EXT ? LP_INVERT : 0) | decode_flag(sc->format);
         pc->mode[2] = (int32_t)(si[e]->imageArrayIndex * sc->faces);
+        /* An opaque projection layer seen from its own views (the first one, nearly always):
+         * the pass reads it one axis at a time. */
+        if (type == LP_PROJECTION && !(pc->mode[1] & (LP_BLEND | LP_UNPREMUL | LP_INVERT)) &&
+            xp_is_identity(to_layer) && !memcmp(shape[e], tan[e], sizeof shape[e]))
+            pc->mode[1] |= LP_ALIGNED;
+        set_warp(s, e, pc);
         j->sc = sc;
         (*count)++;
         if (!said[type]) {
@@ -1237,6 +1328,7 @@ static void record_layer_jobs(ps5xr_session *s, VkCommandBuffer cb, int buf, con
     }
 }
 
+static void osd_draw(ps5xr_session *s, int buf);
 XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, float tan_l[4], float tan_r[4],
                     xpose view_pose[2], XrSpace *view_space)
 {
@@ -1291,6 +1383,8 @@ XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, 
      * (The Lab: a 5552x2866 allocation) and moves that window, so the swapchain's size says little. */
     if (proj) {
         const XrExtent2Di extent = proj->views[0].subImage.imageRect.extent;
+        s->osd_app_w = (uint32_t)extent.width;
+        s->osd_app_h = (uint32_t)abs(extent.height);
         static XrExtent2Di said;
         static unsigned changes;
         if ((extent.width != said.width || extent.height != said.height) && changes < 256) {
@@ -1300,13 +1394,16 @@ XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, 
                   src[0]->width, src[0]->height, s->eye_w, s->eye_h);
         }
     }
+    /* A warped output (and the debug grid) is drawn pixel by pixel, the first projection layer included. */
+    const bool route_base = proj && (s->warp[0][0].strength > 0.0f || s->grid_deg != 0);
     bool shrink[2] = {false, false};
-    if (proj && !base_scaled)
+    if (proj && !base_scaled && !route_base)
         for (int e = 0; e < 2; e++)
             shrink[e] = bigger_than_eye(s, &proj->views[e].subImage);
-    const bool want = shrink[0] || shrink[1] || (proj ? info->layerCount > first + 1 || base_scaled : info->layerCount > 0);
+    const bool want = shrink[0] || shrink[1] || route_base ||
+                      (proj ? info->layerCount > first + 1 || base_scaled : info->layerCount > 0);
     const bool passes = want && make_layer_pass(s);
-    const bool copy_base = proj && !(passes && base_scaled);
+    const bool copy_base = proj && !(passes && (base_scaled || route_base));
     if (!passes)
         shrink[0] = shrink[1] = false;
     for (int e = 0; e < 2; e++)
@@ -1323,9 +1420,13 @@ XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, 
         for (uint32_t i = proj ? first : 0; i < info->layerCount; i++) {
             if (proj && i == first && copy_base)
                 continue;
+            const uint32_t before = njobs;
             XrResult r = layer_jobs(s, info, info->layers[i], eye, tan, jobs, &njobs);
             if (XR_FAILED(r))
                 return r;
+            if (proj && i == first)
+                for (uint32_t k = before; k < njobs; k++)
+                    jobs[k].pc.mode[3] = s->grid_deg;
         }
     if (!proj && !njobs)
         return XR_SUCCESS;
@@ -1442,8 +1543,63 @@ XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, 
         XRLOG("compositor: fence -> %d", r);
         return r == VK_ERROR_DEVICE_LOST ? XR_ERROR_SESSION_LOST : XR_SUCCESS;
     }
+    osd_draw(s, buf);
     *buf_out = buf;
     return XR_SUCCESS;
+}
+
+/* -- the resolution debug view ---------------------------------------------------- */
+/* Two lines in the lower middle of each eye, the same place in both (no depth to fuse): the size the
+ * game draws each eye at and what PS5XR sends the headset, then the frame rate, refresh and warp.
+ * Looked for every 2 s, so it comes and goes without a restart. */
+/* debug port "osdbar <y>": a full-width white bar at y (a fraction of the eye's height) in both eyes,
+ * to find which rows the TV mirror shows; < 0 = none */
+float g_osd_bar = -1.0f;
+
+static void osd_draw(ps5xr_session *s, int buf)
+{
+    if (g_osd_bar >= 0.0f && g_osd_bar < 1.0f && s->out_ptr[buf] && s->eye_w) {
+        uint32_t *pix = (uint32_t *)s->out_ptr[buf];
+        const uint32_t y0 = (uint32_t)(g_osd_bar * (float)s->eye_h);
+        for (uint32_t y = y0; y < y0 + 8 && y < s->eye_h; y++)
+            for (uint32_t x = 0; x < 2 * s->eye_w; x++)
+                pix[(uint64_t)y * 2 * s->eye_w + x] = 0xffffffffu;
+    }
+    const uint64_t now = psvr2_now_us();
+    if (s->osd_on < 0 || now - s->osd_checked_us > 2000000u) { /* the app's switch: a file, looked at every 2 s */
+        struct stat st;
+        s->osd_checked_us = now;
+        const int was = s->osd_on;
+        s->osd_on = stat("/data/ghostvr/osd", &st) == 0;
+        if (s->osd_on != was)
+            XRLOG("osd: resolution view %s (/data/ghostvr/osd)", s->osd_on ? "on" : "off");
+    }
+    if ((!s->osd_on && cfg_float("osd", 0.0f) <= 0.0f) || !s->out_ptr[buf] || !s->eye_w)
+        return;
+    if (!s->osd_t0_us || now - s->osd_t0_us >= 1000000u) {
+        if (s->osd_t0_us)
+            s->osd_fps = (float)(s->frames_ended - s->osd_frames0) * 1e6f / (float)(now - s->osd_t0_us);
+        s->osd_t0_us = now;
+        s->osd_frames0 = s->frames_ended;
+    }
+    char a[96], b[96];
+    snprintf(a, sizeof a, "GAME %ux%u PER EYE  OUT %ux%u", s->osd_app_w, s->osd_app_h, s->eye_w, s->eye_h);
+    snprintf(b, sizeof b, "%.0f FPS  %s HZ  WARP %.2f", (double)s->osd_fps,
+             s->mode == PSVR2_MODE_90 ? "90" : s->mode == PSVR2_MODE_120 ? "120" : "120/60",
+             (double)(s->warp[0][0].strength > 0.0f ? s->warp[0][0].strength : 0.0f));
+    uint32_t scale = s->eye_h / 380u;
+    if (scale < 2)
+        scale = 2;
+    const uint32_t pitch = 2 * s->eye_w, lh = osd_height(scale);
+    for (int e = 0; e < 2; e++) {
+        const uint32_t x0 = (uint32_t)e * s->eye_w;
+        uint32_t wa = osd_width(a, scale), wb = osd_width(b, scale);
+        uint32_t y = s->eye_h * 64u / 100u;
+        osd_line((uint32_t *)s->out_ptr[buf], pitch, x0 + s->eye_w, s->eye_h, x0 + (s->eye_w > wa ? (s->eye_w - wa) / 2 : 0), y,
+                 scale, a, OSD_RGBA8);
+        osd_line((uint32_t *)s->out_ptr[buf], pitch, x0 + s->eye_w, s->eye_h, x0 + (s->eye_w > wb ? (s->eye_w - wb) / 2 : 0),
+                 y + lh + scale, scale, b, OSD_RGBA8);
+    }
 }
 
 /* -- exports ----------------------------------------------------------------------- */

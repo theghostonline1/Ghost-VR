@@ -19,6 +19,15 @@
  * than the output (a game's own supersampling), with four bilinear taps across each
  * output pixel's footprint averaged in linear light, so every texel counts.
  *
+ * With the output warp on (warp.h) the eye picture is stored evenly over angle and
+ * Hmd2 undoes that with its lookup tables: each output pixel's position is turned
+ * back into the rectilinear one before its ray is shot, and every layer, the first
+ * projection layer included, is filtered across the pixel's footprint (up to 3 x 3
+ * taps in linear light), since toward the eye's edges one stored pixel covers several
+ * of the game's. mode.w > 0 draws white lines every mode.w degrees of the eye's own
+ * angles, to check where Hmd2 puts them; mode.w < 0 replaces the first projection layer
+ * with a test pattern (test_pattern), to measure what reaches the panel.
+ *
  * Build: shaders/build.sh writes layer_comp.h (SPIR-V words) next to the C code.
  */
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -39,7 +48,10 @@ layout(push_constant, std430) uniform Pass {
     vec4 uv;         /* sub-image in the texture: offset xy, size zw (0..1) */
     vec4 scale;      /* XR_KHR_composition_layer_color_scale_bias */
     vec4 bias;
-    ivec4 mode;      /* type, flags, array layer, - */
+    ivec4 mode;      /* type, flags, array layer, grid spacing in degrees (0 = none) */
+    vec4 warp_x;     /* output warp (warp.h) across: atan(lo), atan(hi), lo, hi (edge tangents) */
+    vec4 warp_y;     /* and down */
+    vec4 warp_k;     /* strength, on (1) or off (0) */
 } p;
 
 const int TYPE_PROJECTION = 0;
@@ -51,6 +63,7 @@ const int FLAG_BLEND = 1;       /* XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALP
 const int FLAG_UNPREMUL = 2;    /* XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT */
 const int FLAG_INVERT = 4;      /* XR_COMPOSITION_LAYER_INVERTED_ALPHA_BIT_EXT */
 const int FLAG_DECODE = 8;      /* UNORM source: its values are display-encoded */
+const int FLAG_ALIGNED = 16;    /* a projection layer seen from its own views: no ray to shoot */
 
 const float PI = 3.14159265358979;
 
@@ -110,6 +123,54 @@ bool hit(vec3 o, vec3 d, out vec2 st)
     return all(greaterThanEqual(st, vec2(0.0))) && all(lessThanEqual(st, vec2(1.0)));
 }
 
+/* warp.h warp_u_of_w: the stored position w back to the rectilinear one. */
+float unwarp(float w, vec4 a)
+{
+    return mix(w, (tan(-a.x + w * (a.x + a.y)) + a.z) / (a.z + a.w), p.warp_k.x);
+}
+
+/* The same with du/dw (warp.h warp_du_dw) in y: how much of the field one stored step spans. */
+vec2 unwarp_d(float w, vec4 a)
+{
+    float t = tan(-a.x + w * (a.x + a.y));
+    return mix(vec2(w, 1.0), vec2((t + a.z) / (a.z + a.w), (a.x + a.y) * (1.0 + t * t) / (a.z + a.w)), p.warp_k.x);
+}
+
+/* An output position (in pixels) -> 0..1 across the eye's rectilinear field of view. */
+vec2 eye_pos(vec2 px)
+{
+    vec2 f = px / vec2(p.out_dim.xy);
+    return p.warp_k.y != 0.0 ? vec2(unwarp(f.x, p.warp_x), unwarp(f.y, p.warp_y)) : f;
+}
+
+/* The ray at 0..1 across the eye, in the output eye's view space (-Z forward, Y up). */
+vec3 eye_ray(vec2 f)
+{
+    return normalize(vec3(mix(-p.tan.x, p.tan.y, f.x), mix(p.tan.z, -p.tan.w, f.y), -1.0));
+}
+
+/* Debug (ps5xr.ini pattern = 1): sine stripes straight ahead, in linear light, rows of 3, 5,
+ * ..., 17 cycles a degree, each 1.5 degrees tall from 6 up to 6 down, between 6 degrees left
+ * and right, with a black line 0.3 degrees thick between rows and around them; elsewhere mid
+ * grey with black lines every 5 degrees. deg = the eye's own angles across and up. */
+float test_pattern(vec2 deg)
+{
+    if (abs(deg.x) > 6.3 || abs(deg.y) > 6.3) /* mid grey with black lines every 5 degrees */
+        return any(lessThan(abs(fract(deg / 5.0 + 0.5) - 0.5) * 5.0, vec2(0.1))) ? 0.0 : 0.5;
+    float row = (6.0 - deg.y) / 1.5;
+    if (abs(deg.x) > 6.0 || abs(fract(row + 0.5) - 0.5) * 1.5 < 0.15)
+        return 0.0;
+    return 0.5 + 0.5 * sin(2.0 * PI * (3.0 + 2.0 * floor(row)) * deg.x);
+}
+
+bool layer_st(vec2 px, out vec2 st)
+{
+    vec3 d = eye_ray(eye_pos(px));
+    vec3 o = vec3(p.row0.w, p.row1.w, p.row2.w);
+    d = vec3(dot(p.row0.xyz, d), dot(p.row1.xyz, d), dot(p.row2.xyz, d));
+    return hit(o, d, st);
+}
+
 void main()
 {
     uint x = p.rect.x + gl_GlobalInvocationID.x, y = p.rect.y + gl_GlobalInvocationID.y;
@@ -131,21 +192,88 @@ void main()
         dst.px[p.out_dim.z + y * p.out_dim.w + x] = packUnorm4x8(vec4(to_srgb(sum * 0.25), 1.0));
         return;
     }
-    /* The pixel's ray in the output eye's view space (-Z forward, Y up). */
-    vec3 d = normalize(vec3(mix(-p.tan.x, p.tan.y, f.x), mix(p.tan.z, -p.tan.w, f.y), -1.0));
-    vec3 o = vec3(p.row0.w, p.row1.w, p.row2.w);
-    d = vec3(dot(p.row0.xyz, d), dot(p.row1.xyz, d), dot(p.row2.xyz, d));
+    vec2 centre = vec2(x, y) + 0.5;
+    int flags = p.mode.y;
     vec2 st;
-    if (!hit(o, d, st))
+    if ((flags & FLAG_ALIGNED) != 0) {
+        /* Its texture coordinate is the eye position itself, one axis at a time: the
+         * footprint comes from the warp's slope and the taps need one tangent each. */
+        vec2 size = vec2(textureSize(src, 0).xy) * abs(p.uv.zw), texel2 = 0.5 / vec2(textureSize(src, 0).xy);
+        if (p.mode.w < 0) {
+            /* the test pattern, averaged over 4 x 4 points of the pixel as a perfect render would be */
+            float v = 0.0;
+            for (int j = 0; j < 4; j++)
+                for (int i = 0; i < 4; i++) {
+                    vec3 e = eye_ray(eye_pos(vec2(x, y) + (vec2(i, j) + 0.5) / 4.0));
+                    v += test_pattern(degrees(vec2(atan(e.x, -e.z), atan(e.y, -e.z))));
+                }
+            dst.px[p.out_dim.z + y * p.out_dim.w + x] = packUnorm4x8(vec4(to_srgb(vec3(v / 16.0)), 1.0));
+            return;
+        }
+        vec2 f2 = centre / vec2(p.out_dim.xy);
+        vec2 ux = p.warp_k.y != 0.0 ? unwarp_d(f2.x, p.warp_x) : vec2(f2.x, 1.0);
+        vec2 uy = p.warp_k.y != 0.0 ? unwarp_d(f2.y, p.warp_y) : vec2(f2.y, 1.0);
+        ivec2 m = clamp(ivec2(ceil(vec2(ux.y, uy.y) * size / vec2(p.out_dim.xy))), ivec2(1), ivec2(3));
+        float us[3], vs[3];
+        for (int i = 0; i < m.x; i++)
+            us[i] = m.x == 1 ? ux.x : unwarp((float(x) + (float(i) + 0.5) / float(m.x)) / float(p.out_dim.x), p.warp_x);
+        for (int j = 0; j < m.y; j++)
+            vs[j] = m.y == 1 ? uy.x : unwarp((float(y) + (float(j) + 0.5) / float(m.y)) / float(p.out_dim.y), p.warp_y);
+        bool plain = p.mode.w == 0 && p.scale == vec4(1.0) && p.bias == vec4(0.0);
+        if (plain && m == ivec2(1) && (flags & FLAG_DECODE) != 0) {
+            /* one tap of display values, nothing to blend: stored as read, as the copy did */
+            vec2 at = clamp(p.uv.xy + vec2(ux.x, uy.x) * p.uv.zw, near + texel2, far - texel2);
+            dst.px[p.out_dim.z + y * p.out_dim.w + x] =
+                packUnorm4x8(vec4(textureLod(src, vec3(at, float(p.mode.z)), 0.0).rgb, 1.0));
+            return;
+        }
+        vec3 sum = vec3(0.0);
+        for (int j = 0; j < m.y; j++)
+            for (int i = 0; i < m.x; i++) {
+                vec2 at = clamp(p.uv.xy + vec2(us[i], vs[j]) * p.uv.zw, near + texel2, far - texel2);
+                vec3 t = textureLod(src, vec3(at, float(p.mode.z)), 0.0).rgb;
+                sum += (flags & FLAG_DECODE) != 0 ? to_linear(t) : t;
+            }
+        vec4 c = clamp(vec4(sum / float(m.x * m.y), 1.0) * p.scale + p.bias, 0.0, 1.0);
+        vec3 rgb = c.rgb;
+        if (p.mode.w > 0) {
+            vec3 e = eye_ray(vec2(ux.x, uy.x));
+            vec2 deg = degrees(vec2(atan(e.x, -e.z), atan(e.y, -e.z))) / float(p.mode.w);
+            if (any(lessThan(abs(fract(deg + 0.5) - 0.5) * float(p.mode.w), vec2(0.12))))
+                rgb = vec3(1.0);
+        }
+        dst.px[p.out_dim.z + y * p.out_dim.w + x] = packUnorm4x8(vec4(to_srgb(rgb), c.a));
+        return;
+    }
+    if (!layer_st(centre, st))
         return;
     /* Bilinear taps stay inside the sub-image, so texels beside it (the other eye of a
      * side-by-side image, an atlas neighbour) never bleed in at the layer's edges. */
     vec2 texel = 0.5 / vec2(textureSize(src, 0).xy);
-    vec2 coord = clamp(p.uv.xy + st * p.uv.zw, near + texel, far - texel);
-    vec4 c = textureLod(src, vec3(coord, float(p.mode.z)), 0.0);
-    int flags = p.mode.y;
-    if ((flags & FLAG_DECODE) != 0)
-        c.rgb = to_linear(c.rgb);
+    /* Taps per axis: one, or (warped output) as many as the layer's texels one output
+     * pixel spans, measured between the hits of its own two edges on each axis. */
+    ivec2 n = ivec2(1);
+    if (p.warp_k.y != 0.0) {
+        /* (a hair inside the eye, so the border pixels' outer edges still hit) */
+        vec2 size = vec2(textureSize(src, 0).xy) * abs(p.uv.zw), lo = vec2(0.01), hi = vec2(p.out_dim.xy) - 0.01, l, r, t, b;
+        if (layer_st(clamp(centre - vec2(0.5, 0.0), lo, hi), l) && layer_st(clamp(centre + vec2(0.5, 0.0), lo, hi), r) &&
+            layer_st(clamp(centre - vec2(0.0, 0.5), lo, hi), t) && layer_st(clamp(centre + vec2(0.0, 0.5), lo, hi), b))
+            n = clamp(ivec2(ceil(vec2(length((r - l) * size), length((b - t) * size)))), ivec2(1), ivec2(3));
+    }
+    vec4 c = vec4(0.0);
+    float taps = 0.0;
+    for (int j = 0; j < n.y; j++)
+        for (int i = 0; i < n.x; i++) {
+            vec2 at = st;
+            if (n != ivec2(1) && !layer_st(vec2(x, y) + (vec2(i, j) + 0.5) / vec2(n), at))
+                continue;
+            vec4 t = textureLod(src, vec3(clamp(p.uv.xy + at * p.uv.zw, near + texel, far - texel), float(p.mode.z)), 0.0);
+            if ((flags & FLAG_DECODE) != 0)
+                t.rgb = to_linear(t.rgb);
+            c += t;
+            taps += 1.0;
+        }
+    c /= taps;
     if ((flags & FLAG_BLEND) == 0)
         c.a = 1.0;
     else if ((flags & FLAG_INVERT) != 0)
@@ -156,5 +284,12 @@ void main()
     vec3 below = to_linear(under.rgb);
     vec3 rgb = (flags & FLAG_UNPREMUL) != 0 ? mix(below, c.rgb, c.a) : c.rgb + below * (1.0 - c.a);
     float a = c.a + under.a * (1.0 - c.a);
+    if (p.mode.w > 0) {
+        /* The eye's own angles (not the layer's), so the lines sit still on the panel. */
+        vec3 e = eye_ray(eye_pos(centre));
+        vec2 deg = degrees(vec2(atan(e.x, -e.z), atan(e.y, -e.z))) / float(p.mode.w);
+        if (any(lessThan(abs(fract(deg + 0.5) - 0.5) * float(p.mode.w), vec2(0.12))))
+            rgb = vec3(1.0);
+    }
     dst.px[i] = packUnorm4x8(vec4(to_srgb(rgb), a));
 }

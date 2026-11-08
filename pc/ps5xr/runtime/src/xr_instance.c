@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+int sceKernelUsleep(unsigned usec);
 
 /* -- math -------------------------------------------------------------------- */
 void xq_mul(const float a[4], const float b[4], float o[4])
@@ -490,6 +491,8 @@ static XrResult XRAPI_CALL x_CreateInstance(const XrInstanceCreateInfo *info, Xr
     return XR_SUCCESS;
 }
 
+static void render_probe_stop(void);
+
 static XrResult XRAPI_CALL x_DestroyInstance(XrInstance instance)
 {
     ps5xr_instance *inst = inst_get(instance);
@@ -500,6 +503,7 @@ static XrResult XRAPI_CALL x_DestroyInstance(XrInstance instance)
     inst->magic = 0;
     g_instance = NULL;
     free(inst);
+    render_probe_stop();
     XRLOG("instance destroyed");
     if (host.shutdown_on_destroy)
         psvr2_shutdown();
@@ -612,20 +616,429 @@ static XrResult XRAPI_CALL x_GetViewConfigurationProperties(XrInstance instance,
     return XR_SUCCESS;
 }
 
-/* The eye size apps are told to render: the panel (2000x2040) scaled by
- * eye_scale (1.0 by default: Call of the Mountain submits 2000x2040), rounded to
- * 64 x 32 texels so the side-by-side output keeps a 256-byte pitch. An app may
- * render larger (up to PS5XR_MAX_SWAPCHAIN_SIZE, so HL:A's fidelity levels above
- * 3); the compositor scales its image down to this size. */
+/* The output eye Hmd2 is handed: the panel (2000x2040) scaled by ps5xr.ini output_scale,
+ * rounded to 64 x 32 texels so the side-by-side output keeps a 256-byte pitch. 1.6 (the
+ * most) by default: measured on the panel (research/06 section 7b), a stored picture denser
+ * than the panel still reaches it sharper, as Hmd2's own bilinear step blurs less (9 c/deg:
+ * 0.65 at 1.0, 0.77 at 1.3, 0.85 at 1.6), for about 1.6 ms of GPU and three 84 MB buffers;
+ * vk_output_start steps down when the memory isn't there. (eye_scale, the old key, is in
+ * every player's shared ps5xr.ini as 1.0, so it no longer sets this.) */
+void eye_size_at(float scale, uint32_t *w, uint32_t *h)
+{
+    if (scale < 0.4f) scale = 0.4f;
+    /* 4.1 = 8192 per eye: the side-by-side picture at 16384, the most a T# holds */
+    if (scale > 4.1f) scale = 4.1f;
+    *w = (uint32_t)(2000 * scale + 32) & ~63u;
+    *h = (uint32_t)(2040 * scale + 16) & ~31u;
+}
+
+float output_scale(void)
+{
+    return cfg_float("output_scale", 1.7f);
+}
+
 void eye_size(uint32_t *w, uint32_t *h)
 {
-    float scale = cfg_float("eye_scale", 1.0f);
-    if (scale < 0.4f) scale = 0.4f;
-    if (scale > 1.6f) scale = 1.6f;
-    uint32_t ew = (uint32_t)(2000 * scale + 32) & ~63u;
-    uint32_t eh = (uint32_t)(2040 * scale + 16) & ~31u;
-    *w = ew;
-    *h = eh;
+    eye_size_at(output_scale(), w, h);
+}
+
+/* -- output size per game ---------------------------------------------------------- */
+/* Each game's output eye scale, learned over its launches (user 11-06: "start at 1.7x, step down
+ * when the game can't hold its frame rate, and step up toward 2.5x when it has GPU to spare").
+ * The output is made at the start of a session, so a launch uses what the last one decided; one
+ * line per game in ps5xr-output.txt next to ps5xr.ini: "name<TAB>scale". ps5xr.ini output_scale
+ * fixes it instead. The compositor's GPU time grows with the output's pixels (Earth: 0.7 ms at
+ * 1.0x, 1.5 at 1.6x, 3 at 2.5x; research/06 7b), so it is taken as k x scale^2. */
+#define OUTPUT_FIRST 1.7f
+#define OUTPUT_LEAST 1.0f
+#define OUTPUT_MOST 2.5f
+
+static void output_path(char *out, size_t n)
+{
+    const char *slash = strrchr(host_config_path, '/');
+    snprintf(out, n, "%.*s/ps5xr-output.txt", slash ? (int)(slash - host_config_path) : 1, slash ? host_config_path : ".");
+}
+
+static float output_read(const char *app)
+{
+    char path[300], line[512];
+    output_path(path, sizeof path);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return 0.0f;
+    float scale = 0.0f;
+    const size_t len = strlen(app);
+    while (fgets(line, sizeof line, f))
+        if (!strncmp(line, app, len) && line[len] == '\t' && sscanf(line + len + 1, "%f", &scale) == 1)
+            break;
+    fclose(f);
+    return scale;
+}
+
+static void output_write(const char *app, float scale)
+{
+    char path[300], line[512], *keep = NULL;
+    size_t keep_len = 0;
+    output_path(path, sizeof path);
+    const size_t len = strlen(app);
+    FILE *f = fopen(path, "r");
+    if (f) {
+        while (fgets(line, sizeof line, f)) {
+            if (!strncmp(line, app, len) && line[len] == '\t')
+                continue;
+            const size_t n = strlen(line);
+            char *grown = realloc(keep, keep_len + n + 1);
+            if (!grown)
+                break;
+            keep = grown;
+            memcpy(keep + keep_len, line, n + 1);
+            keep_len += n;
+        }
+        fclose(f);
+    }
+    f = fopen(path, "w");
+    if (f) {
+        if (keep_len)
+            fwrite(keep, 1, keep_len, f);
+        fprintf(f, "%s\t%.2f\n", app, (double)scale);
+        fclose(f);
+    }
+    free(keep);
+}
+
+float output_scale_for(const char *app)
+{
+    if (*cfg_str("output_scale", ""))
+        return cfg_float("output_scale", OUTPUT_FIRST);
+    const float s = output_read(app);
+    return s >= OUTPUT_LEAST && s <= OUTPUT_MOST ? s : OUTPUT_FIRST;
+}
+
+/* After a launch, from its means (the first 10 s left out): the game's GPU time, ours, the time
+ * from one frame to the next and the headset's refresh. A game shows a frame every n refreshes
+ * (120, 60, 40 at 120 Hz); "could" is the smallest n its own GPU time fits in (95%). When it ran
+ * slower than that, our output is what cost it its rate (The Lab at 1.7x, 11-06: 7.4 ms of its own
+ * fit 120 Hz, with our 1.5 ms it ran at 60): the output steps down to the largest scale that keeps
+ * both inside 95% of that step, 1.0x at least. Otherwise it steps up toward 2.5x, at most 25% a
+ * launch, while both fit in 80% of the step it holds. */
+float output_next(float scale, double app_ms, double comp_ms, double frame_ms, double refresh_ms, int *holds,
+                  int *could)
+{
+    const double k = comp_ms / ((double)scale * scale);
+    int now = (int)lround(frame_ms / refresh_ms);
+    now = now < 1 ? 1 : now;
+    int best = 1;
+    while (best < 4 && app_ms > 0.95 * best * refresh_ms)
+        best++;
+    double next;
+    if (best < now) {
+        const double room = 0.95 * best * refresh_ms - app_ms;
+        next = room > 0.0 ? sqrt(room / k) : OUTPUT_LEAST;
+        if (next > scale)
+            next = scale;
+    } else {
+        const double room = 0.8 * now * refresh_ms - app_ms;
+        next = room > 0.0 ? sqrt(room / k) : OUTPUT_LEAST;
+        if (next > scale * 1.25)
+            next = scale * 1.25;
+    }
+    next = next < OUTPUT_LEAST ? OUTPUT_LEAST : next > OUTPUT_MOST ? OUTPUT_MOST : next;
+    *holds = now;
+    *could = best;
+    return (float)(floor(next * 20.0 + 0.5) / 20.0);
+}
+
+void output_learn(const char *app, float scale, double app_ms, double comp_ms, double frame_ms, double refresh_ms)
+{
+    if (*cfg_str("output_scale", "") || scale <= 0.0f || app_ms <= 0.0 || comp_ms <= 0.0 || frame_ms <= 0.0 ||
+        refresh_ms <= 0.0)
+        return;
+    int now, best;
+    const float next = output_next(scale, app_ms, comp_ms, frame_ms, refresh_ms, &now, &best);
+    output_write(app, next);
+    XRLOG("output size for \"%s\": %.2fx next launch (this one %.2fx: game GPU %.1f ms, ours %.1f ms, a frame every "
+          "%.1f ms of %.1f ms refreshes; it holds 1 in %d, could hold 1 in %d)",
+          app, (double)next, (double)scale, app_ms, comp_ms, frame_ms, refresh_ms, now, best);
+}
+
+/* -- render size ---------------------------------------------------------------- */
+/* How far the output picture is spread evenly over angle (warp.h): 0 = rectilinear, 1 = even;
+ * above 1 the middle gets more than an even share (one-to-one up to 2.9). 1.3 by default: it
+ * follows PS VR2's lens within 2% from the middle to 50 degrees out (research/06 7b). */
+float warp_strength(void)
+{
+    const float k = cfg_float("warp", 1.3f);
+    return k < 0.0f ? 0.0f : k > 2.0f ? 2.0f : k;
+}
+
+/* The size apps are told to render (recommendedImageRect) is the largest picture each game
+ * still renders, found over its launches (research/06 7c: RE7 PC stops rendering past
+ * 2360x2407, when its 12 GiB of direct memory runs out, and never says so). Sizes are a
+ * fraction f of the target, ps5xr.ini render_target x 2000x2040 (1.7: 3400x3468, what the
+ * panel shows straight ahead, 22 px/deg measured). A launch renders if it passes 300 frames;
+ * a size fails if frames stop for 20 s with the headset worn at any point of a launch
+ * (probe_watch), even after it rendered at the menu. The first
+ * launch tries the target; after a failure each launch tries halfway (geometrically) between
+ * the largest that rendered (2000x2040 at least) and the smallest that didn't, until they are
+ * within 3%, then keeps the largest that rendered. A launch with no verdict (closed early,
+ * headset off) is tried once more before it counts as a failure. One line per app in
+ * ps5xr-probe.txt next to ps5xr.ini: "name<TAB>rendered<TAB>failed<TAB>tried<TAB>pending".
+ * ps5xr.ini render_scale > 0 sets a fixed f instead. */
+typedef struct {
+    float ok, fail, tried;
+    int pending;
+} probe_rec;
+
+static struct {
+    pthread_mutex_t lock;
+    char app[XR_MAX_APPLICATION_NAME_SIZE];
+    float f;
+    uint32_t w, h;
+    bool decided, open; /* open: this launch's verdict is still to come */
+    bool watch;         /* frames stopping now counts against this size (until the launch ends) */
+    uint64_t frames, frames_at, at_us;
+    bool watching;
+    bool stop;          /* probe_watch returns: the instance is going, and PS5XR may be unloaded */
+    pthread_t thread;
+} probe = {PTHREAD_MUTEX_INITIALIZER};
+
+static void probe_path(char *out, size_t n)
+{
+    const char *slash = strrchr(host_config_path, '/');
+    snprintf(out, n, "%.*s/ps5xr-probe.txt", slash ? (int)(slash - host_config_path) : 1, slash ? host_config_path : ".");
+}
+
+static bool probe_read(const char *app, probe_rec *r)
+{
+    char path[300], line[512];
+    probe_path(path, sizeof path);
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return false;
+    bool found = false;
+    const size_t len = strlen(app);
+    while (!found && fgets(line, sizeof line, f))
+        found = !strncmp(line, app, len) && line[len] == '\t' &&
+                sscanf(line + len + 1, "%f\t%f\t%f\t%d", &r->ok, &r->fail, &r->tried, &r->pending) == 4;
+    fclose(f);
+    return found;
+}
+
+static void probe_write(const char *app, const probe_rec *r)
+{
+    char path[300], line[512], *keep = NULL;
+    size_t keep_len = 0;
+    probe_path(path, sizeof path);
+    const size_t len = strlen(app);
+    FILE *f = fopen(path, "r");
+    if (f) {
+        while (fgets(line, sizeof line, f)) {
+            if (!strncmp(line, app, len) && line[len] == '\t')
+                continue;
+            const size_t n = strlen(line);
+            char *grown = realloc(keep, keep_len + n + 1);
+            if (!grown)
+                break;
+            keep = grown;
+            memcpy(keep + keep_len, line, n + 1);
+            keep_len += n;
+        }
+        fclose(f);
+    }
+    f = fopen(path, "w");
+    if (f) {
+        if (keep_len)
+            fwrite(keep, 1, keep_len, f);
+        fprintf(f, "%s\t%.4f\t%.4f\t%.4f\t%d\n", app, (double)r->ok, (double)r->fail, (double)r->tried, r->pending);
+        fclose(f);
+    } else {
+        XRLOG("render: can't write %s", path);
+    }
+    free(keep);
+}
+
+static void probe_size(float f, uint32_t *w, uint32_t *h)
+{
+    const float target = cfg_float("render_target", 1.7f);
+    *w = (uint32_t)(2000.0f * target * f + 0.5f);
+    *h = (uint32_t)(2040.0f * target * f + 0.5f);
+    if (*w > PS5XR_MAX_SWAPCHAIN_SIZE)
+        *w = PS5XR_MAX_SWAPCHAIN_SIZE;
+    if (*h > PS5XR_MAX_SWAPCHAIN_SIZE)
+        *h = PS5XR_MAX_SWAPCHAIN_SIZE;
+}
+
+/* Decided once per launch (apps ask more than once). */
+void render_size(const char *app, uint32_t *w, uint32_t *h)
+{
+    pthread_mutex_lock(&probe.lock);
+    if (probe.decided && !strcmp(probe.app, app)) {
+        *w = probe.w;
+        *h = probe.h;
+        pthread_mutex_unlock(&probe.lock);
+        return;
+    }
+    const float target = cfg_float("render_target", 1.7f);
+    const float base = target > 1.0f ? 1.0f / target : 1.0f; /* 2000x2040 */
+    const float fixed = cfg_float("render_scale", 0.0f);
+    probe_rec r = {0.0f, 2.0f, 0.0f, 0};
+    const bool known = probe_read(app, &r);
+    float f;
+    const char *why;
+    bool open = false;
+    if (fixed > 0.0f) {
+        f = fixed;
+        why = "render_scale";
+    } else {
+        if (r.pending >= 2) { /* two launches without a verdict: count it as a failure */
+            if (r.tried < r.fail)
+                r.fail = r.tried;
+            r.pending = 0;
+        }
+        const float lo = r.ok > base ? r.ok : base, hi = r.fail;
+        if (r.pending == 1) {
+            f = r.tried;
+            why = "no verdict last launch, again";
+        } else if (hi > 1.0f) {
+            f = 1.0f;
+            why = r.ok >= 1.0f ? "renders at the target" : "trying the target";
+        } else if (hi <= lo * 1.03f) {
+            f = lo;
+            why = "settled: the largest it renders";
+        } else {
+            f = sqrtf(lo * hi);
+            why = "trying between what rendered and what didn't";
+        }
+        open = f > r.ok + 1e-4f;
+        if (open) {
+            r.tried = f;
+            r.pending++;
+            probe_write(app, &r);
+        }
+    }
+    probe_size(f, w, h);
+    snprintf(probe.app, sizeof probe.app, "%s", app);
+    probe.f = f;
+    probe.w = *w;
+    probe.h = *h;
+    probe.decided = true;
+    probe.open = open;
+    probe.watch = fixed <= 0.0f;
+    probe.frames = probe.frames_at = 0;
+    probe.at_us = 0;
+    pthread_mutex_unlock(&probe.lock);
+    uint32_t ew, eh, okw = 0, okh = 0, fw = 0, fh = 0;
+    eye_size_at(output_scale_for(app), &ew, &eh);
+    if (r.ok > 0.0f)
+        probe_size(r.ok, &okw, &okh);
+    if (r.fail <= 1.0f)
+        probe_size(r.fail, &fw, &fh);
+    XRLOG("render size for \"%s\": %ux%u per eye (%s; rendered up to %ux%u, failed at %ux%u%s; output %ux%u)", app, *w,
+          *h, why, okw, okh, fw, fh, known ? "" : ", first launch", ew, eh);
+}
+
+/* Each frame the app ends: 300 of them = this size renders. */
+void render_probe_frame(uint64_t frames)
+{
+    pthread_mutex_lock(&probe.lock);
+    probe.frames = frames;
+    if (probe.open && frames >= 300) {
+        probe.open = false;
+        probe_rec r = {0.0f, 2.0f, 0.0f, 0};
+        probe_read(probe.app, &r);
+        if (probe.f > r.ok)
+            r.ok = probe.f;
+        r.pending = 0;
+        probe_write(probe.app, &r);
+        XRLOG("render: \"%s\" renders at %ux%u", probe.app, probe.w, probe.h);
+    }
+    pthread_mutex_unlock(&probe.lock);
+}
+
+/* The system's notification (as the tile shell's): the player is told what to do after a size failed. */
+typedef struct probe_notify { char reserved[45]; char message[3075]; } probe_notify_t;
+int sceKernelSendNotificationRequest(int, probe_notify_t *, size_t, int);
+static void probe_tell(const char *message)
+{
+    static probe_notify_t request;
+    memset(&request, 0, sizeof request);
+    snprintf(request.message, sizeof request.message, "%s", message);
+    (void)sceKernelSendNotificationRequest(0, &request, sizeof request, 0);
+}
+
+/* Frames that stop for 20 s with the headset worn at any point of the launch, or none in the first 60 s
+ * of the session: this size failed
+ * (the game hangs; the player closes it, and the next launch tries smaller). */
+static void *probe_watch(void *arg)
+{
+    (void)arg;
+    for (int tick = 0;; tick++) {
+        sceKernelUsleep(100000);
+        pthread_mutex_lock(&probe.lock);
+        if (probe.stop) {
+            pthread_mutex_unlock(&probe.lock);
+            return NULL;
+        }
+        if (tick % 10) {
+            pthread_mutex_unlock(&probe.lock);
+            continue;
+        }
+        const uint64_t now = psvr2_now_us();
+        if (probe.watch && probe.frames != probe.frames_at) {
+            probe.frames_at = probe.frames;
+            probe.at_us = now;
+        } else if (probe.watch && probe.at_us && now - probe.at_us >= (probe.frames ? 20000000u : 60000000u) &&
+                   psvr2_worn()) {
+            /* At any point of the launch: a size that rendered at the menu can still run out of
+             * memory later, when a level streams its textures in. */
+            probe.watch = probe.open = false;
+            probe_rec r = {0.0f, 2.0f, 0.0f, 0};
+            probe_read(probe.app, &r);
+            if (probe.f < r.fail)
+                r.fail = probe.f;
+            if (r.ok >= r.fail)
+                r.ok = 0.0f;
+            r.pending = 0;
+            probe_write(probe.app, &r);
+            XRLOG("render: \"%s\" stopped rendering at %ux%u (frame %lu, headset worn): the next launch tries smaller",
+                  probe.app, probe.w, probe.h, (unsigned long)probe.frames);
+            /* RE2's first launch at the full size ran out of graphics memory and showed black (11-08): the
+             * player otherwise waits on a black headset with no word of what to do. */
+            probe_tell("This game ran out of graphics memory at this level of detail. Close it and start it "
+                       "again: Ghost VR remembers a smaller size for it.");
+        }
+        pthread_mutex_unlock(&probe.lock);
+    }
+    return NULL;
+}
+
+void render_probe_start(void)
+{
+    pthread_mutex_lock(&probe.lock);
+    const bool start = !probe.watching;
+    probe.watching = true;
+    /* the clock starts with the session: a game that runs out of memory before its first frame
+     * shows none at all (RE7 at 2440x2489, 11-04) */
+    probe.frames_at = probe.frames;
+    probe.at_us = psvr2_now_us();
+    probe.stop = false;
+    if (start && pthread_create(&probe.thread, NULL, probe_watch, NULL) != 0)
+        probe.watching = false;
+    pthread_mutex_unlock(&probe.lock);
+}
+
+/* With the instance: OpenComposite destroys its first instance and Wine unloads PS5XR before the
+ * game's own one (The Lab, 11-06): a watcher still running woke in unmapped code, and Wine's
+ * signal handler died on that thread (SIGSEGV, fault address 0x84, in ntdll). */
+static void render_probe_stop(void)
+{
+    pthread_mutex_lock(&probe.lock);
+    const bool running = probe.watching;
+    probe.stop = true;
+    probe.watching = false;
+    pthread_mutex_unlock(&probe.lock);
+    if (running)
+        pthread_join(probe.thread, NULL);
 }
 
 static XrResult XRAPI_CALL x_EnumerateViewConfigurationViews(XrInstance instance, XrSystemId id,
@@ -644,7 +1057,7 @@ static XrResult XRAPI_CALL x_EnumerateViewConfigurationViews(XrInstance instance
     if (cap < 2)
         return XR_ERROR_SIZE_INSUFFICIENT;
     uint32_t w, h;
-    eye_size(&w, &h);
+    render_size(inst_get(instance)->app_name, &w, &h);
     for (int i = 0; i < 2; i++) {
         views[i].recommendedImageRectWidth = w;
         views[i].recommendedImageRectHeight = h;

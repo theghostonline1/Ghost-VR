@@ -22,8 +22,15 @@ void ps5compat_mark_thread(void) {
     g_ps5_threads[i] = scePthreadSelf();
 }
 
+/* A game thread lent the PS5 answer for one call of ours (sense.c: the game's sceMoveSetVibration
+ * runs on its own thread, and libScePad refused the Sense pads' vibration there, 0x80920003). */
+static void *volatile g_borrowed;
+void ps5compat_borrow(int on) { g_borrowed = on ? scePthreadSelf() : 0; }
+
 static int is_ps4_for_thread(void) {
   void *self = scePthreadSelf();
+  if (g_borrowed && g_borrowed == self)
+    return 0;
   for (u32 i = 0; i < g_nps5 && i < 48; i++)
     if (g_ps5_threads[i] == self)
       return 0;
@@ -308,9 +315,13 @@ void ps5compat_pad(void) {
     LOG("ps5compat: libScePad not loaded");
     return;
   }
-  vr2_override(pad, NID_sceKernelIsPs4Process, (void *)is_ps4_for_thread);
-  vr2_override(pad, NID_sceKernelGetProsperoCompiledSdkVersion, (void *)pad_prospero_sdk);
-  vr2_override(pad, NID_sceKernelGetAppInfo, (void *)pad_appinfo);
+  /* each says how many of libScePad's slots it reached: a firmware whose libScePad asks something
+   * else shows 0 here (10.60 refused the Sense pads, 0x80920008, report 81) */
+  int a = vr2_override(pad, NID_sceKernelIsPs4Process, (void *)is_ps4_for_thread);
+  int b = vr2_override(pad, NID_sceKernelGetProsperoCompiledSdkVersion, (void *)pad_prospero_sdk);
+  int c = vr2_override(pad, NID_sceKernelGetAppInfo, (void *)pad_appinfo);
+  static u32 n;
+  LOG_FIRST(n, 2, "ps5compat: libScePad answers as a PS5 process's: IsPs4Process %d, ProsperoCompiledSdkVersion %d, GetAppInfo %d", a, b, c);
 }
 
 /* ---------------------------------------------------------------- */

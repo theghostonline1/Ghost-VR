@@ -35,6 +35,19 @@ cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -I"$out" 
   awk '/^#define BUS_MAIN/,/^} g_social/' $a/system.c; awk '/^s32 h_sceVideoOutSubmitFlip\(/,/^}/' $a/system.c; } > "$out/flip_src.inc"
 cc -arch x86_64 -std=gnu11 -O1 -g -w -fno-omit-frame-pointer -fsanitize=address,undefined -I$a -I"$out" -Icore -o "$out/test_flip" \
     tests/ps4/test_flip.c && "$out/test_flip" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# TGOVR's ResetVrPosition: re-seats close together owe the game one event (Rick and Morty #128)
+sed -n '/^static volatile u32 g_reset_owed/,/^\/\* ---- the controller ---- \*\//p' $a/vr.c | sed '$d' > "$out/reset_src.inc"
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_reset_event" \
+    tests/ps4/test_reset_event.c && "$out/test_reset_event" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# TGOVR's sysmodule hooks: a module the game unloads and loads again gets the re-patch (Unity's setup dialog)
+sed -n '/^static u8 g_mod_in/,/^\/\* A game PRX loaded later/p' $a/system.c | sed '$d' > "$out/sysmodule_src.inc"
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -I"$out" -Icore -o "$out/test_sysmodule" \
+    tests/ps4/test_sysmodule.c && "$out/test_sysmodule" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# TGOVR's PS Camera pictures (camera.c) read back with Dreams' MmTracker maths (research/07)
+{ sed -n '/^#define CAM_HANDLE/,/^s32 h_sceCameraIsAttached/p' $a/camera.c | sed '$d'
+  awk '/^s32 h_sceCameraGetCalibrationData\(/,/^}/' $a/camera.c; } > "$out/camera_src.inc"
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -I"$out" -Icore -o "$out/test_camera" \
+    tests/ps4/test_camera.c -lm && "$out/test_camera" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # TGOVR's compositor (ps4/gpu/compose.c, the GPU code) and warp through Hmd2's tables, simulated:
 # geometry always; picture quality with GVR_COMPOSE_REFS=<3840x2160 ppm>[:...] (research/06 5a)
 cc -std=gnu11 -O2 -Wall -Wno-unused-function -I$a -o "$out/test_compose" tests/ps4/test_compose.c -lm &&
@@ -42,19 +55,30 @@ cc -std=gnu11 -O2 -Wall -Wno-unused-function -I$a -o "$out/test_compose" tests/p
 # TGOVR's list of waits going on (waitprof.c) with real threads
 cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -Icore -o "$out/test_waitprof" \
     tests/ps4/test_waitprof.c $a/waitprof.c && "$out/test_waitprof" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# TGOVR's copy of each game's eboot.bin for its reports (ps4/payload/eboot_keep.c)
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DFREE_AFTER=0 -Ips4/payload \
+    -o "$out/test_eboot_keep" tests/ps4/test_eboot_keep.c ps4/payload/eboot_keep.c ps4/payload/fself.c &&
+    "$out/test_eboot_keep" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # PS5XR's compositor on this Mac's GPU (MoltenVK) with a null headset (tests/pc); skipped without
 # Homebrew's vulkan-loader and molten-vk. GVR_VALIDATION=1 adds the Khronos validation layer
 # (vulkan-validationlayers; set VK_LAYER_PATH to its explicit_layer.d).
 vk=${VULKAN_PREFIX:-/opt/homebrew}
 if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
     rt=pc/ps5xr/runtime/src
+    rm -f "$out/pc_layers" # a compile error must not leave the last build to pass
     cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Werror \
         -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
         -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/pc_layers" \
         tests/pc/test_layers.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_input.c \
         $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_log.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
-    ASAN_OPTIONS=detect_leaks=0 "$out/pc_layers" 2>"$out/pc_layers.log" || { tail -20 "$out/pc_layers.log"; fail=1; }
+    # rectilinear output (ps5xr.ini warp = 0)
+    export PW_PS5XR_OUTPUT_SCALE=1.0 # the 1984x2048 output the references were drawn for
+    PW_PS5XR_WARP=0 ASAN_OPTIONS=detect_leaks=0 "$out/pc_layers" 2>"$out/pc_layers.log" || { tail -20 "$out/pc_layers.log"; fail=1; }
+    # the same frames with the output warp (warp.h, the default): every pixel checked at its rectilinear position
+    ASAN_OPTIONS=detect_leaks=0 "$out/pc_layers" >"$out/pc_layers_warp.txt" 2>"$out/pc_layers_warp.log" &&
+        echo "pc_layers (warp): $(tail -1 "$out/pc_layers_warp.txt")" ||
+        { grep -E 'FAIL|wrong' "$out/pc_layers_warp.txt" | head -20; tail -5 "$out/pc_layers_warp.log"; fail=1; }
 else
     echo "pc_layers: skipped (no Vulkan loader under $vk)"
 fi
@@ -75,6 +99,8 @@ python3 -I tests/app/test_compat_server.py | tail -1; [ "${PIPESTATUS[0]}" = 0 ]
 node --no-warnings tests/app/test_realvr.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_uevr.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_mods.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+node --no-warnings tests/app/test_refw.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+node --no-warnings tests/app/test_custom.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 tests/app/test_tool_copy.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 tests/app/test_tool_api.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 tests/app/test_tool_crashes.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1

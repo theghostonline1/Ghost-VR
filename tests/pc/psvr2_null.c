@@ -7,6 +7,7 @@
 #include "psvr2.h"
 #include "psvr2_null.h"
 
+#include <stdio.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -37,7 +38,16 @@ int sceKernelUsleep(unsigned usec)
     return usleep(usec);
 }
 
+/* the system notification PS5XR sends when a render size failed: printed on the host */
+int sceKernelSendNotificationRequest(int device, void *request, size_t size, int flags)
+{
+    (void)device, (void)size, (void)flags;
+    fprintf(stderr, "notification: %s\n", (const char *)request + 45);
+    return 0;
+}
+
 int psvr2_init(void) { return 0; }
+const void *psvr2_mirror_buffer(size_t *size) { *size = 0; return NULL; }
 int psvr2_init_output(void) { return 0; }
 void psvr2_set_defer_output(int on) { (void)on; }
 int psvr2_selftest(const char *tag, int frames) { (void)tag; (void)frames; return 0; }
@@ -62,6 +72,14 @@ int psvr2_output_start(uint32_t eye_w, uint32_t eye_h, void *const *buffers, int
     for (int i = 0; i < count && i < 8; i++)
         g_null.buffers[i] = buffers[i];
     mode = m;
+    return 0;
+}
+
+int psvr2_set_warp(const warp_axis warp[2][2], uint32_t eye_w, uint32_t eye_h)
+{
+    memcpy(g_null.warp, warp, sizeof g_null.warp);
+    (void)eye_w;
+    (void)eye_h;
     return 0;
 }
 
@@ -122,9 +140,8 @@ void psvr2_poll(void) {}
 
 void psvr2_get_controller(int side, uint64_t time_us, psvr2_controller *out)
 {
-    (void)side;
     (void)time_us;
-    memset(out, 0, sizeof *out);
+    *out = g_null.ctl[side & 1];
 }
 
 void psvr2_repeat_frame(uint64_t frame)
@@ -164,3 +181,8 @@ struct ps5xr_session;
 void debug_start(void) {}
 struct ps5xr_session *debug_session(void) { return 0; }
 void debug_set_session(struct ps5xr_session *s) { (void)s; }
+
+void psvr2_direct_memory(uint64_t *pool, uint64_t *allocated, uint64_t *largest_free)
+{
+    *pool = *allocated = *largest_free = 0;
+}

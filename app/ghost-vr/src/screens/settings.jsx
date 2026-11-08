@@ -9,7 +9,10 @@ import {useNav} from '../ui/nav.jsx';
 import {focusKey} from '../ui/focus.jsx';
 import {Hints} from '../../ui.jsx';
 import {GAMES, BUILT} from '../catalog/index.js';
-import {getState, setPref, subscribe} from '../data/state.js';
+import {addCustomGame, getState, setPref, subscribe} from '../data/state.js';
+import {askText} from './keyboard.jsx';
+import {osdOn, refreshSound, setOsd} from '../data/tiles.js';
+import {setTgovrAutoload, tgovrAutoload} from '../data/tgovr.js';
 import {chooseDrive, drives, preferredDrive} from '../data/drives.js';
 import {signOutSteam, steamState, subscribeSteam} from '../data/steam.js';
 import {showToast} from '../app/events.js';
@@ -79,6 +82,8 @@ export function SettingsScreen({hide, covered}) {
   const [target, setTarget] = useState(null);
   useEffect(() => { if (!hide && !covered) setTarget(preferredDrive(drives())); }, [hide, covered, state.prefs.installTo]);
   const toggle = useCallback(key => setPref(key, !state.prefs[key]), [state.prefs]);
+  const [autoload, setAutoload] = useState(() => { try { return tgovrAutoload(); } catch { return {possible: false, on: false}; } });
+  const [osd, setOsdState] = useState(() => { try { return osdOn(); } catch { return false; } });
   const {prefs} = state;
   return (
     <FocusScope restoreFocus focusKey="screen-settings" inert={covered} onBack={() => { focusKey('tab:settings'); return true; }}>
@@ -102,6 +107,40 @@ export function SettingsScreen({hide, covered}) {
               focusKey="set-motion" onPress={() => toggle('motion')} />
             <Row icon="moon" label="Controller light" detail="The light bar takes the colour of the game you’re on" on={prefs.lightBar}
               focusKey="set-light" onPress={() => toggle('lightBar')} />
+            {autoload.possible ? (
+              <>
+                <Heading>PS VR GAMES</Heading>
+                <Row icon="play" label="Start TGOVR with the console" detail="Payload Manager loads it once at start-up; off: load it by hand" on={autoload.on}
+                  focusKey="set-tgovr" onPress={() => {
+                    const on = !autoload.on;
+                    try { setTgovrAutoload(on); } catch (error) { showToast(error.message, {error: true}); return; }
+                    setAutoload(tgovrAutoload());
+                    showToast(on ? 'TGOVR loads on its own from the next console start' : 'Load TGOVR by hand again from the next console start');
+                  }} />
+              </>
+            ) : null}
+            <Heading>PC GAMES</Heading>
+            <Row icon="audio" label="Game sound on the TV too" detail="Off: only in the headset (or the controller with nothing plugged in)" on={!!prefs.tvSound}
+              focusKey="set-tvsound" onPress={() => {
+                const on = !prefs.tvSound;
+                setPref('tvSound', on);
+                try { refreshSound(undefined, on); } catch (error) { showToast(error.message, {error: true}); return; }
+                showToast(on ? 'PC games play on the TV and the headset from their next start' : 'PC games play in the headset only from their next start');
+              }} />
+            <Row icon="plus" label="Add a game that isn’t listed" detail="Name it, then add its folder or a link, as for any PC game"
+              focusKey="set-custom" onPress={async () => {
+                const name = await askText(nav, {title: 'The game’s name', value: '', placeholder: 'As you want it on Home'});
+                const game = name ? addCustomGame(name) : null;
+                if (game) nav.push('game', {key: game.k});
+              }} />
+            <Heading>HEADSET</Heading>
+            <Row icon="info" label="Show the resolution" detail="In both eyes: the size the game draws, what goes to the headset, frames a second"
+              on={osd} focusKey="set-osd" onPress={() => {
+                let on;
+                try { on = setOsd(!osd); } catch (error) { showToast(error.message, {error: true}); return; }
+                setOsdState(on);
+                showToast(on ? 'PC games show it at once, PS VR games from their next start' : 'Resolution view off');
+              }} />
             <Heading>DOWNLOADS</Heading>
             <Row icon="download" label="Download to" detail={target ? `${target.label} · ${freeText(target)}` : ''}
               focusKey="set-downloads" onPress={() => nav.push('downloadSettings')} />

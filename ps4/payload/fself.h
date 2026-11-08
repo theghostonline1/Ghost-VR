@@ -10,3 +10,13 @@
 size_t fself_make(const uint8_t *elf, size_t elf_len, uint64_t paid, uint64_t ptype, uint8_t *out,
                   size_t out_cap);
 void fself_sha256(const void *data, size_t len, uint8_t out[32]);
+/* The same digest over data that comes in pieces (a file read a part at a time). */
+typedef struct {
+  uint32_t h[8];
+  uint8_t buf[64];
+  size_t n;
+  uint64_t len;
+} sha256_stream;
+void sha256_begin(sha256_stream *s);
+void sha256_add(sha256_stream *s, const void *data, size_t len);
+void sha256_end(sha256_stream *s, uint8_t out[32]);

@@ -167,6 +167,13 @@ function mergeTree(root, from, rel, placed) {
   }
 }
 
+/** The Shipping program under an Unreal launcher's folder (<Name>/Binaries/Win64/<Name>-Win64-Shipping.exe), or null. */
+export function shippingUnder(picked, shipping = []) {
+  if (!picked || SHIPPING.test(picked)) return null;
+  const dir = picked.includes('/') ? picked.slice(0, picked.lastIndexOf('/') + 1) : '';
+  return shipping.find(path => path.startsWith(dir) && /(^|\/)Binaries\/Win(64|GDK)\/[^/]+$/i.test(path.slice(dir.length))) || null;
+}
+
 // --- each VR method ---------------------------------------------------------------------------
 
 /** A DLL's machine type is 32-bit x86. Unreadable counts as no. */
@@ -196,32 +203,37 @@ async function putOpenComposite(job, game, root, scan, placed) {
   clear(stage);
 }
 
-async function putReframework(job, root, update, report, placed) {
+async function putReframework(job, root, home, update, report, placed) {
+  // Everything goes beside the program: REFramework loads from the exe's folder and Windows finds
+  // DLLs there first. A folder install whose exe is a level down ("RESIDENT EVIL 2 DX12/re2.exe")
+  // had them all at the folder's top: "Library MFReadWrite.dll ... not found" (report 115).
+  const at = rel => join(home, rel);
+  const own = `${root}/${join(home, '')}`.replace(/\/$/, '');
   // Render settings the headset needs, for every RE Engine game (pc/refw/ps5vr_settings.lua).
   const settings = `${root}/.ghostvr-stage`;
   await unzip(job, `${KIT}/refw-settings.zip`, settings);
-  FileSystem.mkdir(`${root}/reframework/autorun`, {recursive: true});
-  place(root, `${settings}/ps5vr_settings.lua`, 'reframework/autorun/ps5vr_settings.lua', placed);
+  FileSystem.mkdir(`${own}/reframework/autorun`, {recursive: true});
+  place(root, `${settings}/ps5vr_settings.lua`, at('reframework/autorun/ps5vr_settings.lua'), placed);
   clear(settings);
   // Its movies: Media Foundation's source reader on FFmpeg (pc/nullmedia), beside the program.
   await unzip(job, `${KIT}/mfreadwrite.zip`, settings);
-  place(root, `${settings}/MFReadWrite.dll`, 'MFReadWrite.dll', placed);
+  place(root, `${settings}/MFReadWrite.dll`, at('MFReadWrite.dll'), placed);
   clear(settings);
-  if (!update && FileSystem.exists(`${root}/dinput8.dll`) && FileSystem.exists(`${root}/reframework`)) return null;
+  if (!update && FileSystem.exists(`${own}/dinput8.dll`) && FileSystem.exists(`${own}/reframework`)) return null;
   const repo = 'praydog/REFramework-nightly';
   const release = await latestRelease(repo);
   const stage = `${root}/.ghostvr-stage`;
   const core = await fetchAsset(job, release, 'REFramework.zip', repo, report);
   await unzip(job, core, stage);
-  place(root, `${stage}/dinput8.dll`, 'dinput8.dll', placed);
-  place(root, `${stage}/reframework_revision.txt`, 'reframework_revision.txt', placed);
+  place(root, `${stage}/dinput8.dll`, at('dinput8.dll'), placed);
+  place(root, `${stage}/reframework_revision.txt`, at('reframework_revision.txt'), placed);
   const vr = await fetchAsset(job, release, 'VR.zip', repo, report);
   await unzip(job, vr, stage);
   // OpenXR, which goes straight to PS5XR: with openvr_api.dll there REFramework would try OpenVR.
-  place(root, `${stage}/openxr_loader.dll`, 'openxr_loader.dll', placed);
-  FileSystem.mkdir(`${root}/reframework`, {recursive: true});
-  mergeTree(root, `${stage}/reframework`, 'reframework', placed);
-  if (FileSystem.exists(`${root}/openvr_api.dll`)) FileSystem.rename(`${root}/openvr_api.dll`, `${root}/openvr_api.dll${ORIGINAL}`);
+  place(root, `${stage}/openxr_loader.dll`, at('openxr_loader.dll'), placed);
+  FileSystem.mkdir(`${own}/reframework`, {recursive: true});
+  mergeTree(root, `${stage}/reframework`, at('reframework'), placed);
+  if (FileSystem.exists(`${own}/openvr_api.dll`)) FileSystem.rename(`${own}/openvr_api.dll`, `${own}/openvr_api.dll${ORIGINAL}`);
   clear(stage);
   return release.tag_name;
 }
@@ -445,7 +457,7 @@ async function putVr(job, game, root, found, report) {
   let version = null;
   let exe = null;
   if (found.method === 'openvr') await putOpenComposite(job, game, root, found.scan, placed);
-  else if (found.method === 'refw') version = await putReframework(job, root, update, report, placed);
+  else if (found.method === 'refw') version = await putReframework(job, root, dirOf(found.exe), update, report, placed);
   else if (found.method === 'uevr') version = await putUevr(job, game, root, found, update, report, placed);
   else if (found.method === 'realvr') exe = await putRealVr(job, game, root, found, update, placed);
   else if (found.method === 'mod') version = await putMod(job, game, root, found, update, report, placed);
@@ -472,6 +484,19 @@ async function steamLaunch(job, game, root, report) {
   return launch?.exe && FileSystem.exists(`${root}/${launch.exe}`) ? launch : null;
 }
 
+/** Steam's VR entry from the catalog (`l`, built from Steam's public launch list), for a folder of the
+ * player's own with no Steam sign-in: Paper Beast (report 80) took its Oculus path and quit without
+ * Steam's `-store steam`; PAYDAY 2's VR is `-vr`. The program is Steam's path under the folder, else the
+ * one program of that name found in it. */
+export function catalogLaunch(game, root, exes = []) {
+  const [exe, args = ''] = Array.isArray(game?.l) ? game.l : [];
+  if (!exe) return null;
+  if (FileSystem.exists(`${root}/${exe}`)) return {exe, args};
+  const name = exe.split('/').pop().toLowerCase();
+  const same = exes.filter(item => item.path.split('/').pop().toLowerCase() === name);
+  return same.length === 1 ? {exe: same[0].path, args} : null;
+}
+
 /** Unreal starts in VR with -vr, as Steam's VR entry for an Unreal game passes it; a game that starts in
  * VR anyway ignores it. Roboquest VR stayed flat without it. */
 const VR_ARG = /(^|\s)-vr(\s|$)/i;
@@ -480,15 +505,17 @@ const unrealVr = (method, exe, args) => (method === 'openvr' || method === 'open
 /** 'opengl' for a program that only draws with OpenGL: it needs Mesa in its Wine prefix, and its frames
  * cross to PS5XR through OpenComposite's GL bridge. A program that imports Direct3D too stays on DXVK, and
  * so does a Unity player (its <name>_Data beside it): it imports OpenGL but loads Direct3D 11 itself. */
-async function graphicsOf(root, exe) {
-  const unity = `${root}/${exe.replace(/\.exe$/i, '')}_Data`;
-  if (FileSystem.exists(unity)) return '';
+async function programOf(root, exe) {
+  let api = {};
   try {
-    const {opengl, direct3d} = await tool('api', {path: `${root}/${exe}`});
-    return opengl && !direct3d ? 'opengl' : '';
+    api = await tool('api', {path: `${root}/${exe}`}) || {};
   } catch {
-    return '';
+    api = {};
   }
+  const unity = FileSystem.exists(`${root}/${exe.replace(/\.exe$/i, '')}_Data`);
+  // Steam's DRM wrapper (a .bind section) needs the Steam client and ends the program at once without it:
+  // recorded, so a run that closes by itself says so (reports.js explainRun) and install.json shows it.
+  return {graphics: !unity && api.opengl && !api.direct3d ? 'opengl' : '', steamstub: api.steamstub === true || undefined};
 }
 
 function readGameFile(root) {
@@ -516,9 +543,18 @@ export async function runInstall(job, game, report) {
   if (!found.method) throw new Error(`No VR files in ${root}, and it isn’t an Unreal or RE Engine game`);
   // The program the player picked by hand (Add from a folder, Pick the .exe) wins over every rule, and
   // a reinstall or update keeps it.
-  const picked = [job.detail.exe, earlier?.picked_exe].find(path => path && FileSystem.exists(`${root}/${path}`)) || null;
+  let picked = [job.detail.exe, earlier?.picked_exe].find(path => path && FileSystem.exists(`${root}/${path}`)) || null;
   if (picked) note(`install ${game.k}: the player's own pick ${picked}`);
-  const launch = await steamLaunch(job, game, root, report);
+  // ...except Unreal's small launcher, which only starts the Shipping program under its folder, and a
+  // tile can't start a second program (Subside, report 130: "Couldn't start ... CreateProcess() returned
+  // 32"): its Shipping program, the same game, goes instead.
+  const shipping = shippingUnder(picked, found.scan.shipping);
+  if (shipping) {
+    note(`install ${game.k}: ${picked} is Unreal's launcher, which can't start a second program here: ${shipping} instead`);
+    picked = shipping;
+  }
+  const launch = await steamLaunch(job, game, root, report) || catalogLaunch(game, root, found.scan.exes);
+  if (launch?.args) note(`install ${game.k}: Steam's VR entry ${launch.exe} ${launch.args}`);
   // Steam often names an Unreal game's small launcher, which only starts its Shipping program, and a tile
   // can't start a second program: the Shipping program detection found goes first then.
   const launcher = launch && SHIPPING.test(found.exe || '') && !SHIPPING.test(launch.exe);
@@ -537,7 +573,7 @@ export async function runInstall(job, game, report) {
     steam_dir: chooseSteamDir(found.scan, exe),
     args: [recipe?.args, launch?.args, unrealVr(found.method, exe, launch?.args || '') && '-vr'].filter(Boolean).join(' '),
     overrides: recipe?.overrides || undefined,
-    graphics: await graphicsOf(root, exe),
+    ...await programOf(root, exe),
     eac: found.scan.eac || undefined,
     // The folder Ghost VR made for a download (Remove deletes it); none for a folder of the player's own.
     home: job.detail.home || before?.home || null,

@@ -17,6 +17,7 @@ static void ps5log_close(const char *why) { printf("close %s\n", why); }
 
 static char title_id[16];
 static char sandbox_app0[256];
+static char tile_runtime_root[4096]; /* the runtime's own Wine root (wine64_main.c, outside the cut block) */
 #include "tile_block.inc"
 
 int sceKernelSendNotificationRequest(int a, notify_request_t *request, size_t size, int d) {
