@@ -1121,6 +1121,194 @@ static int do_apk(void) {
   return 0;
 }
 
+// --- meta: Meta's sign-in callback from the PS5 browser ------------------------------------------------
+/* Meta's sign-in (Venture's native SSO: app data/meta.js, quest/jitmap) ends when its Continue button sends
+ * the browser to oculus://...?token=<16 hex>&blob=<...>, an address only a Quest or PC app can open. On the
+ * console the app opens Meta's page in the system browser and this waits for that address in the browser's
+ * network process (the redirect to it passes through there), read-only, the way PS5 React's BrowserCapture
+ * reads a download link (after Orbit Store): anonymous read/write non-executable pages, no writes, nothing
+ * else of the browser's kept. token= picks this sign-in's callback (Venture's own check: the first 16 hex of
+ * sha256(challenge)), so an older one in memory never counts. "waiting" each second keeps the bridge's socket
+ * (60 s timeout) open. Answers ok {"url":"oculus://..."}. */
+#define META_URL_MAX 65536
+
+/* The callback at `at` (ASCII, or UTF-16LE when wide), copied to out when it is this sign-in's: printable
+ * ASCII up to a quote, bracket or space, a query with token=<token> and a non-empty blob=. */
+static size_t meta_url(const unsigned char *at, size_t avail, int wide, const char *token, char *out) {
+  const size_t step = wide ? 2 : 1;
+  size_t n = 0;
+  for (; n < META_URL_MAX - 1 && (n + 1) * step <= avail; n++) {
+    unsigned char c = at[n * step];
+    if (wide && at[n * step + 1]) break;
+    if (c < 33 || c > 126 || c == '"' || c == '\'' || c == '<' || c == '>' || c == '`' || c == '\\') break;
+    out[n] = (char)c;
+  }
+  out[n] = 0;
+  const char *query = strchr(out, '?');
+  if (!query) return 0;
+  int token_ok = 0, blob_ok = 0;
+  for (const char *p = query + 1; *p;) {
+    const char *end = strchr(p, '&');
+    size_t len = end ? (size_t)(end - p) : strlen(p);
+    if (len == 6 + 16 && !strncmp(p, "token=", 6) && !strncmp(p + 6, token, 16)) token_ok = 1;
+    if (len > 5 && !strncmp(p, "blob=", 5)) blob_ok = 1;
+    if (!end) break;
+    p = end + 1;
+  }
+  return token_ok && blob_ok ? n : 0;
+}
+
+/* memmem, which the console's libc lacks. */
+static unsigned char *meta_find(unsigned char *from, size_t length, const unsigned char *needle, size_t needle_len) {
+  for (size_t i = 0; needle_len <= length && i <= length - needle_len; i++) {
+    unsigned char *at = memchr(from + i, needle[0], length - needle_len - i + 1);
+    if (!at) return NULL;
+    i = (size_t)(at - from);
+    if (!memcmp(at, needle, needle_len)) return at;
+  }
+  return NULL;
+}
+
+static int meta_token_ok(const char *token) {
+  if (strlen(token) != 16) return 0;
+  for (const char *c = token; *c; c++) if (!((*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'f'))) return 0;
+  return 1;
+}
+
+static int meta_answer(const char *url) {
+  static char line[META_URL_MAX + 32];
+  int length = snprintf(line, sizeof line, "ok {\"url\":\"%s\"}\n", url);
+  if (length <= 0 || length >= (int)sizeof line) return fail("meta: the address is too long");
+  for (int sent = 0; sent < length;) {
+    ssize_t count = write(STDOUT_FILENO, line + sent, (size_t)(length - sent));
+    if (count <= 0) return 1;
+    sent += (int)count;
+  }
+  return 0;
+}
+
+#ifdef GV_CONSOLE
+#include <stddef.h>
+#include <sys/user.h>
+#include <time.h>
+int sceSystemServiceLaunchWebBrowser(const char *uri, void *parameters);
+
+static time_t meta_now(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec;
+}
+
+static void meta_heartbeat(time_t *last) {
+  const time_t now = meta_now();
+  if (now != *last) { say("waiting"); *last = now; }
+}
+
+static void *meta_sysctl(int kind, int pid, size_t *size) {
+  int mib[] = {CTL_KERN, KERN_PROC, kind, pid};
+  *size = 0;
+  if (sysctl(mib, 4, NULL, size, NULL, 0) || !*size || *size > (16u << 20)) return NULL;
+  *size += *size / 4;
+  void *bytes = calloc(1, *size);
+  if (bytes && sysctl(mib, 4, bytes, size, NULL, 0)) { free(bytes); bytes = NULL; }
+  return bytes;
+}
+
+/* The browser's network process (ki_comm is cut to 19 characters). */
+static pid_t meta_browser(void) {
+  size_t size;
+  unsigned char *list = meta_sysctl(KERN_PROC_PROC, 0, &size);
+  pid_t pid = 0;
+  for (size_t at = 0; list && at + sizeof(int) <= size;) {
+    struct kinfo_proc entry;
+    int length;
+    memcpy(&length, list + at, sizeof length);
+    if (length < (int)(offsetof(struct kinfo_proc, ki_comm) + sizeof entry.ki_comm) || (size_t)length > size - at) break;
+    memset(&entry, 0, sizeof entry);
+    memcpy(&entry, list + at, (size_t)length < sizeof entry ? (size_t)length : sizeof entry);
+    if (entry.ki_pid > 0 && !strncmp(entry.ki_comm, "SceNKNetworkProc", 16)) { pid = entry.ki_pid; break; }
+    at += (size_t)length;
+  }
+  free(list);
+  return pid;
+}
+
+static int do_meta(void) {
+  const char *token = arg("token");
+  if (!meta_token_ok(token)) return fail("meta: bad token");
+  long seconds = atol(arg("seconds"));
+  if (seconds < 1 || seconds > 900) seconds = 600;
+  if (*arg("open")) {   // the Mac's console test: the app opens the page itself (Linking.openURL)
+    const int code = sceSystemServiceLaunchWebBrowser(arg("open"), NULL);
+    if (code < 0) return fail("meta: the browser didn't open (0x%08x)", (unsigned)code);
+  }
+  static const unsigned char narrow[] = "oculus://";
+  static const unsigned char wide[] = {'o',0,'c',0,'u',0,'l',0,'u',0,'s',0,':',0,'/',0,'/',0};
+  enum { CHUNK = 1 << 20, OVERLAP = 32 };
+  unsigned char *chunk = malloc(CHUNK + OVERLAP), *window = malloc(META_URL_MAX * 2);
+  char *url = malloc(META_URL_MAX);
+  if (!chunk || !window || !url) return fail("meta: out of memory");
+  const time_t deadline = meta_now() + seconds;
+  time_t beat = 0;
+  unsigned long long passes = 0, scanned = 0;
+  while (meta_now() < deadline) {
+    meta_heartbeat(&beat);
+    const pid_t pid = meta_browser();
+    size_t size = 0;
+    unsigned char *map = pid ? meta_sysctl(KERN_PROC_VMMAP, pid, &size) : NULL;
+    for (size_t at = 0; map && at + sizeof(int) <= size;) {
+      struct kinfo_vmentry entry;
+      int length;
+      memcpy(&length, map + at, sizeof length);
+      if (length < (int)offsetof(struct kinfo_vmentry, kve_path) + 1 || (size_t)length > size - at) break;
+      memset(&entry, 0, sizeof entry);
+      memcpy(&entry, map + at, (size_t)length < sizeof entry ? (size_t)length : sizeof entry);
+      at += (size_t)length;
+      const int eligible = (entry.kve_type == KVME_TYPE_DEFAULT || entry.kve_type == KVME_TYPE_SWAP) &&
+                           (entry.kve_protection & (KVME_PROT_READ | KVME_PROT_WRITE)) == (KVME_PROT_READ | KVME_PROT_WRITE) &&
+                           !(entry.kve_protection & KVME_PROT_EXEC) && !entry.kve_path[0] &&
+                           entry.kve_start >= 0x4000 && entry.kve_start < entry.kve_end;
+      if (!eligible) continue;
+      for (uint64_t from = entry.kve_start; from < entry.kve_end; from += CHUNK) {
+        meta_heartbeat(&beat);
+        size_t want = entry.kve_end - from < CHUNK + OVERLAP ? (size_t)(entry.kve_end - from) : CHUNK + OVERLAP;
+        if (kernel_proc_copyout(pid, (intptr_t)from, chunk, want) < 0) continue;
+        scanned += want;
+        for (int w = 0; w < 2; w++) {
+          const unsigned char *needle = w ? wide : narrow;
+          const size_t needle_len = w ? sizeof wide : sizeof narrow - 1;
+          for (unsigned char *hit = chunk; (hit = meta_find(hit, want - (size_t)(hit - chunk), needle, needle_len));
+               hit += needle_len) {
+            const uint64_t where = from + (uint64_t)(hit - chunk);
+            size_t span = entry.kve_end - where < META_URL_MAX * 2 ? (size_t)(entry.kve_end - where) : META_URL_MAX * 2;
+            if (kernel_proc_copyout(pid, (intptr_t)where, window, span) < 0) continue;
+            if (meta_url(window, span, w, token, url)) {
+              const int code = meta_answer(url);
+              memset(url, 0, META_URL_MAX);
+              return code;
+            }
+            if ((size_t)(hit - chunk) + needle_len >= want) break;
+          }
+        }
+      }
+    }
+    free(map);
+    passes++;
+    if (passes == 1) say("scan %llu MiB", scanned >> 20);
+    usleep(300000);
+  }
+  return fail("meta: no sign-in reached the browser in %ld s (%llu passes, %llu MiB read)", seconds, passes, scanned >> 20);
+}
+#else
+static int do_meta(void) {
+  if (!meta_token_ok(arg("token"))) return fail("meta: bad token");
+  (void)meta_url;
+  (void)meta_answer;
+  (void)meta_find;
+  return fail("meta: needs the console");
+}
+#endif
+
 int main(void) {
   signal(SIGPIPE, SIG_IGN);
   char line[PATH_MAX * 2 + 64], verb[32];
@@ -1136,7 +1324,7 @@ int main(void) {
   static const struct { const char *name; int (*run)(void); } verbs[] = {
     {"art", do_art}, {"copy", do_copy}, {"allow", do_allow}, {"remove", do_remove}, {"rmtree", do_rmtree}, {"launch", do_launch},
     {"api", do_api}, {"exports", do_exports}, {"clips", do_clips}, {"crashes", do_crashes}, {"titles", do_titles},
-    {"apk", do_apk},
+    {"apk", do_apk}, {"meta", do_meta},
   };
   for (size_t i = 0; i < sizeof verbs / sizeof verbs[0]; i++)
     if (!strcmp(verb, verbs[i].name)) return verbs[i].run();

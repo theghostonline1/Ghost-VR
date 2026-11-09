@@ -22,8 +22,9 @@ Tested on my console:
   (Settings > PS VR GAMES > Hand tracking).
 - **PC VR games:** Half-Life: Alyx, Beat Saber, Pistol Whip, The Lab, Google Earth VR.
 - **Flat PC games in VR:** Stray (UEVR), Resident Evil 7 and Resident Evil 2 (REFramework).
-- **Quest games, experimental:** Open Brush, through Venture, the Quest emulator. Bring your own
-  APK and OBB files.
+- **Quest games, experimental:** Open Brush, and Batman: Arkham Shadow up to its first loading screen,
+  through Venture, the Quest emulator. Bring your own APK and OBB files. Store games need a Meta
+  account: sign in from Settings.
 
 Everything else in the library hasn't been tried yet. That's what the beta is for.
 

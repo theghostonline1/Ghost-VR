@@ -6,6 +6,7 @@
 //           FTP or from a PC); Ghost VR checks the files and puts the VR build in beside them
 //           (or the player picks the program to start, when they know better than detection)
 //   link    type or paste a direct link to your own zip, 7z or rar of the game
+//   meta    sign in to Meta for Quest store games (data/meta.js): Meta's page in the console's browser
 import {memo, useCallback, useEffect, useMemo, useState} from 'react';
 import {View, Text, FocusScope, ScrollView, FileSystem} from '@ps5-react/core';
 import {Button, COLOR, Icon, Spinner, px} from '../ui/kit.jsx';
@@ -18,6 +19,7 @@ import {ON_CONSOLE} from '../data/console.js';
 import {DATA_DIR} from '../data/state.js';
 import {enqueue} from '../data/jobs.js';
 import {pollQrSignIn, startQrSignIn, stopQrSignIn} from '../data/steam.js';
+import {signInMeta} from '../data/meta.js';
 import {showToast} from '../app/events.js';
 import {askText} from './keyboard.jsx';
 
@@ -96,6 +98,53 @@ function SteamSignIn({game, onDone}) {
         {error ? <Text className="font-semi text-[15px] text-bad">{error}</Text> : null}
         {game ? <Text className="font-mid text-[15px] text-muted">{`After that, ${game.n} downloads from your library.`}</Text> : null}
       </View>
+    </View>
+  );
+}
+
+// --- Meta -------------------------------------------------------------------------------------
+
+const META_STEPS = {
+  start: 'Asking Meta for a sign-in…',
+  browser: 'Meta’s page is open in the browser. Sign in, or make an account there, then press Continue. ' +
+    'The browser then says it can’t open the page: that’s the sign-in arriving. Come back here.',
+  verify: 'Checking the account with Meta…',
+};
+
+function MetaSignIn({onDone}) {
+  const [step, setStep] = useState(null);
+  const [error, setError] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+  const begin = useCallback(() => { setError(null); setStep('start'); setAttempt(n => n + 1); }, []);
+  useEffect(() => {
+    if (!attempt) return undefined;
+    let live = true;
+    signInMeta({onStep: name => live && setStep(name)}).then(({alias}) => {
+      if (!live) return;
+      showToast(`Signed in to Meta as ${alias}`);
+      onDone();
+    }, err => { if (live) { setError(err.message); setStep(null); } });
+    return () => { live = false; };
+  }, [attempt, onDone]);
+  return (
+    <View className="w-[760px] gap-[16px]">
+      <Text className="font-heavy text-[26px] text-snow">Sign in to Meta</Text>
+      <Text className="font-inter text-[16px] leading-[24px] text-soft">
+        Quest store games need a Meta account to start, as on a Quest. The sign-in stays on this console and covers every
+        Quest game. A game you don’t own on that account may stop at Meta’s ownership check.
+      </Text>
+      {step ? (
+        <View className="flex-row gap-[14px] items-center">
+          <Spinner />
+          <Text className="flex-1 font-mid text-[16px] leading-[24px] text-snow">{META_STEPS[step]}</Text>
+        </View>
+      ) : null}
+      {error ? <Text className="font-semi text-[15px] text-bad">{error}</Text> : null}
+      {!step ? (
+        <View className="flex-row gap-[12px]">
+          <Button primary icon="globe" label={error ? 'Try again' : 'Open Meta’s page'} onPress={begin} autoFocus />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -264,6 +313,7 @@ export function AddScreen({params, hide, covered}) {
             </View>
           ) : null}
           {params.mode === 'steam' ? <SteamSignIn game={game} onDone={signedIn} />
+            : params.mode === 'meta' ? <MetaSignIn onDone={close} />
             : params.mode === 'folder' ? <FolderPicker game={game} onPicked={close} />
               : <LinkEntry game={game} onDone={close} />}
         </View>

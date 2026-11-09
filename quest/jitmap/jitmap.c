@@ -41,6 +41,7 @@
  * code runs. Nothing else in the process is touched.
  */
 #include <windows.h>
+#include <wincrypt.h>
 
 #define SLOTS 2048
 #define POOL_ALIGN ((SIZE_T)64 << 10)
@@ -708,6 +709,172 @@ static BOOL WINAPI hook_WriteFile(HANDLE file, LPCVOID data, DWORD bytes, LPDWOR
     return real_WriteFile(file, data, bytes, written, overlapped);
 }
 
+/* Ghost VR's Meta sign-in (app data/meta.js) in this tile's Venture data. Store games start Meta's platform,
+ * which in Venture needs a signed-in account (without one its init fails "unauthenticated" and Batman: Arkham
+ * Shadow stops at its terms page). The app keeps one sign-in in <data>/meta: `account` (the key), session.json
+ * (Venture's SecretStore v2 contents) and index.json (its account index). At every start this copies them into
+ * %LOCALAPPDATA%\Venture\accounts, so every Quest tile has the account; with no sign-in, the accounts there go
+ * (Venture would adopt a session file left without an index). The session file is the contents behind
+ * META_MAGIC: Venture reads it through CryptUnprotectData, which hook_CryptUnprotectData answers for that
+ * marker (DPAPI under Wine is a key made from the user name; nothing to call from DllMain). */
+#define META_MAGIC "GVMETA1\n"
+#define META_DIR L"Z:\\data\\ghostvr\\meta"
+static BOOL (WINAPI *real_CryptUnprotectData)(DATA_BLOB *, LPWSTR *, DATA_BLOB *, PVOID, CRYPTPROTECT_PROMPTSTRUCT *, DWORD, DATA_BLOB *);
+
+static BOOL WINAPI hook_CryptUnprotectData(DATA_BLOB *in, LPWSTR *description, DATA_BLOB *entropy, PVOID reserved,
+                                           CRYPTPROTECT_PROMPTSTRUCT *prompt, DWORD flags, DATA_BLOB *out)
+{
+    const DWORD magic = sizeof(META_MAGIC) - 1;
+    if (in && out && in->pbData && in->cbData > magic && !memcmp(in->pbData, META_MAGIC, magic)) {
+        DWORD n = in->cbData - magic;
+        out->pbData = LocalAlloc(LMEM_FIXED, n);
+        if (!out->pbData) return FALSE;
+        CopyMemory(out->pbData, in->pbData + magic, n);
+        out->cbData = n;
+        if (description) *description = NULL;
+        return TRUE;
+    }
+    return real_CryptUnprotectData ? real_CryptUnprotectData(in, description, entropy, reserved, prompt, flags, out) : FALSE;
+}
+
+static DWORD meta_read(const WCHAR *path, char *buffer, DWORD capacity)
+{
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    DWORD got = 0;
+    if (file == INVALID_HANDLE_VALUE) return 0;
+    if (!ReadFile(file, buffer, capacity, &got, NULL)) got = 0;
+    real_CloseHandle(file);
+    return got < capacity ? got : 0;
+}
+
+static BOOL meta_write(const WCHAR *path, const void *head, DWORD head_size, const void *body, DWORD body_size)
+{
+    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD n;
+    BOOL ok;
+    if (file == INVALID_HANDLE_VALUE) return FALSE;
+    ok = (!head_size || (WriteFile(file, head, head_size, &n, NULL) && n == head_size)) &&
+         WriteFile(file, body, body_size, &n, NULL) && n == body_size;
+    real_CloseHandle(file);
+    return ok;
+}
+
+static BOOL meta_key(const WCHAR *name)
+{
+    int i;
+    for (i = 0; i < 12; i++)
+        if (!((name[i] >= L'0' && name[i] <= L'9') || (name[i] >= L'a' && name[i] <= L'f'))) return FALSE;
+    return name[12] == 0;
+}
+
+/* Venture copies a game's expansion and asset files into <game>\.obb\<account> when the console can't
+ * hard-link them (prospero-win can't: 26 GB, half an hour, for Arkham Shadow), and keys the view and its
+ * records by account. Signing in or out would copy it all again, so the view another account made moves
+ * to this one: same files, same file ids, so Venture's copy records still match. */
+static void meta_view(const WCHAR *account)
+{
+    const WCHAR *line = GetCommandLineW(), *at = line ? wcsstr(line, L"--game") : NULL;
+    WCHAR game[MAX_PATH], views[MAX_PATH + 16], from[MAX_PATH + 64], to[MAX_PATH + 64];
+    WIN32_FIND_DATAW found;
+    HANDLE search;
+    int n = 0;
+    DWORD attributes;
+    char text[160];
+
+    if (!at) return;
+    for (at += 6; *at == L' ' || *at == L'='; at++) {}
+    if (*at == L'"') for (at++; *at && *at != L'"' && n < MAX_PATH - 1; at++) game[n++] = *at;
+    else for (; *at && *at != L' ' && n < MAX_PATH - 1; at++) game[n++] = *at;
+    game[n] = 0;
+    if (!n) return;
+    wsprintfW(views, L"%s\\.obb", game);
+    wsprintfW(to, L"%s\\%s", views, account);
+    attributes = GetFileAttributesW(to);
+    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) return;
+    wsprintfW(from, L"%s\\*", views);
+    search = FindFirstFileW(from, &found);
+    if (search == INVALID_HANDLE_VALUE) return;
+    do {
+        static const WCHAR *const sidecars[] = { L".copies.json", L".published.json" };
+        unsigned i;
+        if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !lstrcmpW(found.cFileName, account) ||
+            (lstrcmpW(found.cFileName, L"local") && !meta_key(found.cFileName))) continue;
+        wsprintfW(from, L"%s\\%s", views, found.cFileName);
+        if (!MoveFileW(from, to)) break;
+        for (i = 0; i < 2; i++) {
+            WCHAR a[MAX_PATH + 64], b[MAX_PATH + 64];
+            wsprintfW(a, L"%s\\%s%s", views, found.cFileName, sidecars[i]);
+            wsprintfW(b, L"%s\\%s%s", views, account, sidecars[i]);
+            DeleteFileW(b);
+            MoveFileW(a, b);
+        }
+        wsprintfA(text, "jitmap: expansion-file copy moved from %ls to %ls", found.cFileName, account);
+        log_line(text);
+        break;
+    } while (FindNextFileW(search, &found));
+    FindClose(search);
+}
+
+static void meta_sync(void)
+{
+    static char session[65536], index[16384];
+    char key_text[32], text[160];
+    WCHAR local[MAX_PATH], accounts[MAX_PATH + 32], path[MAX_PATH + 96], key[16];
+    DWORD key_size = meta_read(META_DIR L"\\account", key_text, sizeof key_text), session_size, index_size;
+    int i;
+
+    if (!GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH)) return;
+    wsprintfW(accounts, L"%s\\Venture\\accounts", local);
+    for (i = 0; i < 12 && i < (int)key_size; i++) key[i] = (WCHAR)(unsigned char)key_text[i];
+    key[i] = 0;
+    session_size = meta_read(META_DIR L"\\session.json", session, sizeof session);
+    index_size = meta_read(META_DIR L"\\index.json", index, sizeof index);
+    if (key_size >= 12 && meta_key(key) && session_size && index_size) {
+        wsprintfW(path, L"%s\\Venture", local);
+        CreateDirectoryW(path, NULL);
+        CreateDirectoryW(accounts, NULL);
+        wsprintfW(path, L"%s\\%s", accounts, key);
+        CreateDirectoryW(path, NULL);
+        wsprintfW(path, L"%s\\%s\\session.dpapi", accounts, key);
+        if (meta_write(path, META_MAGIC, sizeof(META_MAGIC) - 1, session, session_size)) {
+            wsprintfW(path, L"%s\\index.json", accounts);
+            meta_write(path, NULL, 0, index, index_size);
+            wsprintfA(text, "jitmap: Meta account %ls from Ghost VR's sign-in", key);
+        } else {
+            wsprintfA(text, "jitmap: Meta account %ls could not be written (%lu)", key, GetLastError());
+        }
+        log_line(text);
+        meta_view(key);
+        SecureZeroMemory(session, sizeof session);
+        return;
+    }
+    /* Signed out: the accounts Ghost VR put here go, and Venture runs with none ("local"). */
+    {
+        WIN32_FIND_DATAW found;
+        HANDLE search;
+        unsigned removed = 0;
+        wsprintfW(path, L"%s\\*", accounts);
+        search = FindFirstFileW(path, &found);
+        if (search != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !meta_key(found.cFileName)) continue;
+                wsprintfW(path, L"%s\\%s\\session.dpapi", accounts, found.cFileName);
+                DeleteFileW(path);
+                wsprintfW(path, L"%s\\%s", accounts, found.cFileName);
+                removed += RemoveDirectoryW(path) != 0;
+            } while (FindNextFileW(search, &found));
+            FindClose(search);
+        }
+        wsprintfW(path, L"%s\\index.json", accounts);
+        DeleteFileW(path);
+        if (removed) {
+            wsprintfA(text, "jitmap: no Meta sign-in in Ghost VR; %u account(s) removed", removed);
+            log_line(text);
+        }
+    }
+    meta_view(L"local");
+}
+
 static const struct {
     const char *name;
     void *hook;
@@ -724,6 +891,7 @@ static const struct {
     { "WriteProcessMemory", hook_WriteProcessMemory, (void **)&real_WriteProcessMemory },
     { "AddVectoredExceptionHandler", hook_AddVectoredExceptionHandler, (void **)&real_AddVectoredExceptionHandler },
     { "WriteFile", hook_WriteFile, (void **)&real_WriteFile },
+    { "CryptUnprotectData", hook_CryptUnprotectData, (void **)&real_CryptUnprotectData },
 };
 #define HOOKS (sizeof(hooks) / sizeof(*hooks))
 
@@ -840,6 +1008,16 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
         SetEnvironmentVariableA("VENTURE_JIT_PTC", "0");
         log_line("jitmap: VENTURE_JIT_PTC=0 (portable block cache off)");
     }
+    /* The guest is a Quest 3 (Venture's device identity), so it gets a Quest 3's eye size. By default
+     * Venture hands games the host's recommendation, and PS5XR's is 3400x3468 (the 2000x2040 panel x1.7
+     * for the lenses): 2.6x the pixels the game was tuned for, with Meta's foveated (subsampled) images
+     * given back full size. Batman: Arkham Shadow's loading screen ran 17-20 fps GPU-bound (23 ms) at it.
+     * 2064x2208 is Quest 3's own recommended eye buffer (display_override.h: per-eye size). */
+    if (!GetEnvironmentVariableA("VENTURE_RESOLUTION", text, sizeof text)) {
+        SetEnvironmentVariableA("VENTURE_RESOLUTION", "2064x2208");
+        log_line("jitmap: VENTURE_RESOLUTION=2064x2208 (Quest 3 eye size)");
+    }
+    meta_sync();
     wsprintfA(text, "jitmap: %u imports patched, %u hooked functions not imported", patched, missing);
     log_line(text);
     return TRUE;

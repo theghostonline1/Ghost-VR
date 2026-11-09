@@ -8,7 +8,8 @@
 #   - venture-runtime.exe: its guest arena at 384 GiB and the jitmap import (venture_patch.py)
 #   - ghostvr_jitmap.dll: JIT memory from one pool, same-process WriteProcessMemory, a capped log, the
 #     APK conversion in the game's JVM, the portable block cache off (jitmap/jitmap.c, jitmap/convert.c;
-#     cache off: research/09-smp-launch-hook.md)
+#     cache off: research/09-smp-launch-hook.md), a Quest 3 eye size (VENTURE_RESOLUTION), and the
+#     app's Meta sign-in copied into each tile's Venture accounts (app data/meta.js)
 #   - java/ghostvr-quest.jar: Venture's converter steps run in-process (java/com/venture/dex)
 #   Its launcher (venture.exe) and WebView2 stay out: a tile starts venture-runtime.exe directly.
 # Needs curl, unzip, x86_64-w64-mingw32-gcc, a JDK 21 (javac, jar) and about 400 MB free.
@@ -19,7 +20,7 @@ zip_sha=${VENTURE_ZIP_SHA256:-15626d2e5154ea7fe86779f19188e98a0bf162cf77ebacb692
 jdk=${JAVA_HOME:-/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home}
 out=$here/out/venture-0201
 work=${WORK:-$(mktemp -d)}
-build=gv3
+build=gv4
 
 mkdir -p "$work"
 [[ -f $work/Venture-windows64.zip ]] || curl -fsSL -o "$work/Venture-windows64.zip" "$url"
@@ -48,7 +49,8 @@ $build
 Venture 0.2.0.1 (github.com/Villagers654/Venture, GPL-3.0) for Ghost VR on the PS5, changed as follows.
 Source of the changes: quest/ in Ghost VR's repository (theghostonline.dev/theghostonline/Ghost-VR):
 venture_patch.py (venture-runtime.exe: guest arena 384 GiB, an import of ghostvr_jitmap.dll),
-jitmap/ (ghostvr_jitmap.dll, which also turns off the portable block cache: VENTURE_JIT_PTC=0) and java/ (ghostvr-quest.jar, from Venture's own ApkCache.java).
+jitmap/ (ghostvr_jitmap.dll, which also turns off the portable block cache: VENTURE_JIT_PTC=0, sets a Quest 3 eye size:
+VENTURE_RESOLUTION=2064x2208, and gives Venture the Ghost VR app's Meta sign-in) and java/ (ghostvr-quest.jar, from Venture's own ApkCache.java).
 Venture's source for this version: https://github.com/Villagers654/Venture/tree/v0.2.0.1
 Venture-windows64.zip sha256 $got
 EOF

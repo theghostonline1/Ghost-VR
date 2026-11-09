@@ -24,6 +24,7 @@ import {launch} from '../data/launch.js';
 import {isFavourite, note, prefs, setPref, subscribe, toggleFavourite, isSwapped, toggleSwapped, sentReports, rememberReport, forgetReport} from '../data/state.js';
 import {writeGameProfiles} from '../data/tgovr.js';
 import {steamState, subscribeSteam} from '../data/steam.js';
+import {metaState, subscribeMeta} from '../data/meta.js';
 import {sendWorks, sentWorks, subscribeWorks} from '../data/works.js';
 import {drives, preferredDrive} from '../data/drives.js';
 import {ALWAYS_SENT, INSTALL_PROBLEM, LOG_ABOUT, PROBLEMS, REPORTS_PAGE, collectLogs, deleteReport, ebootInfo, lastRun, sendReport} from '../data/reports.js';
@@ -54,7 +55,7 @@ const HOW = {
 const OTHER_HOW = {
   viveport: 'A Viveport game. Add your own copy and Ghost VR runs it like a SteamVR game.',
   libovr: 'This game only speaks the Oculus SDK, which Ghost VR can’t run yet.',
-  quest: 'A Quest game. Add your own APK and its OBB files with Add from a folder, and Ghost VR runs it in Venture, the Quest emulator.',
+  quest: 'A Quest game. Add your own APK and its OBB files with Add from a folder, and Ghost VR runs it in Venture, the Quest emulator. Store games also need a Meta account.',
   mod: 'This game needs a community VR mod that Ghost VR doesn’t install. Add the game with the mod in place to try it.',
 };
 
@@ -73,7 +74,7 @@ const PC_FIX = [
 const PC_EXTRA = {
   uevr: 'UEVR joins the game once it has started. Give the menu a few seconds to come up in the headset.',
   realvr: 'R.E.A.L. VR’s files have to be in the game’s folder before you add it.',
-  quest: 'The first start turns the game’s Java into a form the PS5 can run and can take a minute. Put the OBB files beside the APK, as a Quest keeps them.',
+  quest: 'The first start turns the game’s Java into a form the PS5 can run and copies its data files once, so it can take a while. Keep the OBB files beside the APK or in a folder named after the game’s package, as a Quest and most releases keep them. Store games need a Meta account: Sign in to Meta.',
 };
 const GUIDE = {
   psvr: {
@@ -342,6 +343,7 @@ export function GameScreen({params, hide, covered}) {
   useVersion(subscribe);
   useVersion(subscribeWorks);
   const steam = useSyncExternalStore(subscribeSteam, steamState);
+  const meta = useSyncExternalStore(subscribeMeta, metaState);
   const [asking, setAsking] = useState(false);
   const closeAsking = useCallback(() => setAsking(false), []);
   const [reporting, setReporting] = useState(false);
@@ -408,6 +410,11 @@ export function GameScreen({params, hide, covered}) {
     }
     buttons.push(<Button key="folder" focusKey="act-folder" icon="folder" label="Add from a folder" autoFocus={!buttons.length} onPress={() => nav.push('add', {key: game.k, mode: 'folder'})} />);
     buttons.push(<Button key="link" focusKey="act-link" icon="link" label="Paste a link" onPress={() => nav.push('add', {key: game.k, mode: 'link'})} />);
+  }
+  // Quest store games start Meta's platform, which needs an account (data/meta.js): one sign-in for all of them.
+  if (game.t === 'quest' && !meta) {
+    buttons.push(<Button key="meta" focusKey="act-meta" icon="person" label="Sign in to Meta" autoFocus={!buttons.length}
+      onPress={() => nav.push('add', {mode: 'meta'})} />);
   }
   // Played here and not a PS VR2 game (those work on their own): the player can say it works.
   if (info && !job && game.t !== 'ps5vr' && !sentWorks(game.k)) {

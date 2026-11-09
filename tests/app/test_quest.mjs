@@ -91,8 +91,10 @@ const plan = JSON.parse(text(join(folder, 'plan.json')));
 expect('the method is quest, the APK its program', record.method === 'quest' && record.exe === 'base.apk');
 expect('plan.json: package and version from the APK', plan.package === 'org.khronos.openxr.hello_xr.vulkan' &&
   plan.versionCode === 1065 && plan.version === '1.1.65' && plan.source === 'import');
-expect('plan.json: the APK and its OBB', JSON.stringify(plan.files) === JSON.stringify([{kind: 'apk', name: 'base.apk'},
-  {kind: 'obb', name: 'main.1065.org.khronos.openxr.hello_xr.vulkan.obb'}]));
+const sizeOf = name => statSync(join(folder, name)).size;
+expect('plan.json: the APK and its OBB, with their sizes', JSON.stringify(plan.files) === JSON.stringify([
+  {kind: 'apk', name: 'base.apk', size: sizeOf('base.apk')},
+  {kind: 'obb', name: 'main.1065.org.khronos.openxr.hello_xr.vulkan.obb', size: sizeOf('main.1065.org.khronos.openxr.hello_xr.vulkan.obb')}]));
 expect('the record lists plan.json as ours', record.files.some(file => file.path === 'plan.json' && !file.original));
 expect('the version recorded', record.version === '1.1.65');
 const entry = makeEntry(GAME, {...record, tile: 'FAKE79010'}, '/data/ghostvr/runtime');
@@ -104,6 +106,52 @@ record = await runInstall({source: 'vr', state: 'running', detail: {path: folder
 expect("a plan Venture wrote itself stays", JSON.parse(text(join(folder, 'plan.json'))).source === 'meta');
 restoreFolder(folder);
 expect('Remove keeps the APK', existsSync(join(folder, 'base.apk')));
+
+// A release that keeps the data the way a Quest does (Batman: Arkham Shadow's: the APK beside a
+// <package> folder with its OBBs and asset files): the APK moves in beside them, every file there is in
+// the plan by its bare name (Venture refuses paths), and Remove moves the APK back.
+const PKG = 'org.khronos.openxr.hello_xr.vulkan';
+const OBB = `main.1065.${PKG}.obb`;
+const release = join(temp, 'games', 'release');
+mkdirSync(join(release, PKG), {recursive: true});
+cpSync(join(here, 'samples/quest-apk/base.apk'), join(release, `${PKG}.apk`));
+cpSync(join(here, 'samples/quest-apk', OBB), join(release, PKG, OBB));
+for (const name of ['scenes_all.bundle', 'Audio_en-US.obb', 'DRM1.mp4', 'venture.log']) writeFileSync(join(release, PKG, name), 'x');
+mkdirSync(join(release, PKG, '.obb', 'local'), {recursive: true});
+record = await runInstall({source: 'folder', state: 'running', detail: {path: release}}, GAME, () => {});
+const inside = `${PKG}/${PKG}.apk`;
+const releasePlan = () => JSON.parse(text(join(release, PKG, 'plan.json')));
+expect('release: the APK moved in beside its data', record.exe === inside && existsSync(join(release, inside)) &&
+  !existsSync(join(release, `${PKG}.apk`)));
+const kinds = Object.fromEntries(releasePlan().files.map(file => [file.name, file.kind]));
+const sorted = object => JSON.stringify(Object.entries(object).sort(([x], [y]) => (x < y ? -1 : 1)));
+expect('release: plan.json names the APK, the expansion file and the asset files', sorted(kinds) === sorted({
+  [`${PKG}.apk`]: 'apk', [OBB]: 'obb', 'Audio_en-US.obb': 'asset', 'DRM1.mp4': 'asset', 'scenes_all.bundle': 'asset'}));
+expect('release: no paths, no log, no plan in the plan', releasePlan().files.every(file => !file.name.includes('/') &&
+  file.name !== 'venture.log' && file.name !== 'plan.json'));
+expect('release: every file has its size', releasePlan().files.every(file => file.size === statSync(join(release, PKG, file.name)).size) &&
+  releasePlan().files.filter(file => file.kind === 'asset').every(file => file.size > 0));
+expect('release: the move is recorded as the game\'s own file', record.files.some(file => file.path === inside &&
+  file.original && file.moved === `${PKG}.apk`));
+const releaseEntry = makeEntry(GAME, {...record, tile: 'FAKE79011'}, '/data/ghostvr/runtime');
+expect('release: Venture gets the data folder', releaseEntry.args.includes(`--game "Z:${join(release, PKG).replace(/\//g, '\\')}"`));
+writeFileSync(join(release, PKG, 'extra_assets_all.bundle'), 'x');
+record = await runInstall({source: 'vr', state: 'running', detail: {path: release}}, GAME, () => {});
+expect('release: a reinstall keeps the APK where it is and rewrites our plan', record.exe === inside &&
+  releasePlan().files.some(file => file.name === 'extra_assets_all.bundle'));
+expect('release: a reinstall still knows the move', record.files.some(file => file.path === inside && file.moved));
+restoreFolder(release);
+expect('release: Remove moves the APK back and takes the plan', existsSync(join(release, `${PKG}.apk`)) &&
+  !existsSync(join(release, inside)) && !existsSync(join(release, PKG, 'plan.json')) && existsSync(join(release, PKG, OBB)));
+
+// The Android/obb/<package> layout a Quest pull leaves: found there too.
+const pulled = join(temp, 'games', 'pulled');
+mkdirSync(join(pulled, 'Android', 'obb', PKG), {recursive: true});
+cpSync(join(here, 'samples/quest-apk/base.apk'), join(pulled, 'base.apk'));
+cpSync(join(here, 'samples/quest-apk', OBB), join(pulled, 'Android', 'obb', PKG, OBB));
+record = await runInstall({source: 'folder', state: 'running', detail: {path: pulled}}, GAME, () => {});
+expect('Android/obb: the APK joins its OBB', record.exe === `Android/obb/${PKG}/base.apk` &&
+  JSON.parse(text(join(pulled, 'Android', 'obb', PKG, 'plan.json'))).files.map(file => file.kind).join() === 'apk,obb');
 
 // A pasted link to an APK (Open Brush's own release page): kept as a file, not unpacked.
 const linked = await runInstall({source: 'link', state: 'running',

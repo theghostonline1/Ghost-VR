@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
-// Settings: the Steam account, how the app sounds and feels (sounds, vibration, background motion,
+// Settings: the Steam and Meta accounts, how the app sounds and feels (sounds, vibration, background motion,
 // the controller's light), where downloads go (its own page, as Playden's Games storage), and About.
 import {memo, useCallback, useEffect, useState, useSyncExternalStore} from 'react';
 import {View, Text, Image, FocusScope, ScrollView} from '@ps5-react/core';
@@ -15,6 +15,7 @@ import {osdOn, refreshSound, setOsd} from '../data/tiles.js';
 import {handsOn, setHands, setTgovrAutoload, tgovrAutoload} from '../data/tgovr.js';
 import {chooseDrive, drives, preferredDrive} from '../data/drives.js';
 import {signOutSteam, steamState, subscribeSteam} from '../data/steam.js';
+import {metaState, signOutMeta, subscribeMeta} from '../data/meta.js';
 import {showToast} from '../app/events.js';
 import donateQr from '../../assets/donate-qr.png';
 import {BETA, VERSION_LABEL} from '../version.js';
@@ -79,6 +80,7 @@ export function SettingsScreen({hide, covered}) {
   const nav = useNav();
   const state = useSyncExternalStore(subscribe, getState);
   const steam = useSyncExternalStore(subscribeSteam, steamState);
+  const meta = useSyncExternalStore(subscribeMeta, metaState);
   const [target, setTarget] = useState(null);
   useEffect(() => { if (!hide && !covered) setTarget(preferredDrive(drives())); }, [hide, covered, state.prefs.installTo]);
   const toggle = useCallback(key => setPref(key, !state.prefs[key]), [state.prefs]);
@@ -127,6 +129,14 @@ export function SettingsScreen({hide, covered}) {
                 setHandsState(on);
                 showToast(on ? 'Hand tracking on from the next PS VR game you start' : 'Hand tracking off');
               }} />
+            <Heading>QUEST GAMES</Heading>
+            {meta ? (
+              <Row icon="person" label={`Meta: signed in as ${meta.alias}`} detail="Press to sign out of Meta on this console"
+                focusKey="set-meta" onPress={() => { signOutMeta(); showToast('Signed out of Meta'); }} />
+            ) : (
+              <Row icon="person" label="Sign in to Meta" detail="Store games like Batman: Arkham Shadow need it to start" focusKey="set-meta"
+                onPress={() => nav.push('add', {mode: 'meta'})} />
+            )}
             <Heading>PC GAMES</Heading>
             <Row icon="audio" label="Game sound on the TV too" detail="Off: only in the headset (or the controller with nothing plugged in)" on={!!prefs.tvSound}
               focusKey="set-tvsound" onPress={() => {

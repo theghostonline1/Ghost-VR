@@ -486,29 +486,92 @@ async function putVr(job, game, root, found, report) {
   else if (found.method === 'uevr') version = await putUevr(job, game, root, found, update, report, placed);
   else if (found.method === 'realvr') exe = await putRealVr(job, game, root, found, update, placed);
   else if (found.method === 'mod') version = await putMod(job, game, root, found, update, report, placed);
-  else if (found.method === 'quest') version = await putQuest(game, root, found, placed);
+  else if (found.method === 'quest') ({version, exe} = await putQuest(game, root, found, placed));
   return {placed, version, exe};
 }
 
+/** Android's expansion file name, [main|patch].<version>.<package>.obb (Venture's store.h expansion_name). */
+const QUEST_PLAN_KEYS = ['source', 'package', 'version', 'versionCode', 'files'];
+const expansionName = (name, pkg) => new RegExp(`^(main|patch)\\.\\d+\\.${pkg.replace(/\./g, '\\.')}\\.obb$`, 'i').test(name);
+
+/** The folder of a Quest game's data, where Venture's own import looks (library/import.cpp add_data): a
+ * folder named after the package, the APK's own or one below it (<package>/ in a release, Android/obb/
+ * <package> from a Quest). Null when there is none: then only expansion files beside the APK count. */
+function questDataDir(root, home, pkg) {
+  if ((home || root).split('/').pop() === pkg) return home;
+  let level = [home];
+  for (let depth = 0; depth < 3 && level.length; depth += 1) {
+    const next = [];
+    for (const dir of level) {
+      for (const entry of list(join(root, dir) || root)) {
+        if (!entry.isDirectory || entry.name.startsWith('.')) continue;
+        if (entry.name === pkg) return join(dir, entry.name);
+        next.push(join(dir, entry.name));
+      }
+    }
+    level = next;
+  }
+  return null;
+}
+
 /** A Quest game's plan.json, the file Venture reads an installed game from (store.h, process.cpp): the
- * package (from the APK's manifest, gv-tool apk), the APK, and its OBBs beside it. A folder Venture
- * made itself (venture-cli install, Import) already has one, and it stays. */
+ * package (from the APK's manifest, gv-tool apk), the APK, and its data. Venture takes only bare names
+ * in the install folder (the APK, OBBs and asset files side by side, like its own installs), so when the
+ * data sits in a <package> folder (Batman: Arkham Shadow's release: the APK beside com.camouflaj.manta/
+ * with its OBBs and 88 asset files), the APK moves in beside it and Remove moves it back. Files there that
+ * aren't expansion files are the game's asset files (Meta's downloadable bundles); Venture gives each a
+ * stable id and publishes it with the OBBs. A folder Venture made itself (venture-cli install, Import)
+ * already has its plan, and it stays. Returns the version and the APK's path. */
 async function putQuest(game, root, found, placed) {
-  const home = dirOf(found.exe);
-  const plan = join(home, 'plan.json');
   const info = await tool('apk', {path: `${root}/${found.exe}`});
   if (!info?.package) throw new Error(`${found.exe} isn’t an Android app Ghost VR can read`);
   if (!info.arm64 && !info.armv7) throw new Error(`${found.exe} has no ARM program for a Quest`);
-  if (!FileSystem.exists(`${root}/${plan}`)) {
-    const files = [{kind: 'apk', name: found.exe.slice(home ? home.length + 1 : 0)},
-      ...questObbs(found.scan, found.exe).map(name => ({kind: 'obb', name}))];
+  let exe = found.exe;
+  const apkName = exe.split('/').pop();
+  const data = questDataDir(root, dirOf(exe), info.package);
+  const movedBefore = (found.before?.files || []).find(file => file.moved && file.path === exe);
+  if (movedBefore) placed.push(movedBefore);
+  if (data !== null && data !== dirOf(exe)) {
+    const target = join(data, apkName);
+    if (FileSystem.exists(`${root}/${target}`)) throw new Error(`${data} already has a file named ${apkName}`);
+    FileSystem.rename(`${root}/${exe}`, `${root}/${target}`);
+    placed.push({path: target, original: true, moved: exe});
+    note(`install ${game.k}: ${exe} moved in beside its data, ${target}`);
+    exe = target;
+  }
+  const home = dirOf(exe);
+  const plan = join(home, 'plan.json');
+  // Ours, so rewritten (new files in the folder): listed as ours and still in our shape. Venture's own
+  // plans (an import or a store install) carry appId, binaryId and the rest, and stay.
+  const ours = (found.before?.files || []).some(file => file.path === plan && !file.original) && (() => {
+    try {
+      const old = JSON.parse(FileSystem.readFile(`${root}/${plan}`));
+      return old.source === 'import' && Object.keys(old).every(key => QUEST_PLAN_KEYS.includes(key));
+    } catch {
+      return false;
+    }
+  })();
+  // Our plan from before the APK moved in (it listed the APK alone) goes.
+  for (const file of found.before?.files || [])
+    if (!file.original && /(^|\/)plan\.json$/.test(file.path) && file.path !== plan) clear(`${root}/${file.path}`);
+  if (!FileSystem.exists(`${root}/${plan}`) || ours) {
+    const skip = name => name.startsWith('.') || name === apkName || name === 'plan.json' || name === 'venture.log' ||
+      name === GAME_FILE || /\.(part|apk)$/i.test(name) || name.endsWith(ORIGINAL);
+    // Sizes too: Venture refuses an asset with none ("Invalid asset catalog", asset_service.cpp).
+    const sizes = new Map(list(join(root, home) || root).filter(entry => !entry.isDirectory).map(entry => [entry.name, entry.size || 0]));
+    const files = [{kind: 'apk', name: apkName, size: sizes.get(apkName) || 0}, ...(data === null
+      ? questObbs(found.scan, found.exe).map(name => ({kind: 'obb', name, size: sizes.get(name) || 0}))
+      : [...sizes].filter(([name]) => !skip(name))
+        .map(([name, size]) => ({kind: expansionName(name, info.package) ? 'obb' : 'asset', name, size})))];
     FileSystem.writeFile(`${root}/${plan}`, `${JSON.stringify({source: 'import', package: info.package,
       version: info.versionName || '', versionCode: info.versionCode || 0, files})}\n`, {sync: true});
     FileSystem.chmod(`${root}/${plan}`, 0o666);
     placed.push({path: plan, original: false});
+    const counts = files.reduce((n, file) => ({...n, [file.kind]: (n[file.kind] || 0) + 1}), {});
+    note(`install ${game.k}: plan.json ${Object.entries(counts).map(([kind, n]) => `${n} ${kind}`).join(', ')}`);
   }
   note(`install ${game.k}: Quest app ${info.package} ${info.versionName} (${info.versionCode})`);
-  return info.versionName || String(info.versionCode || '');
+  return {version: info.versionName || String(info.versionCode || ''), exe};
 }
 
 // Steam's program for a game Ghost VR downloaded from Steam (gv_steam.cpp writes it).
@@ -616,7 +679,8 @@ export async function runInstall(job, game, report) {
   if (moved) restoreFolder(root);
   const before = moved ? {...earlier, files: [], version: null} : earlier;
   const {placed, version, exe: named} = await putVr(job, game, root, {...found, exe: chosen, before}, report);
-  const exe = picked || gameData(game.k).exe || named || chosen;
+  // A Quest APK may have moved in beside its data (putQuest): its new place wins over the pick.
+  const exe = (found.method === 'quest' && named) || picked || gameData(game.k).exe || named || chosen;
   const record = {key: game.k, name: game.n, exe, picked_exe: picked || undefined, method: found.method, source: before?.source || job.source, dir: root,
     steam_dir: chooseSteamDir(found.scan, exe),
     args: [recipe?.args, launch?.args, unrealVr(found.method, exe, launch?.args || '') && '-vr'].filter(Boolean).join(' '),
@@ -642,6 +706,11 @@ export function restoreFolder(root) {
   if (!record) return;
   for (const file of [...record.files].reverse()) {
     const target = `${root}/${file.path}`;
+    // A file of the game's that Ghost VR moved (a Quest APK, in beside its data) goes back.
+    if (file.moved) {
+      if (FileSystem.exists(target) && !FileSystem.exists(`${root}/${file.moved}`)) FileSystem.rename(target, `${root}/${file.moved}`);
+      continue;
+    }
     clear(target);
     if (file.original && FileSystem.exists(`${target}${ORIGINAL}`)) FileSystem.rename(`${target}${ORIGINAL}`, target);
     // Folders that held only our files go too.
