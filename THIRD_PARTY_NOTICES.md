@@ -13,7 +13,7 @@ https://github.com/half144/ps5-react
 | Component | Where | License |
 | --- | --- | --- |
 | PS5 React runtime and QuickJS | the title's `eboot.bin`; its own notices are in the title's `notices/` | GPL-3.0-or-later with the PS5 React attribution term; MIT |
-| Playden's Steam client (sign-in, app info, depot download), from [leolobato/playden-ps5](https://github.com/leolobato/playden-ps5) commit 99e7d17, ported | `engine/playden/` | MIT |
+| Playden's Steam client (sign-in, app info, depot download), from [leolobato/playden-ps5](https://github.com/leolobato/playden-ps5) commit 99e7d17, ported | `engine/playden/` | GPL-3.0-or-later; `content_language.*` and `title_allow_list.h` MIT |
 | QR Code generator library, Copyright (c) Project Nayuki | `engine/playden/` | MIT |
 | LZMA SDK 24.09 (Igor Pavlov) | `engine/playden/` | public domain |
 | zstd 1.5.6 headers (Meta Platforms) | `engine/playden/` | BSD-3-Clause |
