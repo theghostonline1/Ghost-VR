@@ -183,16 +183,36 @@ Flat2VR packs and other VR mods are in the list too, but haven't been tested yet
 Ghost VR can run Meta Quest games. A Quest game is an Android app, so Ghost VR runs it in
 **Venture**, the Quest emulator, and Venture talks to PS VR2 the way a PC game does.
 
-> **Experimental.** Open Brush, the free painting app, runs on the console at a steady 40 frames a second once it has warmed up. Other Quest games haven't been tried yet. Tell me how yours goes with **Report a problem**.
+> **Experimental.** Open Brush, the free painting app, runs on the console at about 54 frames a second once it has warmed up. Batman: Arkham Shadow gets as far as its opening loading screen with a Meta sign-in. Other Quest games haven't been tried yet. Tell me how yours goes with **Report a problem**.
 
 1. **Get your own copy** of the game: its `.apk` and, for bigger games, its `.obb` files. They come
    from your own Quest (developer mode, then copy them off) or your own Meta library.
-2. **Put them in one folder** on the console or a USB drive, the OBB files beside the APK, as a Quest
-   keeps them.
-3. **Find the game** in Ghost VR (Library > Quest) and use **Add from a folder**.
-4. **Close Ghost VR** so its tile appears on Home, then start it from the tile.
+2. **Put them in one folder** on the console, an M.2 drive or a USB drive. Either keep the OBB files
+   beside the APK, or keep them the way a Quest and most releases do: the APK next to a folder named
+   after the game's package (for example `com.camouflaj.manta` for Arkham Shadow) holding the OBB and
+   asset files. Ghost VR moves the APK in next to them, and Remove puts it back.
+3. **Sign in to Meta** for a store game (Settings > Quest games, or the button on the game's page).
+4. **Find the game** in Ghost VR (Library > Quest) and use **Add from a folder**.
+5. **Close Ghost VR** so its tile appears on Home, then start it from the tile.
 
-> **The first start takes a minute.** The first time, the game's Java is turned into a form the PS5 can run, and Venture translates the game's code as it goes, so it starts slowly and speeds up after a minute or two. The first Quest game also downloads Venture (about 70 MB) and, if it isn't there yet, the Wine runtime Quest games use.
+### Signing in to Meta
+
+Store games start Meta's platform, the part that knows who you are, and in Venture that needs a Meta
+account. Without one, Batman: Arkham Shadow stopped at its terms page with no Accept button. Free apps
+like Open Brush don't need it.
+
+1. **Settings > Quest games > Sign in to Meta**, then **Open Meta's page**.
+2. Meta's page opens in the PS5's browser. **Sign in, or make an account** there, and press
+   **Continue**.
+3. The browser then says it can't open the page. That's the sign-in arriving. **Go back to Ghost VR**:
+   it says you're signed in.
+
+One sign-in covers every Quest game and stays on the console. A game your account doesn't own may
+still stop at Meta's ownership check, as it would on a Quest. Sign out from the same Settings line.
+
+> **Why not a QR code.** Meta finishes a sign-in by sending the browser to an address only a Quest or PC app can open. Ghost VR picks that address up from the PS5's own browser. A phone can't pass it on, and Meta's code-based login doesn't accept Venture, so the sign-in has to happen in the PS5's browser.
+
+> **The first start takes a while.** The first time, the game's Java is turned into a form the PS5 can run, and Venture translates the game's code as it goes, so it starts slowly and speeds up after a minute or two. A big game also has its data files copied once, because the PS5 can't link them the way Venture wants: 26 GB took about half an hour for Arkham Shadow, so the drive needs room for the game twice. After that it starts straight away, and signing in or out doesn't copy it again. The first Quest game also downloads Venture (about 70 MB) and, if it isn't there yet, the Wine runtime Quest games use.
 
 ### If apps stop opening after a Quest game
 
@@ -231,6 +251,12 @@ square and triangle and the triggers do what they do on the DualSense, and optio
 |---|---|
 | **Start TGOVR with the console** | On by default: Payload Manager loads TGOVR once at every console start. Off: you load it by hand |
 | **Hand tracking** | Off by default. For games that followed the DualShock 4's light bar: the headset's cameras follow your hands instead. Some games crash the console with it on |
+
+### Quest games
+
+| Setting | What it does |
+|---|---|
+| **Sign in to Meta** | Store games like Batman: Arkham Shadow need a Meta account to start. Meta's page opens in the PS5's browser; one sign-in covers every Quest game. Press it again to sign out |
 
 ### PC games
 
@@ -423,6 +449,9 @@ Wine like a PC game and PS5XR answers. Getting it to run on a PS5 took a layer o
 | **Java on the console** | Venture converts a game's Java with a second program, which Wine on the PS5 can't start. Ghost VR does the conversion inside the game's own Java machine |
 | **Writing into itself** | Venture writes the game's signal frames through a call that fails in the PS5's single-process Wine, so Ghost VR copies them directly |
 | **Apps keep opening** | Venture's code cache filled the console's file cache and pushed out the page where ShadowMount+ keeps its app-launch hook. With the cache off, folder apps keep opening, at the same frame rate |
+| **A Quest 3's eye size** | Venture hands a game the headset's recommended size, which on PS VR2 is 2.6 times a Quest 3's pixels. Ghost VR gives Quest games a Quest 3's 2064x2208 per eye, which they were made for (Open Brush went from 40 to about 54 frames a second) |
+| **Your Meta account in every game** | Store games need Meta's platform signed in. Ghost VR reads Meta's sign-in from the PS5's browser and puts it in each Quest game's Venture data as it starts |
+| **One copy of the data** | The PS5 can't link files, so Venture copies a game's data files once per account. Ghost VR moves that copy to whichever account is in use, so signing in doesn't copy 26 GB again |
 
 
 ## Resolution
