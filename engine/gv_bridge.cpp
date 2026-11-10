@@ -32,6 +32,8 @@
 #include "payload_loader.hpp"
 extern "C" {
 #include "quickjs.h"
+
+#define GV_TITLE_ID "PPSA99480"  // app/ghost-vr/app.json
 }
 
 // The linker's --wrap of PS5 React's C++ function, by its mangled name.
@@ -331,12 +333,43 @@ JSValue js_tail(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
 
 void WRAP_INSTALL(JSContext *ctx) {
   REAL_INSTALL(ctx);
-  // The title leaves its sandbox at start, so /app0 is a name only PS5 React's resolver knows.
-  char ca[1024];
-  if (host::resolve_path("/app0/data/kit/cacert.pem", ca, sizeof ca)) {
-    gv_steam::configure("/data/ghostvr/steam", ca);
-    gv_showcase::configure(ca);
+  // The title leaves its sandbox at start, so /app0 is a name only PS5 React's resolver knows. When that
+  // answer can't be read (a 10.01 console logged curl 77, the CA file unreadable, on every Steam call), the
+  // app's sandbox folder and the copy kept from an earlier start are tried; the one taken goes in steam.log.
+  static const char *const kCopy = "/data/ghostvr/steam/cacert.pem";
+  char ca[1024] = "";
+  std::string tried;
+  auto readable = [](const char *path) {
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0) return false;
+    char byte;
+    const bool ok = read(fd, &byte, 1) == 1;
+    close(fd);
+    return ok;
+  };
+  if (host::resolve_path("/app0/data/kit/cacert.pem", ca, sizeof ca) && readable(ca)) {
+    // Kept for a start whose resolver gives an unreadable answer.
+    const int in = open(ca, O_RDONLY);
+    mkdir("/data/ghostvr", 0777);
+    mkdir("/data/ghostvr/steam", 0777);
+    const int out = in >= 0 ? open(kCopy, O_WRONLY | O_CREAT | O_TRUNC, 0644) : -1;
+    char buffer[16384];
+    for (ssize_t got; in >= 0 && out >= 0 && (got = read(in, buffer, sizeof buffer)) > 0;)
+      if (write(out, buffer, (size_t)got) != got) break;
+    if (out >= 0) close(out);
+    if (in >= 0) close(in);
+  } else {
+    tried = std::string(ca[0] ? ca : "/app0 (no answer)") + " unreadable";
+    char sandbox[256];
+    snprintf(sandbox, sizeof sandbox, "/mnt/sandbox/%s_000/app0/data/kit/cacert.pem", GV_TITLE_ID);
+    if (readable(sandbox)) snprintf(ca, sizeof ca, "%s", sandbox);
+    else if (readable(kCopy)) snprintf(ca, sizeof ca, "%s", kCopy);
+    else ca[0] = 0;
   }
+  mkdir("/data/ghostvr", 0777);
+  mkdir("/data/ghostvr/steam", 0777);
+  gv_steam::configure("/data/ghostvr/steam", ca, tried);
+  if (ca[0]) gv_showcase::configure(ca);
   JSValue ghost = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, ghost, "start", JS_NewCFunction(ctx, js_start, "start", 1));
   JS_SetPropertyStr(ctx, ghost, "poll", JS_NewCFunction(ctx, js_poll, "poll", 1));

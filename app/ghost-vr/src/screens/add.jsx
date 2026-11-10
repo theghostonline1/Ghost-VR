@@ -107,7 +107,8 @@ function SteamSignIn({game, onDone}) {
 const META_STEPS = {
   start: 'Asking Meta for a sign-in…',
   browser: 'Meta’s page is open in the browser. Sign in, or make an account there, then press Continue. ' +
-    'The browser then says it can’t open the page: that’s the sign-in arriving. Come back here.',
+    'The browser then says “This data isn’t supported by the PS5”: that’s the sign-in arriving. Press OK, close the ' +
+    'browser and wait here a few seconds.',
   verify: 'Checking the account with Meta…',
 };
 

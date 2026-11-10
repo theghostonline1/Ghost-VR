@@ -36,7 +36,16 @@ export const CLASS = {
   mod: {overrides: 'openvr_api=n', env: ['DXVK_NO_VR=1'], settings: []},
 };
 
-const COMMON_ENV = ['MESA_VK_WSI_HEADLESS_SWAPCHAIN=true', 'DXVK_CONFIG=dxvk.allowMemoryOvercommit=True'];
+// DXVK's options for every PC game, in a file (tiles.js refreshDxvk writes it): a profile's env value can't
+// hold the ; that DXVK_CONFIG separates options with, nor a backslash. The game and its graphics share the
+// console's 12 GiB, but on kit020 DXVK names the card 8 GB and games plan for that much video memory
+// beside their own (Half-Life: Alyx: "Have: 8.0 GB"; reports 189/192 ran the console out: DXVK 6 GB, the
+// driver 13.8 GB used of 8 GB, then a failed allocation). allowMemoryOvercommit stays: on kit012 a failed
+// allocation past DXVK's heap view ended HL:A (N30RYU).
+export const DXVK_CONF = 'dxvk.allowMemoryOvercommit = True\ndxgi.maxDeviceMemory = 4096\n';
+export const DXVK_ENV = 'DXVK_CONFIG_FILE=Z:/data/ghostvr/dxvk.conf';
+export const OLD_DXVK_ENV = 'DXVK_CONFIG=dxvk.allowMemoryOvercommit=True';
+const COMMON_ENV = ['MESA_VK_WSI_HEADLESS_SWAPCHAIN=true', DXVK_ENV];
 
 // The PC runtime every method is on: runtimes.json's `current` (engine/release.py writes it from
 // pc/upstream.json's kit, the newest prospero-win build Playden ships). Tiles made on an older one move

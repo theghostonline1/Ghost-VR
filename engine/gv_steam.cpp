@@ -523,9 +523,10 @@ std::string install_poll() {
 
 }  // namespace
 
-void configure(const std::string &root, const std::string &ca_bundle) {
+void configure(const std::string &root, const std::string &ca_bundle, const std::string &note) {
   root_dir = root;
-  ca_file = ca_bundle;
+  if (!ca_bundle.empty()) ca_file = ca_bundle;
+  log("ca " + (ca_bundle.empty() ? std::string("none found, ") + ca_file : ca_bundle) + (note.empty() ? "" : " (" + note + ")"));
 }
 
 std::string call(const std::string &name, const std::string &args) {

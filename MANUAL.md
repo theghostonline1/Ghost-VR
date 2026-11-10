@@ -48,7 +48,7 @@ what was built to make it possible. Use the menu on the left, or the buttons at 
 Ghost VR is tested on **13.60**. PS4 games are set up for every firmware below. PC games on other
 firmware haven't been tried yet.
 
-13.60, 13.42, 13.40, 13.20, 13.00, 12.60, 12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 10.60, 10.20, 10.01, 9.60, 9.00, 8.40, 7.61, 7.40, 5.50
+13.60, 13.42, 13.40, 13.20, 13.00, 12.70, 12.60, 12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 10.60, 10.20, 10.01, 9.60, 9.00, 8.40, 7.61, 7.40, 5.50
 
 > **Not sure what you have?.** Your firmware is in the PS5's **Settings > System > System Software**. The jailbreak tools you use will also tell you.
 

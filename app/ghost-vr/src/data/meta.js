@@ -70,7 +70,18 @@ export function queryValue(url, key) {
 /** Signs in. onStep(name) follows it: 'start', 'browser' (Meta's page is open), 'verify', then resolves
  * with {alias}. */
 export async function signInMeta({onStep = () => {}} = {}) {
+  try {
+    return await signIn(onStep);
+  } catch (error) {
+    // The reason goes in the app's log, so a report from the player shows where it stopped.
+    note(`meta: sign-in stopped: ${error?.message || error}`);
+    throw error;
+  }
+}
+
+async function signIn(onStep) {
   onStep('start');
+  note('meta: sign-in started');
   const begin = await post('https://meta.graph.meta.com/webview_tokens_query', {access_token: FRL});
   const challenge = begin.native_sso_token, etoken = begin.native_sso_etoken;
   if (!challenge || !etoken) throw new Error('Meta’s reply had no sign-in challenge');
@@ -82,6 +93,7 @@ export async function signInMeta({onStep = () => {}} = {}) {
   if (!Linking.openURL(page)) throw new Error('The console’s browser didn’t open');
   onStep('browser');
   const {url} = await waiting;
+  note(`meta: the browser's callback arrived (${url.length} characters)`);
   if (queryValue(url, 'token') !== token) throw new Error('That sign-in belongs to another attempt. Start again');
   const blob = queryValue(url, 'blob');
   if (!blob) throw new Error('Meta’s answer had no sign-in in it. Start again');

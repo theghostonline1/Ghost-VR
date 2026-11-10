@@ -34,14 +34,14 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {coverOf, loadHero} from '../art.js';", 'const coverOf = () => null, loadHero = () => null;')
   .replace("import {typeOf} from '../theme.js';", 'const typeOf = () => null;')
   .replace("import {DATA_DIR, note, prefs} from './state.js';", "const DATA_DIR = '/data/ghostvr', note = text => globalThis.__gv.notes.push(text), prefs = {};")
-  .replace("import {makeEntry, entryIni, paramJson, gameData, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE} from './entry.js';",
-    "const makeEntry = null, entryIni = null, paramJson = null, gameData = () => ({}), OLD_WINEDEBUG = ['err+all,+loaddll'], WINEDEBUG = 'err+all,+loaddll,+dialog,+msgbox', OVERRIDES_ADDED = ['vulkan-1=b'], SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']}, RUNTIME = {refw: 'pw020', quest: 'kit012', default: 'kit020'}, VENTURE = 'venture-0201', VENTURE_EXE = 'venture-runtime.exe';")
+  .replace("import {makeEntry, entryIni, paramJson, gameData, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,\n  DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV} from './entry.js';",
+    "const makeEntry = null, entryIni = null, paramJson = null, gameData = () => ({}), OLD_WINEDEBUG = ['err+all,+loaddll'], WINEDEBUG = 'err+all,+loaddll,+dialog,+msgbox', OVERRIDES_ADDED = ['vulkan-1=b'], SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']}, RUNTIME = {refw: 'pw020', quest: 'kit012', default: 'kit020'}, VENTURE = 'venture-0201', VENTURE_EXE = 'venture-runtime.exe', DXVK_CONF = 'dxvk.allowMemoryOvercommit = True\\ndxgi.maxDeviceMemory = 4096\\n', DXVK_ENV = 'DXVK_CONFIG_FILE=Z:/data/ghostvr/dxvk.conf', OLD_DXVK_ENV = 'DXVK_CONFIG=dxvk.allowMemoryOvercommit=True';")
   .replace("import {tool} from './engine.js';", 'const tool = async (name, args) => { globalThis.__gv.tools.push([name, args]); };')
   .replace("import {gameBySteam} from '../catalog/index.js';", 'const gameBySteam = () => null;')
   .replace("import {UEVR_PROFILE, withTopSettings} from './uevr.js';", "const UEVR_PROFILE = 'uevr-profile', withTopSettings = x => x;")
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {runtimes: {kit020: [], pw020: []}};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshOverrides, refreshSound, refreshLaunchArgs, reclaimTileWine, refreshSettings, setOsd, osdOn, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor} = await import(join(temp, 'tiles.mjs'));
+const {registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, reclaimTileWine, refreshSettings, setOsd, osdOn, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -85,6 +85,17 @@ expect('old class winedebug refreshed, a hand-set one kept', refreshWinedebug().
   files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes('winedebug = err+all,+loaddll,+dialog,+msgbox\nargs') &&
   files.get('/data/ghostvr/games/FAKE79001/entry.ini').includes('+relay'));
 expect('and only once', refreshWinedebug().length === 0);
+
+// Reports 189/192 (HL:A out of memory on kit020): DXVK's options come from dxvk.conf, with the card named 4 GB;
+// old tiles' DXVK_CONFIG line is swapped for the file's, a hand-set DXVK line stays.
+files.set('/data/ghostvr/games/FAKE79000/entry.ini', '[game]\nid = FAKE79000\n[env]\nMESA_VK_WSI_HEADLESS_SWAPCHAIN=true\nDXVK_CONFIG=dxvk.allowMemoryOvercommit=True\n');
+files.set('/data/ghostvr/games/FAKE79001/entry.ini', '[game]\nid = FAKE79001\n[env]\nDXVK_CONFIG=dxgi.maxFrameRate=60\n');
+expect('dxvk: old line swapped, a hand-set one kept', refreshDxvk(['FAKE79000', 'FAKE79001']).join() === 'FAKE79000' &&
+  files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes('\nDXVK_CONFIG_FILE=Z:/data/ghostvr/dxvk.conf\n') &&
+  files.get('/data/ghostvr/games/FAKE79001/entry.ini').includes('DXVK_CONFIG=dxgi.maxFrameRate=60'));
+expect('dxvk.conf written: overcommit and the 4 GB card', (files.get('/data/ghostvr/dxvk.conf') || '').includes('dxgi.maxDeviceMemory = 4096') &&
+  files.get('/data/ghostvr/dxvk.conf').includes('dxvk.allowMemoryOvercommit = True'));
+expect('dxvk: and only once', refreshDxvk(['FAKE79000', 'FAKE79001']).length === 0);
 
 // A shell fix reaches tiles already on Home: each tile's mark names the kit shell.zip it has.
 files.set('/data/homebrew/FAKE79000/eboot.bin', 'shell');

@@ -25,7 +25,8 @@ const entry = (game, method, exe) => makeEntry(game, {dir: '/data/pcvr/Game', ex
 const re7 = entry({k: 'steam:418370', n: 'Resident Evil 7 Biohazard', i: {steam: 418370}}, 'refw', 're7.exe');
 const ini7 = entryIni(re7);
 expect('every game: headless swapchain', has(ini7, 'MESA_VK_WSI_HEADLESS_SWAPCHAIN=true'));
-expect('every game: memory overcommit', has(ini7, 'DXVK_CONFIG=dxvk.allowMemoryOvercommit=True'));
+expect('every game: DXVK options from dxvk.conf', has(ini7, 'DXVK_CONFIG_FILE=Z:/data/ghostvr/dxvk.conf'));
+expect('the env value is one a profile takes (no ; or backslash)', !/[;\\ ]/.test('DXVK_CONFIG_FILE=Z:/data/ghostvr/dxvk.conf'.split('=').slice(1).join('=')));
 expect('REFramework: TAA setting', has(ini7, 're2_fw_config.txt VR_ForceAntiAliasing=false'));
 expect('REFramework: first person on (user 11-08)', has(ini7, 're2_fw_config.txt FirstPerson_Enabled=true'));
 expect('REFramework: no DXVK_NO_VR', !ini7.includes('DXVK_NO_VR'));

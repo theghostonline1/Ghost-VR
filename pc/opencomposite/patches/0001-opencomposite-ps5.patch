@@ -1856,7 +1856,7 @@ index c9793e3..bd98554 100644
 +	STUB_ANSWER();
  }
 diff --git a/OpenOVR/Reimpl/BaseInput.cpp b/OpenOVR/Reimpl/BaseInput.cpp
-index 1091a21..ca00cd2 100644
+index 1091a21..7b1f415 100644
 --- a/OpenOVR/Reimpl/BaseInput.cpp
 +++ b/OpenOVR/Reimpl/BaseInput.cpp
 @@ -78,7 +78,7 @@ static bool ReadJson(const std::wstring& path, Json::Value& result)
@@ -1868,7 +1868,15 @@ index 1091a21..ca00cd2 100644
  	if (in) {
  		std::stringstream contents;
  		contents << in.rdbuf();
-@@ -827,7 +827,10 @@ void BaseInput::LoadBindingsSet(const InteractionProfile& profile, const std::st
+@@ -670,6 +670,7 @@ void BaseInput::LoadEmptyManifestIfRequired()
+ 	OOVR_LOG("Loading virtual empty manifest");
+ 
+ 	hasLoadedActions = true;
++	usingEmptyManifest = true;
+ 
+ 	// We have to set this after calling BindInputsForSession, as otherwise BaseCompositor::Submit might
+ 	// be called concurrently, and use the inputs we haven't set properly.
+@@ -827,7 +828,10 @@ void BaseInput::LoadBindingsSet(const InteractionProfile& profile, const std::st
  				}
  
  				if (srcJson["mode"].asString() == "dpad") {
@@ -1880,7 +1888,7 @@ index 1091a21..ca00cd2 100644
  					continue;
  				}
  
-@@ -1034,7 +1037,7 @@ void BaseInput::LoadBindingsSet(const InteractionProfile& profile, const std::st
+@@ -1034,7 +1038,7 @@ void BaseInput::LoadBindingsSet(const InteractionProfile& profile, const std::st
  	OOVR_FAILED_XR_ABORT(xrSuggestInteractionProfileBindings(xr_instance, &suggestedBindings));
  }
  
@@ -1889,7 +1897,7 @@ index 1091a21..ca00cd2 100644
  {
  	// special case for dpad: we need to create additional inputs and read them ourselves
  	// verify that we actually have an input that can be used as an dpad for this profile
-@@ -1052,6 +1055,7 @@ void BaseInput::LoadDpadAction(const InteractionProfile& profile, const std::str
+@@ -1052,6 +1056,7 @@ void BaseInput::LoadDpadAction(const InteractionProfile& profile, const std::str
  	}
  	DpadBindingInfo dpad_info;
  	dpad_info.direction = dir_iter->second;
@@ -1897,7 +1905,7 @@ index 1091a21..ca00cd2 100644
  
  	if (subMode != "touch" && subMode != "click") {
  		OOVR_LOGF("WARNING: Unknown dpad sub mode %s given, skipping binding", subMode.c_str());
-@@ -1509,23 +1513,23 @@ XrResult BaseInput::getBooleanOrDpadData(const InteractionProfile* profile, Acti
+@@ -1509,23 +1514,23 @@ XrResult BaseInput::getBooleanOrDpadData(const InteractionProfile* profile, Acti
  			bool within_bounds = false;
  			switch (dpad_info.direction) {
  			case DpadBindingInfo::Direction::CENTER: {
@@ -1926,7 +1934,7 @@ index 1091a21..ca00cd2 100644
  				break;
  			}
  			}
-@@ -1973,11 +1977,13 @@ EVRInputError BaseInput::GetBoneCount(VRActionHandle_t action, uint32_t* pBoneCo
+@@ -1973,11 +1978,13 @@ EVRInputError BaseInput::GetBoneCount(VRActionHandle_t action, uint32_t* pBoneCo
  }
  EVRInputError BaseInput::GetBoneHierarchy(VRActionHandle_t action, VR_ARRAY_COUNT(unIndexArayCount) BoneIndex_t* pParentIndices, uint32_t unIndexArayCount)
  {
@@ -1942,7 +1950,7 @@ index 1091a21..ca00cd2 100644
  }
  EVRInputError BaseInput::GetSkeletalReferenceTransforms(VRActionHandle_t actionHandle, EVRSkeletalTransformSpace eTransformSpace, EVRSkeletalReferencePose eReferencePose, VR_ARRAY_COUNT(unTransformArrayCount) VRBoneTransform_t* pTransformArray, uint32_t unTransformArrayCount)
  {
-@@ -2239,24 +2245,30 @@ EVRInputError BaseInput::GetSkeletalBoneDataCompressed(VRActionHandle_t action,
+@@ -2239,24 +2246,30 @@ EVRInputError BaseInput::GetSkeletalBoneDataCompressed(VRActionHandle_t action,
      EVRSkeletalMotionRange eMotionRange, VR_OUT_BUFFER_COUNT(unCompressedSize) void* pvCompressedData, uint32_t unCompressedSize,
      uint32_t* punRequiredCompressedSize, VRInputValueHandle_t ulRestrictToDevice)
  {
@@ -1977,7 +1985,7 @@ index 1091a21..ca00cd2 100644
  }
  
  EVRInputError BaseInput::TriggerHapticVibrationAction(VRActionHandle_t action, float fStartSecondsFromNow, float fDurationSeconds,
-@@ -2502,20 +2514,22 @@ EVRInputError BaseInput::GetActionBindingInfo(VRActionHandle_t actionHandle, OOV
+@@ -2502,20 +2515,22 @@ EVRInputError BaseInput::GetActionBindingInfo(VRActionHandle_t actionHandle, OOV
  
  EVRInputError BaseInput::ShowActionOrigins(VRActionSetHandle_t actionSetHandle, VRActionHandle_t ulActionHandle)
  {
@@ -2003,7 +2011,7 @@ index 1091a21..ca00cd2 100644
  }
  
  bool BaseInput::IsUsingLegacyInput()
-@@ -2528,7 +2542,7 @@ bool BaseInput::IsUsingLegacyInput()
+@@ -2528,7 +2543,7 @@ bool BaseInput::IsUsingLegacyInput()
  EVRInputError BaseInput::OpenBindingUI(const char* pchAppKey, VRActionSetHandle_t ulActionSetHandle,
      VRInputValueHandle_t ulDeviceHandle, bool bShowOnDesktop)
  {
@@ -2012,21 +2020,40 @@ index 1091a21..ca00cd2 100644
  }
  
  EVRInputError BaseInput::GetBindingVariant(vr::VRInputValueHandle_t ulDevicePath, char* pchVariantArray, uint32_t unVariantArraySize)
-@@ -2673,7 +2687,11 @@ bool BaseInput::GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDevi
+@@ -2673,7 +2688,14 @@ bool BaseInput::GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDevi
  	// Read the buttons
  
  	bindButton(ctrl.system, XR_NULL_HANDLE, vr::k_EButton_System);
 -	bindButton(ctrl.btnA, ctrl.btnATouch, vr::k_EButton_A);
 +	// Games with an action manifest (Half-Life: Alyx) still read the legacy state, and Source 2's
-+	// fallback takes k_EButton_A on either hand as a snap turn: only report it to legacy games (fix by int_el)
-+	if (!hasLoadedActions) {
++	// fallback takes k_EButton_A on either hand as a snap turn: only report it to legacy games (fix by int_el).
++	// A legacy game also gets the virtual empty manifest, which sets hasLoadedActions, so that alone isn't
++	// the test: Google Earth VR's Tilt (X/A) never arrived.
++	const bool legacyGame = !hasLoadedActions || usingEmptyManifest;
++	if (legacyGame) {
 +		bindButton(ctrl.btnA, ctrl.btnATouch, vr::k_EButton_A);
 +	}
  	bindButton(ctrl.menu, ctrl.menuTouch, vr::k_EButton_ApplicationMenu);
  	bindButton(ctrl.stickBtn, ctrl.stickBtnTouch, vr::k_EButton_SteamVR_Touchpad);
  	bindButton(XR_NULL_HANDLE, ctrl.trackpadTouch, vr::k_EButton_SteamVR_Touchpad);
+@@ -2710,6 +2732,15 @@ bool BaseInput::GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDevi
+ 	grip.x = readFloat(ctrl.grip);
+ 	grip.y = 0;
+ 
++	// The grip is axis 2, and a legacy game can read it as axis 2's button rather than k_EButton_Grip
++	// (Google Earth VR's Rotate showed the grip pressed and did nothing): report both.
++	if (legacyGame) {
++		if ((state->ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_Grip)) || grip.x >= 0.7f)
++			state->ulButtonPressed |= vr::ButtonMaskFromId(vr::k_EButton_Axis2);
++		if (grip.x > 0.05f)
++			state->ulButtonTouched |= vr::ButtonMaskFromId(vr::k_EButton_Axis2);
++	}
++
+ 	// SteamVR seemingly writes to these two axis to represent finger curl on legacy input.
+ 	VRSkeletalSummaryData_t skeletonData{};
+ 	if (xr_gbl->handTrackingProperties.supportsHandTracking) {
 diff --git a/OpenOVR/Reimpl/BaseInput.h b/OpenOVR/Reimpl/BaseInput.h
-index 09286c4..0715a2b 100644
+index 09286c4..1990c48 100644
 --- a/OpenOVR/Reimpl/BaseInput.h
 +++ b/OpenOVR/Reimpl/BaseInput.h
 @@ -539,6 +539,10 @@ private:
@@ -2040,7 +2067,16 @@ index 09286c4..0715a2b 100644
  		// Is a click required for this binding
  		// false implies that a touch is required instead
  		bool click = false;
-@@ -811,7 +815,7 @@ private:
+@@ -775,6 +779,8 @@ private:
+ 	uint64_t syncSerialDigital = 0;
+ 
+ 	bool hasLoadedActions = false;
++	// hasLoadedActions came from LoadEmptyManifestIfRequired: a legacy game, not one with an action manifest
++	bool usingEmptyManifest = false;
+ 	std::string loadedActionsPath;
+ 	bool usingLegacyInput = false;
+ 	Registry<ActionSet> actionSets;
+@@ -811,7 +817,7 @@ private:
  
  	void LoadBindingsSet(const InteractionProfile& profile, const std::string& bindingsPath);
  

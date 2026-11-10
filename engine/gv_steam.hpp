@@ -19,7 +19,8 @@
 namespace gv_steam {
 
 // Where the session and steam.log live, and the CA bundle's real path. Before the first call.
-void configure(const std::string &root, const std::string &ca_bundle);
+// note: how the CA bundle was found when the first place failed; configure writes the path taken to steam.log.
+void configure(const std::string &root, const std::string &ca_bundle, const std::string &note = "");
 
 std::string call(const std::string &name, const std::string &args);
 
