@@ -411,7 +411,7 @@ PC games run in **prospero-win**, a port of Wine to the PS5. Ghost VR builds on 
 | **A tile per game** | ShadowMount+ installs each PC game as its own app on Home. Every tile shares one shell, and since 0.9.10 one copy of Wine too, instead of 414 MB each |
 | **A Steam emulator** | Games start without the Steam client, which can't run beside a game here. Ghost VR also knows each game's Steam launch options for over 1,100 VR games |
 | **Fixes in Wine** | Like Google Earth VR's crash in Wine's internet code, and many in the shell: file limits, memory, sound on the TV, controller input |
-| **The newest prospero-win** | The runtime is built from the newest prospero-win and Playden's runtime kit (prospero-win 0.3 with kit 0.20 since 0.9.13), with Wine, DXVK and vkd3d-proton from the kit. A newer one reaches your games by itself: the app downloads it in the background and moves each game over |
+| **The newest prospero-win** | The runtime is built from the newest prospero-win and Playden's runtime kit (prospero-win 0.3 with kit 0.21 since 0.9.16; Resident Evil games stay on an older one until REFramework runs on it), with Wine, DXVK and vkd3d-proton from the kit. A newer one reaches your games by itself: the app downloads it in the background and moves each game over |
 
 ### PS5XR
 
