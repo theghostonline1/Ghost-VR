@@ -40,22 +40,22 @@ console from its own firmware the first time TGOVR runs.
 
 | Component | License |
 | --- | --- |
-| [prospero-win](https://github.com/mpereiraesaa/prospero-win) by mpereiraesaa, as Playden's fork [leolobato/prospero-win](https://github.com/leolobato/prospero-win) commit 86d1917 (on v0.3.0): the tile's `eboot.bin`, rebuilt from that source with `pc/vrtitle/patches/0001-prospero-win-vr-title.patch` | GPL-3.0 |
+| [prospero-win](https://github.com/mpereiraesaa/prospero-win) by mpereiraesaa, as Playden's fork [leolobato/prospero-win](https://github.com/leolobato/prospero-win) commit 5bd69cc (on v0.3.0): the tile's `eboot.bin`, rebuilt from that source with `pc/vrtitle/patches/0001-prospero-win-vr-title.patch` | GPL-3.0 |
 | [PS5-Lapy-JB-Daemon](https://github.com/mpereiraesaa/PS5-Lapy-JB-Daemon) (Copyright (c) 2026 Arksama, Team PHU), as in Playden's `third_party` (commit 66ab4f1), built for the `FAKE79` title rule | MIT |
-| prospero-win's `libc.prx` from Playden's runtime kit 0.20 | as in that kit |
+| prospero-win's `libc.prx` from Playden's runtime kit 0.21 | as in that kit |
 
-## The PC runtime (`runtime-kit020-*.zip`; `runtime-pw020-*.zip` and `runtime-kit012-*.zip` on v0.9.0-beta)
+## The PC runtime (`runtime-kit021-*.zip`; `runtime-pw020-*.zip` and `runtime-kit012-*.zip` on v0.9.0-beta)
 
 Downloaded by the app the first time a PC game needs it. Each runtime carries prospero-win's own
 `LICENSE`, `LICENSES/`, `THIRD_PARTY.md` and `SOURCES.txt` in `licenses/prospero-win/`, which cover
 what its package ships: Wine (LGPL-2.1-or-later), Mesa and RADV (MIT), DXVK (zlib), GnuTLS
-(LGPL-2.1-or-later), llvm-mingw's runtime and the rest. `kit020` also carries the runtime kit's own
+(LGPL-2.1-or-later), llvm-mingw's runtime and the rest. `kit021` also carries the runtime kit's own
 licence files and `SOURCES.md` in `licenses/runtime-kit/` (vkd3d-proton, GStreamer, FFmpeg, Wine Mono
 and the rest of what the kit ships).
 
 | Component | License |
 | --- | --- |
-| Wine from [Playden](https://github.com/leolobato/playden-ps5)'s runtime kit 0.20 (`kit020`): Playden's prospero-win fork, [leolobato/prospero-win](https://github.com/leolobato/prospero-win) commit 86d1917; `ntdll.prx` patched by `pc/vrtitle/patch_ntdll_runs.py` and `patch_ntdll_unregister.py`, `kernel32.dll` by `patch_kernel32.py`, with the kit's [DXVK](https://github.com/doitsujin/dxvk) 2.6.2 and [vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton) 3.0.1 | LGPL-2.1-or-later; zlib; LGPL-2.1-or-later |
+| Wine from [Playden](https://github.com/leolobato/playden-ps5)'s runtime kit 0.21 (`kit021`): Playden's prospero-win fork, [leolobato/prospero-win](https://github.com/leolobato/prospero-win) commit 5bd69cc; `ntdll.prx` patched by `pc/vrtitle/patch_ntdll_runs.py` and `patch_ntdll_unregister.py`, `kernel32.dll` by `patch_kernel32.py`, with the kit's [DXVK](https://github.com/doitsujin/dxvk) 2.6.2 and [vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton) 3.0.1 | LGPL-2.1-or-later; zlib; LGPL-2.1-or-later |
 | Wine from [Playden](https://github.com/leolobato/playden-ps5)'s runtime kit 0.12 (`kit012`, for Quest games): Playden's prospero-win fork, [leolobato/prospero-win](https://github.com/leolobato/prospero-win) commit f729534, on Wine 490f6d5; `ntdll.prx` and `kernel32.dll` patched by `pc/vrtitle/patch_ntdll_runs.py` and `patch_kernel32.py` | LGPL-2.1-or-later |
 | [PC5](https://github.com/bornaradusin/PC5) v1.0.0 template prefix, with [DXVK](https://github.com/doitsujin/dxvk) 2.6.2-prospero2 and [VKD3D-Proton](https://github.com/HansKristian-Work/vkd3d-proton) 2.14.1 | LGPL-2.1; zlib; LGPL-2.1-or-later |
 | [gbe_fork](https://github.com/Detanup01/gbe_fork) release-2026_09_27, `steam_api64.dll`, unmodified, with its `LICENSE` beside it | LGPL-3.0 |

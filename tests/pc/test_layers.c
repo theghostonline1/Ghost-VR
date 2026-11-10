@@ -1035,6 +1035,31 @@ int main(void)
         CHECK(xrEndFrame(ss, &ei) == XR_ERROR_SWAPCHAIN_RECT_INVALID, "a flip past the image's top");
     }
 
+    /* 16. A layer on a space the app destroyed (report 217: Unity swapped LOCAL for LOCAL_FLOOR and
+     * ended a frame on the old one): XR_ERROR_HANDLE_INVALID, without reading the freed space
+     * (address sanitizer), and the next frame on a live space goes through. */
+    {
+        XrReferenceSpaceCreateInfo rs = {XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+        rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+        rs.poseInReferenceSpace.orientation.w = 1;
+        XrSpace gone;
+        XR(xrCreateReferenceSpace(ss, &rs, &gone));
+        frame_with_projection(view_space);
+        XR(xrDestroySpace(gone));
+        XrCompositionLayerQuad dq = xr_quad(gone, &r, (XrSwapchainSubImage){quads.h, {{0, 0}, {128, 64}}, 0});
+        L[0] = (void *)&layer_proj;
+        L[1] = (void *)&dq;
+        XrFrameEndInfo ei = {XR_TYPE_FRAME_END_INFO};
+        ei.displayTime = frame_time;
+        ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+        ei.layerCount = 2;
+        ei.layers = L;
+        CHECK(xrEndFrame(ss, &ei) == XR_ERROR_HANDLE_INVALID, "a layer on a destroyed space");
+        frame_with_projection(view_space);
+        L[0] = (void *)&layer_proj;
+        CHECK(end(L, 1) != NULL, "the frame after a destroyed space's layer");
+    }
+
     /* The warp's tables against the compositor's formula (warp.h): Hmd2 looks the
      * rectilinear position up (bilinear, entries at (i + 0.5) / n) and must land on the
      * stored pixel the compositor drew that direction into. */

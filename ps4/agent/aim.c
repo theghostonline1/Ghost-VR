@@ -123,6 +123,23 @@ static void aim_fill(u8 *d) {
   d[0x4c] = 1;
   d[0x68] = 1;
   g_aim_count++;
+  /* every 10 s while the game reads the Aim: how often, every button seen, how far each stick went
+   * (x, y as the game gets them: 0 left / up, 255 right / down). Borderlands 2 VR 219 reads Moves and
+   * the Aim alike, and no line said which one the player's "backwards" left hand came through. */
+  static struct { u64 since; u32 reads, seen; u8 lo[4], hi[4]; } a;
+  u64 now = now_us();
+  if (!a.since || !a.reads) {
+    a.since = a.since ? a.since : now;
+    memset(a.lo, 255, 4), memset(a.hi, 0, 4);
+  }
+  a.reads++, a.seen |= *(u32 *)d;
+  for (int k = 0; k < 4; k++)
+    a.lo[k] = d[4 + k] < a.lo[k] ? d[4 + k] : a.lo[k], a.hi[k] = d[4 + k] > a.hi[k] ? d[4 + k] : a.hi[k];
+  if (now - a.since >= 10000000) {
+    LOG("aim: in 10 s: %u reads, buttons seen 0x%x, left stick x %u-%u y %u-%u, right stick x %u-%u y %u-%u",
+        a.reads, a.seen, a.lo[0], a.hi[0], a.lo[1], a.hi[1], a.lo[2], a.hi[2], a.lo[3], a.hi[3]);
+    a.since = now, a.reads = a.seen = 0;
+  }
 }
 
 /* system.c's pad hooks hand the Aim's handle here: 1 = done */

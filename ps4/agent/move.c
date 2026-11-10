@@ -151,8 +151,16 @@ static int read_one(s32 handle, struct move_data *d) {
     o |= MOVE_BTN_SQUARE;
   if (s.stick[0] > 0.6f)
     o |= MOVE_BTN_CIRCLE;
+  u32 trig = s.trigger;
+  if ((b & (L2 | R2)) && trig < 128)
+    trig = 255;
+  if (trig > 20)
+    o |= MOVE_BTN_T;
   /* a game that reads its Moves says so, and which presses the stick made (VR Karts, report 114: its
-   * left stick pressed face buttons and no line showed through which controller) */
+   * left stick pressed face buttons and no line showed through which controller). T is in before
+   * the comparison: compared without it, a held trigger logged "buttons 0x0" on every read and the
+   * 40 lines were gone in a second (reports 218, 220: no press after that showed). After those 40,
+   * each Move's presses still show in its 10 s line. */
   static u32 changes, first[MAX_MOVES];
   if (!first[i & 3]) {
     first[i & 3] = 1;
@@ -160,13 +168,20 @@ static int read_one(s32 handle, struct move_data *d) {
   }
   if ((u16)o != g_mv.m[i].last.buttons && changes < 40) {
     changes++;
-    LOG("move: %u buttons 0x%x (0x%x of them from the stick)", i, o, o & ~own);
+    LOG("move: %u buttons 0x%x (0x%x of them from the stick), trigger %u", i, o, o & ~own & ~MOVE_BTN_T, trig);
   }
-  u32 trig = s.trigger;
-  if ((b & (L2 | R2)) && trig < 128)
-    trig = 255;
-  if (trig > 20)
-    o |= MOVE_BTN_T;
+  /* every 10 s per Move the game reads: how often, every button it saw pressed, the deepest trigger
+   * (Beat Saber 220: "can't choose region" and no line said whether a press reached the game) */
+  static struct { u64 since; u32 reads, seen, tmax; } sum[MAX_MOVES];
+  u64 now = now_us();
+  if (!sum[i].since)
+    sum[i].since = now;
+  sum[i].reads++, sum[i].seen |= o, sum[i].tmax = trig > sum[i].tmax ? trig : sum[i].tmax;
+  if (now - sum[i].since >= 10000000) {
+    LOG("move: %u in 10 s: %u reads, buttons seen 0x%x, trigger up to %u", i, sum[i].reads, sum[i].seen,
+        sum[i].tmax);
+    sum[i].since = now, sum[i].reads = sum[i].seen = sum[i].tmax = 0;
+  }
   d->buttons = (u16)o;
   d->trigger = (u16)trig;
   d->timestamp = (s64)now_us();

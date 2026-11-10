@@ -88,7 +88,7 @@ index 4bd5855..f9354b7 100644
      /* A successful wire response is necessary, then confirm actual access.
       * Without one, /data that was already visible is still usable as before. */
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index e27f5d7..4767e7b 100644
+index c077084..4f57b3b 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
 @@ -68,6 +68,8 @@
@@ -1279,7 +1279,7 @@ index e27f5d7..4767e7b 100644
      if (launch.mode != PW_WINE_LAUNCH_GAME && single_program()) {
          /* A single-program title starts its profile as the launcher would. */
          for (uint32_t i = 0; i < catalog_count; i++)
-@@ -2173,6 +3252,9 @@ int main(int argc, char **argv)
+@@ -2181,6 +3260,9 @@ int main(int argc, char **argv)
      install_early_fault_report(&start);
      if (status == PW_OK)
          wine_dlsym_fn = (void *(*)(void *, const char *))(uintptr_t)pw_prx_lookup(start.descriptor, "dlsym");
@@ -1289,7 +1289,7 @@ index e27f5d7..4767e7b 100644
      atexit(on_exit_report);
      if (status == PW_OK) {
          void (*set_sink)(void (*)(const char *, size_t)) = (void (*)(void (*)(const char *, size_t)))
-@@ -2219,7 +3301,21 @@ int main(int argc, char **argv)
+@@ -2227,7 +3309,21 @@ int main(int argc, char **argv)
                  (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_menu");
              PS5LOG_LOG("PW_WINE64 menu=%s", set_menu ? "l3+r3" : "unavailable");
          }
@@ -1311,7 +1311,7 @@ index e27f5d7..4767e7b 100644
          pad_status = pw_pad_ps5_platform_ops(&pad_ops);
          if (pad_status == PW_OK)
              pad_status = pw_pad_ps5_open(&pad, &pad_ops, pad_open_map,
-@@ -2309,6 +3405,28 @@ int main(int argc, char **argv)
+@@ -2317,6 +3413,28 @@ int main(int argc, char **argv)
              void (*set_audio)(PwWineAudioSink, void *) = (void (*)(PwWineAudioSink, void *))
                  (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_audio_sink");
              int audio_status = set_audio ? pw_audio_ps5_platform_ops(&audio_ops) : PW_ERR_NOT_FOUND;
@@ -1340,7 +1340,7 @@ index e27f5d7..4767e7b 100644
              /* The audio library sets up its connection with the system's
               * audio service under the process umask; with the private 077 the
               * port does not open (status state, measured after eba69f8). Open
-@@ -2317,8 +3435,8 @@ int main(int argc, char **argv)
+@@ -2325,8 +3443,8 @@ int main(int argc, char **argv)
              if (audio_status == PW_OK) audio_status = pw_audio_ps5_open_port(&audio_ops, &audio_port);
              if (audio_mask >= 0) (void)pw_title_ps5_umask((unsigned)audio_mask);
              if (audio_status == PW_OK) set_audio(wine_audio, NULL);
@@ -1351,7 +1351,7 @@ index e27f5d7..4767e7b 100644
          }
          /* The game starts in its profile's working directory. A title
           * cannot chdir, so ntdll keeps a logical one (wine/ps5/pw_wine_cwd.h),
-@@ -2794,6 +3912,15 @@ int main(int argc, char **argv)
+@@ -2802,6 +3920,15 @@ int main(int argc, char **argv)
              restart_title(NULL, launch.cycle + 1u, "close-timeout");
              break;
          }
@@ -1367,7 +1367,7 @@ index e27f5d7..4767e7b 100644
          if (tick % 60 == 0) {
              uint64_t v[16] = { 0 };
  
-@@ -2848,21 +3975,34 @@ int main(int argc, char **argv)
+@@ -2856,21 +3983,34 @@ int main(int argc, char **argv)
  
                  if (start.memory_stats) start.memory_stats(m, 10);
                  (void)sceKernelAvailableFlexibleMemorySize(&flexible);
@@ -1405,10 +1405,10 @@ index e27f5d7..4767e7b 100644
          if (per_game_mode) (void)pw_title_session_failed(&title_session, 1, status);
          restart_title(NULL, launch.cycle + 1u, "start-failed");
 diff --git a/src/pw_game_profile.h b/src/pw_game_profile.h
-index 5a30180..74aceaa 100644
+index c65c98f..6284920 100644
 --- a/src/pw_game_profile.h
 +++ b/src/pw_game_profile.h
-@@ -119,7 +119,7 @@ enum {
+@@ -124,7 +124,7 @@ enum {
      PW_GAME_MOUSE_SPEED_DEFAULT = 1200, PW_GAME_MOUSE_SPEED_MAX = 20000,
      PW_GAME_RUMBLE_MAX = 100,
      PW_GAME_WINEDEBUG_CAPACITY = 128,

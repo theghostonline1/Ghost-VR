@@ -660,7 +660,8 @@ static const float k_move_sphere[3] = {0.0f, 0.0f, -0.10f};
  * its own positions show. Iron Man VR's strikes and Sairento's shake to reload went unseen (Discord
  * 11-04) and no log said whether PS VR2's tracker reports a Sense controller's linear velocity
  * (its angular velocity reads zero, LESSONS). */
-static void motion_report(int side, const float vel[3], const float given[3], const float pos[3], u64 now) {
+static void motion_report(int side, const float vel[3], const float given[3], const float pos[3],
+                          const struct pose *game, u64 now) {
   static struct { u64 since, last_t; float last[3], vmax, pmax, gmax; u32 n; } m[2];
   float v = fsqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
   float g = fsqrt(given[0] * given[0] + given[1] * given[1] + given[2] * given[2]);
@@ -682,8 +683,15 @@ static void motion_report(int side, const float vel[3], const float given[3], co
   if (!m[side].since)
     m[side].since = now;
   if (now - m[side].since >= 10000000) {
+    /* and where the game has that hand now, which way its -Z (the Move's aim) points in the game's
+     * space: Borderlands 2 VR 219 "left Sense is backwards" had no line to tell a turned pose from a
+     * game setting (the head's comes every few seconds in "vr: head tracker") */
+    static const float nz[3] = {0.0f, 0.0f, -1.0f};
+    float f[3];
+    qrot(game->rot, nz, f);
     LOG("move: %s Sense fastest in 10 s: %f m/s from the tracker, %f m/s from its positions, %f m/s to "
-        "the game (%u reads)", side ? "right" : "left", m[side].vmax, m[side].pmax, m[side].gmax, m[side].n);
+        "the game (%u reads); game pose %f %f %f aiming %f %f %f", side ? "right" : "left", m[side].vmax,
+        m[side].pmax, m[side].gmax, m[side].n, game->pos[0], game->pos[1], game->pos[2], f[0], f[1], f[2]);
     m[side].since = now, m[side].vmax = m[side].pmax = m[side].gmax = 0, m[side].n = 0;
   }
 }
@@ -773,7 +781,7 @@ void vr_move_pose(int side, u64 time, struct tracked *out) {
     qrot(g_seat.yaw_inv, ma, out->acc);
     qrot(g_seat.yaw_inv, s.angvel, out->ang_vel);
   }
-  motion_report(side ? 1 : 0, s.vel, mv, s.pos, now_us());
+  motion_report(side ? 1 : 0, s.vel, mv, s.pos, &out->pose, now_us());
   out->head = out->pose;
   out->status = VRT_STATUS_TRACKING;
   out->quality = 9;

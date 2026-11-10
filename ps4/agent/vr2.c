@@ -618,6 +618,7 @@ static int open_hmd(void) {
  * meanwhile. A status other than "off" that never turns ready gets 20 s. */
 static void wait_headset_ready(void) {
   u8 info[64];
+  u32 last_st = ~0u, last_worn = ~0u;
   for (u32 i = 0; g_shared.cmd != CMD_QUIT; i++) {
     memset(info, 0, sizeof info);
     int rc = sceHmd2GetDeviceInformation(info);
@@ -629,6 +630,14 @@ static void wait_headset_ready(void) {
     }
     if (i == 0)
       LOG("vr2: headset not ready (status %u, rc 0x%x): VR mode waits for it", st, rc);
+    /* Status 2 for a whole run (Iron Man 221: 2 minutes, Deracine 197/200, Battlefront 198) said
+     * nothing more after the first line: each change, and every 30 s still waiting, with worn and the
+     * first device bytes, so a headset that was on and worn shows apart from one left asleep. */
+    if (i && (st != last_st || info[20] != last_worn || i % 60 == 0))
+      LOG("vr2: headset still not ready after %u s: status %u, worn %u, rc 0x%x, info %02x%02x%02x%02x "
+          "%02x%02x%02x%02x %02x%02x%02x%02x", i / 2, st, info[20], rc, info[4], info[5], info[6], info[7],
+          info[8], info[9], info[10], info[11], info[20], info[21], info[22], info[23]);
+    last_st = st, last_worn = info[20];
     if (i == 2)
       vr2_notify("TGOVR: turn on your PS VR2. The game goes to the headset as soon as it's on.");
     if (st != 2 && i >= 40) {

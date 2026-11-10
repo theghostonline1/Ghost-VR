@@ -8,6 +8,33 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Every live space, under space_mu: a handle the app passes is looked up here before it is read, as a
+ * destroyed one is freed memory (report 217: Unity ended a frame on the space it had just replaced, and
+ * the magic check read the freed block). The session lists change under the same lock. */
+static pthread_mutex_t space_mu = PTHREAD_MUTEX_INITIALIZER;
+static ps5xr_space **live_spaces;
+static size_t live_n, live_cap;
+
+static bool live_has(XrSpace h)
+{
+    bool found = false;
+    pthread_mutex_lock(&space_mu);
+    for (size_t i = 0; i < live_n && !found; i++)
+        found = (XrSpace)live_spaces[i] == h;
+    pthread_mutex_unlock(&space_mu);
+    return found;
+}
+
+static void live_del_locked(ps5xr_space *sp)
+{
+    for (size_t i = 0; i < live_n; i++)
+        if (live_spaces[i] == sp) {
+            live_spaces[i] = live_spaces[--live_n];
+            break;
+        }
+}
+
+
 int sceKernelUsleep(unsigned usec);
 
 #define DEG(x) ((x) * 0.017453292f)
@@ -310,11 +337,15 @@ static XrResult XRAPI_CALL x_DestroySession(XrSession session)
     }
     psvr2_output_stop();
     vk_session_destroy(s);
+    pthread_mutex_lock(&space_mu);
     for (ps5xr_space *sp = s->spaces, *n; sp; sp = n) {
         n = sp->next;
+        live_del_locked(sp);
         sp->magic = 0;
         free(sp);
     }
+    s->spaces = NULL;
+    pthread_mutex_unlock(&space_mu);
     s->magic = 0;
     s->inst->session = NULL;
     free(s);
@@ -413,15 +444,48 @@ static ps5xr_space *space_new(ps5xr_session *s, const XrPosef *pose)
     sp->magic = MAGIC_SPACE;
     sp->session = s;
     sp->offset = xp_from_xr(pose);
+    pthread_mutex_lock(&space_mu);
+    if (live_n == live_cap) {
+        size_t cap = live_cap ? live_cap * 2 : 32;
+        ps5xr_space **grown = realloc(live_spaces, cap * sizeof *grown);
+        if (!grown) {
+            pthread_mutex_unlock(&space_mu);
+            free(sp);
+            return NULL;
+        }
+        live_spaces = grown, live_cap = cap;
+    }
+    live_spaces[live_n++] = sp;
     sp->next = s->spaces;
     s->spaces = sp;
+    pthread_mutex_unlock(&space_mu);
     return sp;
 }
 
 static ps5xr_space *space_get(XrSpace h)
 {
+    if (!h || !live_has(h))
+        return NULL;
     ps5xr_space *sp = (ps5xr_space *)h;
-    return sp && sp->magic == MAGIC_SPACE ? sp : NULL;
+    return sp->magic == MAGIC_SPACE ? sp : NULL;
+}
+
+/* The last spaces destroyed, for the log when a frame names one (report 217, Beat Saber: xrEndFrame
+ * -> XR_ERROR_HANDLE_INVALID right after it made a LOCAL_FLOOR space, and nothing said which handle). */
+static struct {
+    XrSpace h;
+    uint64_t us;
+    int kind, ref;
+} space_gone[16];
+static unsigned space_gone_n;
+
+static void space_gone_note(const ps5xr_space *sp)
+{
+    unsigned i = space_gone_n++ % 16;
+    space_gone[i].h = (XrSpace)sp;
+    space_gone[i].us = psvr2_now_us();
+    space_gone[i].kind = sp->kind;
+    space_gone[i].ref = sp->kind == SPACE_REFERENCE ? (int)sp->ref : 0;
 }
 
 static XrResult XRAPI_CALL x_CreateReferenceSpace(XrSession session, const XrReferenceSpaceCreateInfo *info,
@@ -496,12 +560,16 @@ static XrResult XRAPI_CALL x_DestroySpace(XrSpace space)
     if (!sp)
         return XR_ERROR_HANDLE_INVALID;
     ps5xr_session *s = sp->session;
+    pthread_mutex_lock(&space_mu);
     for (ps5xr_space **p = &s->spaces; *p; p = &(*p)->next)
         if (*p == sp) {
             *p = sp->next;
             break;
         }
+    live_del_locked(sp);
+    space_gone_note(sp);
     sp->magic = 0;
+    pthread_mutex_unlock(&space_mu);
     free(sp);
     return XR_SUCCESS;
 }
@@ -574,9 +642,29 @@ static void eye_fov(int eye, XrFovf *fov)
 
 bool sess_locate_handle(ps5xr_session *s, XrSpace space, XrTime time, xpose *out)
 {
-    ps5xr_space *sp = space_get(space);
-    if (!sp || sp->session != s)
+    ps5xr_space *sp = space_get(space); /* the live list first: a destroyed space isn't read */
+    if (!sp || sp->session != s) {
+        static unsigned said;
+        if (said++ < 8) {
+            const uint64_t now = psvr2_now_us();
+            int gone = -1, kind = 0, ref = 0;
+            uint64_t us = 0;
+            pthread_mutex_lock(&space_mu);
+            for (unsigned i = 0; i < 16; i++)
+                if (space_gone[i].h == space && space_gone[i].h &&
+                    (gone < 0 || space_gone[i].us > space_gone[gone].us))
+                    gone = (int)i;
+            if (gone >= 0)
+                us = space_gone[gone].us, kind = space_gone[gone].kind, ref = space_gone[gone].ref;
+            pthread_mutex_unlock(&space_mu);
+            if (gone >= 0)
+                XRLOG("frame layer: space %p was destroyed %.1f ms before (kind %d, reference type %d)", (void *)space,
+                      (now - us) / 1000.0, kind, ref);
+            else
+                XRLOG("frame layer: space %p is not one of this session's spaces", (void *)space);
+        }
         return false;
+    }
     bool tracked = false;
     sess_space_pose(s, sp, time, out, &tracked, NULL, NULL);
     return true;

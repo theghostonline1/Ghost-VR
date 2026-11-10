@@ -1,18 +1,18 @@
 {
- "tag": "v0.9.13-beta",
- "base": "https://theghostonline.dev/theghostonline/Ghost-VR/releases/download/v0.9.13-beta",
- "current": "kit020",
+ "tag": "v0.9.16-beta",
+ "base": "https://theghostonline.dev/theghostonline/Ghost-VR/releases/download/v0.9.16-beta",
+ "current": "kit021",
  "runtimes": {
-  "kit020": [
+  "kit021": [
    {
-    "name": "runtime-kit020-1.zip",
-    "bytes": 199717217,
-    "sha256": "d348e39e8942de535e178cb0e9435095e5f9fc63cc6094e5b6f0be6755c1e63e"
+    "name": "runtime-kit021-1.zip",
+    "bytes": 199631052,
+    "sha256": "672df23f5313ca012e265357b3d989fdb31175aaae60d81bc48172e1de3d4dbe"
    },
    {
-    "name": "runtime-kit020-2.zip",
-    "bytes": 114493580,
-    "sha256": "54e5550b0fec0ac28621de063ff1d76dc2b2c8624c7014bb0d0dda4d34a742bd"
+    "name": "runtime-kit021-2.zip",
+    "bytes": 114819009,
+    "sha256": "991d7ca3e3c9419c40fa04411b278cc61fb791b7d105fc1d52beaea79c675a7c"
    }
   ],
   "pw020": [
