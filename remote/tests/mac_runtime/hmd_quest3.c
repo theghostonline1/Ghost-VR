@@ -8,6 +8,9 @@
  * the Quest 3 field of view, a head that turns slowly and controllers in front
  * of it with a trigger press every two seconds (GV_Q3_SCRIPT=0: still and idle).
  *
+ * GV_Q3_PANEL=WxH + GV_Q3_NAME: another Quest's recommended size and name, e.g. a Quest 1 as adam's
+ * log shows it (GV_Q3_PANEL=1440x1591 GV_Q3_NAME="Oculus Quest" GV_Q3_HZ=72).
+ *
  * GV_Q3_DUMP_DIR + GV_Q3_DUMP_EVERY=N: every Nth shown frame is written there
  * as a PPM (both eyes side by side, as the client composed them), so tests can
  * check what the client put on screen. Haptics are logged to stderr.
@@ -90,16 +93,21 @@ void psvr2_get_info(psvr2_info * info)
 {
 	memset(info, 0, sizeof *info);
 	memcpy(info->fov, q3.fov, sizeof info->fov);
-	info->panel_w = 2064;
-	info->panel_h = 2208;
+	uint32_t pw = 2064, ph = 2208;
+	const char * panel = getenv("GV_Q3_PANEL");
+	if (panel)
+		sscanf(panel, "%ux%u", &pw, &ph);
+	info->panel_w = pw;
+	info->panel_h = ph;
 	info->ipd = q3.ipd;
 	info->worn = 1;
 	/* What Meta's runtime tells an app on a Quest 3 (the WiVRn client sizes its
 	 * stream request from the recommended rect). */
-	snprintf(info->system_name, sizeof info->system_name, "Meta Quest 3");
+	const char * name = getenv("GV_Q3_NAME");
+	snprintf(info->system_name, sizeof info->system_name, "%s", name && *name ? name : "Meta Quest 3");
 	info->vendor_id = 0x2833; /* Oculus VR */
-	info->render_w = 2064;
-	info->render_h = 2208;
+	info->render_w = pw;
+	info->render_h = ph;
 }
 
 int psvr2_output_start(uint32_t eye_w, uint32_t eye_h, void * const * buffers, int count, int m)

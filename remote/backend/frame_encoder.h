@@ -90,8 +90,8 @@ struct encoder_options
 	bool helper = false;  // Mac: the console's path, the capture helper (frame_encoder_helper.cpp) over a simulated Avcap2
 	bool full_range = false; // Mac: full range BT.709, as the stock WiVRn server's encoders (GV_WIVRN_STOCK builds)
 	std::function<void(const std::string &)> tell; // a notification for the player (on the TV), when they must act
-	// The capture's own size once it opened, when it isn't width x height (a TV smaller than the
-	// picture: the console captures at the TV's mode). Called before the first access unit.
+	// The capture's own size once it opened (smaller than width x height on a TV whose mode is
+	// smaller: the console captures at the TV's mode). Called before the first access unit.
 	std::function<void(uint32_t width, uint32_t height)> capture_size;
 };
 

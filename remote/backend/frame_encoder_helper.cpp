@@ -394,11 +394,12 @@ class helper_encoder : public frame_encoder
 			return false;
 		}
 		XRLOG("remote: capture helper on 127.0.0.1:%d captures the TV%s", port, cap_w ? "" : " (a helper that doesn't say its size)");
-		if (cap_w && cap_h && (cap_w != o.width || cap_h != o.height))
+		if (cap_w && cap_h)
 		{
-			// a TV smaller than the picture: the console captured at the TV's mode (gv_avcap.h avc_open)
-			XRLOG("remote: the capture is %ux%u, not the picture's %ux%u: the stream follows the capture", cap_w, cap_h, o.width,
-			      o.height);
+			// the stream is the capture: its size, whatever was asked
+			if (cap_w != o.width || cap_h != o.height)
+				XRLOG("remote: the capture is %ux%u, not the picture's %ux%u: the stream follows the capture", cap_w, cap_h,
+				      o.width, o.height);
 			if (o.capture_size)
 				o.capture_size(cap_w, cap_h);
 		}

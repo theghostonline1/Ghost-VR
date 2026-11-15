@@ -1,5 +1,6 @@
 Ghost VR Wireless on a Quest 1 (adam's log, 11-14). The Oculus build listed only
-quest2|quest3|questpro, so a Quest 1 wouldn't start the app: "quest" is added. Connecting then
+quest2|quest3|questpro, so a Quest 1 wouldn't start the app: "quest" is added, and a Quest 1's own
+APK leaves out "quest3", which its system refuses (gv_supported_devices). Connecting then
 ended in "Exception in network thread, exiting: vkCreateSemaphore: Incomplete" right after the
 Adreno driver's IOCTL_KGSL_TIMELINE_CREATE failed (errno 25): the raw decoder for stream 2 (alpha)
 makes timeline semaphores. The PS5 sends one side by side picture and no alpha, so a side by
@@ -8,13 +9,15 @@ frame without its alpha handle draws without alpha).
 
 --- a/build.gradle
 +++ b/build.gradle
-@@ -208,7 +208,8 @@
+@@ -208,7 +208,10 @@
          {
              initWith release
              applicationIdSuffix = project.hasProperty('suffix') ? suffix: ""
 -            manifestPlaceholders.ComOculusSupportedDevices = "quest2|quest3|questpro"
-+            // Ghost VR Wireless: a Quest 1 too (it refused to start the app without "quest")
-+            manifestPlaceholders.ComOculusSupportedDevices = "quest|quest2|quest3|questpro"
++            // Ghost VR Wireless: a Quest 1 too (it refused to start the app without "quest"). A Quest 1's
++            // system doesn't know "quest3" ("Unknown device to support: quest3", adam 11-15), so its own APK
++            // is built with -Pgv_supported_devices=quest|quest2|questpro (remote/tools/build_apk.sh quest1)
++            manifestPlaceholders.ComOculusSupportedDevices = project.hasProperty('gv_supported_devices') ? project.gv_supported_devices : "quest|quest2|quest3|questpro"
          }
  
          debug {

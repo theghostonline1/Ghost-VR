@@ -251,7 +251,8 @@ running (other payload managers can't start it).
 2. **Install Ghost VR Wireless.** The file is `GhostVR-Wireless-26.9-gv2.apk` on the Ghost VR release
    page. Install it with SideQuest or Meta Quest Developer Hub, or from a computer with the headset
    plugged in: `adb install -r GhostVR-Wireless-26.9-gv2.apk`. It installs over the 0.9.17 one and sits
-   next to WiVRn if you have that too.
+   next to WiVRn if you have that too. **On a Quest 1** use `GhostVR-Wireless-26.9-gv2-quest1.apk`
+   instead: the Quest 1 doesn't open an app that names the Quest 3.
 3. **In Ghost VR on the PS5**, open the game's page and press **Stream to headset**. The button then
    says **Streams to headset**. Press it again to go back to PS VR2.
 
@@ -278,7 +279,8 @@ pairing until the game starts again.
 - The PS5 sends one picture with both eyes side by side, 1920x2160 per eye on a 4K TV, at 60 frames a
   second (the Quest runs at 120 Hz and shows each frame twice). The PS5's own video encoder makes it,
   the same one Ghost Stream uses. It can't capture more than the TV shows, so a 1440p TV streams
-  1280x1440 per eye and a 1080p TV 960x1080.
+  1280x1440 per eye and a 1080p TV 960x1080. A Quest 1 gets 1280x1440 per eye on a 4K TV too, since it
+  renders 1728x1909 and a bigger stream only makes it decode more.
 - The PS5 can show **Gameplay recording paused** and **resumed** as a headset connects and leaves. The
   stream uses the video encoder that records gameplay, and it only runs while a headset is connected.
 - The TV shows that side-by-side picture while a game streams. That's the picture the PS5 sends.

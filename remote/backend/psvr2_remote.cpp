@@ -248,6 +248,7 @@ struct backend
 	// one is connected, so an encoder made in between starts in the right state
 	std::mutex enc_m;
 	bool headset_on = false;
+	std::atomic<bool> output_on{false}; // between psvr2_output_start and _stop (eye_w/eye_h are its size)
 	std::jthread encoder;
 	struct job
 	{
@@ -272,12 +273,22 @@ struct backend
 	uint64_t shown_next = 0, capture_index = 0;
 	XrTime last_shown = 0; // the newest frame's shown time (VideoOut's FIFO, tv_fifo)
 	std::atomic<uint64_t> unpaired{0};
+	// how each capture's frame was found (on_access_unit_stream): logged every 600 captures, so a report
+	// shows whether pictures were paired with the wrong head pose (adam 11-15: the picture bounced)
+	struct pairing_stats
+	{
+		uint64_t n = 0, late = 0, none = 0;
+		XrTime sum = 0, max = 0;
+	} pst;
 
 	// the TV's mode (psvr2_tv_mode), which the stream size follows; 0 until PS5XR knows it
 	std::atomic<uint32_t> tv_w{0}, tv_h{0};
-	// the capture's size when the console captured smaller than the picture (a TV whose mode is
-	// smaller than PS5_Mesa's 3840x2160 display: encoder_options::capture_size); 0 = the picture's
-	std::atomic<uint32_t> cap_w{0}, cap_h{0};
+	// The capture (encoder_options::capture_size): cur = the one open now, whose size the stream has
+	// (0 = none or a helper that doesn't say); ceil = the size the console fell back to when it refused
+	// a bigger one (a TV whose mode is smaller than PS5_Mesa's 3840x2160 display), kept for the game.
+	std::atomic<uint32_t> cur_w{0}, cur_h{0}, ceil_w{0}, ceil_h{0};
+	// the stream size per eye that suits the connected headset (headset_eye), 0 = none known
+	std::atomic<uint32_t> hs_eye_w{0}, hs_eye_h{0};
 	// GV_WIVRN_STOCK: the headset's stream size per eye, aligned to 64 (0 until one connects)
 	std::atomic<uint32_t> hs_w{0}, hs_h{0};
 	// the foveation PS5XR draws the output with (eye, axis), fixed when the output starts (m)
@@ -346,7 +357,30 @@ backend & B()
 	return {640, 720};
 }
 
-std::pair<uint32_t, uint32_t> stream_eye(const backend & b)
+// The smaller of two per-eye sizes (by height; {0, 0} = no limit).
+[[maybe_unused]] std::pair<uint32_t, uint32_t> smaller(std::pair<uint32_t, uint32_t> a, std::pair<uint32_t, uint32_t> b)
+{
+	return b.first && b.second && b.second < a.second ? b : a;
+}
+
+// The capture preset per eye that suits a headset: the smallest whose eye is at least 0.7 of the
+// headset's own render size both ways (its middle stays near 1:1 after WiVRn's foveation). A Quest 1
+// (render 1728x1909, adam 11-15: "OUT 1920x2160" on a 1440x1600 panel) gets 1280x1440; a Quest 2, 3 or
+// Pro keeps 1920x2160.
+[[maybe_unused]] std::pair<uint32_t, uint32_t> headset_eye(uint32_t render_w, uint32_t render_h)
+{
+	static const std::pair<uint32_t, uint32_t> presets[] = {{640, 720}, {960, 1080}, {1280, 1440}, {1920, 2160}};
+	if (!render_w || !render_h)
+		return {0, 0};
+	for (const auto & p: presets)
+		if (p.first * 10 >= render_w * 7 && p.second * 10 >= render_h * 7)
+			return p;
+	return presets[3];
+}
+
+// The output PS5XR should make (psvr2_get_info): the TV's mode (or remote.ini's eye), no bigger
+// than a capture the console already fell back to, nor than what suits the headset.
+std::pair<uint32_t, uint32_t> planned_eye(const backend & b)
 {
 #ifdef GV_WIVRN_STOCK
 	// the stock server: the headset's stream size, aligned to 64 (encoder_settings.cpp)
@@ -355,12 +389,26 @@ std::pair<uint32_t, uint32_t> stream_eye(const backend & b)
 	return {b.cfg.eye_w, b.cfg.eye_h};
 #else
 	std::pair<uint32_t, uint32_t> e = b.cfg.eye_set || !b.tv_w ? std::pair{b.cfg.eye_w, b.cfg.eye_h} : eye_for_tv(b.tv_w, b.tv_h);
-	// The stream is the capture: on a TV smaller than the picture the console captures at the TV's
-	// mode (gv_avcap.h avc_open), the same side-by-side picture scaled down, and the headset gets
-	// that size. PS5XR's next output is made that size too (psvr2_get_info).
-	if (const uint32_t cw = b.cap_w, ch = b.cap_h; cw && ch && (cw < e.first * 2 || ch < e.second))
-		e = {cw / 2, ch};
+	e = smaller(e, {b.ceil_w / 2, b.ceil_h});
+	if (!b.cfg.eye_set)
+		e = smaller(e, {b.hs_eye_w, b.hs_eye_h});
 	return e;
+#endif
+}
+
+// The stream's size per eye, what the headset is told. The stream is the capture: once one is open,
+// its size; before, what PS5XR outputs (no bigger than a capture the console fell back to), or
+// before any output what it will make.
+std::pair<uint32_t, uint32_t> stream_eye(const backend & b)
+{
+#ifdef GV_WIVRN_STOCK
+	return planned_eye(b);
+#else
+	if (const uint32_t cw = b.cur_w, ch = b.cur_h; cw && ch)
+		return {cw / 2, ch};
+	if (b.output_on && b.eye_w && b.eye_h)
+		return smaller({b.eye_w, b.eye_h}, {b.ceil_w / 2, b.ceil_h});
+	return planned_eye(b);
 #endif
 }
 
@@ -595,8 +643,14 @@ void restream_size(backend & b)
 void on_capture_size(uint32_t w, uint32_t h)
 {
 	auto & b = B();
-	b.cap_w = w;
-	b.cap_h = h;
+	b.cur_w = w;
+	b.cur_h = h;
+	if (w < b.eye_w * 2 || h < b.eye_h)
+	{
+		// smaller than the picture: the console refused the bigger capture (its TV takes no more)
+		b.ceil_w = w;
+		b.ceil_h = h;
+	}
 	const auto [ew, eh] = stream_eye(b);
 	XRLOG("remote: capture %ux%u -> stream %ux%u per eye", w, h, ew, eh);
 	b.status.str("capture", std::to_string(w) + "x" + std::to_string(h));
@@ -758,6 +812,16 @@ void accept_loop(std::stop_token st)
 				if (l->info.bit_depth)
 					XRLOG("remote: headset asks for %u-bit video", unsigned(*l->info.bit_depth));
 			}
+#ifndef GV_WIVRN_STOCK
+			{
+				const auto [hw, hh] = headset_eye(l->info.render_eye_width, l->info.render_eye_height);
+				b.hs_eye_w = hw;
+				b.hs_eye_h = hh;
+				if (hw && hh < 2160)
+					XRLOG("remote: headset renders %ux%u per eye: a stream of %ux%u per eye suits it", l->info.render_eye_width,
+					      l->info.render_eye_height, hw, hh);
+			}
+#endif
 			const auto codec = b.cfg.hevc ? wv::video_codec::h265 : wv::video_codec::h264;
 			const auto & sc = l->info.supported_codecs;
 			if (!sc.empty() && std::find(sc.begin(), sc.end(), codec) == sc.end())
@@ -887,6 +951,7 @@ void accept_loop(std::stop_token st)
 			if (b.enc)
 				b.enc->set_active(false);
 		}
+		b.cur_w = b.cur_h = 0; // its capture closed
 		l.reset(); // the app's copies keep it until they're done with it
 	}
 }
@@ -1078,6 +1143,28 @@ void on_access_unit_stream(uint8_t stream, frame_encoder::access_unit && au)
 			      (unsigned long long)au.truth, (unsigned long long)frame, (au.captured - best) / 1e6,
 			      truth_shown ? (au.captured - truth_shown) / 1e6 : 0.0, (os_monotonic_get_ns() - au.captured) / 1e6);
 		}
+		{
+			// capture time minus when its frame was shown: about a refresh or less when the pairing is right
+			auto & ps = b.pst;
+			if (!best)
+				ps.none++;
+			else
+			{
+				const XrTime age = au.captured - best;
+				ps.n++;
+				ps.sum += age;
+				ps.max = std::max(ps.max, age);
+				ps.late += age > 2 * b.cfg.tv_period;
+			}
+			if (ps.n + ps.none >= 600)
+			{
+				XRLOG("remote: pairing: %llu captures, each frame shown %.1f ms before its capture on average (most %.1f), %llu more than "
+				      "two refreshes before, %llu with no frame",
+				      (unsigned long long)(ps.n + ps.none), ps.n ? ps.sum / 1e6 / double(ps.n) : 0.0, ps.max / 1e6,
+				      (unsigned long long)ps.late, (unsigned long long)ps.none);
+				ps = {};
+			}
+		}
 		if (!best)
 		{
 			b.unpaired++;
@@ -1165,7 +1252,7 @@ void psvr2_get_info(psvr2_info * info)
 		const float q3[4] = {1.2346f, 0.8972f, 1.1508f, 1.1508f};
 		std::memcpy(info->fov, q3, sizeof q3);
 	}
-	const auto [ew, eh] = stream_eye(b);
+	const auto [ew, eh] = planned_eye(b);
 	info->panel_w = info->output_w = ew;
 	info->panel_h = info->output_h = eh;
 	const auto fv = fovea_for(b, l.get(), ew, eh);
@@ -1248,6 +1335,7 @@ int psvr2_output_start(uint32_t eye_w, uint32_t eye_h, void * const * buffers, i
 		b.enc = std::move(enc);
 		b.enc->set_active(b.headset_on);
 	}
+	b.output_on = true;
 	b.enc_right = std::move(enc_right);
 	b.encoder = std::jthread(encode_loop);
 	XRLOG("remote: output %ux%u per eye, %s %ux%u at %.0f fps, %u Mbps, %s", eye_w, eye_h, o.hevc ? "HEVC" : "H.264", o.width, o.height,
@@ -1262,7 +1350,8 @@ void psvr2_tv_mode(uint32_t w, uint32_t h)
 	b.tv_h = h;
 	const auto [ew, eh] = stream_eye(b);
 	XRLOG("remote: TV %ux%u -> stream %ux%u per eye%s%s", w, h, ew, eh, b.cfg.eye_set ? " (remote.ini's eye)" : "",
-	      b.cap_w ? " (the capture's size)" : "");
+	      b.cur_w ? " (the capture's size)" : b.ceil_h && b.ceil_h == eh ? " (the console's capture limit)"
+	      : b.hs_eye_h && b.hs_eye_h == eh && eh < eye_for_tv(w, h).second ? " (what suits the headset)" : "");
 	restream_size(b);
 }
 
@@ -1291,6 +1380,8 @@ void psvr2_output_stop(void)
 		std::lock_guard lock(b.enc_m);
 		b.enc.reset();
 	}
+	b.cur_w = b.cur_h = 0;
+	b.output_on = false;
 	b.enc_right.reset();
 	std::lock_guard lock(b.m);
 	b.pending.reset();
