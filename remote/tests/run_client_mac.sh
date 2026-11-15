@@ -4,7 +4,8 @@
 # (remote/tests/mac_runtime). Its asset folder gets the official release's
 # own files first (textures in the GLBs are compressed in the release build).
 #   remote/tests/run_client_mac.sh [seconds]       (default 20; 0 = until killed)
-# Env passed through: GV_Q3_HZ, GV_Q3_SCRIPT, GV_Q3_DUMP_DIR, GV_Q3_DUMP_EVERY,
+# Env passed through: GV_Q3_HZ, GV_Q3_SCRIPT, GV_Q3_DUMP_DIR, GV_Q3_DUMP_EVERY, GV_CLIENT_QUEST1=1
+# (the Quest 1 driver: no timeline semaphores, tests/vk_quest1_layer.c),
 # WIVRN_AUTOCONNECT, WIVRN_LOGLEVEL. HOME is pointed at a scratch folder so
 # the client's config (client.json, keys) never touches the user's own.
 # GV_CLIENT_ALLOC=asan (default) runs the client on ASan's allocator: with the
@@ -55,6 +56,23 @@ if [ "${GV_CLIENT_ALLOC:-asan}" = asan ]; then
 	# exported here, not inherited: SIP-protected launchers strip DYLD_* on the way in
 	export DYLD_INSERT_LIBRARIES="$(clang -print-file-name=libclang_rt.asan_osx_dynamic.dylib)"
 	export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0:halt_on_error=0}
+fi
+if [ "${GV_CLIENT_QUEST1:-0}" = 1 ]; then
+	# the Quest 1's driver: timeline semaphores refused (tests/vk_quest1_layer.c, adam's log 11-14)
+	QL=$GV/remote/build/mac/quest1-layer
+	mkdir -p "$QL"
+	if [ ! -f "$QL/libVkLayer_gv_quest1.dylib" ] || [ "$HERE/vk_quest1_layer.c" -nt "$QL/libVkLayer_gv_quest1.dylib" ]; then
+		cc -Wall -O1 -dynamiclib -I/opt/homebrew/include -o "$QL/libVkLayer_gv_quest1.dylib" "$HERE/vk_quest1_layer.c"
+	fi
+	cat >"$QL/VkLayer_gv_quest1.json" <<EOF
+{"file_format_version": "1.2.0", "layer": {"name": "VK_LAYER_GV_quest1", "type": "GLOBAL",
+ "library_path": "./libVkLayer_gv_quest1.dylib", "api_version": "1.3.0", "implementation_version": "1",
+ "description": "Quest 1 driver stand-in: no timeline semaphores",
+ "functions": {"vkNegotiateLoaderLayerInterfaceVersion": "q1_NegotiateLoaderLayerInterfaceVersion"}}}
+EOF
+	export VK_ADD_LAYER_PATH=$QL${VK_ADD_LAYER_PATH:+:$VK_ADD_LAYER_PATH}
+	export VK_INSTANCE_LAYERS=VK_LAYER_GV_quest1${VK_INSTANCE_LAYERS:+:$VK_INSTANCE_LAYERS}
+	echo "client: Quest 1 driver stand-in (no timeline semaphores)"
 fi
 echo "client: log $LOG"
 if [ "$SECS" = 0 ]; then

@@ -68,6 +68,11 @@ public:
 	virtual void request_key() {}
 	// Capture encoders: stop capturing; no output arrives after this returns.
 	virtual void stop() {}
+	// The capture helper (frame_encoder_helper.cpp): capture only while a headset is connected.
+	// The console's capture pauses its gameplay recording, and the TV says so each time a capture
+	// opens and closes (adam and HotBlast 11-14/15 saw it over and over while no headset streamed),
+	// so there is none while nobody watches. Starts inactive; non-blocking.
+	virtual void set_active(bool) {}
 	void set_output(output_fn f) { out = std::move(f); }
 
 protected:
@@ -85,6 +90,9 @@ struct encoder_options
 	bool helper = false;  // Mac: the console's path, the capture helper (frame_encoder_helper.cpp) over a simulated Avcap2
 	bool full_range = false; // Mac: full range BT.709, as the stock WiVRn server's encoders (GV_WIVRN_STOCK builds)
 	std::function<void(const std::string &)> tell; // a notification for the player (on the TV), when they must act
+	// The capture's own size once it opened, when it isn't width x height (a TV smaller than the
+	// picture: the console captures at the TV's mode). Called before the first access unit.
+	std::function<void(uint32_t width, uint32_t height)> capture_size;
 };
 
 // The platform's encoder (frame_encoder_vt.cpp on the Mac); nullptr and error set on failure.

@@ -36,6 +36,7 @@
 #include <atomic>
 #include <chrono>
 #include <cerrno>
+#include <condition_variable>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -198,6 +199,12 @@ class helper_encoder : public frame_encoder
 	int fd = -1;
 	std::mutex send_m;
 	std::atomic<bool> stopping{false};
+	// capture only while a headset is connected (set_active); each new connection gets fresh tries
+	std::atomic<bool> active{false}, capturing{false};
+	std::atomic<uint64_t> activations{0};
+	std::mutex wake_m;
+	std::condition_variable wake;
+	uint32_t cap_w = 0, cap_h = 0; // the capture's size from READY (0: a helper before 0.9.18)
 	std::jthread th;
 	std::string err;
 	// the helper's clock against ours: the smallest (receive - send) seen; localhost
@@ -247,7 +254,11 @@ class helper_encoder : public frame_encoder
 			if (m.type == GV_CAP_LOG)
 				XRLOG("remote: capture: %.*s", int(payload.size()), (const char *)payload.data());
 			else if (m.type == GV_CAP_READY)
+			{
+				cap_w = m.width;
+				cap_h = m.height;
 				return true;
+			}
 			else if (m.type == GV_CAP_ERROR)
 			{
 				err.assign(payload.begin(), payload.end());
@@ -265,19 +276,26 @@ class helper_encoder : public frame_encoder
 		std::string why = "stopped";
 		while (!stopping)
 		{
+			if (!active)
+			{
+				// the headset left (set_active also sends this; here for one that left as the capture opened)
+				command(GV_CAP_CMD_STOP);
+				why = "the headset left, capture closed";
+				break;
+			}
 			gv_cap_msg m;
 			int r = read_full(fd, &m, sizeof m, 500, &stopping);
 			if (r == 0)
 				continue;
 			if (r < 0 || m.magic != GV_CAP_MAGIC || m.bytes > (64u << 20))
 			{
-				why = stopping ? "stopped" : "the helper closed the connection";
+				why = stopping ? "stopped" : !active ? "the headset left, capture closed" : "the helper closed the connection";
 				break;
 			}
 			payload.resize(m.bytes);
 			if (m.bytes && read_full(fd, payload.data(), m.bytes, 3000, &stopping) != 1)
 			{
-				why = stopping ? "stopped" : "the helper closed the connection";
+				why = stopping ? "stopped" : !active ? "the headset left, capture closed" : "the helper closed the connection";
 				break;
 			}
 			note_clock(m.sent_ns);
@@ -375,33 +393,75 @@ class helper_encoder : public frame_encoder
 			close_fd();
 			return false;
 		}
-		XRLOG("remote: capture helper on 127.0.0.1:%d captures the TV", port);
+		XRLOG("remote: capture helper on 127.0.0.1:%d captures the TV%s", port, cap_w ? "" : " (a helper that doesn't say its size)");
+		if (cap_w && cap_h && (cap_w != o.width || cap_h != o.height))
+		{
+			// a TV smaller than the picture: the console captured at the TV's mode (gv_avcap.h avc_open)
+			XRLOG("remote: the capture is %ux%u, not the picture's %ux%u: the stream follows the capture", cap_w, cap_h, o.width,
+			      o.height);
+			if (o.capture_size)
+				o.capture_size(cap_w, cap_h);
+		}
+		if (!active)
+		{
+			// the headset left while the capture opened
+			command(GV_CAP_CMD_STOP);
+			close_fd();
+			return false;
+		}
 		return true;
 	}
 
 	// The game never waits for the capture: starting the helper and Avcap2 (its resource
-	// arbitration) takes seconds, and frames before it is up just aren't streamed. A helper
-	// that goes away is started again.
+	// arbitration) takes seconds, and frames before it is up just aren't streamed. The capture runs
+	// only while a headset is connected (set_active). A helper that goes away is started again; a
+	// capture the console refuses three times in a row is left until the next headset connects,
+	// with the reason on the TV, since every try pauses and resumes the console's recording.
 	void main_loop()
 	{
 		std::chrono::steady_clock::time_point last_start{};
 		std::string told;
-		bool pm_told = false;
-		int failures = 0;
+		bool pm_told = false, gave_up = false;
+		int failures = 0, refused = 0;
+		uint64_t seen = 0;
 		while (!stopping)
 		{
+			{
+				std::unique_lock lock(wake_m);
+				wake.wait_for(lock, std::chrono::milliseconds(500), [&] { return stopping || (active && !(gave_up && activations == seen)); });
+			}
+			if (stopping)
+				break;
+			if (!active)
+				continue;
+			if (activations != seen)
+			{
+				// a headset connected: the tries start over
+				seen = activations;
+				gave_up = false;
+				failures = refused = 0;
+				told.clear();
+			}
+			if (gave_up)
+				continue;
 			err.clear();
 			if (open_once(last_start))
 			{
 				told.clear();
-				failures = 0;
+				failures = refused = 0;
+				capturing = true;
 				run();
+				capturing = false;
 				close_fd();
+				if (!active || stopping)
+					continue; // the headset left: wait for the next one
 			}
 			else
 			{
+				if (!active || stopping)
+					continue;
 				failures++;
-				if (!stopping && err != told)
+				if (err != told)
 				{
 					XRLOG("remote: capture: %s; trying again (every 5 s, then less often)", err.c_str());
 					told = err;
@@ -414,9 +474,29 @@ class helper_encoder : public frame_encoder
 						pm_told = true;
 					}
 				}
+				if (err.rfind("Avcap2 capture couldn't start", 0) == 0)
+				{
+					if (++refused >= 3)
+					{
+						gave_up = true;
+						XRLOG("remote: capture: refused three times in a row (%s): no more tries until a headset connects again",
+						      err.c_str());
+						if (o.tell)
+						{
+							// the helper's code, "Avcap2 capture couldn't start (0x81950008)"
+							const auto a = err.find('('), z = err.rfind(')');
+							const std::string code = a != std::string::npos && z != std::string::npos && z > a ? err.substr(a + 1, z - a - 1) : err;
+							o.tell("Ghost VR Wireless: the PS5's screen capture didn't start (" + code +
+							       "). Report a problem on the game's page sends its log.");
+						}
+						continue;
+					}
+				}
+				else
+					refused = 0;
 			}
 			const int wait_ds = std::min(300, 50 * std::max(1, failures)); // 5 s, 10 s, ... 30 s
-			for (int i = 0; i < wait_ds && !stopping; i++)
+			for (int i = 0; i < wait_ds && !stopping && active; i++)
 				std::this_thread::sleep_for(std::chrono::milliseconds(100));
 		}
 	}
@@ -439,6 +519,18 @@ public:
 	bool tv_fifo() const override { return true; }
 	bool full_range() const override { return false; }
 	void request_key() override { command(GV_CAP_CMD_KEY); }
+	void set_active(bool on) override
+	{
+		const bool was = active.exchange(on);
+		if (on && !was)
+		{
+			activations++;
+			std::lock_guard lock(wake_m);
+			wake.notify_all();
+		}
+		else if (!on && was && capturing)
+			command(GV_CAP_CMD_STOP); // the helper closes the capture, then the connection
+	}
 	XrTime submit(const picture & p, uint64_t, bool) override
 	{
 		// PS5XR put it on the TV already (xr_tv.c; on the Mac the simulated display got it there);
@@ -449,6 +541,10 @@ public:
 	{
 		if (stopping.exchange(true))
 			return;
+		{
+			std::lock_guard lock(wake_m);
+			wake.notify_all();
+		}
 		{
 			std::lock_guard lock(send_m);
 			if (fd >= 0)

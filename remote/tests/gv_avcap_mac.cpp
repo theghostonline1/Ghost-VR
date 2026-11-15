@@ -17,6 +17,10 @@
 //   - GV_CAPSIM_BARCODE=1: tests/xr_pattern's barcode read off each capture
 //     (gv_avcap_sim_truth), so the backend can check its pairing.
 //   - GV_SIM_AVCAP_FAIL=1: the capture doesn't open (the A9 console failure).
+//   - GV_SIM_TV_RES=N (3..6): the console's TV takes no capture above preset N (adam's 1080p TV, 11-14:
+//     res 6 refused at OpenVideo). The open steps down as gv_avcap.h's avc_open does
+//     (tests/avcap_open_test.c checks that code), and the capture is the TV picture scaled to that
+//     preset, as VideoOut scales PS5XR's 3840x2160 picture onto a smaller TV.
 #include "../backend/frame_encoder.h"
 #include "../backend/gv_foveation.h"
 #include "../ps5/gv_avcap_api.h"
@@ -54,6 +58,8 @@ struct sim
 {
 	std::mutex tv_m, q_m;
 	uint32_t w = 0, h = 0;
+	uint32_t cw = 0, ch = 0; // the capture's size (GV_SIM_TV_RES): w x h unless the TV's mode is smaller
+	int res_open = 0;
 	std::vector<uint16_t> fx, fy;
 	std::shared_ptr<std::vector<uint8_t>> tv = std::make_shared<std::vector<uint8_t>>(); // on screen; a capture holds it while it encodes
 	bool shown = false;
@@ -140,6 +146,40 @@ void advance_locked(uint64_t at)
 	}
 }
 
+// VideoOut's scaling of the TV picture to a smaller TV: an area average (the console's scaler is
+// its own; what matters here is the size and that each eye's half stays its own)
+void box_scale(const uint8_t * src, uint32_t sw, uint32_t sh, uint8_t * dst, uint32_t dw, uint32_t dh)
+{
+	auto rows = [=](uint32_t from, uint32_t to) {
+		for (uint32_t y = from; y < to; y++)
+		{
+			const uint32_t y0 = uint32_t(uint64_t(y) * sh / dh), y1 = std::max(y0 + 1, uint32_t(uint64_t(y + 1) * sh / dh));
+			for (uint32_t x = 0; x < dw; x++)
+			{
+				const uint32_t x0 = uint32_t(uint64_t(x) * sw / dw), x1 = std::max(x0 + 1, uint32_t(uint64_t(x + 1) * sw / dw));
+				uint32_t acc[4] = {}, n = (y1 - y0) * (x1 - x0);
+				for (uint32_t yy = y0; yy < y1; yy++)
+				{
+					const uint8_t * p = src + (size_t(yy) * sw + x0) * 4;
+					for (uint32_t xx = x0; xx < x1; xx++, p += 4)
+						for (int c = 0; c < 4; c++)
+							acc[c] += p[c];
+				}
+				uint8_t * d = dst + (size_t(y) * dw + x) * 4;
+				for (int c = 0; c < 4; c++)
+					d[c] = uint8_t((acc[c] + n / 2) / n);
+			}
+		}
+	};
+	std::thread t[3];
+	const uint32_t step = (dh + 3) / 4;
+	for (int k = 0; k < 3; k++)
+		t[k] = std::thread(rows, std::min(dh, step * (k + 1)), std::min(dh, step * (k + 2)));
+	rows(0, std::min(dh, step));
+	for (auto & th: t)
+		th.join();
+}
+
 void capture_loop(std::stop_token st, float fps)
 {
 	const bool barcode = std::getenv("GV_CAPSIM_BARCODE") != nullptr;
@@ -158,6 +198,7 @@ void capture_loop(std::stop_token st, float fps)
 	bool key_next = false;
 	uint64_t n = 0;
 	std::shared_ptr<std::vector<uint8_t>> snap;
+	std::vector<uint8_t> scaled;
 	while (!st.stop_requested())
 	{
 		const uint64_t now0 = os_monotonic_get_ns();
@@ -195,6 +236,13 @@ void capture_loop(std::stop_token st, float fps)
 			snap = S.tv; // shared: the display moves on to another buffer
 		}
 		gv::wivrn_remote::frame_encoder::picture p{.rgba = snap->data(), .pitch = size_t(S.w) * 4, .width = S.w, .height = S.h};
+		if (S.cw != S.w || S.ch != S.h)
+		{
+			// a smaller TV: the capture is its mode, the picture scaled down onto it
+			scaled.resize(size_t(S.cw) * S.ch * 4);
+			box_scale(snap->data(), S.w, S.h, scaled.data(), S.cw, S.ch);
+			p = {.rgba = scaled.data(), .pitch = size_t(S.cw) * 4, .width = S.cw, .height = S.ch};
+		}
 		ok = S.enc->encode([&](uint8_t * y, size_t ys, uint8_t * uv, size_t uvs) { gv::wivrn_remote::rgba_to_nv12(p, y, ys, uv, uvs); }, ++n,
 		                   force, a.data, idr);
 		if (!ok)
@@ -313,16 +361,49 @@ int gv_avcap_open(const gv_avcap_config * c, gv_avcap_log_fn log)
 		say("avcap(sim): no TV size (gv_avcap_sim_setup)");
 		return -1;
 	}
+	// the console's TV takes no capture above GV_SIM_TV_RES: OpenVideo refuses, the open steps down
+	int tv = 6;
+	if (const char * v = std::getenv("GV_SIM_TV_RES"))
+		tv = std::clamp(std::atoi(v), 1, 6);
+	int res = c->res;
+	unsigned kbps = c->kbps;
+	while (res > tv && res >= 3)
+	{
+		say("avcap: OpenVideo %s res=%d fps=%d %u kbps rc=0x81950008 (sim: the TV takes res %d at most, GV_SIM_TV_RES)",
+		    c->hevc ? "hevc" : "h264", res, c->fps, kbps, tv);
+		if (res == 3)
+			break;
+		const int was = res;
+		res--;
+		kbps = gv_avcap_kbps_below(res, c->kbps);
+		say("avcap: res %d refused at OpenVideo (0x81950008): trying res %d at %u kbps", was, res, kbps);
+	}
+	if (res > tv)
+	{
+		say("avcap: open failed at OpenVideo rc=0x81950008");
+		return int(0x81950008);
+	}
+	// the capture is the preset's size when that is smaller than the picture (VideoOut scales the TV
+	// picture onto the TV's mode), else the picture's own, as before
+	uint32_t pw = 0, ph = 0;
+	gv_avcap_res_size(res, &pw, &ph);
+	if (pw < S.w || ph < S.h)
+		S.cw = pw, S.ch = ph;
+	else
+		S.cw = S.w, S.ch = S.h;
 	S.enc = std::make_unique<gv::wivrn_remote::mac::vt_encoder>(gv::wivrn_remote::mac::vt_encoder::options{
-	        .width = S.w, .height = S.h, .fps = float(c->fps), .bitrate_bps = c->kbps * 1000u, .hevc = c->hevc != 0, .keyframe_interval = 2 * c->fps});
+	        .width = S.cw, .height = S.ch, .fps = float(c->fps), .bitrate_bps = kbps * 1000u, .hevc = c->hevc != 0, .keyframe_interval = 2 * c->fps});
 	if (!S.enc->ok())
 	{
 		say("avcap(sim): encoder: %s", S.enc->error().c_str());
 		S.enc.reset();
 		return -2;
 	}
-	say("avcap(sim): capture %ux%u at %d fps, %s %u kbps, audio %s", S.w, S.h, c->fps, c->hevc ? "HEVC" : "H.264", c->kbps,
+	S.res_open = res;
+	say("avcap(sim): capture %ux%u (res %d) at %d fps, %s %u kbps, audio %s", S.cw, S.ch, res, c->fps, c->hevc ? "HEVC" : "H.264", kbps,
 	    c->audio ? "PCM" : "off");
+	if (res != c->res)
+		say("avcap: capture open at res %d (%ux%u), smaller than the asked res %d", res, S.cw, S.ch, c->res);
 	S.audio = c->audio != 0;
 	{
 		std::lock_guard lock(S.tv_audio_m);
@@ -331,6 +412,15 @@ int gv_avcap_open(const gv_avcap_config * c, gv_avcap_log_fn log)
 	S.open = true;
 	S.th = std::jthread([fps = float(c->fps)](std::stop_token st) { capture_loop(st, fps); });
 	return 0;
+}
+
+int gv_avcap_opened(uint32_t * width, uint32_t * height)
+{
+	if (!S.open)
+		return 0;
+	*width = S.cw;
+	*height = S.ch;
+	return S.res_open;
 }
 
 const uint8_t * gv_avcap_params(size_t * len)
@@ -356,8 +446,8 @@ int gv_avcap_read_video(uint8_t * dst, size_t cap, int * key, uint64_t * age_us,
 	std::memcpy(dst, a.data.data(), a.data.size());
 	*key = a.key;
 	*age_us = (os_monotonic_get_ns() - a.captured) / 1000;
-	*width = S.w;
-	*height = S.h;
+	*width = S.cw;
+	*height = S.ch;
 	S.last_truth = a.truth;
 	return int(a.data.size());
 }

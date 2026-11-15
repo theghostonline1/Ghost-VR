@@ -32,6 +32,17 @@ int gv_avcap_open(const gv_avcap_config *c, gv_avcap_log_fn log)
     if (avc_load(forward_log) != 0)
         return -1;
     avc_no_ui = c->no_system_ui ? 1 : 0;
+    {
+        /* console test: "refuse_above=N" stands in for a TV that takes no capture above res N */
+        FILE *f = fopen("/data/ghostvr/remote/capture-test.ini", "r");
+        char line[64];
+        avc_test_refuse_above = 0;
+        while (f && fgets(line, sizeof line, f))
+            if (sscanf(line, "refuse_above=%d", &avc_test_refuse_above) == 1)
+                forward_log("avcap: test: OpenVideo above res %d answers resource (capture-test.ini)", avc_test_refuse_above);
+        if (f)
+            fclose(f);
+    }
     avc_cfg_t cfg = {.res = c->res, .fps = c->fps, .hevc = c->hevc, .kbps = c->kbps, .audio = c->audio};
     int r = avc_open(&cap, &cfg);
     if (r) {
@@ -42,6 +53,15 @@ int gv_avcap_open(const gv_avcap_config *c, gv_avcap_log_fn log)
         forward_log("avcap: audio is AAC only, not sent to the headset");
     open_ok = 1;
     return 0;
+}
+
+int gv_avcap_opened(uint32_t *width, uint32_t *height)
+{
+    if (!open_ok)
+        return 0;
+    *width = (uint32_t)cap.width;
+    *height = (uint32_t)cap.height;
+    return cap.cfg.res;
 }
 
 const uint8_t *gv_avcap_params(size_t *len)

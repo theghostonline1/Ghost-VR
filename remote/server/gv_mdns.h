@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstdint>
 #include <map>
+#include <mutex>
 #include <netinet/in.h>
 #include <string>
 #include <thread>
@@ -38,6 +39,15 @@ public:
 
 	bool running() const { return started; }
 	uint64_t answers_sent() const { return answers; }
+	// what the network asked: every mDNS question that reached the PS5, the ones for WiVRn's service
+	// (a headset looking for servers asks for "_wivrn._tcp.local."), and who asked that last
+	uint64_t questions_heard() const { return questions; }
+	uint64_t wivrn_questions() const { return ours; }
+	std::string last_asker() const
+	{
+		std::lock_guard lock(who_m);
+		return asker;
+	}
 
 private:
 	options opts;
@@ -48,6 +58,9 @@ private:
 	std::atomic<bool> started = false;
 	std::atomic<bool> stop = false;
 	std::atomic<uint64_t> answers = 0;
+	std::atomic<uint64_t> questions = 0, ours = 0;
+	mutable std::mutex who_m;
+	std::string asker;
 	std::thread thread;
 
 	void run();

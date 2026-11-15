@@ -234,11 +234,11 @@ Ghost VR Wireless is the headset app of [WiVRn](https://github.com/WiVRn/WiVRn),
 wireless VR streamer, changed to take the one picture the PS5 can send. Its source is in the Ghost VR
 repo under `remote/`.
 
-> **New in 0.9.17.** This is the first release with streaming. It works with PC VR games that have their own tile (the ones that start from Home). PS4 PS VR games and Quest games don't stream yet. Tell me how it goes with **Report a problem** on the game's page.
+> **New in 0.9.17, fixed in 0.9.18.** Streaming came in 0.9.17. It works with PC VR games that have their own tile (the ones that start from Home). PS4 PS VR games and Quest games don't stream yet. 0.9.18 streams on TVs below 4K, opens the app on a Quest 1, and stops the "Gameplay recording paused" messages from repeating. Tell me how it goes with **Report a problem** on the game's page.
 
 ### What you need
 
-[[chips]] A Meta Quest 3, Developer mode on the Quest, PS5 and Quest on the same network, A PC VR game installed in Ghost VR, Payload Manager running on the PS5 [[/chips]]
+[[chips]] A Meta Quest (tested on Quest 3), Developer mode on the Quest, PS5 and Quest on the same network, A PC VR game installed in Ghost VR, Payload Manager running on the PS5 [[/chips]]
 
 The PS5 on a cable and the Quest on 5 GHz Wi-Fi near the router works best. The PS5's video encoder
 runs in a small helper that the game starts through Payload Manager, so Payload Manager has to be
@@ -248,10 +248,10 @@ running (other payload managers can't start it).
 
 1. **Turn on developer mode** on the Quest (Meta Horizon app on your phone > Devices > your headset >
    Headset settings > Developer mode).
-2. **Install Ghost VR Wireless.** The file is `GhostVR-Wireless-26.9-gv1.apk` on the Ghost VR release
+2. **Install Ghost VR Wireless.** The file is `GhostVR-Wireless-26.9-gv2.apk` on the Ghost VR release
    page. Install it with SideQuest or Meta Quest Developer Hub, or from a computer with the headset
-   plugged in: `adb install -r GhostVR-Wireless-26.9-gv1.apk`. It sits next to WiVRn if you have that
-   too.
+   plugged in: `adb install -r GhostVR-Wireless-26.9-gv2.apk`. It installs over the 0.9.17 one and sits
+   next to WiVRn if you have that too.
 3. **In Ghost VR on the PS5**, open the game's page and press **Stream to headset**. The button then
    says **Streams to headset**. Press it again to go back to PS VR2.
 
@@ -259,7 +259,8 @@ running (other payload managers can't start it).
 
 1. **Start the game from its tile** on Home. It waits for the headset.
 2. **On the Quest, open Ghost VR Wireless** (Library > Unknown sources). It finds the PS5 by itself and
-   shows it as **Ghost VR**. Pick it.
+   shows it as **Ghost VR**. Pick it. If the list stays empty, press **Add server** and type the PS5's
+   address. The TV shows it in the "waiting for your headset" message.
 3. **The first time only**, type the 6-digit PIN. You find it in Ghost VR under **Settings > Stream to
    headset**. After that the headset connects without it.
 4. **Play.** Take the headset off or close the app and the game waits for it again. Close the game from
@@ -276,7 +277,10 @@ pairing until the game starts again.
 
 - The PS5 sends one picture with both eyes side by side, 1920x2160 per eye on a 4K TV, at 60 frames a
   second (the Quest runs at 120 Hz and shows each frame twice). The PS5's own video encoder makes it,
-  the same one Ghost Stream uses.
+  the same one Ghost Stream uses. It can't capture more than the TV shows, so a 1440p TV streams
+  1280x1440 per eye and a 1080p TV 960x1080.
+- The PS5 can show **Gameplay recording paused** and **resumed** as a headset connects and leaves. The
+  stream uses the video encoder that records gameplay, and it only runs while a headset is connected.
 - The TV shows that side-by-side picture while a game streams. That's the picture the PS5 sends.
 - The game's sound plays on the Quest. The PS5 keeps its sound on the TV too.
 - A heavy game can run below 60. On my console Google Earth VR holds 30 frames a second while it
@@ -285,7 +289,12 @@ pairing until the game starts again.
 ### If it doesn't connect
 
 - **The Quest doesn't list the PS5:** check both are on the same network, start the game first, and
-  wait for it to get to the point where it waits for the headset.
+  wait for it to get to the point where it waits for the headset. Still nothing: press **Add server** in
+  Ghost VR Wireless and type the address from the TV's "waiting for your headset" message. Some routers
+  don't pass the Quest's search on between Wi-Fi and a cable.
+- **"the PS5's screen capture didn't start"** on the TV: the PS5 refused its video encoder three times
+  and stopped trying until the headset connects again. Send **Report a problem** from the game's page,
+  the report carries the reason.
 - **"typed a wrong PIN" or "isn't paired"** on the TV: check the PIN under Settings > Stream to headset,
   or open **Pair another headset** for a second Quest.
 - **"no picture yet ... needs Payload Manager"** on the TV: load Payload Manager. The picture starts by

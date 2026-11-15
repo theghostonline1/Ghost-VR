@@ -9,7 +9,7 @@
 # ~/.config/ghostvr-wireless/release.keystore (+ password); made on first use. Keep it:
 # an update signed with another key won't install over the old one.
 set -eu
-VERSION=${1:-26.9-gv1}
+VERSION=${1:-26.9-gv2}
 HERE=$(cd "$(dirname "$0")" && pwd)
 GV=$(cd "$HERE/../.." && pwd)
 SRC=$("$HERE/wivrn_src.sh")
@@ -47,7 +47,7 @@ cd "$SRC"
 	-Pwivrn_app_name="Ghost VR Wireless" \
 	-Pwivrn_git_tag=v26.9 \
 	-Pwivrn_version="$VERSION" \
-	-Pwivrn_versionCode="${GV_APK_VERSION_CODE:-1}" \
+	-Pwivrn_versionCode="${GV_APK_VERSION_CODE:-2}" \
 	-Pwivrn_css=images/wivrn-release.css \
 	-Pfetchcontent_base_dir="$GV/remote/build/android/_deps" \
 	-Pgv_prefix_map="$GV=/ghostvr" \

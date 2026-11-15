@@ -185,7 +185,8 @@ if [ "$MODE" = pattern ]; then
 	echo "haptics on the headset: left $hl, right $hr (presses seen by the game: $pr)"
 	if [ "${GV_REMOTE_CAPSIM:-0}" = 1 ] || [ "${GV_REMOTE_CAPTURE_HELPER:-0}" = 1 ]; then
 		# capture encoder: at least 99% of captures paired with the frame they show
-		pw=$(sed -n 's/.*paired with the frame they show: \([0-9]*\) right, \([0-9]*\) wrong.*/\1 \2/p' "$OUT/server-$MODE.log")
+		# the counts add up over the headset sessions: the last line holds all of them
+		pw=$(sed -n 's/.*paired with the frame they show: \([0-9]*\) right, \([0-9]*\) wrong.*/\1 \2/p' "$OUT/server-$MODE.log" | tail -1)
 		echo "capture pairing (right wrong): ${pw:-none}"
 		set -- $pw
 		[ "${1:-0}" -gt 100 ] && [ $(( ${2:-1} * 100 )) -le "${1:-0}" ] || extra_ok=0

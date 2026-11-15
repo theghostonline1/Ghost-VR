@@ -244,6 +244,10 @@ struct backend
 	int mode = PSVR2_MODE_120_HALF;
 	std::unique_ptr<frame_encoder> enc;
 	std::unique_ptr<frame_encoder> enc_right; // GV_WIVRN_STOCK: eye 1's own encoder (stream 1)
+	// enc's pointer while the accept loop tells it a headset came or went (set_active), and whether
+	// one is connected, so an encoder made in between starts in the right state
+	std::mutex enc_m;
+	bool headset_on = false;
 	std::jthread encoder;
 	struct job
 	{
@@ -271,10 +275,16 @@ struct backend
 
 	// the TV's mode (psvr2_tv_mode), which the stream size follows; 0 until PS5XR knows it
 	std::atomic<uint32_t> tv_w{0}, tv_h{0};
+	// the capture's size when the console captured smaller than the picture (a TV whose mode is
+	// smaller than PS5_Mesa's 3840x2160 display: encoder_options::capture_size); 0 = the picture's
+	std::atomic<uint32_t> cap_w{0}, cap_h{0};
 	// GV_WIVRN_STOCK: the headset's stream size per eye, aligned to 64 (0 until one connects)
 	std::atomic<uint32_t> hs_w{0}, hs_h{0};
 	// the foveation PS5XR draws the output with (eye, axis), fixed when the output starts (m)
 	std::array<std::array<std::vector<uint16_t>, 2>, 2> fovea_drawn;
+	// fovea_drawn scaled to a smaller stream (a capture smaller than the picture), for that size (m)
+	std::array<std::array<std::vector<uint16_t>, 2>, 2> fovea_sent;
+	uint32_t fovea_sent_w = 0, fovea_sent_h = 0;
 
 	// pacing and prediction
 	XrTime tick_ns = 0;
@@ -344,10 +354,37 @@ std::pair<uint32_t, uint32_t> stream_eye(const backend & b)
 		return {b.hs_w, b.hs_h};
 	return {b.cfg.eye_w, b.cfg.eye_h};
 #else
-	if (b.cfg.eye_set || !b.tv_w)
-		return {b.cfg.eye_w, b.cfg.eye_h};
-	return eye_for_tv(b.tv_w, b.tv_h);
+	std::pair<uint32_t, uint32_t> e = b.cfg.eye_set || !b.tv_w ? std::pair{b.cfg.eye_w, b.cfg.eye_h} : eye_for_tv(b.tv_w, b.tv_h);
+	// The stream is the capture: on a TV smaller than the picture the console captures at the TV's
+	// mode (gv_avcap.h avc_open), the same side-by-side picture scaled down, and the headset gets
+	// that size. PS5XR's next output is made that size too (psvr2_get_info).
+	if (const uint32_t cw = b.cap_w, ch = b.cap_h; cw && ch && (cw < e.first * 2 || ch < e.second))
+		e = {cw / 2, ch};
+	return e;
 #endif
+}
+
+// A band list (gv_foveation.h: stream pixels per band, summing to one eye's width or height) for a
+// stream `to` pixels across instead: each band edge scaled and rounded, so the bands still sum to
+// the stream and the source ratios per band stay; the client then rebuilds a picture scaled the
+// same way. A capture smaller than PS5XR's output (a smaller TV) needs it.
+[[maybe_unused]] std::vector<uint16_t> scale_bands(const std::vector<uint16_t> & v, uint32_t to)
+{
+	uint64_t from = 0;
+	for (auto n: v)
+		from += n;
+	if (!from || from == to)
+		return v;
+	std::vector<uint16_t> out(v.size());
+	uint64_t acc = 0, prev = 0;
+	for (size_t i = 0; i < v.size(); i++)
+	{
+		acc += v[i];
+		const uint64_t edge = (acc * to * 2 + from) / (from * 2); // round half up
+		out[i] = uint16_t(edge - prev);
+		prev = edge;
+	}
+	return out;
 }
 
 constexpr bool per_eye_streams =
@@ -532,6 +569,40 @@ void tell(const std::string & message)
 	(void)sceKernelSendNotificationRequest(0, &req, sizeof req, 0);
 }
 
+// The stream's size changed (the TV's mode, or a capture smaller than the picture): a connected
+// headset gets a new description, and the client makes new decoders for it.
+void restream_size(backend & b)
+{
+	const auto [ew, eh] = stream_eye(b);
+	auto l = b.get();
+	if (l && l->cnx && (l->desc_w != ew || l->desc_h != eh))
+	{
+		XRLOG("remote: telling the headset the new stream size %ux%u per eye (was %ux%u)", ew, eh, l->desc_w, l->desc_h);
+		try
+		{
+			send_description(b, *l);
+		}
+		catch (std::exception & e)
+		{
+			XRLOG("remote: new stream size not sent: %s", e.what());
+		}
+	}
+}
+
+// encoder_options::capture_size: the console captured smaller than PS5XR's picture (adam's 1080p TV,
+// 11-14: the 4K capture was refused). The stream follows the capture from its first frame; PS5XR's
+// next output is made at that size.
+void on_capture_size(uint32_t w, uint32_t h)
+{
+	auto & b = B();
+	b.cap_w = w;
+	b.cap_h = h;
+	const auto [ew, eh] = stream_eye(b);
+	XRLOG("remote: capture %ux%u -> stream %ux%u per eye", w, h, ew, eh);
+	b.status.str("capture", std::to_string(w) + "x" + std::to_string(h));
+	restream_size(b);
+}
+
 void status_refused(backend & b, const std::string & who, const char * reason)
 {
 	if (!std::strcmp(reason, "wrong-pin"))
@@ -606,8 +677,11 @@ void accept_loop(std::stop_token st)
 	}
 	{
 		const pairing_rule rule = current_pairing(b);
+		// the address too: a Quest whose list stays empty (HotBlast 11-15) connects through its
+		// Add server button with it
 		tell(std::string("Ghost VR Wireless: waiting for your headset. Open Ghost VR Wireless on the Quest and pick \"") + b.cfg.name +
-		     "\"" + (pairing_open(rule) && !b.cfg.pin.empty() ? ", PIN " + b.cfg.pin : std::string()) + ".");
+		     "\"" + (pairing_open(rule) && !b.cfg.pin.empty() ? ", PIN " + b.cfg.pin : std::string()) + ". Not in its list? Add server " +
+		     ip + ".");
 	}
 	b.status.str("state", "waiting");
 	b.status.str("name", b.cfg.name);
@@ -619,11 +693,29 @@ void accept_loop(std::stop_token st)
 	status_pairing(b);
 	b.status.write();
 
+	XrTime mdns_told = now_ns();
 	while (!st.stop_requested())
 	{
 		pollfd lfd{.fd = listener->get_fd(), .events = POLLIN};
 		if (::poll(&lfd, 1, 100) <= 0)
+		{
+			// No headset yet: every 30 s, what the network asked the PS5. A headset whose list stays
+			// empty either never reached it (0 WiVRn questions: multicast not passed on between the
+			// Quest's Wi-Fi and the PS5) or got answers it couldn't use.
+			if (now_ns() - mdns_told > 30'000'000'000LL && !b.get())
+			{
+				mdns_told = now_ns();
+				const uint64_t ours = mdns.wivrn_questions();
+				XRLOG("remote: no headset yet; mdns %s at %s: %llu questions heard, %llu for WiVRn%s%s, %llu answers sent",
+				      mdns.running() ? "on" : "FAILED", ip, (unsigned long long)mdns.questions_heard(), (unsigned long long)ours,
+				      ours ? ", last from " : " (no headset's search reached the PS5)", ours ? mdns.last_asker().c_str() : "",
+				      (unsigned long long)mdns.answers_sent());
+				b.status.num("mdns_questions", double(mdns.questions_heard()));
+				b.status.num("mdns_wivrn_questions", double(ours));
+				b.status.write();
+			}
 			continue;
+		}
 		auto [tcp, peer] = listener->accept();
 		char who[INET6_ADDRSTRLEN];
 		inet_ntop(AF_INET6, &peer.sin6_addr, who, sizeof who);
@@ -730,6 +822,21 @@ void accept_loop(std::stop_token st)
 			b.cur = l;
 		}
 		b.cv.notify_all();
+		{
+			// Frames shown for an earlier headset carry its session's clock and poses: a capture made
+			// before this session's first frame (its clock still syncing, psvr2_submit) would pair
+			// with them (Mac, two sessions with the capture opened per headset: 49 of 1064 wrong).
+			// Without them it finds no frame and is dropped.
+			std::lock_guard lock(b.shown_mutex);
+			b.shown_ring = {};
+		}
+		{
+			// the capture runs while a headset is here (frame_encoder::set_active)
+			std::lock_guard lock(b.enc_m);
+			b.headset_on = true;
+			if (b.enc)
+				b.enc->set_active(true);
+		}
 		b.sessions++;
 		tell("Ghost VR Wireless: streaming to " + l->cnx->name() + ".");
 		b.status.str("state", "streaming");
@@ -773,6 +880,12 @@ void accept_loop(std::stop_token st)
 			std::lock_guard lock(b.m);
 			if (b.cur == l)
 				b.cur.reset();
+		}
+		{
+			std::lock_guard lock(b.enc_m);
+			b.headset_on = false;
+			if (b.enc)
+				b.enc->set_active(false);
 		}
 		l.reset(); // the app's copies keep it until they're done with it
 	}
@@ -1087,6 +1200,7 @@ int psvr2_output_start(uint32_t eye_w, uint32_t eye_h, void * const * buffers, i
 	        .helper = b.cfg.helper,
 	        .full_range = per_eye_streams,
 	        .tell = tell,
+	        .capture_size = on_capture_size,
 	};
 	if (per_eye_streams)
 		o.bitrate_bps /= 2; // the stock server splits the bitrate over its encoders
@@ -1126,8 +1240,14 @@ int psvr2_output_start(uint32_t eye_w, uint32_t eye_h, void * const * buffers, i
 	{
 		std::lock_guard lock(b.m);
 		b.fovea_drawn = fv;
+		b.fovea_sent_w = b.fovea_sent_h = 0; // scaled again from these
 	}
-	b.enc = std::move(enc);
+	{
+		// a capture runs only while a headset is connected (frame_encoder::set_active)
+		std::lock_guard lock(b.enc_m);
+		b.enc = std::move(enc);
+		b.enc->set_active(b.headset_on);
+	}
 	b.enc_right = std::move(enc_right);
 	b.encoder = std::jthread(encode_loop);
 	XRLOG("remote: output %ux%u per eye, %s %ux%u at %.0f fps, %u Mbps, %s", eye_w, eye_h, o.hevc ? "HEVC" : "H.264", o.width, o.height,
@@ -1141,20 +1261,9 @@ void psvr2_tv_mode(uint32_t w, uint32_t h)
 	b.tv_w = w;
 	b.tv_h = h;
 	const auto [ew, eh] = stream_eye(b);
-	XRLOG("remote: TV %ux%u -> stream %ux%u per eye%s", w, h, ew, eh, b.cfg.eye_set ? " (remote.ini's eye)" : "");
-	auto l = b.get();
-	if (l && l->cnx && (l->desc_w != ew || l->desc_h != eh))
-	{
-		XRLOG("remote: telling the headset the new stream size (was %ux%u)", l->desc_w, l->desc_h);
-		try
-		{
-			send_description(b, *l);
-		}
-		catch (std::exception & e)
-		{
-			XRLOG("remote: new stream size not sent: %s", e.what());
-		}
-	}
+	XRLOG("remote: TV %ux%u -> stream %ux%u per eye%s%s", w, h, ew, eh, b.cfg.eye_set ? " (remote.ini's eye)" : "",
+	      b.cap_w ? " (the capture's size)" : "");
+	restream_size(b);
 }
 
 int psvr2_set_warp(const warp_axis[2][2], uint32_t, uint32_t)
@@ -1178,7 +1287,10 @@ void psvr2_output_stop(void)
 	}
 	if (b.enc)
 		b.enc->stop(); // a capture thread calls back into the backend until then
-	b.enc.reset();
+	{
+		std::lock_guard lock(b.enc_m);
+		b.enc.reset();
+	}
 	b.enc_right.reset();
 	std::lock_guard lock(b.m);
 	b.pending.reset();
@@ -1261,14 +1373,32 @@ int psvr2_submit(int buf, uint64_t frame, uint64_t display_us, const psvr2_pose 
 	j.vi.alpha = false;
 	const xrt_pose dev = from_psvr2(*pose);
 	const float * tan[2] = {tan_left, tan_right};
+	// what PS5XR drew; scaled when the stream is smaller than its output (a capture at a smaller TV's mode)
+	const uint32_t sw = l->desc_w, sh = l->desc_h;
+	const bool scaled = sw && sh && (sw != b.eye_w || sh != b.eye_h);
+	std::unique_lock fl(b.m, std::defer_lock);
+	if (scaled)
+	{
+		fl.lock();
+		if (b.fovea_sent_w != sw || b.fovea_sent_h != sh)
+		{
+			for (int e = 0; e < 2; e++)
+				b.fovea_sent[e] = {scale_bands(b.fovea_drawn[e][0], sw), scale_bands(b.fovea_drawn[e][1], sh)};
+			b.fovea_sent_w = sw;
+			b.fovea_sent_h = sh;
+		}
+	}
+	const auto & fv = scaled ? b.fovea_sent : b.fovea_drawn;
 	for (int e = 0; e < 2; e++)
 	{
 		xrt_pose eye;
 		math_pose_transform(&dev, &b.eye_rel[e], &eye);
 		j.vi.pose[e] = xrt_cast(eye);
 		j.vi.fov[e] = fov_of(tan[e]);
-		j.vi.foveation[e] = {.x = b.fovea_drawn[e][0], .y = b.fovea_drawn[e][1]}; // what PS5XR drew
+		j.vi.foveation[e] = {.x = fv[e][0], .y = fv[e][1]};
 	}
+	if (fl.owns_lock())
+		fl.unlock();
 	{
 		std::lock_guard lock(b.m);
 		if (b.pending)

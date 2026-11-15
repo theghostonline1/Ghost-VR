@@ -133,6 +133,18 @@ int mdns_publisher::on_record(int s, const struct sockaddr * from, size_t addrle
 	size_t offset = name_offset;
 	mdns_string_t name = mdns_string_extract(data, size, &offset, name_buf, sizeof name_buf);
 	std::string q(name.str, name.length);
+	questions++;
+	if (q == service || q == instance_name || q == host_name)
+	{
+		ours++;
+		char ip[INET6_ADDRSTRLEN] = "?";
+		if (from && from->sa_family == AF_INET)
+			inet_ntop(AF_INET, &((const sockaddr_in *)from)->sin_addr, ip, sizeof ip);
+		else if (from && from->sa_family == AF_INET6)
+			inet_ntop(AF_INET6, &((const sockaddr_in6 *)from)->sin6_addr, ip, sizeof ip);
+		std::lock_guard lock(who_m);
+		asker = ip;
+	}
 
 	alignas(4) static thread_local uint8_t buffer[2048];
 	const bool unicast = (rclass & MDNS_UNICAST_RESPONSE) != 0;

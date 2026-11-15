@@ -1,0 +1,37 @@
+Ghost VR Wireless on a Quest 1 (adam's log, 11-14). The Oculus build listed only
+quest2|quest3|questpro, so a Quest 1 wouldn't start the app: "quest" is added. Connecting then
+ended in "Exception in network thread, exiting: vkCreateSemaphore: Incomplete" right after the
+Adreno driver's IOCTL_KGSL_TIMELINE_CREATE failed (errno 25): the raw decoder for stream 2 (alpha)
+makes timeline semaphores. The PS5 sends one side by side picture and no alpha, so a side by
+side description makes no decoder for that stream (shards for it are dropped already, and a
+frame without its alpha handle draws without alpha).
+
+--- a/build.gradle
++++ b/build.gradle
+@@ -208,7 +208,8 @@
+         {
+             initWith release
+             applicationIdSuffix = project.hasProperty('suffix') ? suffix: ""
+-            manifestPlaceholders.ComOculusSupportedDevices = "quest2|quest3|questpro"
++            // Ghost VR Wireless: a Quest 1 too (it refused to start the app without "quest")
++            manifestPlaceholders.ComOculusSupportedDevices = "quest|quest2|quest3|questpro"
+         }
+ 
+         debug {
+--- a/client/scenes/stream.cpp
++++ b/client/scenes/stream.cpp
+@@ -1237,6 +1237,14 @@
+ 	for (const auto & [stream_index, item]: utils::enumerate(decoders))
+ 	{
+ 		if (description.side_by_side and stream_index == 1)
++		{
++			item = accumulator_images{};
++			continue;
++		}
++		// Ghost VR Wireless: the PS5's side by side picture has no alpha stream. Its raw decoder
++		// makes timeline semaphores, which a Quest 1 can't ("vkCreateSemaphore: Incomplete" after
++		// the driver's IOCTL_KGSL_TIMELINE_CREATE failed), so no decoder for a stream that never comes.
++		if (description.side_by_side and stream_index == view_count)
+ 		{
+ 			item = accumulator_images{};
+ 			continue;

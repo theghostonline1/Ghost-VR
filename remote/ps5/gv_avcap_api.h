@@ -20,7 +20,29 @@ typedef struct {
 } gv_avcap_config;
 typedef void (*gv_avcap_log_fn)(const char *line);
 
+/* Opens at c->res or, when the service refuses that size, the largest smaller one it takes
+ * (gv_avcap.h avc_open). */
 int gv_avcap_open(const gv_avcap_config *c, gv_avcap_log_fn log);
+/* The capture that opened: its res (0: none open) and picture size. */
+int gv_avcap_opened(uint32_t *width, uint32_t *height);
+
+/* The picture size of a capture preset. */
+static inline void gv_avcap_res_size(int res, uint32_t *w, uint32_t *h)
+{
+    switch (res) {
+    case 3: *w = 1280; *h = 720; break;
+    case 4: *w = 1920; *h = 1080; break;
+    case 5: *w = 2560; *h = 1440; break;
+    default: *w = 3840; *h = 2160; break;
+    }
+}
+/* The bitrate for a smaller capture than the title asked for: no more than the title's own
+ * rate for that size (psvr2_remote.cpp stream_bitrate: 50 Mbps up to 1080p, 70 at 1440p). */
+static inline unsigned gv_avcap_kbps_below(int res, unsigned asked)
+{
+    const unsigned most = res <= 4 ? 50000u : res == 5 ? 70000u : asked;
+    return asked < most ? asked : most;
+}
 /* Annex B VPS/SPS/PPS, to go in front of each key frame */
 const uint8_t *gv_avcap_params(size_t *len);
 /* Nonblocking: >0 bytes of one access unit (slices only), 0 nothing yet, <0 the session is gone. */

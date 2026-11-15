@@ -37,7 +37,8 @@ typedef struct {
 } gv_cap_hello;
 
 enum {
-  GV_CAP_READY = 1, /* capture open: payload = codec parameter sets (also sent in front of every key frame) */
+  GV_CAP_READY = 1, /* capture open: payload = codec parameter sets (also sent in front of every key frame);
+                       width/height = the capture's size (0.9.18: smaller than asked when the TV takes no more) */
   GV_CAP_ERROR = 2, /* capture didn't open: payload = text; the helper closes the connection */
   GV_CAP_VIDEO = 3, /* one access unit (Annex B); flags & GV_CAP_KEY: parameter sets in front */
   GV_CAP_PCM = 4,   /* interleaved float stereo, 48 kHz */

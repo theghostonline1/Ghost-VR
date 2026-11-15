@@ -124,15 +124,20 @@ static void serve_client(int fd, volatile int *stop) {
   int r = gv_avcap_open(&c, log_line);
   if (r) {
     char msg[96];
-    snprintf(msg, sizeof msg, "Avcap2 capture couldn't start (%d)", r);
+    snprintf(msg, sizeof msg, "Avcap2 capture couldn't start (%#x)", (unsigned)r);
     log_line(msg);
     g_client = -1;
     send_msg(fd, GV_CAP_ERROR, 0, 0, 0, 0, 0, msg, strlen(msg), NULL, 0);
     return;
   }
+  /* READY carries the capture's size: smaller than asked when the TV's mode is (a title that
+   * doesn't read it, before 0.9.18, ignores the fields) */
+  uint32_t cw = 0, ch = 0;
+  const int opened = gv_avcap_opened(&cw, &ch);
+  logf_("capture open: res %d, %ux%u%s", opened, cw, ch, opened && opened != h.res ? " (smaller than asked)" : "");
   size_t plen = 0;
   const uint8_t *params = gv_avcap_params(&plen);
-  if (send_msg(fd, GV_CAP_READY, 0, 0, 0, 0, 0, params, plen, NULL, 0)) {
+  if (send_msg(fd, GV_CAP_READY, 0, 0, (uint16_t)cw, (uint16_t)ch, 0, params, plen, NULL, 0)) {
     g_client = -1;
     gv_avcap_close();
     return;

@@ -1,0 +1,143 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 theghostonline
+ *
+ * avcap_open_test.c: the console's Avcap2 open path (ps5/gv_avcap.h, the code gv-capture.elf runs)
+ * on the Mac with Sony's calls faked, as Ghost Stream's harness/avcap_vr_test.c does. The fake
+ * service refuses a capture bigger than its TV with 0x81950008 at OpenVideo, as adam's console did
+ * (11-14: out mode 0x10, res 6 refused every time). Checks the size that opens, the resource grant
+ * each size gets, the bitrate, and how many grant cycles (each one a "recording paused/resumed"
+ * notice on the TV) it takes.
+ *
+ *   cc -Wall -I remote/ps5 -o build/avcap_open_test remote/tests/avcap_open_test.c && ./build/avcap_open_test
+ *   (remote/tests/run_avcap_open_test.sh)
+ */
+#include "gv_avcap.h"
+
+#include <stdarg.h>
+#include <stdlib.h>
+
+/* ---- the fake console ------------------------------------------------------------ */
+
+static int tv_res = 6;     /* the largest capture the fake service opens */
+static int tv_mode = 0x13c;
+static int opens, open_refused, ra_running[2], last_res, last_ra, last_kbps;
+static int dummy_handle;
+static void (*ra_cb)(int, int, void *);
+
+int sceKernelGetSystemSwVersion(void *info) {
+  avc_put32(info, 0x24, 0x13600000u);
+  return 0;
+}
+
+static int f_ok(void) { return 0; }
+static int f_ok1(void *p) { (void)p; return 0; }
+static int f_mode(int *m) { *m = tv_mode; return 0; }
+static int f_open(void **h, const void *rec, int flags) {
+  (void)flags;
+  opens++;
+  last_res = (int)avc_get32(rec, 0x18);
+  last_ra = (int)avc_get32(rec, 0x28);
+  last_kbps = (int)(avc_get32(rec, 0xc8) / 1000);
+  if (last_res > tv_res) { open_refused++; return AVC_ERR_RESOURCE; }
+  *h = &dummy_handle;
+  return 0;
+}
+static int f_params(void *v, void *nal) {
+  (void)v;
+  static const uint8_t sps[4] = {0x67, 0x64, 0x00, 0x33};
+  avc_put64(nal, 0x10, sizeof sps);
+  memcpy((uint8_t *)nal + 0x18, sps, sizeof sps);
+  return 0;
+}
+static int f_reserve(const void *a, void *b, void *c) { (void)a; (void)b; (void)c; return 0; }
+static int f_free(void *a, void *b) { (void)a; (void)b; return 0; }
+static int f_ra_cb(int res, void (*cb)(int, int, void *), void *ud) { (void)res; (void)ud; ra_cb = cb; return 0; }
+static int f_ra_exec(int res, const char *st) { (void)res; (void)st; return 1; }
+static int f_ra_state(int res, const char *st, void *p, int pid) {
+  (void)p; (void)pid;
+  if (!strcmp(st, "RUNNING")) ra_running[res == AVC_RA_LARGE]++;
+  uint8_t info[0x18 + 0x20] = {1};
+  avc_put32(info, 4, 1);
+  strncpy((char *)info + 0x18, st, 0x20);
+  ra_cb(res, 1, info);
+  return 0;
+}
+static void quiet(const char *fmt, ...) { (void)fmt; }
+static void loud(const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  printf("    ");
+  vprintf(fmt, ap);
+  va_end(ap);
+  printf("\n");
+}
+
+static void setup(int tv, int mode) {
+  tv_res = tv; tv_mode = mode;
+  opens = open_refused = last_res = last_ra = last_kbps = 0;
+  ra_running[0] = ra_running[1] = 0;
+  memset(&g_avc, 0, sizeof g_avc);
+  g_avc.loaded = 1;
+  g_avc.Initialize = f_ok; g_avc.Terminate = f_ok;
+  g_avc.OpenVideo = f_open; g_avc.Start = f_ok1; g_avc.Stop = f_ok1; g_avc.Close = f_ok1;
+  g_avc.GetVideoOutMode = f_mode; g_avc.GetParams = f_params;
+  g_avc.ReserveMemory = f_reserve; g_avc.FreeMemory = f_free;
+  g_avc.RaSetCallback = f_ra_cb; g_avc.RaIsExecutable = f_ra_exec; g_avc.RaChangeState = f_ra_state;
+  g_avc.log = getenv("AVC_VERBOSE") ? loud : quiet;
+}
+
+static int fails;
+#define CHECK(cond, ...) do { if (!(cond)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+/* Asks for `res` on a console whose TV takes up to `tv`; wants `want_res` open (0: none) with
+ * `want_ra` as the last grant and at most `max_cycles` grant cycles. */
+static void open_case(const char *name, int tv, int mode, int hevc, int res, unsigned kbps, int want_res, int want_ra,
+                      unsigned want_kbps, int max_cycles) {
+  avc_t a;
+  avc_cfg_t cfg = {.res = res, .fps = 60, .hevc = hevc, .kbps = kbps, .audio = 0};
+  setup(tv, mode);
+  int rc = avc_open(&a, &cfg);
+  const int cycles = ra_running[0] + ra_running[1];
+  if (want_res) {
+    uint32_t w, h;
+    gv_avcap_res_size(want_res, &w, &h);
+    CHECK(rc == 0, "%s: open rc=%#x at %s", name, (unsigned)rc, a.failed_step ? a.failed_step : "?");
+    CHECK(a.cfg.res == want_res, "%s: opened res %d, want %d", name, a.cfg.res, want_res);
+    CHECK(a.width == (int)w && a.height == (int)h, "%s: size %dx%d, want %ux%u", name, a.width, a.height, w, h);
+    CHECK(a.asked_res == res, "%s: asked_res %d, want %d", name, a.asked_res, res);
+    CHECK(last_ra == want_ra, "%s: the open that worked had grant %#x, want %#x", name, last_ra, want_ra);
+    CHECK((unsigned)last_kbps == want_kbps, "%s: %d kbps, want %u", name, last_kbps, want_kbps);
+    CHECK(g_avc.ra_owned == want_ra, "%s: holds grant %#x, want %#x", name, g_avc.ra_owned, want_ra);
+  } else {
+    CHECK(rc == AVC_ERR_RESOURCE, "%s: rc=%#x, want the resource error", name, (unsigned)rc);
+    CHECK(g_avc.ra_owned == 0, "%s: still holds grant %#x after failing", name, g_avc.ra_owned);
+  }
+  CHECK(cycles <= max_cycles, "%s: %d grant cycles, want at most %d", name, cycles, max_cycles);
+  printf("%-46s -> %s res %d %dx%d, grant %#x, %d kbps; %d opens (%d refused), %d grant cycles\n", name,
+         rc ? "FAILED" : "open", rc ? 0 : a.cfg.res, rc ? 0 : a.width, rc ? 0 : a.height, last_ra, last_kbps, opens,
+         open_refused, cycles);
+  if (!rc) avc_close(&a);
+  CHECK(g_avc.ra_owned == 0, "%s: grant %#x kept after close", name, g_avc.ra_owned);
+}
+
+int main(void) {
+  /* our console: 4K TV (0x13c), the title asks 4K at 100 Mbps; nothing changes */
+  open_case("4K TV, 4K asked", 6, 0x13c, 0, 6, 100000, 6, AVC_RA_LARGE, 100000, 1);
+  open_case("4K TV, 1080p asked", 6, 0x13c, 0, 4, 50000, 4, AVC_RA_SMALL, 50000, 1);
+  /* adam's console: the 4K capture refused; 1440p refused too on a 1080p TV, 1080p opens */
+  open_case("1080p TV (0x10), 4K asked", 4, 0x10, 0, 6, 100000, 4, AVC_RA_SMALL, 50000, 3);
+  open_case("1440p TV, 4K asked", 5, 0x10, 0, 6, 100000, 5, AVC_RA_LARGE, 70000, 2);
+  open_case("720p TV, 4K asked", 3, 0x10, 0, 6, 100000, 3, AVC_RA_SMALL, 50000, 4);
+  open_case("1080p TV, 4K HEVC asked", 4, 0x10, 1, 6, 80000, 4, AVC_RA_SMALL, 50000, 3);
+  open_case("1080p TV, headset asked 30 Mbps", 4, 0x10, 0, 6, 30000, 4, AVC_RA_SMALL, 30000, 3);
+  /* the TV takes nothing: an error, every grant given back */
+  open_case("no size opens", 2, 0x10, 0, 6, 100000, 0, 0, 0, 4);
+
+  /* the console test switch (capture-test.ini) behaves as a smaller TV on a 4K one */
+  avc_test_refuse_above = 4;
+  open_case("4K TV, test switch refuse_above=4", 6, 0x13c, 0, 6, 100000, 4, AVC_RA_SMALL, 50000, 3);
+  avc_test_refuse_above = 0;
+
+  printf(fails ? "\n%d FAILED\n" : "\nall passed\n", fails);
+  return fails != 0;
+}

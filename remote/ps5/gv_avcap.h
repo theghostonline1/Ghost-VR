@@ -36,6 +36,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "gv_avcap_api.h" /* gv_avcap_res_size, gv_avcap_kbps_below */
+
 extern int sceKernelGetSystemSwVersion(void *info);
 
 #define AVC_ERR_INVALID  ((int)0x81950001)
@@ -71,6 +73,7 @@ typedef struct {
   int resource;
   int width, height;
   int out_mode;                /* video out mode the session was opened for */
+  int asked_res;               /* the size the caller asked for; cfg.res is the one that opened */
   uint8_t params[512];        /* Annex-B parameter sets (HEVC: VPS SPS PPS) */
   size_t params_len;
   uint8_t mem_a[0x20], mem_b[0x20];
@@ -258,6 +261,9 @@ static int avc_record_shift(void) {
  * use is 0x13e. (Its other variants, 1/5/7, leave the system UI out.) */
 #define AVC_MODE_VR 3
 static int avc_no_ui; /* 1: the same pictures without the system UI (1, 5, 7) */
+/* Console test only (gv_avcap.c reads /data/ghostvr/remote/capture-test.ini): OpenVideo above this
+ * res answers "resource" without asking the service, as a smaller TV's console does. 0 = off. */
+static int avc_test_refuse_above;
 static int avc_source_for_mode(int output) {
   if (output & 1) return 6 - avc_no_ui;
   if (output & 2) return 8 - avc_no_ui;
@@ -385,7 +391,9 @@ static int avc_open_audio(avc_t *a, int aac) {
   return 0;
 }
 
-static int avc_open(avc_t *a, const avc_cfg_t *cfg) {
+/* One open at cfg->res; OpenVideo is asked again up to `retries` times while it answers
+ * "resource busy" (the output has no settled mode yet while a title starts). */
+static int avc_open_at(avc_t *a, const avc_cfg_t *cfg, int retries) {
   memset(a, 0, sizeof *a);
   a->cfg = *cfg;
   int r;
@@ -426,8 +434,8 @@ static int avc_open(avc_t *a, const avc_cfg_t *cfg) {
   }
   a->failed_step = "OpenVideo";
   for (int i = 0;; i++) {
-    r = g_avc.OpenVideo(&a->video, rec, 0);
-    if (r != AVC_ERR_RESOURCE || i >= 25) break;
+    r = avc_test_refuse_above && cfg->res > avc_test_refuse_above ? AVC_ERR_RESOURCE : g_avc.OpenVideo(&a->video, rec, 0);
+    if (r != AVC_ERR_RESOURCE || i >= retries) break;
     usleep(40000);
     int now = 0;
     if (g_avc.GetVideoOutMode(&now) == 0 && now && now != output) {
@@ -450,6 +458,12 @@ static int avc_open(avc_t *a, const avc_cfg_t *cfg) {
   a->last_step_rc = (uint32_t)r;
   if (r) goto fail;
   a->started = 1;
+  {
+    uint32_t w, h;
+    gv_avcap_res_size(cfg->res, &w, &h);
+    a->width = (int)w;
+    a->height = (int)h;
+  }
   /* PCM first: the headset plays PCM, and nothing in the console can decode AAC for it (Ghost Stream wants AAC) */
   if (cfg->audio && avc_open_audio(a, 0) != 0) avc_open_audio(a, 1);
   a->failed_step = NULL;
@@ -465,6 +479,29 @@ fail:
     a->last_step_rc = rc;
   }
   return r ? r : -1;
+}
+
+/* Opens at the asked size, or the largest smaller one the service takes. A title asks for the
+ * TV's size as PS5_Mesa's display reports it, and that display offers 3840x2160 on every TV; a
+ * console whose output is smaller refuses the 4K capture at OpenVideo with 0x81950008 however
+ * often it is asked (adam 11-14: out mode 0x10, res 6 refused seven times in two minutes, while
+ * our 4K TV's 0x13c takes it). Each smaller size is a whole new open with the resource grant for
+ * its size (180 up to 1080p, 182 above), at no more than the title's own bitrate for it.
+ * a->cfg.res, a->width and a->height are then the capture's; a->asked_res what was asked. */
+static int avc_open(avc_t *a, const avc_cfg_t *cfg) {
+  avc_cfg_t c = *cfg;
+  int r = avc_open_at(a, &c, 25);
+  while (r == AVC_ERR_RESOURCE && a->failed_step && !strcmp(a->failed_step, "OpenVideo") && c.res > AVC_RES_720P) {
+    const int was = c.res;
+    c.res--;
+    c.kbps = gv_avcap_kbps_below(c.res, cfg->kbps);
+    AVC_LOG("avcap: res %d refused at OpenVideo (%#x): trying res %d at %u kbps", was, (unsigned)r, c.res, c.kbps);
+    r = avc_open_at(a, &c, 5);
+  }
+  a->asked_res = cfg->res;
+  if (r == 0 && c.res != cfg->res)
+    AVC_LOG("avcap: capture open at res %d (%dx%d), smaller than the asked res %d", c.res, a->width, a->height, cfg->res);
+  return r;
 }
 
 static int avc_close(avc_t *a) {
