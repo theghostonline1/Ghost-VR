@@ -26,6 +26,7 @@ import {restoreSteam} from './src/data/steam.js';
 import {watchWorks} from './src/data/works.js';
 import {installedGames, refreshInstalled} from './src/data/console.js';
 import {BetaScreen} from './src/screens/beta.jsx';
+import {StreamScreen} from './src/screens/stream.jsx';
 import {BETA} from './src/version.js';
 import {refreshFixes} from './src/data/fixes.js';
 import {saveCrashes} from './src/data/reports.js';
@@ -35,7 +36,7 @@ import {updateInBackground} from './src/data/update.js';
 
 const SCREENS = {
   home: HomeScreen, library: LibraryScreen, search: SearchScreen, downloads: DownloadsScreen, settings: SettingsScreen,
-  game: GameScreen, keyboard: KeyboardScreen, add: AddScreen, downloadSettings: DownloadSettingsScreen, beta: BetaScreen,
+  game: GameScreen, keyboard: KeyboardScreen, add: AddScreen, downloadSettings: DownloadSettingsScreen, beta: BetaScreen, stream: StreamScreen,
 };
 
 // The beta notice, over Home on every start (screens/beta.jsx).

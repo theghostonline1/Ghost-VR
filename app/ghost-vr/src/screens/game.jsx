@@ -29,6 +29,8 @@ import {sendWorks, sentWorks, subscribeWorks} from '../data/works.js';
 import {drives, preferredDrive} from '../data/drives.js';
 import {ALWAYS_SENT, INSTALL_PROBLEM, LOG_ABOUT, PROBLEMS, REPORTS_PAGE, collectLogs, deleteReport, ebootInfo, lastRun, sendReport} from '../data/reports.js';
 import {showToast} from '../app/events.js';
+import {CLIENT_NAME, ensurePin, setStreams, streams} from '../data/remote.js';
+import {placeCaptureHelper} from '../data/tiles.js';
 import {factsOf} from './home.jsx';
 import {ShowcasePanel} from './showcase.jsx';
 import {launch as launchSound, playLaunch} from '../../sounds.js';
@@ -327,6 +329,32 @@ function WorksDialog({game, color, onClose}) {
   );
 }
 
+/** Stream to headset, just turned on: what happens now, the PIN, and the three steps (data/remote.js). */
+function StreamDialog({game, color, onClose}) {
+  const pin = ensurePin();
+  return (
+    <Dialog focusKey="stream-dialog" title="Stream to headset" color={color} onClose={onClose} width={700}>
+      <Text className="font-inter text-[16px] leading-[24px] text-soft" style={{width: px(644)}}>
+        {`From its next start, ${game.n} plays on a Quest instead of PS VR2. The PS5 runs it and sends it over your network.`}
+      </Text>
+      <View className="flex-row items-end gap-[16px]">
+        <Text className="font-heavy text-[15px] text-muted tracking-[2px] mb-[8px]">PIN</Text>
+        <Text className="font-heavy text-[44px] leading-[50px] tracking-[6px]" style={{color}}>{pin}</Text>
+      </View>
+      {[`1. On the Quest, install ${CLIENT_NAME} (it comes with each Ghost VR release).`,
+        `2. Start ${game.n} from its tile on Home. It waits for the headset.`,
+        `3. Open ${CLIENT_NAME} on the Quest, pick Ghost VR and type the PIN. Only the first time.`].map(step => (
+        <Text key={step} className="font-inter text-[15px] leading-[22px] text-soft" style={{width: px(644)}}>{step}</Text>
+      ))}
+      <Text className="font-mid text-[14px] text-muted" style={{width: px(644)}}>The PIN, paired headsets and the last stream are in Settings › Stream to headset.</Text>
+      <View className="h-[4px]" />
+      <View className="flex-row gap-[12px]">
+        <Button focusKey="stream-ok" primary color={color} icon="check" label="OK" autoFocus onPress={onClose} />
+      </View>
+    </Dialog>
+  );
+}
+
 /** Where Get from Steam and Paste a link put the game, set in Settings > Downloads. */
 function DownloadsTo() {
   const drive = preferredDrive(drives());
@@ -352,6 +380,9 @@ export function GameScreen({params, hide, covered}) {
   const closeReporting = useCallback(() => setReporting(false), []);
   const [showcasing, setShowcasing] = useState(false);
   const closeShowcase = useCallback(() => setShowcasing(false), []);
+  const [streamHelp, setStreamHelp] = useState(false);
+  const closeStreamHelp = useCallback(() => setStreamHelp(false), []);
+  const [streamTick, setStreamTick] = useState(0);
   useEffect(() => { if (game && !covered) lightFor(game); }, [game, covered]);
   useEffect(() => { note(`game page ${params.key}`); }, [params.key]);
 
@@ -381,6 +412,8 @@ export function GameScreen({params, hide, covered}) {
   if (!game) return null;
   const type = typeOf(game);
   const info = installInfo(game);
+  // Its tile's entry.ini says it (data/remote.js); streamTick re-reads it after the button.
+  const streaming = Boolean(streamTick >= 0 && info?.tile) && streams(info.tile);
   const status = statusOf(game);
   const facts = factsOf(game);
   const pc = !isConsoleGame(game);
@@ -419,6 +452,23 @@ export function GameScreen({params, hide, covered}) {
   // Played here and not a PS VR2 game (those work on their own): the player can say it works.
   if (info && !job && game.t !== 'ps5vr' && !sentWorks(game.k)) {
     buttons.push(<Button key="works" focusKey="act-works" icon="check" label="It works" onPress={() => setAsking(true)} />);
+  }
+  // A PC game with its own tile can play on a Quest instead of PS VR2 (data/remote.js).
+  if (info?.tile && !job && pc) {
+    buttons.push(<Button key="stream" focusKey="act-stream" icon="cast" label={streaming ? 'Streams to headset' : 'Stream to headset'}
+      onPress={() => {
+        try {
+          const on = setStreams(info.tile, !streaming);
+          setStreamTick(tick => tick + 1);
+          if (on) {
+            setStreamHelp(true);
+            placeCaptureHelper().catch(error => note(`stream: capture helper: ${error?.message || error}`));
+          }
+          else showToast(`${game.n} plays on PS VR2 again from its next start`);
+        } catch (error) {
+          showToast(error.message, {error: true});
+        }
+      }} />);
   }
   // PS VR games take Move 0 as either hand; a PS4 player held the wands the other way round, a Sense
   // controller can't be (data/tgovr.js). Offered unless the catalog says the game has no Move: 129 of its
@@ -495,6 +545,11 @@ export function GameScreen({params, hide, covered}) {
             {!job && failed && failed.error !== 'Cancelled' ? (
               <Text numberOfLines={2} className="font-semi text-[15px] text-bad">{`Last try stopped: ${failed.error}`}</Text>
             ) : null}
+            {streaming && !job ? (
+              <Text numberOfLines={2} className="font-semi text-[15px]" style={{color: type.color}}>
+                {`Streams to a headset: start it from its tile, then open ${CLIENT_NAME} on the Quest. PIN ${ensurePin()}.`}
+              </Text>
+            ) : null}
             {!job && !failed && ended ? (
               <Text numberOfLines={2} className="font-semi text-[15px] text-warn">{`Last time it ended: ${ended.text}`}</Text>
             ) : null}
@@ -515,6 +570,7 @@ export function GameScreen({params, hide, covered}) {
         </View>
         {asking ? <WorksDialog game={game} color={type.color} onClose={closeAsking} /> : null}
         {showcasing ? <ShowcasePanel game={game} onClose={closeShowcase} /> : null}
+        {streamHelp ? <StreamDialog game={game} color={type.color} onClose={closeStreamHelp} /> : null}
         {reporting ? <ReportDialog game={game} failed={info ? null : failed} color={type.color} onClose={closeReporting} /> : null}
         {unreporting ? <UnreportDialog id={unreporting} color={type.color} onClose={closeUnreporting} /> : null}
       </View>

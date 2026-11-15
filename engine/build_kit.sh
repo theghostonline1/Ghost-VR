@@ -23,6 +23,10 @@ zip -qj9X "$kit/wininet-fix.zip" pc/winefix/out/wininet.dll
 fix=$(mktemp -d)
 mkdir -p "$fix/win/wine/lib/wine/x86_64-unix"
 cp pc/wineopenxr/out-unix/wineopenxr.prx "$fix/win/wine/lib/wine/x86_64-unix/"
+# Stream to headset's capture helper payload (remote/capture/build_ps5.sh): the app puts it in Payload
+# Manager's folder when a tile streams (tiles.js placeCaptureHelper)
+mkdir -p "$fix/capture"
+cp remote/build/ps5/gv-capture.elf "$fix/capture/"
 # Each released runtime's ntdll.prx with the thread table's missing unregister call
 # (pc/vrtitle/patch_ntdll_unregister.py), under its original size: the app lays it only over a file of
 # exactly that size (tiles.js applyRuntimeFix), so a runtime built otherwise keeps its own.
@@ -42,7 +46,7 @@ for runtime in kit012 pw020; do
   mv "$tmp/ntdll.prx" "$fix/ntdll/$size/"
   rm -rf "$tmp"
 done
-( cd "$fix" && zip -qr9X "$OLDPWD/$kit/runtime-fix.zip" win ntdll )
+( cd "$fix" && zip -qr9X "$OLDPWD/$kit/runtime-fix.zip" win ntdll capture )
 rm -rf "$fix"
 [[ -f engine/out/gv-tool.elf ]] && cp engine/out/gv-tool.elf "$kit/"
 # Mozilla's CA list, the date and hash Playden pins, for Steam's TLS (gv_steam.cpp).

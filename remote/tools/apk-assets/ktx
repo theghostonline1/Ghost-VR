@@ -1,0 +1,13 @@
+#!/bin/sh
+# Stand-in for KTX-Software's `ktx create ... SRC DEST` in the Mac build of the
+# WiVRn client: instead of encoding, copy the file the official release ships
+# under the same name (GV_WIVRN_APK_ASSETS = the APK's extracted assets/), so
+# the stand-in client runs on the exact bytes a Quest gets.
+set -eu
+[ "${1:-}" = create ] || { echo "ktx stand-in: only 'create' is supported" >&2; exit 2; }
+for last; do :; done
+dest=$last
+src=${GV_WIVRN_APK_ASSETS:?GV_WIVRN_APK_ASSETS not set}/$(basename "$dest")
+[ -f "$src" ] || { echo "ktx stand-in: $src not in the release assets" >&2; exit 1; }
+mkdir -p "$(dirname "$dest")"
+cp "$src" "$dest"

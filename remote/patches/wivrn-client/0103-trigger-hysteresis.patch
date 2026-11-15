@@ -1,0 +1,34 @@
+From: theghostonline
+Subject: [PATCH] Stream from PC: trigger click with hysteresis
+
+The lobby's pointer clicks while the trigger reads above 0.7 and lets go as
+soon as it reads below. A PS VR2 Sense trigger held lightly sits around 0.7
+and flipped every frame, so one pull typed a PIN digit several times (console
+11-15). Once down, the click now stays down until the trigger drops below
+0.35. PS5 client only (patches/wivrn-client).
+---
+--- a/client/constants.h
++++ b/client/constants.h
+@@ -41,6 +41,9 @@
+ 
+ // Threshold on the trigger value to register a click
+ constexpr float trigger_click_thd = 0.7;
++// Ghost VR Stream from PC: a click held stays down until the trigger drops below this (a PS VR2 Sense
++// trigger held lightly reads around 0.7 and flipped every frame: one pull typed a PIN digit several times).
++constexpr float trigger_release_thd = 0.35;
+ 
+ // Thresholds on the distance between the fingertip and GUI layers (positive: in front of the GUI, negative: behind the GUI)
+ constexpr float palm_distance_close_thd_lo = 0.18;          // Distance to switch between touch and aim interaction
+--- a/client/render/imgui_impl.cpp
++++ b/client/render/imgui_impl.cpp
+@@ -649,7 +649,9 @@
+ 					auto trigger = application::read_action_float(ctrl.trigger).value_or(std::pair{0, 0});
+ 					state.trigger_value = trigger.second;
+ 
+-					if (state.trigger_value > constants::gui::trigger_click_thd)
++					// hysteresis: down above trigger_click_thd, up only below trigger_release_thd
++					const bool held = controller.second.source == ImGuiMouseSource_VRController and controller.second.trigger_clicked;
++					if (state.trigger_value > (held ? constants::gui::trigger_release_thd : constants::gui::trigger_click_thd))
+ 						state.trigger_clicked = true;
+ 				}
+ 

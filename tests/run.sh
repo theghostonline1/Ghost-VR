@@ -74,7 +74,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
         -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/pc_layers" \
         tests/pc/test_layers.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_input.c \
-        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_log.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     # rectilinear output (ps5xr.ini warp = 0)
     export PW_PS5XR_OUTPUT_SCALE=1.0 # the 1984x2048 output the references were drawn for

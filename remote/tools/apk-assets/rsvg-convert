@@ -1,0 +1,25 @@
+#!/bin/sh
+# Stand-in for rsvg-convert in the Mac build of the WiVRn client. Its PNGs only
+# feed `ktx create`, whose stand-in copies the release's finished .ktx2, so an
+# empty placeholder at the -o path keeps the build graph intact.
+set -eu
+out=
+while [ $# -gt 0 ]; do
+	case $1 in
+	-o) out=$2; shift 2 ;;
+	*) shift ;;
+	esac
+done
+[ -n "$out" ] || { echo "rsvg-convert stand-in: no -o" >&2; exit 2; }
+mkdir -p "$(dirname "$out")"
+# The APK's launcher icons (generatePngs): Ghost VR Wireless's own, made by
+# remote/tools/apk-icon/make_icons.py, when GV_APK_ICONS points at them.
+case $out in
+*/mipmap-*/ic_wivrn_launcher.png)
+	if [ -n "${GV_APK_ICONS:-}" ]; then
+		d=$(basename "$(dirname "$out")")
+		cp "$GV_APK_ICONS/$d/ic_wivrn_launcher.png" "$out"
+		exit 0
+	fi ;;
+esac
+: >"$out"

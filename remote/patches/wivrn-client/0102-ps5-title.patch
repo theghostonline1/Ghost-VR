@@ -1,0 +1,156 @@
+From: theghostonline
+Subject: [PATCH] Stream from PC: the PS5 title build
+
+Ghost VR's WiVRn client as a native PS5 title (GV_WIVRN_PS5): the client
+as an archive that remote/client/build_ps5.sh links with PS5XR, RADV and
+the SDK (no OpenXR loader, no Vulkan loader: vk_context gets the title's
+vkGetInstanceProcAddr), no FFmpeg or fontconfig (the title brings Inter),
+and main() sets the title's paths (/app0 assets, /data/ghostvr/sfpc for
+settings, cache, the log, an optional server.uri and loglevel).
+Protocol unchanged: the client talks to the stock server.
+
+License: GPL-3.0-or-later, as WiVRn.
+---
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -195,7 +195,7 @@
+     endif()
+ endif()
+ 
+-if (WIVRN_BUILD_CLIENT AND NOT ANDROID)
++if (WIVRN_BUILD_CLIENT AND NOT ANDROID AND NOT GV_WIVRN_PS5)
+     pkg_check_modules(LIBAV_CLIENT REQUIRED IMPORTED_TARGET libavcodec libavutil libswscale)
+     find_package(Fontconfig REQUIRED)
+ 
+--- a/client/CMakeLists.txt
++++ b/client/CMakeLists.txt
+@@ -98,6 +98,17 @@
+             ${RESOURCES_DIRECTORIES}/lib/${CMAKE_ANDROID_ARCH_ABI}/wrap.sh
+         )
+     endif()
++elseif(GV_WIVRN_PS5)
++    # Ghost VR, Stream from PC on the PS5: the client as an archive; remote/client/build_ps5.sh
++    # links the title with PS5XR (the OpenXR runtime, linked in: no loader), RADV and the SDK
++    add_library(wivrn STATIC)
++    FetchContent_GetProperties(openxr_loader)
++    if(NOT openxr_loader_POPULATED)
++        FetchContent_Populate(openxr_loader)
++    endif()
++    add_library(gv_openxr_headers INTERFACE)
++    target_include_directories(gv_openxr_headers SYSTEM INTERFACE ${openxr_loader_SOURCE_DIR}/include)
++    target_link_libraries(wivrn gv_openxr_headers CURL::libcurl)
+ else()
+     add_executable(wivrn)
+ 
+@@ -189,7 +200,7 @@
+     target_compile_definitions(wivrn PRIVATE GV_WIVRN_SFPC=1)
+ endif()
+ 
+-if(NOT ANDROID)
++if(NOT ANDROID AND NOT GV_WIVRN_PS5)
+     install(TARGETS wivrn)
+ endif()
+ 
+--- a/client/application.cpp
++++ b/client/application.cpp
+@@ -1541,6 +1541,11 @@
+ 
+ application::application(application_info info) :
+         app_info(std::move(info))
++#ifdef GV_WIVRN_PS5
++        // No Vulkan loader on the PS5: RADV is linked into the title (remote/client/ps5/vk_loader_ps5.c)
++        ,
++        vk_context(vkGetInstanceProcAddr)
++#endif
+ 
+ {
+ #ifdef __ANDROID__
+--- a/client/main.cpp
++++ b/client/main.cpp
+@@ -37,6 +37,11 @@
+ #else
+ #include "spdlog/sinks/stdout_color_sinks.h"
+ #endif
++#ifdef GV_WIVRN_PS5
++#include "spdlog/sinks/basic_file_sink.h"
++#include <fstream>
++#include <sys/stat.h>
++#endif
+ 
+ #ifdef __ANDROID__
+ void real_main(android_app * native_app)
+@@ -108,7 +113,36 @@
+ #else
+ int main(int argc, char * argv[])
+ {
++#ifdef GV_WIVRN_PS5
++	// Ghost VR, Stream from PC: the title's files. Assets and translations come with the
++	// title (/app0), settings, cache and the log live in /data/ghostvr/sfpc, and the Ghost
++	// VR app can leave a server address there (server.uri, wivrn://[:PIN@]host[:port]).
++	{
++		const char * data = "/data/ghostvr/sfpc";
++		::mkdir("/data/ghostvr", 0777);
++		::mkdir(data, 0777);
++		setenv("WIVRN_ASSET_ROOT", "/app0/share/wivrn/assets", 1);
++		setenv("WIVRN_LOCALE_ROOT", "/app0/share/locale", 1);
++		setenv("HOME", data, 1);
++		setenv("XDG_CONFIG_HOME", "/data/ghostvr/sfpc/config", 1);
++		setenv("XDG_CACHE_HOME", "/data/ghostvr/sfpc/cache", 1);
++		std::ifstream uri_file("/data/ghostvr/sfpc/server.uri");
++		std::string uri;
++		if (uri_file && std::getline(uri_file, uri) && !uri.empty())
++			setenv("WIVRN_SERVER_URI", uri.c_str(), 1);
++		std::ifstream level_file("/data/ghostvr/sfpc/loglevel");
++		std::string level;
++		if (level_file && std::getline(level_file, level) && !level.empty())
++			setenv("WIVRN_LOGLEVEL", level.c_str(), 1);
++		auto console = std::make_shared<spdlog::sinks::stderr_color_sink_mt>(); // klog (platform layer)
++		auto file = std::make_shared<spdlog::sinks::basic_file_sink_mt>("/data/ghostvr/sfpc/wivrn.log", true);
++		auto logger = std::make_shared<spdlog::logger>("WiVRn", spdlog::sinks_init_list{console, file});
++		logger->flush_on(spdlog::level::info);
++		spdlog::set_default_logger(logger);
++	}
++#else
+ 	spdlog::set_default_logger(spdlog::stdout_color_mt("WiVRn"));
++#endif
+ 
+ 	char * loglevel = getenv("WIVRN_LOGLEVEL");
+ 	if (loglevel)
+--- a/client/render/imgui_impl.cpp
++++ b/client/render/imgui_impl.cpp
+@@ -46,7 +46,9 @@
+ #include <spdlog/spdlog.h>
+ #include <string_view>
+ 
+-#ifdef __ANDROID__
++#if defined(GV_WIVRN_PS5)
++// Stream from PC on the PS5: no fontconfig, the title brings its font (Inter, OFL)
++#elif defined(__ANDROID__)
+ #include <android/font.h>
+ #include <android/font_matcher.h>
+ #include <android/system_fonts.h>
+@@ -405,7 +407,12 @@
+ 	style.Colors[ImGuiCol_ModalWindowDimBg] = {0, 0, 0, 0};
+ }
+ 
+-#ifdef __ANDROID__
++#if defined(GV_WIVRN_PS5)
++static std::vector<std::string> find_font(std::u16string sample_text, const std::string & locale)
++{
++	return {"/app0/share/fonts/Inter-Regular.ttf"};
++}
++#elif defined(__ANDROID__)
+ static std::vector<std::string> find_font(std::u16string_view sample_text, const std::string & locale)
+ {
+ 	AFontMatcher * font_matcher = AFontMatcher_create();
+--- a/client/render/text_rasterizer.cpp
++++ b/client/render/text_rasterizer.cpp
+@@ -98,6 +98,8 @@
+ 		AFont_close(font);
+ 		AFontMatcher_destroy(font_matcher);
+ 	}
++#elif defined(GV_WIVRN_PS5)
++	font_filename = "/app0/share/fonts/Inter-Regular.ttf";
+ #else
+ 	font_filename = "/usr/share/fonts/TTF/DejaVuSans.ttf";
+ #endif

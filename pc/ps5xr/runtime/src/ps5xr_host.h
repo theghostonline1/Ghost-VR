@@ -11,6 +11,8 @@
 #ifndef PS5XR_HOST_H
 #define PS5XR_HOST_H
 
+#include <stddef.h>
+#include <stdint.h>
 #include <openxr/openxr.h>
 #include <vulkan/vulkan.h>
 
@@ -19,7 +21,21 @@ typedef struct ps5xr_host_config {
     int host_owns_dualsense; /* do not open the DualSense (no stand-in hands) */
     int host_owns_tv;        /* no Hmd2 TV mirror: the host presents to the TV */
     int shutdown_on_destroy; /* xrDestroyInstance takes the headset down */
+    /* The host gives its own video output up to the Vulkan driver's (prospero-win's
+     * pw_wine_release_display, patch 0460): called once before PS5XR first opens the TV
+     * (a capture backend's output). 0 released, else the host kept it. NULL: nothing to hand over. */
+    int (*release_display)(void);
 } ps5xr_host_config;
+
+/* Tests on the Mac: the TV the console's display would show. PS5XR hands it each frame its TV
+ * swapchain really scans out (none from a swapchain the console's Mesa makes headless,
+ * MESA_VK_WSI_HEADLESS_SWAPCHAIN), as VideoOut's flips go: first, on the game's thread right
+ * after the present, with rgba NULL and presented_ns (CLOCK_MONOTONIC) to queue the flip (0
+ * queued, -1 no room: the console's acquire would have found no free image, the frame is
+ * skipped); then, from a flip thread once the GPU is done, the picture in RGBA for it. */
+typedef int (*ps5xr_tv_sim_flip_fn)(const uint8_t *rgba, size_t pitch, uint32_t width, uint32_t height,
+                                    uint64_t presented_ns);
+void ps5xr_tv_sim_display(ps5xr_tv_sim_flip_fn flip);
 
 void ps5xr_set_host(const ps5xr_host_config *cfg);
 void ps5xr_host_shutdown(void);

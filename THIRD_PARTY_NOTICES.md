@@ -64,6 +64,43 @@ and the rest of what the kit ships).
 | OpenXR headers (The Khronos Group), `pc/ps5xr/third_party/openxr/include` | Apache-2.0 |
 | RE7 VR Reloaded 1.0.3 (`pc/games/re7/reloaded`), the Resident Evil 7 add-on, carried as in RE7-PSVR2 | as its author released it, no licence stated |
 
+## Stream to headset
+
+The PC runtime's `wineopenxr.prx` (in `data/kit/runtime-fix.zip` in the app), the capture helper
+`gv-capture.elf` (in the same zip) and the headset app `GhostVR-Wireless-26.9-gv1.apk`. Their source is
+`remote/` in this repository: the server and backend, the helper, and the patch series
+`remote/patches/wivrn/` that the headset app is built from (`remote/tools/build_apk.sh`).
+
+| Component | Where | License |
+| --- | --- | --- |
+| [WiVRn](https://github.com/WiVRn/WiVRn) v26.9 by Guillaume Meunier, Patrick Nicolas and WiVRn contributors: its `common/` and server pieces, with `remote/patches/wivrn/` | `wineopenxr.prx` | GPL-3.0 |
+| WiVRn's `external/`: `magic_enum.hpp` (Daniil Goncharov), `mdns.h` (Mattias Jansson), `inplace_vector.hpp` (Beman Project) | `wineopenxr.prx` | MIT; Unlicense; Apache-2.0 WITH LLVM-exception |
+| [Monado](https://gitlab.freedesktop.org/monado/monado) commit f037264d, math helpers from `src/xrt/auxiliary/math` | `wineopenxr.prx` | BSL-1.0 |
+| [Eigen](https://eigen.tuxfamily.org) 3.4.0 headers | `wineopenxr.prx` | MPL-2.0 |
+| [Boost.PFR](https://github.com/boostorg/pfr) from Boost 1.89.0 | `wineopenxr.prx` | BSL-1.0 |
+| [OpenSSL](https://www.openssl.org) 3.5.2 `libcrypto`, static | `wineopenxr.prx` | Apache-2.0 |
+| LLVM's libc++ and libc++abi from the PS5 payload SDK, static | `wineopenxr.prx` | Apache-2.0 WITH LLVM-exception |
+| Ghost VR Wireless: the WiVRn v26.9 headset app with `remote/patches/wivrn/` (one side-by-side picture, Ghost VR's name and icon), and what WiVRn's build bundles into it: Boost 1.89.0 (BSL-1.0), OpenXR loader 1.1.58 (Apache-2.0), KTX-Software (Apache-2.0), simdjson 4.2.2 (Apache-2.0 or MIT), fastgltf 0.9.0 (MIT), GLM 1.0.2 (MIT), spdlog 1.16.0 (MIT), stb (MIT or public domain), Dear ImGui 1.92.9 (MIT), ImPlot 1.0 (MIT), uni-algo 1.2.0 (MIT or Unlicense), EnTT 4.0.0 (MIT), SPIRV-Reflect (Apache-2.0), Monado (BSL-1.0), OpenSSL 3.6.0 `libcrypto.so` and `libssl.so` (Apache-2.0), curl 8.17.0 (curl), FreeType 2.14.1 (used under GPL-2.0-or-later), HarfBuzz 12.2.0 (MIT), Font Awesome 7 (OFL-1.1) | the `.apk` | GPL-3.0; each bundled component under its own licence |
+
+## Stream from PC
+
+The "Ghost VR Stream from PC" title, PPSA99492 (`data/kit/sfpc.zip` in the app, installed to
+`/data/homebrew/PPSA99492` the first time it's used). Its source is `remote/client/` in this repository
+with the patches in `remote/patches/wivrn/client.series` and `remote/patches/wivrn-client/`
+(`remote/client/build_ps5.sh`).
+
+| Component | License |
+| --- | --- |
+| [WiVRn](https://github.com/WiVRn/WiVRn) v26.9 headset app by Guillaume Meunier, Patrick Nicolas and WiVRn contributors, with the patches above, and what WiVRn's build bundles into it: Boost 1.89.0 (BSL-1.0), KTX-Software (Apache-2.0), simdjson 4.2.2 (Apache-2.0 or MIT), fastgltf 0.9.0 (MIT), GLM 1.0.2 (MIT), spdlog 1.16.0 (MIT), stb (MIT or public domain), Dear ImGui 1.92.9 (MIT), ImPlot 1.0 (MIT), uni-algo 1.2.0 (MIT or Unlicense), EnTT 4.0.0 (MIT), SPIRV-Reflect (Apache-2.0), OpenXR loader 1.1.58 (Apache-2.0), WebXR input profiles 1.0.20 (MIT), Font Awesome 7 (OFL-1.1), and WiVRn's `external/` as listed under Stream to headset | GPL-3.0; each bundled component under its own licence |
+| PS5XR and Ghost VR's PS5 pieces (this repo: `pc/ps5xr/`, `core/`, `remote/client/`), static | GPL-3.0-or-later |
+| The Videodec2 decoder (`remote/client/ps5/gv_vdec.cpp`), after [EVO Player](https://github.com/sainsaji/EVO-PLAYER-PS5) by sainsaji | GPL-3.0 |
+| [PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan) by mihawk-99: RADV from [Mesa](https://mesa3d.org), static | GPL-3.0; MIT (Mesa) |
+| The [PS5_PayloadSDK](https://github.com/mihawk-99/PS5_PayloadSDK) platform layer by mihawk-99, after the [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk) (John Törnblom), with LLVM's libc++ and libc++abi, static | GPL-3.0; Apache-2.0 WITH LLVM-exception |
+| From the payload SDK's sysroot, static: curl (curl), libpsl (MIT), OpenSSL 3 `libssl` and `libcrypto` (Apache-2.0), HarfBuzz (MIT), FreeType (used under GPL-2.0-or-later), libpng 1.6.43 (libpng-2.0), bzip2 1.0.8 (bzip2-1.0.6), zstd (BSD-3-Clause), GNU libiconv (LGPL-2.1-or-later) | as listed |
+| [Inter](https://github.com/rsms/inter) font by The Inter Project Authors, `share/fonts` | OFL-1.1 |
+| `gv-sfpc-helper.elf` (this repo, `remote/client/ps5/gv_sfpc_helper.c`) | GPL-3.0 |
+| prospero-win's `libc.prx` from Playden's runtime kit 0.21, `sce_module/libc.prx` | as in that kit |
+
 ## Quest games (`venture-0201-*.zip`)
 
 Downloaded by the app the first time a Quest game needs it.

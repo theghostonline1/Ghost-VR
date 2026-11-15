@@ -1,0 +1,97 @@
+From: theghostonline
+Subject: [PATCH] Colour range of the video stream
+
+The Android decoder takes every stream as full-range BT.709 (the AHardwareBuffer's
+suggested values are not read from the stream), which is what WiVRn's own
+encoders make. Capture encoders (the PS5's) make limited range, which then
+shows washed out: black as dark grey. video_stream_description gets full_range
+(true by default, as before); the Android decoder sets its YCbCr range from it,
+and the desktop (ffmpeg) decoder converts with BT.709 at that range instead of
+swscale's BT.601 default, so it shows what a headset shows.
+
+This changes the protocol hash.
+
+License: GPL-3.0-or-later, as WiVRn.
+---
+diff --git a/client/decoder/android/android_decoder.cpp b/client/decoder/android/android_decoder.cpp
+index b1ca161..121a81b 100644
+--- a/client/decoder/android/android_decoder.cpp
++++ b/client/decoder/android/android_decoder.cpp
+@@ -109,7 +109,7 @@ decoder::decoder(
+         uint8_t stream_index,
+         std::weak_ptr<scenes::stream> weak_scene,
+         shard_accumulator * accumulator) :
+-        stream_index(stream_index), device(device), weak_scene(weak_scene), accumulator(accumulator)
++        stream_index(stream_index), full_range(description.full_range), device(device), weak_scene(weak_scene), accumulator(accumulator)
+ {
+ 	spdlog::info("hbm_mutex.native_handle() = {}", (void *)hbm_mutex.native_handle());
+ 
+@@ -366,7 +366,7 @@ void decoder::create_sampler(const AHardwareBuffer_Desc & buffer_desc, vk::Andro
+ 	};
+ 
+ 	// suggested values from decoder don't actually read the metadata, so it's garbage
+-	ycbcr_create_info.get<vk::SamplerYcbcrConversionCreateInfo>().ycbcrRange = vk::SamplerYcbcrRange::eItuFull;
++	ycbcr_create_info.get<vk::SamplerYcbcrConversionCreateInfo>().ycbcrRange = full_range ? vk::SamplerYcbcrRange::eItuFull : vk::SamplerYcbcrRange::eItuNarrow;
+ 	ycbcr_create_info.get<vk::SamplerYcbcrConversionCreateInfo>().ycbcrModel = vk::SamplerYcbcrModelConversion::eYcbcr709;
+ 
+ 	ycbcr_conversion = vk::raii::SamplerYcbcrConversion(device, ycbcr_create_info.get<vk::SamplerYcbcrConversionCreateInfo>());
+diff --git a/client/decoder/android/android_decoder.h b/client/decoder/android/android_decoder.h
+index 97db141..791d94a 100644
+--- a/client/decoder/android/android_decoder.h
++++ b/client/decoder/android/android_decoder.h
+@@ -67,6 +67,7 @@ public:
+ 
+ private:
+ 	uint8_t stream_index;
++	bool full_range = true; // video_stream_description::full_range
+ 
+ 	vk::raii::Device & device;
+ 
+diff --git a/client/decoder/ffmpeg/ffmpeg_decoder.cpp b/client/decoder/ffmpeg/ffmpeg_decoder.cpp
+index 1320934..5080a0c 100644
+--- a/client/decoder/ffmpeg/ffmpeg_decoder.cpp
++++ b/client/decoder/ffmpeg/ffmpeg_decoder.cpp
+@@ -109,6 +109,7 @@ decoder::decoder(
+         device(device),
+         codec(nullptr, free_codec_context),
+         sws(nullptr, sws_freeContext),
++        full_range(description.full_range),
+         weak_scene(scene),
+         accumulator(accumulator),
+         extent{
+@@ -238,6 +239,8 @@ void decoder::frame_completed(const wivrn::from_headset::feedback & feedback, co
+ 	if (!sws)
+ 	{
+ 		sws.reset(sws_getContext(frame->width, frame->height, (AVPixelFormat)frame->format, extent.width, extent.height, AV_PIX_FMT_RGB0, SWS_BILINEAR, nullptr, nullptr, nullptr));
++		// As the Android decoder: BT.709 at the stream's range (swscale assumes BT.601 otherwise)
++		sws_setColorspaceDetails(sws.get(), sws_getCoefficients(SWS_CS_ITU709), full_range, sws_getCoefficients(SWS_CS_ITU709), 1, 0, 1 << 16, 1 << 16);
+ 	}
+ 
+ 	std::unique_lock lock(mutex);
+diff --git a/client/decoder/ffmpeg/ffmpeg_decoder.h b/client/decoder/ffmpeg/ffmpeg_decoder.h
+index 18e90fb..53d5780 100644
+--- a/client/decoder/ffmpeg/ffmpeg_decoder.h
++++ b/client/decoder/ffmpeg/ffmpeg_decoder.h
+@@ -69,6 +69,7 @@ private:
+ 
+ 	std::unique_ptr<AVCodecContext, void (*)(AVCodecContext *)> codec;
+ 	std::unique_ptr<SwsContext, void (*)(SwsContext *)> sws;
++	bool full_range = true; // video_stream_description::full_range
+ 	std::vector<uint8_t> packet;
+ 	uint64_t frame_index;
+ 	std::weak_ptr<scenes::stream> weak_scene;
+diff --git a/common/wivrn_packets.h b/common/wivrn_packets.h
+index 895df04..81a56d1 100644
+--- a/common/wivrn_packets.h
++++ b/common/wivrn_packets.h
+@@ -814,6 +814,10 @@ struct video_stream_description
+ 	// in the right half, each width x height (stream 0 is 2 * width wide).
+ 	// Stream 1 is not sent. For servers with a single encoder (Ghost VR).
+ 	bool side_by_side = false;
++	// Range of the colour streams: true = full (0-255, what WiVRn's encoders
++	// make), false = limited (Y 16-235, CbCr 16-240, what capture encoders such
++	// as the PS5's make). BT.709 either way.
++	bool full_range = true;
+ 
+ 	bool operator==(const video_stream_description &) const = default;
+ };

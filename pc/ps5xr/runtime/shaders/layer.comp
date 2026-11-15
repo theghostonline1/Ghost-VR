@@ -51,7 +51,7 @@ layout(push_constant, std430) uniform Pass {
     ivec4 mode;      /* type, flags, array layer, grid spacing in degrees (0 = none) */
     vec4 warp_x;     /* output warp (warp.h) across: atan(lo), atan(hi), lo, hi (edge tangents) */
     vec4 warp_y;     /* and down */
-    vec4 warp_k;     /* strength, on (1) or off (0) */
+    vec4 warp_k;     /* strength, on (1, or 2 = bands) or off (0), bands across, bands down */
 } p;
 
 const int TYPE_PROJECTION = 0;
@@ -123,15 +123,44 @@ bool hit(vec3 o, vec3 d, out vec2 st)
     return all(greaterThanEqual(st, vec2(0.0))) && all(lessThanEqual(st, vec2(1.0)));
 }
 
-/* warp.h warp_u_of_w: the stored position w back to the rectilinear one. */
-float unwarp(float w, vec4 a)
+/* warp.h bands (warp_k.y == 2, a remote headset's foveation): nb stored pixel counts, 16 bits
+ * each, two to a word of a; the middle band 1:1, each band out one more source pixel per stored
+ * one. The rectilinear position of stored w and du/dw there (warp_band_u). */
+vec2 unwarp_bands(float w, vec4 a, float nb)
 {
+    uvec4 q = floatBitsToUint(a);
+    int nband = int(nb), n = (nband - 1) / 2;
+    float c[8] = float[8](float(q.x & 0xffffu), float(q.x >> 16), float(q.y & 0xffffu), float(q.y >> 16),
+                          float(q.z & 0xffffu), float(q.z >> 16), float(q.w & 0xffffu), float(q.w >> 16));
+    float stored = 0.0, src = 0.0;
+    for (int i = 0; i < nband; i++) {
+        stored += c[i];
+        src += float(abs(n - i) + 1) * c[i];
+    }
+    float x = w * stored, acc_out = 0.0, acc_src = 0.0;
+    for (int i = 0; i < nband; i++) {
+        float r = float(abs(n - i) + 1);
+        if (x <= acc_out + c[i] || i + 1 == nband)
+            return vec2((acc_src + (x - acc_out) * r) / src, r * stored / src);
+        acc_out += c[i];
+        acc_src += r * c[i];
+    }
+    return vec2(w, 1.0);
+}
+
+/* warp.h warp_u_of_w: the stored position w back to the rectilinear one. */
+float unwarp(float w, vec4 a, float nb)
+{
+    if (p.warp_k.y == 2.0)
+        return unwarp_bands(w, a, nb).x;
     return mix(w, (tan(-a.x + w * (a.x + a.y)) + a.z) / (a.z + a.w), p.warp_k.x);
 }
 
 /* The same with du/dw (warp.h warp_du_dw) in y: how much of the field one stored step spans. */
-vec2 unwarp_d(float w, vec4 a)
+vec2 unwarp_d(float w, vec4 a, float nb)
 {
+    if (p.warp_k.y == 2.0)
+        return unwarp_bands(w, a, nb);
     float t = tan(-a.x + w * (a.x + a.y));
     return mix(vec2(w, 1.0), vec2((t + a.z) / (a.z + a.w), (a.x + a.y) * (1.0 + t * t) / (a.z + a.w)), p.warp_k.x);
 }
@@ -140,7 +169,7 @@ vec2 unwarp_d(float w, vec4 a)
 vec2 eye_pos(vec2 px)
 {
     vec2 f = px / vec2(p.out_dim.xy);
-    return p.warp_k.y != 0.0 ? vec2(unwarp(f.x, p.warp_x), unwarp(f.y, p.warp_y)) : f;
+    return p.warp_k.y != 0.0 ? vec2(unwarp(f.x, p.warp_x, p.warp_k.z), unwarp(f.y, p.warp_y, p.warp_k.w)) : f;
 }
 
 /* The ray at 0..1 across the eye, in the output eye's view space (-Z forward, Y up). */
@@ -211,14 +240,14 @@ void main()
             return;
         }
         vec2 f2 = centre / vec2(p.out_dim.xy);
-        vec2 ux = p.warp_k.y != 0.0 ? unwarp_d(f2.x, p.warp_x) : vec2(f2.x, 1.0);
-        vec2 uy = p.warp_k.y != 0.0 ? unwarp_d(f2.y, p.warp_y) : vec2(f2.y, 1.0);
+        vec2 ux = p.warp_k.y != 0.0 ? unwarp_d(f2.x, p.warp_x, p.warp_k.z) : vec2(f2.x, 1.0);
+        vec2 uy = p.warp_k.y != 0.0 ? unwarp_d(f2.y, p.warp_y, p.warp_k.w) : vec2(f2.y, 1.0);
         ivec2 m = clamp(ivec2(ceil(vec2(ux.y, uy.y) * size / vec2(p.out_dim.xy))), ivec2(1), ivec2(3));
         float us[3], vs[3];
         for (int i = 0; i < m.x; i++)
-            us[i] = m.x == 1 ? ux.x : unwarp((float(x) + (float(i) + 0.5) / float(m.x)) / float(p.out_dim.x), p.warp_x);
+            us[i] = m.x == 1 ? ux.x : unwarp((float(x) + (float(i) + 0.5) / float(m.x)) / float(p.out_dim.x), p.warp_x, p.warp_k.z);
         for (int j = 0; j < m.y; j++)
-            vs[j] = m.y == 1 ? uy.x : unwarp((float(y) + (float(j) + 0.5) / float(m.y)) / float(p.out_dim.y), p.warp_y);
+            vs[j] = m.y == 1 ? uy.x : unwarp((float(y) + (float(j) + 0.5) / float(m.y)) / float(p.out_dim.y), p.warp_y, p.warp_k.w);
         bool plain = p.mode.w == 0 && p.scale == vec4(1.0) && p.bias == vec4(0.0);
         if (plain && m == ivec2(1) && (flags & FLAG_DECODE) != 0) {
             /* one tap of display values, nothing to blend: stored as read, as the copy did */

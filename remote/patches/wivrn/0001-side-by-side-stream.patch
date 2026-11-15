@@ -1,0 +1,139 @@
+From: theghostonline
+Subject: [PATCH] Side-by-side stream: both views in stream 0
+
+A server with a single encoder (Ghost VR on the PS5, where the hardware
+encoder captures one picture) sends both views in stream 0, view 0 in the
+left half and view 1 in the right half. video_stream_description gets
+side_by_side; the client then makes one colour decoder 2 * width wide, takes
+view 1's image, pose, fov and foveation from stream 0, and ignores stream 1.
+The alpha stream is unchanged.
+
+This changes the protocol hash: a client with this patch talks to servers
+with it, not to stock ones.
+
+License: GPL-3.0-or-later, as WiVRn.
+---
+diff --git a/client/scenes/stream.cpp b/client/scenes/stream.cpp
+index 7b102fc..b16ac53 100644
+--- a/client/scenes/stream.cpp
++++ b/client/scenes/stream.cpp
+@@ -622,7 +622,7 @@ void scenes::stream::push_blit_handle(shard_accumulator * decoder, std::shared_p
+ 			std::swap(handle, decoders[stream].latest_frames[handle->feedback.frame_index % decoders[stream].latest_frames.size()]);
+ 		}
+ 
+-		if (state_ != state::streaming and not(decoders[0].empty() or decoders[1].empty()))
++		if (state_ != state::streaming and not(decoders[0].empty() or (decoders[1].empty() and not side_by_side())))
+ 		{
+ 			set_state(state::streaming);
+ 			spdlog::info("Stream scene ready at t={}", instance.now());
+@@ -660,6 +660,10 @@ std::array<std::shared_ptr<shard_accumulator::blit_handle>, 3> scenes::stream::c
+ 				if (h)
+ 					common_frames.push_back(h.get());
+ 		}
++		else if (i == 1 and side_by_side())
++		{
++			// view 1 is in stream 0
++		}
+ 		else
+ 		{
+ 			// clang-format off
+@@ -832,7 +836,7 @@ void scenes::stream::render(const XrFrameState & frame_state)
+ 	last_display_time = frame_state.predictedDisplayTime;
+ 
+ 	std::shared_lock lock(decoder_mutex);
+-	if (not frame_state.shouldRender or decoders[0].empty() or decoders[1].empty() or state_ == state::shutdown)
++	if (not frame_state.shouldRender or decoders[0].empty() or (decoders[1].empty() and not side_by_side()) or state_ == state::shutdown)
+ 	{
+ 		// TODO: stop/restart video stream
+ 		session.begin_frame();
+@@ -904,6 +908,22 @@ void scenes::stream::render(const XrFrameState & frame_state)
+ 	std::array<stream_defoveator::input, view_count> images;
+ 	for (size_t i = 0; i < view_count + use_alpha; ++i)
+ 	{
++		if (i == 1 and side_by_side())
++		{
++			// view 1 is the right half of stream 0
++			if (const auto & left = current_blit_handles[0])
++			{
++				foveation[1] = left->view_info.foveation[1];
++				pose[1] = left->view_info.pose[1];
++				fov[1] = left->view_info.fov[1];
++				// rect_rgb is the offset and the whole picture's size (reprojection.glsl
++				// divides by it), as the alpha stream's rects are
++				images[1] = images[0];
++				images[1].rect_rgb.offset.x = images[0].rect_rgb.extent.width / 2;
++			}
++			continue;
++		}
++
+ 		auto & blit_handle = current_blit_handles[i];
+ 		if (not blit_handle)
+ 		{
+@@ -1211,13 +1231,21 @@ void scenes::stream::setup(const to_headset::video_stream_description & descript
+ 	std::unique_lock lock(decoder_mutex);
+ 	if (video_stream_description == description)
+ 		return;
+-	spdlog::info("Creating decoders, size {}x{}", description.width, description.height);
++	spdlog::info("Creating decoders, size {}x{}{}", description.width, description.height, description.side_by_side ? ", both views side by side in stream 0" : "");
+ 	video_stream_description = description;
+ 
+ 	for (const auto & [stream_index, item]: utils::enumerate(decoders))
+ 	{
++		if (description.side_by_side and stream_index == 1)
++		{
++			item = accumulator_images{};
++			continue;
++		}
++		auto stream_description = description;
++		if (description.side_by_side and stream_index == 0)
++			stream_description.width *= 2;
+ 		item = accumulator_images{
+-		        .decoder = std::make_unique<shard_accumulator>(device, physical_device, instance, queue_family_index, description, shared_from_this(), stream_index),
++		        .decoder = std::make_unique<shard_accumulator>(device, physical_device, instance, queue_family_index, stream_description, shared_from_this(), stream_index),
+ 		};
+ 	}
+ 
+diff --git a/client/scenes/stream.h b/client/scenes/stream.h
+index 0829716..eab917b 100644
+--- a/client/scenes/stream.h
++++ b/client/scenes/stream.h
+@@ -90,6 +90,11 @@ private:
+ 
+ 	std::shared_mutex decoder_mutex;
+ 	std::optional<to_headset::video_stream_description> video_stream_description;
++	// Both views come in stream 0 (decoder_mutex held)
++	bool side_by_side() const
++	{
++		return video_stream_description and video_stream_description->side_by_side;
++	}
+ 	std::array<accumulator_images, decoder_count> decoders; // Locked by decoder_mutex
+ 
+ 	std::optional<stream_defoveator> defoveator;
+diff --git a/client/scenes/stream_network.cpp b/client/scenes/stream_network.cpp
+index 99a85ac..41b4db1 100644
+--- a/client/scenes/stream_network.cpp
++++ b/client/scenes/stream_network.cpp
+@@ -71,7 +71,7 @@ void scenes::stream::operator()(to_headset::video_stream_data_shard && shard)
+ {
+ 	std::shared_lock lock(decoder_mutex);
+ 	uint8_t idx = shard.stream_item_idx;
+-	if (idx >= decoders.size())
++	if (idx >= decoders.size() or not decoders[idx].decoder)
+ 	{
+ 		// We don't know (yet?) about this stream, ignore packet
+ 		return;
+diff --git a/common/wivrn_packets.h b/common/wivrn_packets.h
+index 789557e..895df04 100644
+--- a/common/wivrn_packets.h
++++ b/common/wivrn_packets.h
+@@ -810,6 +810,10 @@ struct video_stream_description
+ 	std::array<video_codec, 3> codec; // left, right, alpha
+ 	float frame_rate;
+ 	float refresh_rate;
++	// Both views in stream 0, side by side: view 0 in the left half and view 1
++	// in the right half, each width x height (stream 0 is 2 * width wide).
++	// Stream 1 is not sent. For servers with a single encoder (Ghost VR).
++	bool side_by_side = false;
+ 
+ 	bool operator==(const video_stream_description &) const = default;
+ };

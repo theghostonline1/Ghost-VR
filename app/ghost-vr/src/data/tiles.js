@@ -18,6 +18,7 @@ import {makeEntry, entryIni, paramJson, gameData, OLD_WINEDEBUG, WINEDEBUG, OVER
 import {tool} from './engine.js';
 import {gameBySteam} from '../catalog/index.js';
 import {UEVR_PROFILE, withTopSettings} from './uevr.js';
+import {STREAM_ENV, streams, streamingGames} from './remote.js';
 import RELEASE from './runtimes.json';
 
 const ON_CONSOLE = Platform.OS === 'ps5';
@@ -198,7 +199,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '0.9.16-1';
+const FIX = '0.9.17-2';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 // The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
 // a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
@@ -218,16 +219,70 @@ const OPENVR_DLL = /(^|\/)openvr_api\.dll$/i;
 const readJson = path => { try { return JSON.parse(FileSystem.readFile(path)); } catch { return null; } };
 
 /** The kit zip unpacked once into the cache. */
-async function staged(zip, name) {
+async function staged(zip, name, maxBytes = 64 * 1024 * 1024) {
   const stage = `${DATA_DIR}/cache/${name}-${FIX}`;
   if (!FileSystem.exists(stage) || !names(stage).some(entry => !entry.startsWith('.'))) {
     if (FileSystem.exists(stage)) FileSystem.removeTree(stage);
     FileSystem.mkdir(`${DATA_DIR}/cache`, {recursive: true});
-    await Archives.extract({sources: [zip], destination: stage, maxBytes: 64 * 1024 * 1024}).done;
+    await Archives.extract({sources: [zip], destination: stage, maxBytes}).done;
     // The unpacker's receipts would be copied along into a game's folder.
     for (const entry of names(stage)) if (entry.startsWith('.ps5-react')) FileSystem.remove(`${stage}/${entry}`);
   }
   return stage;
+}
+
+// Stream from PC (remote/client): the "Ghost VR Stream from PC" title, PPSA99492, ships in the kit (sfpc.zip,
+// the whole title folder) and goes to /data/homebrew the first time its Settings row is used, or when this
+// app carries a newer one (SFPC names the level, the folder's mark says which it has). ShadowMount lists it
+// like a tile so the console can start it; the app doesn't put it on its own Home.
+export const SFPC_TITLE = 'PPSA99492';
+const SFPC = '0.9.17-3';
+const SFPC_ZIP = '/app0/data/kit/sfpc.zip';
+const SFPC_MARK = '.ghostvr-sfpc';
+
+/** Puts the Stream from PC title in place and has ShadowMount list it; 'ready', 'pending' or 'preview'. */
+export async function installStreamFromPc() {
+  if (!ON_CONSOLE) return 'preview';
+  const dir = `${HOMEBREW}/${SFPC_TITLE}`;
+  if (textOf(`${dir}/${SFPC_MARK}`).trim() !== SFPC || !FileSystem.exists(`${dir}/eboot.bin`)) {
+    if (!FileSystem.exists(SFPC_ZIP)) throw new Error('This app has no Stream from PC title in it');
+    const stage = await staged(SFPC_ZIP, `sfpc-${SFPC}`, 160 * 1024 * 1024);
+    FileSystem.mkdir(dir, {recursive: true});
+    await tool('copy', {from: stage, to: dir});   // gv-tool copies a folder into a folder
+    FileSystem.writeFile(`${dir}/${SFPC_MARK}`, SFPC, {sync: true});
+    note(`stream from pc: title ${SFPC} placed`);
+  }
+  return register(SFPC_TITLE);
+}
+
+// Stream to headset's capture helper (remote/capture, gv-capture.elf): a game can't run Avcap2 itself, so it
+// asks Payload Manager to start the helper, and Payload Manager starts only what sits in its own folder. The
+// fix zip carries it (capture/); it goes there, with the meta.json Payload Manager's own upload writes,
+// whenever a tile streams and the copy there isn't this fix's. A newer one replaces a running helper's file
+// only; the helper ends by itself a minute after the last game.
+export const CAPTURE_DIR = '/data/pldmgr/payloads/local/gv-capture';
+const CAPTURE_ELF = 'gv-capture.elf';
+export async function placeCaptureHelper(root = '', stageOf = () => (FileSystem.exists(FIX_ZIP) ? staged(FIX_ZIP, 'runtime-fix') : null)) {
+  if (!streamingGames().length) return false;
+  const dir = `${root}${CAPTURE_DIR}`;
+  const mark = `${dir}/${FIX_MARK}`;
+  if (FileSystem.exists(`${dir}/${CAPTURE_ELF}`) && FileSystem.exists(mark) && FileSystem.readFile(mark).trim() === FIX) return false;
+  if (!FileSystem.exists(`${root}/data/pldmgr/payloads`)) {
+    note('stream: no Payload Manager on this console, so a streaming game can\'t start its capture helper');
+    return false;
+  }
+  const stage = await stageOf();
+  if (!stage || !FileSystem.exists(`${stage}/capture/${CAPTURE_ELF}`)) return false;
+  FileSystem.mkdir(dir, {recursive: true});
+  await tool('copy', {from: `${stage}/capture`, to: dir});   // gv-tool copies a folder into a folder
+  if (!FileSystem.exists(`${dir}/meta.json`)) {
+    const at = new Date().toISOString().replace(/\.\d+Z$/, '+0000');
+    FileSystem.writeFile(`${dir}/meta.json`, `${JSON.stringify({schema: 2, kind: 'local', filename: CAPTURE_ELF, installed_at: at,
+      origin: 'web_upload', origin_detail: 'Ghost VR'}, null, 2)}\n`, {sync: true});
+  }
+  FileSystem.writeFile(mark, FIX, {sync: true});
+  note(`stream: capture helper ${FIX} placed for Payload Manager`);
+  return true;
 }
 
 /** The fix's ntdll folder for the shipped ntdll.prx in `folder` (a runtime or a tile's copy), by its size;
@@ -295,7 +350,7 @@ export function refreshSound(titles = gameTitles(), on = !!prefs.tvSound) {
     if (!text) continue;
     const lines = text.split('\n');
     const has = lines.some(line => line.trim() === TV_SOUND);
-    if (has === on) continue;
+    if (has === on || (has && streams(title))) continue; // a streaming game keeps its sound on the main port (remote.js)
     let next;
     if (on) {
       const at = lines.findIndex(line => line.trim() === '[env]');
@@ -589,6 +644,11 @@ export async function applyRuntimeFix() {
       note(`${what}: ${error?.message || error}`);
     }
   }
+  try {
+    await placeCaptureHelper();
+  } catch (error) {
+    note(`stream: capture helper: ${error?.message || error}`);
+  }
   const {runtimes, games} = behind();
   if (!runtimes.length && !games.length) return;
   const done = [];
@@ -710,8 +770,12 @@ async function buildTile(game, record, title, progress) {
   const face = faceOf();
   const installed = record.tile ? await registration(title).catch(() => null) === 'ready' : false;
 
+  // Stream to headset (remote.js) is the player's: a tile made again keeps it.
+  const streaming = streams(title);
   const entry = makeEntry(game, {...record, tile: title}, RUNTIMES);
-  if (prefs.tvSound && !entry.env.includes(TV_SOUND)) entry.env = [...entry.env, TV_SOUND];
+  if ((prefs.tvSound || streaming) && !entry.env.includes(TV_SOUND)) entry.env = [...entry.env, TV_SOUND];
+  // First in [env]: the shell keeps at most 12 lines and drops the rest.
+  if (streaming && !entry.env.includes(STREAM_ENV)) entry.env = [STREAM_ENV, ...entry.env];
   const ini = entryIni(entry);
   FileSystem.writeFile(`${home}/entry.ini`, ini, {sync: true});
   progress(0.1);

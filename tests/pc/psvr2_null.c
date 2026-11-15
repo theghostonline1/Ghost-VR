@@ -75,6 +75,12 @@ int psvr2_output_start(uint32_t eye_w, uint32_t eye_h, void *const *buffers, int
     return 0;
 }
 
+void psvr2_tv_mode(uint32_t w, uint32_t h)
+{
+    (void)w;
+    (void)h;
+}
+
 int psvr2_set_warp(const warp_axis warp[2][2], uint32_t eye_w, uint32_t eye_h)
 {
     memcpy(g_null.warp, warp, sizeof g_null.warp);

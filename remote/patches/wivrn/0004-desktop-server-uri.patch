@@ -1,0 +1,36 @@
+From: theghostonline
+Subject: [PATCH] Desktop client: a server address from the environment, for tests
+
+With WIVRN_SERVER_URI set (wivrn://:PIN@host:port, as an Android link), the
+desktop client starts on that server and answers a PIN request with the
+URI's PIN, the same path a link takes on Android. Lets the Mac tests run
+pairing, wrong-PIN and reconnect through the real client without typing.
+Android builds are unchanged.
+
+License: GPL-3.0-or-later, as WiVRn.
+---
+diff --git a/client/application.cpp b/client/application.cpp
+index cf46e87..1c4fe5e 100644
+--- a/client/application.cpp
++++ b/client/application.cpp
+@@ -1638,6 +1638,20 @@ application::application(application_info info) :
+ 	wifi = std::make_shared<wifi_lock>();
+ 	config_path = xdg_config_home() / "wivrn";
+ 	cache_path = xdg_cache_home() / "wivrn";
++
++	// Tests: start on a server the way an Android link does (wivrn://:PIN@host:port)
++	if (const char * uri = std::getenv("WIVRN_SERVER_URI"))
++	{
++		try
++		{
++			set_server_uri(uri);
++			spdlog::info("Started with server URI from WIVRN_SERVER_URI");
++		}
++		catch (std::exception & e)
++		{
++			spdlog::warn("WIVRN_SERVER_URI: {}", e.what());
++		}
++	}
+ #endif
+ 
+ 	std::filesystem::create_directories(config_path);

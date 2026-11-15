@@ -35,7 +35,9 @@ shell)
     ;;
 runtime)
     NAME=${2:-$KIT_NAME}
-    wineopenxr/build_unix.sh wineopenxr/out-unix
+    # PS VR2 and the WiVRn remote headset (Stream to headset, GV_REMOTE=1) in one wineopenxr.prx
+    ../remote/build_ps5.sh
+    GV_REMOTE_LIB=$PWD/../remote/build/ps5/libgv_remote.a wineopenxr/build_unix.sh wineopenxr/out-unix
     wineopenxr/build_pe.sh wineopenxr/out-pe
     nullmedia/build.sh
     python3 vrtitle/stage_runtime.py "$NAME" "$O"

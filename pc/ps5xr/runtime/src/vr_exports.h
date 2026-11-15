@@ -9,6 +9,9 @@
  *   900, 840, 761 (7.20, 7.61), 550             their own
  * Any other firmware: gv-tool's exports file (psvr2.c, exports_file_resolve). */
 static const export_sig_t klibSceHmd2Exports_1360[] = {
+  {"sceHmd2GazeGetResult", 0x35510},
+  {"sceHmd2InternalGazeStart", 0x31b60},
+  {"sceHmd2InternalGazeStop", 0x31b80},
   {"sceHmd2Initialize", 0x2a670},
   {"sceHmd2Open", 0x2a740},
   {"sceHmd2GetDeviceInformation", 0x2ab90},
@@ -43,6 +46,9 @@ static const export_sig_t klibSceVrTracker2Exports_1360[] = {
 };
 static const export_anchor_t klibSceVrTracker2Anchor_1360 = {0x1225e5, "MININLIERS-FOR-MULTICAMSTRICTGRAVITYBOOT"};
 static const export_sig_t klibSceHmd2Exports_1240[] = {
+  {"sceHmd2GazeGetResult", 0x35110},
+  {"sceHmd2InternalGazeStart", 0x31760},
+  {"sceHmd2InternalGazeStop", 0x31780},
   {"sceHmd2Initialize", 0x2a260},
   {"sceHmd2Open", 0x2a330},
   {"sceHmd2GetDeviceInformation", 0x2a780},
@@ -77,6 +83,9 @@ static const export_sig_t klibSceVrTracker2Exports_1240[] = {
 };
 static const export_anchor_t klibSceVrTracker2Anchor_1240 = {0x1232e5, "MININLIERS-FOR-MULTICAMSTRICTGRAVITYBOOT"};
 static const export_sig_t klibSceHmd2Exports_1160[] = {
+  {"sceHmd2GazeGetResult", 0x34f50},
+  {"sceHmd2InternalGazeStart", 0x315a0},
+  {"sceHmd2InternalGazeStop", 0x315c0},
   {"sceHmd2Initialize", 0x2a0c0},
   {"sceHmd2Open", 0x2a190},
   {"sceHmd2GetDeviceInformation", 0x2a5e0},
@@ -111,6 +120,9 @@ static const export_sig_t klibSceVrTracker2Exports_1160[] = {
 };
 static const export_anchor_t klibSceVrTracker2Anchor_1160 = {0x11ae8d, "MININLIERS-FOR-MULTICAMSTRICTGRAVITYBOOT"};
 static const export_sig_t klibSceHmd2Exports_1000[] = {
+  {"sceHmd2GazeGetResult", 0x34de0},
+  {"sceHmd2InternalGazeStart", 0x31400},
+  {"sceHmd2InternalGazeStop", 0x31420},
   {"sceHmd2Initialize", 0x29f40},
   {"sceHmd2Open", 0x2a000},
   {"sceHmd2GetDeviceInformation", 0x2a450},
@@ -179,6 +191,9 @@ static const export_sig_t klibSceVrTracker2Exports_900[] = {
 };
 static const export_anchor_t klibSceVrTracker2Anchor_900 = {0x115a3d, "MININLIERS-FOR-MULTICAMSTRICTGRAVITYBOOT"};
 static const export_sig_t klibSceHmd2Exports_840[] = {
+  {"sceHmd2GazeGetResult", 0x34950},
+  {"sceHmd2InternalGazeStart", 0x30a60},
+  {"sceHmd2InternalGazeStop", 0x30a80},
   {"sceHmd2Initialize", 0x29a30},
   {"sceHmd2Open", 0x29af0},
   {"sceHmd2GetDeviceInformation", 0x29f40},
@@ -213,6 +228,9 @@ static const export_sig_t klibSceVrTracker2Exports_840[] = {
 };
 static const export_anchor_t klibSceVrTracker2Anchor_840 = {0x115421, "SceVrtMtxDepthMapWork"};
 static const export_sig_t klibSceHmd2Exports_761[] = {
+  {"sceHmd2GazeGetResult", 0x2e0a0},
+  {"sceHmd2InternalGazeStart", 0x29b50},
+  {"sceHmd2InternalGazeStop", 0x29b70},
   {"sceHmd2Initialize", 0x22f60},
   {"sceHmd2Open", 0x23020},
   {"sceHmd2GetDeviceInformation", 0x23470},
@@ -247,6 +265,9 @@ static const export_sig_t klibSceVrTracker2Exports_761[] = {
 };
 static const export_anchor_t klibSceVrTracker2Anchor_761 = {0x116779, "SceVrtMtxDepthMapWork"};
 static const export_sig_t klibSceHmd2Exports_550[] = {
+  {"sceHmd2GazeGetResult", 0x24e60},
+  {"sceHmd2InternalGazeStart", 0x21690},
+  {"sceHmd2InternalGazeStop", 0x216b0},
   {"sceHmd2Initialize", 0x1bf90},
   {"sceHmd2Open", 0x1c050},
   {"sceHmd2GetDeviceInformation", 0x1c3b0},
@@ -281,6 +302,26 @@ static const export_sig_t klibSceVrTracker2Exports_550[] = {
 };
 static const export_anchor_t klibSceVrTracker2Anchor_550 = {0xf8361, "SCALEDPOTHOLE-THRESHOLD"};
 #define EXPORT_TABLE(fw, lib) {fw, k##lib##Exports_##fw, COUNT(k##lib##Exports_##fw), &k##lib##Anchor_##fw}
+/* libSceVrHand (hand tracking): offsets read on the firmwares it was verified on
+ * (13.60: PS5VR 10-03; 12.40: AstroBotVR2 1.0.7). The API differs before 12.20;
+ * no table elsewhere means hand tracking stays off there. */
+static const export_sig_t klibSceVrHandExports_1360[] = {
+  {"sceVrHandInitialize", 0x197c0},
+  {"sceVrHandFinalize", 0x1a540},
+  {"sceVrHandStart", 0x1a750},
+  {"sceVrHandStop", 0x1a6c0},
+  {"sceVrHandGetResult", 0x1a9a0},
+};
+static const export_anchor_t klibSceVrHandAnchor_1360 = {0xb84e0, "handPose_%02d"};
+static const export_sig_t klibSceVrHandExports_1240[] = {
+  {"sceVrHandInitialize", 0x19510},
+  {"sceVrHandFinalize", 0x1a290},
+  {"sceVrHandStart", 0x1a4a0},
+  {"sceVrHandStop", 0x1a410},
+  {"sceVrHandGetResult", 0x1a6f0},
+};
+static const export_anchor_t klibSceVrHandAnchor_1240 = {0xb8600, "handPose_%02d"};
+
 static const export_table_t klibSceHmd2Tables[] = {
     EXPORT_TABLE(1360, libSceHmd2),
     EXPORT_TABLE(1240, libSceHmd2),
@@ -300,4 +341,8 @@ static const export_table_t klibSceVrTracker2Tables[] = {
     EXPORT_TABLE(840, libSceVrTracker2),
     EXPORT_TABLE(761, libSceVrTracker2),
     EXPORT_TABLE(550, libSceVrTracker2),
+};
+static const export_table_t klibSceVrHandTables[] = {
+    EXPORT_TABLE(1360, libSceVrHand),
+    EXPORT_TABLE(1240, libSceVrHand),
 };

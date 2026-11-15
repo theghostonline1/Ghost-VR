@@ -1,0 +1,7 @@
+# Shared patches the PS5 WiVRn client (Stream from PC) takes, in order.
+# Only patches that leave the protocol hash stock: the client talks to the
+# stock WiVRn server (v26.9 fc26e619b7ab80f8). Not here: 0001 side by side and
+# 0002 colour range (both change the hash), 0005/0006/0008 (Android build only).
+0003-desktop-audio-probe.patch
+0004-desktop-server-uri.patch
+0007-smp-constant-order.patch

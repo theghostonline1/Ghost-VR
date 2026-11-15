@@ -35,6 +35,7 @@ enum {
     MAGIC_SWAPCHAIN = 0x58535743,
     MAGIC_ACTIONSET = 0x58415354,
     MAGIC_ACTION = 0x58414354,
+    MAGIC_HANDTRACKER = 0x5848544b,
     MAGIC_MESSENGER = 0x58444247,
 };
 
@@ -45,6 +46,9 @@ enum {
 extern PFN_vkGetInstanceProcAddr g_host_vk_gipa;
 /* the host asked for the headset to go down with the instance */
 bool host_shutdown_on_destroy(void);
+/* The host hands its video output to the Vulkan driver (ps5xr_host_config.release_display):
+ * 0 done or nothing to do, <0 the host kept it. */
+int host_release_display(void);
 #define MAX_PATHS 4096
 #define MAX_EVENTS 64
 #define MAX_SUBACTIONS 8
@@ -79,7 +83,7 @@ typedef struct ps5xr_instance {
     char engine_name[XR_MAX_ENGINE_NAME_SIZE];
     struct {
         bool vulkan2, vulkan1, timespec, local_floor, refresh_rate, debug_utils, eye_gaze,
-            depth_layer, visibility_mask;
+            hand_tracking, depth_layer, visibility_mask;
     } ext;
     /* paths */
     char *paths[MAX_PATHS];
@@ -280,6 +284,7 @@ typedef struct ps5xr_session {
     VkBuffer out_buf[OUT_BUFFERS];
     VkDeviceMemory out_mem[OUT_BUFFERS];
     void *out_ptr[OUT_BUFFERS];
+    VkDeviceSize out_bytes;    /* each output buffer's size (a TV output's: 64 KiB pages, xr_tv imports them) */
     VkCommandPool cmd_pool;
     VkCommandBuffer cmd[OUT_BUFFERS];
     VkFence fence[OUT_BUFFERS];
@@ -367,7 +372,15 @@ typedef struct ps5xr_session {
     float grip_pitch_deg, aim_pitch_deg;
     float grip_offset[3];
     float eye_scale;
+    int hand_trackers;         /* created hand trackers; the cameras start on the first */
 } ps5xr_session;
+
+/* XR_EXT_hand_tracking: a hand tracker handle. */
+typedef struct {
+    uint32_t magic;
+    ps5xr_session *session;
+    int side;                  /* 0 left, 1 right */
+} ps5xr_hand_tracker;
 
 /* -- shared helpers ----------------------------------------------------------- */
 ps5xr_instance *inst_get(XrInstance h);
@@ -403,6 +416,11 @@ void input_sync_controllers(ps5xr_session *s, XrTime time);
 XrResult vk_session_init(ps5xr_session *s, const XrGraphicsBindingVulkanKHR *binding);
 void vk_session_destroy(ps5xr_session *s);
 XrResult vk_output_start(ps5xr_session *s);
+/* xr_tv.c: the output on the TV for capture encoders (psvr2_info.tv_output) */
+int tv_start(ps5xr_session *s, PFN_vkGetInstanceProcAddr gipa);
+int tv_mode(ps5xr_session *s, PFN_vkGetInstanceProcAddr gipa, uint32_t *w, uint32_t *h);
+int tv_present(ps5xr_session *s, int buf); /* -1: skipped, the TV still shows the last frame */
+void tv_stop(ps5xr_session *s);
 void vk_frame_begin(ps5xr_session *s); /* the begin timestamp, on the app's queue */
 XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out,
                     float tan_l[4], float tan_r[4], xpose view_pose[2], XrSpace *view_space);

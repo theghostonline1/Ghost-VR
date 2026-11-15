@@ -25,6 +25,11 @@ Tested on my console:
 - **Quest games, experimental:** Open Brush, and Batman: Arkham Shadow up to its first loading screen,
   through Venture, the Quest emulator. Bring your own APK and OBB files. Store games need a Meta
   account: sign in from Settings.
+- **Streaming to a Quest 3:** PC VR games play on a Meta Quest over your home network instead of PS VR2,
+  with Ghost VR Wireless (WiVRn's headset app, changed for the PS5) from the release. Google Earth VR
+  and The Lab stream at 60 frames a second with their sound.
+- **Streaming from a PC:** PS VR2 becomes a headset for a PC running WiVRn's server. The PC renders the
+  game and the PS5 shows it in PS VR2, with the Sense controllers and eye tracking going back to the PC.
 
 Everything else in the library hasn't been tried yet. That's what the beta is for.
 
@@ -73,6 +78,8 @@ installing to playing, page by page, and explains how it all works under the hoo
 | It works | On the game's page, once it really plays in VR. It shows as working for everyone |
 | Report a problem | On the game's page after playing it once. It sends that run's log |
 | Showcase | On the game's page: pick a clip you recorded in that game and send it to #showcase on Discord. I watch each one before it goes up, and you can remove yours any time |
+| Stream to headset | On a PC game's page: the game plays on a Quest instead of PS VR2 from its next start. PIN and paired headsets in Settings > Stream to headset ([guide](https://theghostonline.dev/manual/ghost-vr/stream-to-headset.html)) |
+| Stream from PC | Settings > HEADSET > Stream from PC: type your PC's address once, then PS VR2 plays what WiVRn's server on the PC sends ([guide](https://theghostonline.dev/manual/ghost-vr/stream-from-pc.html)) |
 | Swap hands | On a PS4 Move game's page, when your left hand is the right one in the game. It takes effect the next time the game starts |
 | Reports | [theghostonline.dev/gvr](https://theghostonline.dev/gvr/), every game players have marked or reported |
 | Hand tracking | Settings > PS VR GAMES. Off by default: a few games crash the console with it on |
@@ -130,6 +137,12 @@ Every release gets posted on Discord, and it's the quickest place to get help:
 
 The app runs on PS5 React, created by half144 and PS5 React contributors
 (https://github.com/half144/ps5-react).
+
+Streaming uses [WiVRn](https://github.com/WiVRn/WiVRn) by Guillaume Meunier, Patrick Nicolas and WiVRn
+contributors (GPL-3.0): its connection and session code runs on the PS5, Ghost VR Wireless is its
+headset app with the patches in `remote/patches/wivrn/`, and Stream from PC is that same headset app
+built for the PS5 with the patches in `remote/patches/wivrn-client/`. Its video decoder follows
+[EVO Player](https://github.com/sainsaji/EVO-PLAYER-PS5) by sainsaji (GPL-3.0).
 
 Third-party components and their licences are in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [LICENSES](LICENSES).

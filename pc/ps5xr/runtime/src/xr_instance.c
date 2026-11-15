@@ -151,6 +151,17 @@ void ps5xr_set_host(const ps5xr_host_config *cfg)
           cfg->host_owns_tv ? "host" : "mirror");
 }
 
+int host_release_display(void)
+{
+    static int done, status;
+    if (done || !host.release_display)
+        return status;
+    status = host.release_display();
+    done = !status;
+    XRLOG("host: video output %s", status ? "kept by the host" : "handed to the Vulkan driver");
+    return status;
+}
+
 void ps5xr_host_shutdown(void)
 {
     psvr2_shutdown();
@@ -406,6 +417,10 @@ static const XrExtensionProperties kExtensions[] = {
     {XR_TYPE_EXTENSION_PROPERTIES, NULL, XR_EXT_DEBUG_UTILS_EXTENSION_NAME, 5},
     /* .../input/palm_ext/pose: read as the grip pose (eval_source) */
     {XR_TYPE_EXTENSION_PROPERTIES, NULL, XR_EXT_PALM_POSE_EXTENSION_NAME, 3},
+    /* PS VR2 eye tracker through Hmd2 (psvr2_gaze); the gaze pose action */
+    {XR_TYPE_EXTENSION_PROPERTIES, NULL, XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME, 2},
+    /* PS VR2 camera hand tracking (libSceVrHand through psvr2_hand) */
+    {XR_TYPE_EXTENSION_PROPERTIES, NULL, XR_EXT_HAND_TRACKING_EXTENSION_NAME, 4},
     /* composed by the layer pass (xr_vulkan.c, shaders/layer.comp) */
     {XR_TYPE_EXTENSION_PROPERTIES, NULL, XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME,
      XR_KHR_composition_layer_cylinder_SPEC_VERSION},
@@ -473,6 +488,8 @@ static XrResult XRAPI_CALL x_CreateInstance(const XrInstanceCreateInfo *info, Xr
         if (!strcmp(e, XR_EXT_LOCAL_FLOOR_EXTENSION_NAME)) inst->ext.local_floor = true;
         if (!strcmp(e, XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME)) inst->ext.refresh_rate = true;
         if (!strcmp(e, XR_EXT_DEBUG_UTILS_EXTENSION_NAME)) inst->ext.debug_utils = true;
+        if (!strcmp(e, XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME)) inst->ext.eye_gaze = true;
+        if (!strcmp(e, XR_EXT_HAND_TRACKING_EXTENSION_NAME)) inst->ext.hand_tracking = true;
     }
     /* Core in OpenXR 1.1: an app can use LOCAL_FLOOR without enabling the extension (Unity does) */
     if (XR_VERSION_MINOR(info->applicationInfo.apiVersion) >= 1)
@@ -547,9 +564,11 @@ static XrResult XRAPI_CALL x_GetSystemProperties(XrInstance instance, XrSystemId
         return XR_ERROR_HANDLE_INVALID;
     if (id != PS5XR_SYSTEM_ID)
         return XR_ERROR_SYSTEM_INVALID;
+    psvr2_info hmd;
+    psvr2_get_info(&hmd);
     props->systemId = id;
-    props->vendorId = 0x054c; /* Sony */
-    snprintf(props->systemName, sizeof props->systemName, "PlayStation VR2");
+    props->vendorId = hmd.vendor_id ? hmd.vendor_id : 0x054c; /* Sony */
+    snprintf(props->systemName, sizeof props->systemName, "%s", hmd.system_name[0] ? hmd.system_name : "PlayStation VR2");
     props->graphicsProperties.maxSwapchainImageWidth = PS5XR_MAX_SWAPCHAIN_SIZE;
     props->graphicsProperties.maxSwapchainImageHeight = PS5XR_MAX_SWAPCHAIN_SIZE;
     props->graphicsProperties.maxLayerCount = MAX_LAYERS;
@@ -558,10 +577,16 @@ static XrResult XRAPI_CALL x_GetSystemProperties(XrInstance instance, XrSystemId
     for (XrBaseOutStructure *n = (XrBaseOutStructure *)props->next; n; n = n->next) {
         switch (n->type) {
         case XR_TYPE_SYSTEM_EYE_GAZE_INTERACTION_PROPERTIES_EXT:
-            ((XrSystemEyeGazeInteractionPropertiesEXT *)n)->supportsEyeGazeInteraction = XR_FALSE;
+            /* PS VR2 has the eye tracker; report it when the app enabled the
+             * extension (psvr2_gaze reads it through Hmd2). */
+            ((XrSystemEyeGazeInteractionPropertiesEXT *)n)->supportsEyeGazeInteraction =
+                inst_get(instance)->ext.eye_gaze ? XR_TRUE : XR_FALSE;
             break;
         case XR_TYPE_SYSTEM_HAND_TRACKING_PROPERTIES_EXT:
-            ((XrSystemHandTrackingPropertiesEXT *)n)->supportsHandTracking = XR_FALSE;
+            /* The PS VR2 cameras track hands (libSceVrHand); report it when the
+             * app enabled the extension and the library is present. */
+            ((XrSystemHandTrackingPropertiesEXT *)n)->supportsHandTracking =
+                (inst_get(instance)->ext.hand_tracking && psvr2_hands_supported()) ? XR_TRUE : XR_FALSE;
             break;
         default:
             break;
@@ -1057,7 +1082,14 @@ static XrResult XRAPI_CALL x_EnumerateViewConfigurationViews(XrInstance instance
     if (cap < 2)
         return XR_ERROR_SIZE_INSUFFICIENT;
     uint32_t w, h;
-    render_size(inst_get(instance)->app_name, &w, &h);
+    psvr2_info hmd;
+    psvr2_get_info(&hmd);
+    if (hmd.render_w && hmd.render_h) {
+        w = hmd.render_w;
+        h = hmd.render_h;
+    } else {
+        render_size(inst_get(instance)->app_name, &w, &h);
+    }
     for (int i = 0; i < 2; i++) {
         views[i].recommendedImageRectWidth = w;
         views[i].recommendedImageRectHeight = h;
@@ -1164,7 +1196,8 @@ static XrResult XRAPI_CALL x_DebugLabelEnd(XrSession session)
     X(xrEnumerateDisplayRefreshRatesFB) X(xrGetDisplayRefreshRateFB)                        \
     X(xrRequestDisplayRefreshRateFB)                                                        \
     X(xrEnumeratePerformanceMetricsCounterPathsMETA) X(xrSetPerformanceMetricsStateMETA)    \
-    X(xrGetPerformanceMetricsStateMETA) X(xrQueryPerformanceMetricsCounterMETA)
+    X(xrGetPerformanceMetricsStateMETA) X(xrQueryPerformanceMetricsCounterMETA)                 \
+    X(xrCreateHandTrackerEXT) X(xrDestroyHandTrackerEXT) X(xrLocateHandJointsEXT)
 XR_SESSION_FNS(EXTERN_FN)
 
 static XrResult XRAPI_CALL x_GetInstanceProcAddr(XrInstance instance, const char *name, PFN_xrVoidFunction *fn);

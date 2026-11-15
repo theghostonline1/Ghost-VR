@@ -25,15 +25,48 @@
 #define PS5XR_WARP_H
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 typedef struct warp_axis {
     float lo, hi, strength;
+    /* Or WiVRn's foveation (a remote headset, remote/backend/gv_foveation.h): nband (odd, up to
+     * WARP_BANDS) stored pixel counts, the middle band 1:1 with the rectilinear picture and each
+     * band out from it one more rectilinear pixel per stored one. strength is then 1. */
+    uint16_t band[7];
+    uint8_t nband;
 } warp_axis;
+#define WARP_BANDS 7
+
+/* Bands: stored position w (0..1) -> rectilinear u (0..1), and du/dw there. */
+static inline double warp_band_u(const warp_axis *a, double w, double *du_dw)
+{
+    const int n = (a->nband - 1) / 2;
+    double stored = 0.0, src = 0.0;
+    for (int i = 0; i < a->nband; i++) {
+        stored += a->band[i];
+        src += (double)(abs(n - i) + 1) * a->band[i];
+    }
+    const double x = w * stored;
+    double acc_out = 0.0, acc_src = 0.0;
+    for (int i = 0; i < a->nband; i++) {
+        const double r = (double)(abs(n - i) + 1);
+        if (x <= acc_out + a->band[i] || i + 1 == a->nband) {
+            if (du_dw)
+                *du_dw = r * stored / src;
+            return (acc_src + (x - acc_out) * r) / src;
+        }
+        acc_out += a->band[i];
+        acc_src += r * a->band[i];
+    }
+    return w;
+}
 
 /* Stored position w (0..1) -> rectilinear position u (0..1). The compositor
  * uses this for every output pixel; the shader has the same formula. */
 static inline double warp_u_of_w(const warp_axis *a, double w)
 {
+    if (a->nband)
+        return warp_band_u(a, w, NULL);
     const double t0 = atan((double)a->lo), t1 = atan((double)a->hi);
     const double even = (tan(-t0 + w * (t0 + t1)) + a->lo) / ((double)a->lo + a->hi);
     return (1.0 - a->strength) * w + a->strength * even;
@@ -42,6 +75,11 @@ static inline double warp_u_of_w(const warp_axis *a, double w)
 /* du/dw at w: how many rectilinear positions one stored one spans there. */
 static inline double warp_du_dw(const warp_axis *a, double w)
 {
+    if (a->nband) {
+        double d;
+        warp_band_u(a, w, &d);
+        return d;
+    }
     const double t0 = atan((double)a->lo), t1 = atan((double)a->hi), t = tan(-t0 + w * (t0 + t1));
     return (1.0 - a->strength) + a->strength * (t0 + t1) * (1.0 + t * t) / ((double)a->lo + a->hi);
 }
@@ -71,6 +109,8 @@ static inline void warp_table(const warp_axis *a, float *out, uint32_t n)
  * rectilinear one of the same size: dw/du at the eye's straight-ahead point. */
 static inline double warp_centre_gain(const warp_axis *a)
 {
+    if (a->nband)
+        return 1.0 / warp_du_dw(a, warp_w_of_u(a, (double)a->lo / ((double)a->lo + a->hi)));
     const double t0 = atan((double)a->lo), t1 = atan((double)a->hi);
     /* du/dw of the even part at the straight-ahead point (tan = 0): (t0 + t1) / (lo + hi) */
     const double du_dw = (1.0 - a->strength) + a->strength * (t0 + t1) / ((double)a->lo + a->hi);

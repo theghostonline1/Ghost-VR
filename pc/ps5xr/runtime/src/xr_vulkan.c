@@ -137,12 +137,40 @@ static XrResult empty_string(uint32_t cap, uint32_t *count, char *buffer)
     return XR_SUCCESS;
 }
 
+/* The TV output (xr_tv.c) on the Mac needs a headless surface and a swapchain, which a test
+ * app enables from these. On the console nothing is asked for: the host instance prospero-win's
+ * winevulkan makes has VK_KHR_display already, and a Windows app can't enable it. */
+static XrResult ext_string(uint32_t cap, uint32_t *count, char *buffer, const char *s)
+{
+    const uint32_t n = (uint32_t)strlen(s) + 1;
+    *count = n;
+    if (!cap)
+        return XR_SUCCESS;
+    if (cap < n)
+        return XR_ERROR_SIZE_INSUFFICIENT;
+    memcpy(buffer, s, n);
+    return XR_SUCCESS;
+}
+
+static int tv_wanted(void)
+{
+#if defined(__APPLE__)
+    psvr2_info hi;
+    psvr2_get_info(&hi);
+    return hi.tv_output;
+#else
+    return 0;
+#endif
+}
+
 static XrResult XRAPI_CALL x_GetVulkanInstanceExtensionsKHR(XrInstance instance, XrSystemId id, uint32_t cap,
                                                             uint32_t *count, char *buffer)
 {
     (void)id;
     if (!inst_get(instance))
         return XR_ERROR_HANDLE_INVALID;
+    if (tv_wanted())
+        return ext_string(cap, count, buffer, "VK_KHR_surface VK_EXT_headless_surface");
     return empty_string(cap, count, buffer);
 }
 
@@ -152,6 +180,8 @@ static XrResult XRAPI_CALL x_GetVulkanDeviceExtensionsKHR(XrInstance instance, X
     (void)id;
     if (!inst_get(instance))
         return XR_ERROR_HANDLE_INVALID;
+    if (tv_wanted())
+        return ext_string(cap, count, buffer, "VK_KHR_swapchain");
     return empty_string(cap, count, buffer);
 }
 
@@ -402,10 +432,14 @@ static XrResult make_scratch(ps5xr_session *s, VkFormat format)
 
 static bool make_layer_pass(ps5xr_session *s);
 
-/* The output buffers at one size; on any failure the ones made are freed again. */
-static bool output_buffers(ps5xr_session *s)
+/* The output buffers at one size; on any failure the ones made are freed again. A TV output's
+ * are whole 64 KiB pages: the TV's own device imports them (xr_tv.c, VK_EXT_external_memory_host
+ * takes whole pages: 16 KiB on the PS5 and on MoltenVK). */
+static bool output_buffers(ps5xr_session *s, bool tv)
 {
-    const VkDeviceSize size = (VkDeviceSize)s->eye_w * 2 * s->eye_h * 4;
+    const VkDeviceSize picture = (VkDeviceSize)s->eye_w * 2 * s->eye_h * 4;
+    const VkDeviceSize size = tv ? (picture + 0xffff) & ~(VkDeviceSize)0xffff : picture;
+    s->out_bytes = size;
     for (int i = 0; i < OUT_BUFFERS; i++) {
         VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bi.size = size;
@@ -455,6 +489,24 @@ XrResult vk_output_start(ps5xr_session *s)
 {
     if (s->out_started)
         return XR_SUCCESS;
+    psvr2_info hi;
+    psvr2_get_info(&hi);
+    if (hi.tv_output) {
+        /* a capture encoder's stream is the TV picture: the backend sizes it by the TV's mode */
+        uint32_t tw = 0, th = 0;
+        if (tv_mode(s, gipa_of(s->inst), &tw, &th) == 0) {
+            psvr2_tv_mode(tw, th);
+            psvr2_get_info(&hi);
+        }
+    }
+    if (!s->out_buf[0] && hi.output_w && hi.output_h) {
+        /* the backend takes a fixed size (a remote headset's stream) */
+        s->eye_w = hi.output_w;
+        s->eye_h = hi.output_h;
+        if (!output_buffers(s, hi.tv_output != 0))
+            return XR_ERROR_RUNTIME_FAILURE;
+        s->out_scale = (float)hi.output_w / 2000.0f;
+    }
     if (!s->out_buf[0]) {
         /* this game's output scale (output_scale_for), stepping down to 1.3 and 1.0 when the game
          * leaves too little memory */
@@ -464,7 +516,7 @@ XrResult vk_output_start(ps5xr_session *s)
             if (k && steps[k] >= want)
                 continue;
             eye_size_at(steps[k], &s->eye_w, &s->eye_h);
-            made = output_buffers(s);
+            made = output_buffers(s, hi.tv_output != 0);
             if (made)
                 s->out_scale = steps[k];
         }
@@ -475,18 +527,30 @@ XrResult vk_output_start(ps5xr_session *s)
      * then drawn by the layer pass, so the pass has to exist before the warp is promised. */
     psvr2_info info;
     psvr2_get_info(&info);
-    const float strength = warp_strength();
-    for (int e = 0; e < 2; e++)
+    const int bands = info.fovea_n[0][0] > 1 || info.fovea_n[0][1] > 1; /* one band each = rectilinear */
+    const float strength = bands ? 1.0f : warp_strength();
+    for (int e = 0; e < 2; e++) {
         warp_eye(info.fov, e, strength, s->warp[e]);
+        for (int axis = 0; bands && axis < 2; axis++) {
+            warp_axis *a = &s->warp[e][axis];
+            a->nband = info.fovea_n[e][axis] <= WARP_BANDS ? info.fovea_n[e][axis] : 0;
+            memcpy(a->band, info.fovea[e][axis], sizeof a->band);
+        }
+    }
     s->grid_deg = cfg_float("pattern", 0.0f) != 0.0f ? -1 : (int)cfg_float("grid", 0.0f);
     if (strength > 0.0f && !(info.fov[0] > 0.0f && make_layer_pass(s))) {
         XRLOG("compositor: output warp off (%s)", info.fov[0] > 0.0f ? "no layer pass" : "no headset field of view");
         memset(s->warp, 0, sizeof s->warp);
     }
-    if (psvr2_set_warp(s->warp, s->eye_w, s->eye_h) != 0)
+    if (bands && s->warp[0][0].strength > 0.0f)
+        XRLOG("compositor: foveated output (the headset's bands), %.2fx detail in the middle across, %.2fx down",
+              warp_centre_gain(&s->warp[0][0]), warp_centre_gain(&s->warp[0][1]));
+    else if (psvr2_set_warp(s->warp, s->eye_w, s->eye_h) != 0)
         memset(s->warp, 0, sizeof s->warp);
     if (psvr2_output_start(s->eye_w, s->eye_h, s->out_ptr, OUT_BUFFERS, s->mode) != 0)
         return XR_ERROR_RUNTIME_FAILURE;
+    if (hi.tv_output)
+        tv_start(s, gipa_of(s->inst)); /* logs and stays off on failure */
     s->out_started = true;
     s->out_index = 0;
     return XR_SUCCESS;
@@ -499,6 +563,7 @@ void vk_session_destroy(ps5xr_session *s)
     if (!s->vk_device || !s->vk.DeviceWaitIdle)
         return;
     s->vk.DeviceWaitIdle(s->vk_device);
+    tv_stop(s);
     vk_swapchain_destroy_all(s);
     layer_pass_free(s);
     for (int i = 0; i < OUT_BUFFERS; i++) {
@@ -888,6 +953,23 @@ static void set_warp(const ps5xr_session *s, int e, layer_pass *pc)
     const warp_axis *a = s->warp[e];
     if (a[0].strength <= 0.0f)
         return;
+    if (a[0].nband) {
+        /* bands (a remote headset's foveation): seven 16-bit counts per axis, two to a word,
+         * in warp_x / warp_y; warp_k.y = 2 */
+        for (int axis = 0; axis < 2; axis++) {
+            uint32_t *w = (uint32_t *)(axis ? pc->warp_y : pc->warp_x);
+            for (int i = 0; i < 4; i++) {
+                const uint32_t lo = 2 * i < a[axis].nband ? a[axis].band[2 * i] : 0,
+                               hi = 2 * i + 1 < a[axis].nband ? a[axis].band[2 * i + 1] : 0;
+                w[i] = lo | hi << 16;
+            }
+        }
+        pc->warp_k[0] = 1.0f;
+        pc->warp_k[1] = 2.0f;
+        pc->warp_k[2] = (float)a[0].nband;
+        pc->warp_k[3] = (float)a[1].nband;
+        return;
+    }
     for (int axis = 0; axis < 2; axis++) {
         float *w = axis ? pc->warp_y : pc->warp_x;
         w[0] = atanf(a[axis].lo);

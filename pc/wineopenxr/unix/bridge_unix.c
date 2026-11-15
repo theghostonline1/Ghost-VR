@@ -18,6 +18,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
 #include <sys/resource.h>
@@ -32,6 +33,7 @@
 #include "ps5xr_host.h"
 #include "pw_wine_prx.h"
 #include "bridge_abi.h"
+#include "../../../remote/backend/gv_runtime_pin.h"
 
 typedef int32_t NTSTATUS;
 typedef NTSTATUS (*unixlib_entry_t)(void *args);
@@ -87,6 +89,8 @@ static const void *module_export(const char *module, const char *name)
 }
 
 static int host_set;
+static int loads; /* PE side inits: 2 and up mean the game freed the runtime and loaded it again (it stayed
+                   * loaded because Stream to headset pinned it, gv_runtime_pin) */
 
 /* Half-Life: Alyx keeps the archives it has read from open (458 files), and
  * Wine's in-process server holds a descriptor for each beside the client's.
@@ -142,12 +146,17 @@ static NTSTATUS u_init(void *args)
         cfg.host_owns_dualsense = 1; /* prospero-win's pad layer owns it */
         cfg.host_owns_tv = 1;        /* the game's window stays on the TV */
         cfg.shutdown_on_destroy = 1;
+        /* the title's own presenter holds VideoOut until a Vulkan surface asks for it (patch
+         * 0460); PS5XR's TV output (Stream to headset) asks first, as win32u does */
+        cfg.release_display = (int (*)(void))(uintptr_t)module_export("ntdll", "pw_wine_release_display");
+        logf_("init: title display release %s", cfg.release_display ? "found" : "not found (older prospero-win)");
         ps5xr_set_host(&cfg);
         raise_fd_limit();
         host_set = 1;
     }
     p->ok = 1;
-    logf_("init: PS5XR hosted, ABI %u", WXR_ABI);
+    loads++;
+    logf_("init: PS5XR hosted, ABI %u%s", WXR_ABI, loads > 1 ? " (the game loaded the runtime again)" : "");
     return 0;
 }
 
@@ -226,6 +235,15 @@ const unixlib_entry_t __wine_unix_call_funcs[] = {
     u_init, u_get_proc, u_call, u_unwrap, u_vk_loader, u_now, u_log, u_shutdown, u_call_hf,
 };
 _Static_assert(sizeof(__wine_unix_call_funcs) / sizeof(__wine_unix_call_funcs[0]) == WXR_CALL_COUNT, "unix calls");
+
+/* For the remote backend (Stream to headset, psvr2_remote.cpp start): keeps this PRX loaded for the
+ * process, see remote/backend/gv_runtime_pin.h. */
+int gv_runtime_pin(char *msg, size_t size)
+{
+    return gv_runtime_pin_with((gv_pin_dlopen_fn)(uintptr_t)module_export("ntdll", "dlopen"),
+                               (gv_pin_dlsym_fn)(uintptr_t)module_export("ntdll", "dlsym"),
+                               getenv("WINE_PS5_NTDLL_DIR"), __wine_unix_call_funcs, msg, size);
+}
 
 /* For the title: every exit path takes the headset down (VrTracker2 faults
  * if the process ends with it live). Found through ntdll's dlsym. */

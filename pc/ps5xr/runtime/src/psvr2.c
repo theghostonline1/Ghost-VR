@@ -14,6 +14,8 @@
 #include "psvr2.h"
 #include "xr_log.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
 #include <sched.h>
@@ -22,6 +24,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 /* -- console calls ---------------------------------------------------------- */
 typedef struct { uint64_t size, align; } SizeAlign;
@@ -91,7 +95,10 @@ int scePadResetOrientation(int handle);
     X(int, sceHmd2ReprojectionTerminate, (void))                                           \
     X(int, sceHmd2Close, (int handle))                                                     \
     X(int, sceHmd2Terminate, (void))                                                       \
-    X(int, sceHmd2SetVibration, (int handle, int strength))
+    X(int, sceHmd2SetVibration, (int handle, int strength))                                 \
+    X(int, sceHmd2GazeGetResult, (const void *param, void *result))                         \
+    X(int, sceHmd2InternalGazeStart, (void))                                                \
+    X(int, sceHmd2InternalGazeStop, (void))
 #define VRTRACKER2_FUNCS(X)                                                                  \
     X(int, sceVrTracker2QueryMemory, (const void *param, void *out))                         \
     X(int, sceVrTracker2Initialize, (const void *param))                                     \
@@ -1377,6 +1384,281 @@ int psvr2_worn(void)
     return H.info.worn;
 }
 
+/* Eye gaze (PS VR2's eye tracker through Hmd2). The result is a 0x38-byte block:
+ * +4 status (0 ok), +0x10 valid (1), +0x14 a unit gaze direction in headset
+ * space (-z forward), the way Horizon Call of the Mountain reads it (PS5VR
+ * app_vr_gaze_dir, hardware-validated). The pose is the headset origin looking
+ * along that direction, in headset space: a session turns it to tracker space
+ * with the head pose, as OpenXR locates the gaze space against its base.
+ * Tracking runs only after InternalGazeStart (an ioctl on the Hmd2 device);
+ * without it the result stays "not valid". Returns 1 when the pose is valid. */
+int psvr2_gaze(psvr2_pose *out)
+{
+    if (!H.loaded || !sceHmd2GazeGetResult || H.hmd < 0)
+        return 0;
+    static int started;
+    if (!started && sceHmd2InternalGazeStart) {
+        started = 1;
+        XRLOG("psvr2: eye tracking start -> 0x%08x", sceHmd2InternalGazeStart());
+    }
+    uint8_t param[0x10], r[0x38];
+    memset(param, 0, sizeof param);
+    *(uint32_t *)param = sizeof param;
+    *(int32_t *)(param + 4) = H.hmd;
+    memset(r, 0, sizeof r);
+    *(uint32_t *)r = sizeof r;
+    if (sceHmd2GazeGetResult(param, r) != 0 || *(int32_t *)(r + 4) != 0 || *(uint32_t *)(r + 0x10) != 1)
+        return 0;
+    const float *d = (const float *)(r + 0x14); /* unit, -z forward, headset space */
+    /* The quaternion turning -z onto d: (cross(-z, d), 1 + dot(-z, d)), normalised. */
+    const float zx = 0, zy = 0, zz = -1.0f;
+    float ax = zy * d[2] - zz * d[1];
+    float ay = zz * d[0] - zx * d[2];
+    float az = zx * d[1] - zy * d[0];
+    float dot = zx * d[0] + zy * d[1] + zz * d[2]; /* = -d[2] */
+    float s = sqrtf((1.0f + dot) * 2.0f);
+    out->pos[0] = out->pos[1] = out->pos[2] = 0.0f; /* headset origin */
+    if (s < 1e-6f) {
+        /* d points at +z (opposite -z): 180 deg about y. */
+        out->quat[0] = 0;
+        out->quat[1] = 1;
+        out->quat[2] = 0;
+        out->quat[3] = 0;
+        return 1;
+    }
+    float inv = 1.0f / s;
+    out->quat[0] = ax * inv;
+    out->quat[1] = ay * inv;
+    out->quat[2] = az * inv;
+    out->quat[3] = s * 0.5f;
+    return 1;
+}
+
+/* Hand tracking (PS VR2 cameras through libSceVrHand). The joint read is PS5VR's
+ * hardware-validated one (vr_system.c, AstroBotVR2 1.0.7): result 0xdb8 bytes,
+ * +0xc state (3 tracked), then 26 joints of 0x60 (pos +0, quat +0x10, radius
+ * +0x30) in OpenXR order. Two console pieces are NOT wired here and are done by
+ * the title glue in a supervised console session (see WIVRN-CLIENT-HANDOFF C7):
+ *   - raising the title's credentials so /dev/hmd2_image and _leddet open
+ *     (0x8a721003 otherwise), through the payload loader as the Ghost VR app does;
+ *   - pointing libSceVrHand's model import at /system/priv/vr_hand_ro.
+ * Until that glue runs, psvr2_hands_enable finds the cameras refused and reports
+ * the hand unsupported, so the title still runs with gaze, video, sound and
+ * controllers. gv_hand_cameras_ready() is the title's hook: it asks its helper
+ * payload to raise the title's credentials and returns 1 once /dev/hmd2_image
+ * opens. The title overrides this (a strong definition wins over this weak 0). */
+__attribute__((weak)) int gv_hand_cameras_ready(void) { return 0; }
+
+static int g_hands_on, g_hands_ok;
+static void *g_hand_work;
+static uint8_t g_hand_res[0xdb8];
+static int (*sceVrHandInitialize)(const void *);
+static int (*sceVrHandFinalize)(void);
+static int (*sceVrHandStart)(const void *);
+static int (*sceVrHandStop)(void);
+static int (*sceVrHandGetResult)(const void *, void *);
+static slot_t kVrHandSlots[] = {
+    {"sceVrHandInitialize", (void **)&sceVrHandInitialize},
+    {"sceVrHandFinalize", (void **)&sceVrHandFinalize},
+    {"sceVrHandStart", (void **)&sceVrHandStart},
+    {"sceVrHandStop", (void **)&sceVrHandStop},
+    {"sceVrHandGetResult", (void **)&sceVrHandGetResult},
+};
+static uintptr_t g_hand_base, g_tracker_base;
+static int g_hand_fw;
+
+/* libSceVrHand asks the system tracker daemon for the hand models through a
+ * libSceVrTracker2 export (a "set VR model" command over a domain socket the
+ * daemon does not answer us). So its import of that export is redirected here,
+ * which serves the files from /system/priv/vr_hand_ro: model 2v+1 is
+ * handCenter_%02d, 2v+2 handPose_%02d. Same contract as the export: 0 and *out
+ * = bytes, 0x8a740006 bad args, 0x8a740009 buffer too small. PS5VR's code. */
+static int gv_hand_model_read(int id, void *buf, size_t size, size_t *out)
+{
+    if (!buf || !out || id < 1 || id > 6 || !((0x46 >> id) & 1))
+        return (int)0x8a740006;
+    char path[96];
+    snprintf(path, sizeof path, "/system/priv/vr_hand_ro/%s_%02d.bin",
+             (id & 1) ? "handCenter" : "handPose", (id & 1) ? (id - 1) / 2 : (id - 2) / 2);
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        XRLOG("psvr2: hand model %s: open failed (0x%x)", path, errno);
+        *out = 0;
+        return 0;
+    }
+    size_t got = 0;
+    for (;;) {
+        const ssize_t n = read(fd, (uint8_t *)buf + got, size - got);
+        if (n <= 0)
+            break;
+        got += (size_t)n;
+        if (got == size)
+            break;
+    }
+    char more;
+    const int too_big = got == size && read(fd, &more, 1) == 1;
+    close(fd);
+    *out = got;
+    return too_big ? (int)0x8a740009 : 0;
+}
+
+/* The GOT slot in libSceVrHand that holds VrTracker2's model export, and the
+ * export's offset, per firmware (PS5VR's). */
+static const struct { int fw; uint32_t got, fn; } kModelImport[] = {
+    {1360, 0xf4e68, 0x7f50},
+    {1240, 0xf4e68, 0x7f70},
+};
+static int g_models_patched;
+
+static void gv_hand_patch_models(void)
+{
+    if (g_models_patched || !g_hand_base || !g_tracker_base)
+        return;
+    size_t k = 0;
+    while (k < COUNT(kModelImport) && kModelImport[k].fw != g_hand_fw)
+        k++;
+    if (k == COUNT(kModelImport)) {
+        XRLOG("psvr2: hand model import: no offsets for firmware %d, left alone", g_hand_fw);
+        return;
+    }
+    uint64_t *slot = (uint64_t *)(g_hand_base + kModelImport[k].got);
+    if (*slot != g_tracker_base + kModelImport[k].fn) {
+        XRLOG("psvr2: hand model import not as expected (%p), left alone", (void *)*slot);
+        return;
+    }
+    void *page = (void *)((uintptr_t)slot & ~(uintptr_t)0x3fff);
+    if (mprotect(page, 0x4000, PROT_READ | PROT_WRITE) != 0) {
+        XRLOG("psvr2: hand model import: mprotect failed (0x%x)", errno);
+        return;
+    }
+    *slot = (uint64_t)(uintptr_t)gv_hand_model_read;
+    mprotect(page, 0x4000, PROT_READ);
+    g_models_patched = 1;
+    XRLOG("psvr2: hand models read from /system/priv/vr_hand_ro");
+}
+
+/* Load libSceVrHand (sandbox path), resolve its five functions and record its
+ * base and the loaded VrTracker2's base for the model-import patch. */
+static int gv_hand_load(void)
+{
+    if (sceVrHandGetResult)
+        return 0;
+    int h = load_sysmodule(0 /* not a sysmodule id */, "libSceVrHand");
+    if (h < 0 || resolve_module(h, "libSceVrHand.sprx", kVrHandSlots, COUNT(kVrHandSlots),
+                                klibSceVrHandTables, COUNT(klibSceVrHandTables))) {
+        XRLOG("psvr2: libSceVrHand not available on this firmware");
+        return -1;
+    }
+    module_info_t mi;
+    memset(&mi, 0, sizeof mi);
+    g_hand_base = module_base(h, "libSceVrHand.sprx", &mi);
+    g_hand_fw = 0;
+    for (size_t k = 0; g_hand_base && k < COUNT(klibSceVrHandTables); k++)
+        if (anchor_matches(&mi, g_hand_base, klibSceVrHandTables[k].anchor))
+            g_hand_fw = klibSceVrHandTables[k].fw;
+    /* VrTracker2's base, loaded already (psvr2_init). Find it by name. */
+    int32_t handles[256];
+    size_t count = 0;
+    g_tracker_base = 0;
+    if (sceKernelGetModuleList(handles, 256, &count) == 0)
+        for (size_t i = 0; i < count && !g_tracker_base; i++) {
+            module_info_t ti;
+            memset(&ti, 0, sizeof ti);
+            ti.size = sizeof ti;
+            if (sceKernelGetModuleInfo(handles[i], &ti) == 0 && !strcmp(ti.name, "libSceVrTracker2.sprx"))
+                g_tracker_base = (uintptr_t)ti.seg[0].addr;
+        }
+    return sceVrHandInitialize && sceVrHandStart && sceVrHandGetResult ? 0 : -1;
+}
+
+int psvr2_hands_supported(void)
+{
+    /* The library is known only for 13.60 and 12.40; a load+resolve tells us. */
+    static int checked, ok;
+    if (!checked) {
+        checked = 1;
+        ok = gv_hand_load() == 0;
+    }
+    return ok;
+}
+
+void psvr2_hands_enable(int on)
+{
+    if (on == g_hands_on)
+        return;
+    g_hands_on = on;
+    if (!on) {
+        if (g_hands_ok && sceVrHandStop) {
+            sceVrHandStop();
+            sceVrHandFinalize();
+        }
+        g_hands_ok = 0;
+        return;
+    }
+    if (!psvr2_hands_supported())
+        return;
+    /* The title (its helper payload) raises the credentials the cameras need. */
+    if (!gv_hand_cameras_ready()) {
+        XRLOG("psvr2: hand tracking asked for, but the cameras are not open (helper not run?)");
+        return;
+    }
+    gv_hand_patch_models();
+    if (!g_hand_work)
+        g_hand_work = direct_alloc(64u << 20, 0x10000); /* >= 60 MB work memory */
+    uint8_t p[0x40];
+    memset(p, 0, sizeof p);
+    *(uint32_t *)(p + 0x00) = sizeof p;
+    *(int32_t *)(p + 0x08) = 0x1c0;   /* priority */
+    *(uint64_t *)(p + 0x10) = 0x1fff; /* CPUs */
+    *(uint32_t *)(p + 0x18) = 5;      /* compute pipe */
+    *(uint32_t *)(p + 0x1c) = 0;      /* queue */
+    *(void **)(p + 0x20) = g_hand_work;
+    *(uint32_t *)(p + 0x28) = 64u << 20;
+    *(uint32_t *)(p + 0x2c) = 0x10000;
+    int rc = sceVrHandInitialize(p);
+    XRLOG("psvr2: sceVrHandInitialize -> 0x%08x", rc);
+    if (rc == 0) {
+        uint8_t sp[0x10];
+        memset(sp, 0, sizeof sp);
+        *(uint32_t *)sp = sizeof sp;
+        rc = sceVrHandStart(sp);
+        XRLOG("psvr2: sceVrHandStart -> 0x%08x", rc);
+        if (rc == 0)
+            g_hands_ok = 1;
+        else
+            sceVrHandFinalize();
+    }
+}
+
+int psvr2_hand_joints(int side, uint64_t time_us, psvr2_hand *out)
+{
+    if (!g_hands_ok || !sceVrHandGetResult)
+        return 0;
+    uint8_t gp[0x30];
+    memset(gp, 0, sizeof gp);
+    *(uint32_t *)gp = sizeof gp;
+    *(uint64_t *)(gp + 0x10) = time_us ? time_us : psvr2_now_us();
+    *(uint32_t *)(gp + 0x18) = (uint32_t)(side ? 1 : 0);
+    if (sceVrHandGetResult(gp, g_hand_res) != 0)
+        return 0;
+    if (*(const uint32_t *)(g_hand_res + 0xc) != 3) /* 3 = tracked */
+        return 0;
+    for (int j = 0; j < PSVR2_HAND_JOINTS; j++) {
+        const uint8_t *jt = g_hand_res + 0x10 + (size_t)j * 0x60;
+        const float *pos = (const float *)(jt + 0x00);
+        const float *quat = (const float *)(jt + 0x10);
+        out->joint[j].pos[0] = pos[0];
+        out->joint[j].pos[1] = pos[1];
+        out->joint[j].pos[2] = pos[2];
+        out->joint[j].quat[0] = quat[0];
+        out->joint[j].quat[1] = quat[1];
+        out->joint[j].quat[2] = quat[2];
+        out->joint[j].quat[3] = quat[3];
+        out->radius[j] = *(const float *)(jt + 0x30);
+    }
+    return 1;
+}
+
 /* GFX10.3 image descriptor (T#) for linear RGBA8 with pitch == width: PS5VR's
  * probe encoding (hardware-validated). */
 static void tsharp_rgba8(uint32_t out[8], uint64_t gpu, uint32_t w, uint32_t h)
@@ -1419,6 +1701,12 @@ void psvr2_direct_memory(uint64_t *pool, uint64_t *allocated, uint64_t *largest_
     size_t size = 0;
     if (sceKernelAvailableDirectMemorySize(0, (int64_t)*pool, 0x10000, &start, &size) == 0)
         *largest_free = size;
+}
+
+void psvr2_tv_mode(uint32_t w, uint32_t h)
+{
+    (void)w;
+    (void)h;
 }
 
 int psvr2_set_warp(const warp_axis warp[2][2], uint32_t eye_w, uint32_t eye_h)

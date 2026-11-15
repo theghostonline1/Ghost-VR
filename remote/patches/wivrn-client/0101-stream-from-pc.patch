@@ -1,0 +1,236 @@
+From: theghostonline
+Subject: [PATCH] Stream from PC: the PS5 client's decoder, speaker and headset
+
+Ghost VR's WiVRn client on the PS5 (PS VR2 as a WiVRn headset for a PC
+running the stock WiVRn server). With GV_WIVRN_SFPC: the Videodec2 decoder
+and the AudioOut speaker from Ghost VR's remote/client (Mac builds get their
+simulations), 8-bit video reported (Videodec2 has no Main10 route; without it
+the stock server takes HEVC as 10-bit), the frame pool read in place
+(VK_EXT_external_memory_host), PS VR2's 2000-pixel panel and its name.
+Protocol unchanged: the client talks to the stock server.
+
+License: GPL-3.0-or-later, as WiVRn.
+---
+--- a/client/CMakeLists.txt
++++ b/client/CMakeLists.txt
+@@ -135,6 +135,11 @@
+ )
+ 
+ file(GLOB_RECURSE VULKAN_SHADERS CONFIGURE_DEPENDS "*.glsl")
++option(GV_WIVRN_SFPC "Ghost VR Stream from PC client" OFF)
++if(GV_WIVRN_SFPC)
++    file(GLOB GV_SFPC_SHADERS CONFIGURE_DEPENDS "${GV_REMOTE_DIR}/client/decoder/ps5/*.glsl")
++    list(APPEND VULKAN_SHADERS ${GV_SFPC_SHADERS})
++endif()
+ target_sources(wivrn PRIVATE ${LOCAL_SOURCE} ${VULKAN_SHADERS})
+ wivrn_compile_glsl(wivrn SHADERS ${VULKAN_SHADERS})
+ 
+@@ -163,6 +168,26 @@
+ target_compile_definitions(wivrn PRIVATE IMGUI_DEFINE_MATH_OPERATORS)
+ 
+ target_include_directories(wivrn PRIVATE .)
++
++# Ghost VR, Stream from PC (the PS5's WiVRn client): the Videodec2 decoder and the
++# AudioOut speaker from Ghost VR's remote/client, on the Mac with their simulations
++# (remote/client/sim), which a PS VR2 stand-in runtime drives.
++if(GV_WIVRN_SFPC)
++    file(GLOB GV_SFPC_SOURCE CONFIGURE_DEPENDS
++        "${GV_REMOTE_DIR}/client/decoder/ps5/*.cpp"
++        "${GV_REMOTE_DIR}/client/audio/ps5/*.cpp"
++        "${GV_REMOTE_DIR}/client/ps5/*.cpp")
++    if(APPLE)
++        file(GLOB GV_SFPC_SIM CONFIGURE_DEPENDS "${GV_REMOTE_DIR}/client/sim/*.cpp")
++        list(APPEND GV_SFPC_SOURCE ${GV_SFPC_SIM})
++        target_link_libraries(wivrn "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo" "-framework CoreFoundation")
++        # the PS VR2 stand-in runtime finds gv_sim_hmd2_loaded in the client
++        target_link_options(wivrn PRIVATE -Wl,-export_dynamic)
++    endif()
++    target_sources(wivrn PRIVATE ${GV_SFPC_SOURCE})
++    target_include_directories(wivrn PRIVATE ${GV_REMOTE_DIR}/client)
++    target_compile_definitions(wivrn PRIVATE GV_WIVRN_SFPC=1)
++endif()
+ 
+ if(NOT ANDROID)
+     install(TARGETS wivrn)
+--- a/client/application.cpp
++++ b/client/application.cpp
+@@ -837,6 +837,11 @@
+ 	optional_device_extensions.emplace(VK_IMG_FILTER_CUBIC_EXTENSION_NAME);
+ 	optional_device_extensions.emplace(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
+ 	optional_device_extensions.emplace(VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME);
++#ifdef GV_WIVRN_SFPC
++	// the PS5 decoder reads the decoder's frame pool in place
++	optional_device_extensions.emplace(VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME);
++	optional_device_extensions.emplace(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
++#endif
+ 
+ #ifdef __ANDROID__
+ 	vk_device_extensions.push_back(VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME);
+--- a/client/audio/audio.h
++++ b/client/audio/audio.h
+@@ -25,6 +25,13 @@
+ {
+ using audio = ::wivrn::android::audio;
+ }
++#elif defined(GV_WIVRN_SFPC)
++// Stream from PC: the PS5's AudioOut (on the Mac its simulation, which logs what plays)
++#include "audio/ps5/ps5_audio.h"
++namespace wivrn
++{
++using audio = ::wivrn::ps5::audio;
++}
+ #else
+ #include "wivrn_client.h"
+ #include "wivrn_packets.h"
+--- a/client/decoder/decoder.cpp
++++ b/client/decoder/decoder.cpp
+@@ -18,13 +18,32 @@
+ 
+ #include "decoder.h"
+ 
++#ifdef GV_WIVRN_SFPC
++#include "decoder/ps5/ps5_decoder.h"
++#include <cstdlib>
++#include <cstring>
++#endif
+ #ifdef __ANDROID__
+ #include "decoder/android/android_decoder.h"
+-#else
++#elif !defined(GV_WIVRN_PS5)
+ #include "decoder/ffmpeg/ffmpeg_decoder.h"
+ #endif
+ #include "decoder/raw_decoder.h"
+ 
++#ifdef GV_WIVRN_SFPC
++// Stream from PC: the Videodec2 decoder (on the Mac its simulation; GV_DECODER=ffmpeg
++// there takes WiVRn's desktop decoder instead, for comparison)
++static bool use_ps5_decoder()
++{
++#ifdef GV_WIVRN_PS5
++	return true;
++#else
++	const char * d = std::getenv("GV_DECODER");
++	return !(d && !std::strcmp(d, "ffmpeg"));
++#endif
++}
++#endif
++
+ wivrn::decoder::~decoder() = default;
+ 
+ std::shared_ptr<wivrn::decoder> wivrn::decoder::make(
+@@ -41,6 +60,17 @@
+ 		case h264:
+ 		case h265:
+ 		case av1:
++#ifdef GV_WIVRN_SFPC
++			if (use_ps5_decoder())
++				return std::make_shared<wivrn::ps5::decoder>(
++				        device,
++				        phys_dev,
++				        vk_queue_family_index,
++				        description,
++				        stream_index,
++				        scene,
++				        acc);
++#endif
+ #ifdef __ANDROID__
+ 			return std::make_shared<wivrn::android::decoder>(
+ 			        device,
+@@ -49,7 +79,7 @@
+ 			        stream_index,
+ 			        scene,
+ 			        acc);
+-#else
++#elif !defined(GV_WIVRN_PS5)
+ 			return std::make_shared<wivrn::ffmpeg::decoder>(
+ 			        device,
+ 			        phys_dev,
+@@ -57,6 +87,8 @@
+ 			        stream_index,
+ 			        scene,
+ 			        acc);
++#else
++			break;
+ #endif
+ 		case raw:
+ 			return std::make_shared<wivrn::raw_decoder>(
+@@ -74,9 +106,17 @@
+ static std::vector<wivrn::video_codec> supported_codecs_()
+ {
+ 	std::vector<wivrn::video_codec> res;
++#ifdef GV_WIVRN_SFPC
++	if (use_ps5_decoder())
++	{
++		wivrn::ps5::decoder::supported_codecs(res);
++		res.push_back(wivrn::video_codec::raw);
++		return res;
++	}
++#endif
+ #ifdef __ANDROID__
+ 	wivrn::android::decoder::supported_codecs(res);
+-#else
++#elif !defined(GV_WIVRN_PS5)
+ 	wivrn::ffmpeg::decoder::supported_codecs(res);
+ #endif
+ 	res.push_back(wivrn::video_codec::raw);
+--- a/client/hmd_traits.cpp
++++ b/client/hmd_traits.cpp
+@@ -311,6 +311,12 @@
+ 	}
+ #endif
+ 
++#ifdef GV_WIVRN_SFPC
++	// PlayStation VR2 (Ghost VR, Stream from PC): 2000x2040 per eye. PS5XR's recommended size
++	// is what it lets a PC game render (up to 1.7x the panel), more than a stream needs.
++	panel_width_override = 2000;
++#endif
++
+ 	spdlog::info("HMD traits initialized");
+ 
+ 	boost::pfr::for_each_field_with_name(
+@@ -399,6 +405,8 @@
+ 	const auto model = get_property("ro.product.model").value_or("");
+ 
+ 	return manufacturer + " " + model;
++#elif defined(GV_WIVRN_SFPC)
++	return "PlayStation VR2";
+ #else
+ 	return "Unknown headset";
+ #endif
+--- a/client/main.cpp
++++ b/client/main.cpp
+@@ -21,6 +21,9 @@
+ #include "scenes/lobby.h"
+ #include "spdlog/spdlog.h"
+ #include "version.h"
++#ifdef GV_WIVRN_SFPC
++#include "ps5/gv_vdec.h"
++#endif
+ 
+ #include <arpa/inet.h>
+ #include <netdb.h>
+@@ -53,6 +56,11 @@
+ #endif
+ 		info.name = "WiVRn";
+ 		info.version = VK_MAKE_VERSION(1, 0, 0);
++#ifdef GV_WIVRN_SFPC
++		// Videodec2 needs a compute queue per decoder and none is given once PS VR2's
++		// libraries are in (the OpenXR instance, next): both eyes and spares, first
++		gv::ps5::vdec_reserve(4);
++#endif
+ 		application app(info);
+ 
+ 		app.push_scene<scenes::lobby>();
+--- a/client/scenes/stream.cpp
++++ b/client/scenes/stream.cpp
+@@ -343,6 +343,10 @@
+ 		}
+ 		else
+ 			info.supported_codecs = decoder::supported_codecs();
++#ifdef GV_WIVRN_SFPC
++		// Videodec2 decodes 8-bit only: without this the stock server takes HEVC as Main10
++		info.bit_depth = 8;
++#endif
+ 
+ 		return info;
+ 	}());

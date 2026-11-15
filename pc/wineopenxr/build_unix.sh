@@ -20,15 +20,29 @@ pie=$foundation/tooling/native/ps5-pie.ld
 radv_inc=${RADV_INCLUDE:-$pcvr/refs/Vulkan-Headers/include}
 out=$1
 obj=$out/obj
+# GV_REMOTE_LIB=remote/build/ps5/libgv_remote.a (remote/build_ps5.sh): also carry the
+# WiVRn remote headset. psvr2.c's psvr2_* names become hmd_psvr2_*, the library's
+# remote_psvr2_*, and psvr2_dispatch.c (remote/tools/gen_psvr2_dispatch.py) picks
+# the remote one when the tile sets GV_REMOTE=1. Links the SDK's libc++ and the
+# PS5 OpenSSL libcrypto (GV_PS5_OPENSSL).
+remote_lib=${GV_REMOTE_LIB:-}
+ssl=${GV_PS5_OPENSSL:-$HOME/ps5sdk/opt/ps5-payload-sdk/target/user/homebrew}
 rm -rf -- "$obj"; mkdir -p "$obj" "$out/ps5lib"
 cc=(sh "$foundation/tooling/prospero-clang18")
 flags=(-DPS5XR_HOSTED=1 -std=gnu11 -O2 -fPIC -ffunction-sections -fdata-sections -w
        -I"$ps5xr/runtime/src" -I"$core" -I"$ps5xr/third_party/openxr/include" -I"$radv_inc"
        -I"$pw/wine/ps5" -I"$here" ${PS5XR_CFLAGS:-})
 objects=()
-for src in "$ps5xr"/runtime/src/*.c "$core"/*.c "$here/unix/bridge_unix.c" "$pw/wine/ps5/pw_wine_prx.c"; do
+extra_srcs=()
+if [ -n "$remote_lib" ]; then
+    python3 "$pcvr/../remote/tools/gen_psvr2_dispatch.py" "$ps5xr/runtime/src/psvr2.h" "$obj/dispatch" >/dev/null
+    extra_srcs=("$obj/dispatch/psvr2_dispatch.c")
+fi
+for src in "$ps5xr"/runtime/src/*.c "$core"/*.c "$here/unix/bridge_unix.c" "$pw/wine/ps5/pw_wine_prx.c" ${extra_srcs[@]+"${extra_srcs[@]}"}; do
     o=$obj/$(basename "$src" .c).o
-    "${cc[@]}" "${flags[@]}" -c "$src" -o "$o" &
+    rename=()
+    [ -n "$remote_lib" ] && [ "$(basename "$src")" = psvr2.c ] && rename=(-include "$obj/dispatch/hmd_rename.h")
+    "${cc[@]}" "${flags[@]}" ${rename[@]+"${rename[@]}"} -c "$src" -o "$o" &
     objects+=("$o")
     while [ "$(jobs -r | wc -l)" -ge 3 ]; do wait -n; done
 done
@@ -49,9 +63,21 @@ for library in "$sdk"/target/lib/*.so; do
 done
 "$sdk/bin/prospero-lld" --shared -Bsymbolic -T "$pie" -T "$pw/wine/ps5/prx_eh_frame.ld" --eh-frame-hdr \
     -soname wineopenxr.prx -z defs --warn-unresolved-symbols -L"$out/ps5lib" \
-    -o "$out/wineopenxr.shared.elf" "${objects[@]}" "$sdk/target/lib/libunwind.a" \
+    -o "$out/wineopenxr.shared.elf" "${objects[@]}" \
+    ${remote_lib:+"$remote_lib" "$sdk/target/lib/libc++.a" "$sdk/target/lib/libc++abi.a" "$sdk/target/lib/libc++experimental.a" "$ssl/lib/libcrypto.a"} \
+    "$sdk/target/lib/libunwind.a" \
     --as-needed "${sdk_libs[@]}" 2> "$out/link.log" || { cat "$out/link.log"; exit 1; }
 grep -i "undefined" "$out/link.log" | sed 's/^/  /' | head -40 || true
+# A game process can't load WebKit's private libScePosixForWebKit.sprx: one import from it and the
+# prx doesn't load at all (11-13, Earth: Wine called into nothing). remote/ps5/gv_libc_shims.c covers
+# what the SDK's stubs put there.
+readelf=$("$LLVM_CONFIG" --bindir)/llvm-readelf
+if "$readelf" -d "$out/wineopenxr.shared.elf" | grep -q "libScePosixForWebKit"; then
+    echo "wineopenxr.prx imports libScePosixForWebKit.sprx, which a title can't load:" >&2
+    "$readelf" --dyn-syms "$out/wineopenxr.shared.elf" | awk '$7=="UND"{print $8}' | sort -u > "$out/und.txt"
+    "$readelf" --dyn-syms "$sdk/target/lib/libScePosixForWebKit.so" | awk '$7!="UND"{print "  " $8}' | sort -u | grep -Fxf <(sed 's/^/  /' "$out/und.txt") >&2 || true
+    exit 1
+fi
 "$tool" link --module --in "$out/wineopenxr.shared.elf" --out "$out/wineopenxr.elf" \
     --stub-dir "$sdk/target/lib" --module-sdk 0x02000009 --companion-sdk 0x08050001 --file-name wineopenxr.prx
 "$tool" self --sign --in "$out/wineopenxr.elf" --out "$out/wineopenxr.prx"

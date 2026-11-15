@@ -29,6 +29,25 @@ typedef struct {
     float ipd;             /* metres, from the lens separation */
     int worn;
     int status;            /* GetDeviceInformation status: 0 = ready */
+    /* Backends that stand for another headset (the Mac Quest 3 stand-in, the WiVRn remote
+     * backend) fill these; zero / empty keeps PS VR2's own (PS5XR's render-size probe). */
+    char system_name[64];  /* XrSystemProperties.systemName */
+    uint32_t vendor_id;    /* XrSystemProperties.vendorId */
+    uint32_t render_w;     /* recommendedImageRect per eye */
+    uint32_t render_h;
+    /* Backends that take the output at a fixed size per eye (the WiVRn remote backend: the
+     * stream's) set these; zero = PS5XR chooses (output_scale). The output is then also
+     * rectilinear (psvr2_set_warp answers -1). */
+    uint32_t output_w;
+    uint32_t output_h;
+    /* The backend's encoder captures the TV (the remote backend on the PS5): PS5XR also
+     * shows each output frame there (xr_tv.c). */
+    int tv_output;
+    /* A remote headset's foveation (WiVRn's band lists, remote/backend/gv_foveation.h): per eye,
+     * x then y, fovea_n[eye][axis] (odd, up to 7) stored pixel counts summing to output_w / _h.
+     * PS5XR draws the output with them (warp.h bands); zero = rectilinear. */
+    uint16_t fovea[2][2][7];
+    uint8_t fovea_n[2][2];
 } psvr2_info;
 
 /* Output modes, as PS VR2 games choose them (Horizon's sub_10e87b0). */
@@ -61,7 +80,8 @@ typedef struct {
     float trigger;         /* 0..1 */
     float grip;            /* 0..1 */
     float stick[2];        /* -1..1, y up */
-    int source;            /* 0 none, 1 Sense, 2 DualSense, 3 injected */
+    int source;            /* 0 none, 1 Sense, 2 DualSense, 3 injected, 4 remote headset's (pose = grip) */
+    psvr2_pose aim;        /* source 4: the aim pose, as the headset reports it */
 } psvr2_controller;
 
 /* Loads Hmd2 and VrTracker2, opens the headset, starts tracking and the
@@ -83,6 +103,9 @@ int psvr2_output_start(uint32_t eye_w, uint32_t eye_h, void *const *buffers, int
 /* Before psvr2_output_start: the output warp per eye (warp.h), handed to Hmd2 as its
  * lookup tables with the buffers. Strength 0 = a rectilinear picture, as before.
  * -1: no tables (the output has to stay rectilinear). */
+/* The TV's mode, for backends whose output is captured from the TV (tv_output): a remote
+ * headset's stream size follows it. PS VR2 ignores it. */
+void psvr2_tv_mode(uint32_t w, uint32_t h);
 int psvr2_set_warp(const warp_axis warp[2][2], uint32_t eye_w, uint32_t eye_h);
 /* The process's direct memory: size, allocated, largest free block (bytes). */
 void psvr2_direct_memory(uint64_t *pool, uint64_t *allocated, uint64_t *largest_free);
@@ -130,6 +153,24 @@ void psvr2_inject(int side, int pose_set, const psvr2_pose *pose, int input_set,
                   const psvr2_controller *input, uint64_t until_us);
 
 int psvr2_worn(void);
+
+/* Eye gaze pose in headset space (origin at the headset, looking along the
+ * gaze direction); 1 when valid. The eye tracker starts on the first call. */
+int psvr2_gaze(psvr2_pose *out);
+
+/* Hand tracking (PS VR2 cameras through libSceVrHand). 26 joints per hand in
+ * OpenXR order (palm, wrist, thumb 4, four fingers 5 each), poses in tracker
+ * space. side 0 left, 1 right. 1 when the hand is tracked this call. The
+ * cameras need raised credentials and the hand models in place, which only the
+ * console glue (title_ps5.c) can do; the Mac stand-in simulates the joints. */
+#define PSVR2_HAND_JOINTS 26
+typedef struct {
+    psvr2_pose joint[PSVR2_HAND_JOINTS];
+    float radius[PSVR2_HAND_JOINTS];
+} psvr2_hand;
+int psvr2_hands_supported(void);     /* the library is present (per firmware) */
+void psvr2_hands_enable(int on);     /* start/stop tracking (opens the cameras) */
+int psvr2_hand_joints(int side, uint64_t time_us, psvr2_hand *out);
 /* 1 once after a menu button was held for a second (the recentre gesture). */
 int psvr2_take_recenter(void);
 /* Averages (ms) since the last call: begin nap, BeginFrame, display ahead, display step. */

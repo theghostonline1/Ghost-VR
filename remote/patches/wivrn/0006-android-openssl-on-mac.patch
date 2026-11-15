@@ -1,0 +1,35 @@
+--- a/cmake/android/FindOpenSSL.cmake
++++ b/cmake/android/FindOpenSSL.cmake
+@@ -17,8 +17,15 @@
+         file(RENAME ${FETCHCONTENT_BASE_DIR}/openssl-${OPENSSL_VERSION} ${FETCHCONTENT_BASE_DIR}/openssl-src)
+     endif()
+ 
++    # the NDK's own host folder (WiVRn's CI builds on Linux; Ghost VR Wireless builds on a Mac)
++    if (CMAKE_HOST_APPLE)
++        set(GV_NDK_HOST darwin-x86_64)
++    else()
++        set(GV_NDK_HOST linux-x86_64)
++    endif()
++
+     execute_process(
+-        COMMAND ${CMAKE_COMMAND} -E env ANDROID_NDK_ROOT=${CMAKE_ANDROID_NDK} PATH=${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin:$ENV{PATH} ./Configure
++        COMMAND ${CMAKE_COMMAND} -E env ANDROID_NDK_ROOT=${CMAKE_ANDROID_NDK} PATH=${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/${GV_NDK_HOST}/bin:$ENV{PATH} ./Configure
+             android-arm64
+             --prefix=${FETCHCONTENT_BASE_DIR}/openssl
+             --openssldir=${FETCHCONTENT_BASE_DIR}/openssl
+@@ -29,13 +36,13 @@
+ 
+     if (NOT EXISTS ${FETCHCONTENT_BASE_DIR}/openssl/lib/libcrypto.so)
+         execute_process(
+-            COMMAND ${CMAKE_COMMAND} -E env ANDROID_NDK_ROOT=${CMAKE_ANDROID_NDK} PATH=${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin:$ENV{PATH} make -j${CMAKE_BUILD_PARALLEL_LEVEL}
++            COMMAND ${CMAKE_COMMAND} -E env ANDROID_NDK_ROOT=${CMAKE_ANDROID_NDK} PATH=${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/${GV_NDK_HOST}/bin:$ENV{PATH} make -j${CMAKE_BUILD_PARALLEL_LEVEL}
+             WORKING_DIRECTORY ${FETCHCONTENT_BASE_DIR}/openssl-src
+             OUTPUT_FILE ${CMAKE_BINARY_DIR}/openssl-make-out
+             ERROR_FILE ${CMAKE_BINARY_DIR}/openssl-make-err
+         )
+         execute_process(
+-            COMMAND ${CMAKE_COMMAND} -E env ANDROID_NDK_ROOT=${CMAKE_ANDROID_NDK} PATH=${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin:$ENV{PATH} make install_sw
++            COMMAND ${CMAKE_COMMAND} -E env ANDROID_NDK_ROOT=${CMAKE_ANDROID_NDK} PATH=${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/${GV_NDK_HOST}/bin:$ENV{PATH} make install_sw
+             WORKING_DIRECTORY ${FETCHCONTENT_BASE_DIR}/openssl-src
+             OUTPUT_FILE ${CMAKE_BINARY_DIR}/openssl-install-out
+             ERROR_FILE ${CMAKE_BINARY_DIR}/openssl-install-err

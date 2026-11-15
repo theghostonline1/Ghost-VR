@@ -239,13 +239,15 @@ PW_PS5XR_REFRESH=60
 PW_PS5XR_GRIP_PITCH=32.0
 PW_PS5XR_AIM_PITCH=32.0
 PW_VR_AUDIO=tv
+PW_GV_REMOTE=1
 
 [settings]
 INI
 "$work/harness" FAKE79001 "$work/none" > "$work/hla.log"
 expect 'hla: exe under the folder'     "grep -qF 'game\\bin\\win64\\hlvr.exe' $p/profiles/hla.profile"
 expect 'hla: arguments line'           grep -q '^arguments = -vr ' "$p/profiles/hla.profile"
-expect 'hla: seven env lines parse'    "$work/check $p/profiles/hla.profile"
+expect 'hla: eight env lines parse (Stream to headset on)' "$work/check $p/profiles/hla.profile"
+expect 'hla: the stream line reaches the profile' grep -q '^env = PW_GV_REMOTE=1$' "$p/profiles/hla.profile"
 expect 'hla: emulator in steam_dir'    grep -q GOLDBERG "$hla/game/bin/win64/steam_api64.dll"
 
 # What can go wrong tells the player, and stops cleanly.

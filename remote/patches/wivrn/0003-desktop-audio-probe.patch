@@ -1,0 +1,98 @@
+From: theghostonline
+Subject: [PATCH] Desktop client: an audio probe for tests
+
+Desktop builds play no sound. With GV_AUDIO_PROBE set, the desktop client
+reports a 48 kHz stereo speaker and logs every second what arrived (frames,
+peak, the left channel's frequency), so a server's sound path can be tested
+without a headset. Android builds are unchanged.
+
+License: GPL-3.0-or-later, as WiVRn.
+---
+diff --git a/client/audio/audio.h b/client/audio/audio.h
+index 1564f06..e43e771 100644
+--- a/client/audio/audio.h
++++ b/client/audio/audio.h
+@@ -26,26 +26,75 @@ namespace wivrn
+ using audio = ::wivrn::android::audio;
+ }
+ #else
+-
+ #include "wivrn_client.h"
+ #include "wivrn_packets.h"
+ #include "xr/instance.h"
+ 
++#include <spdlog/spdlog.h>
++
++#include <algorithm>
++#include <chrono>
++#include <cstdlib>
++#include <cstring>
++
+ namespace wivrn
+ {
++// Desktop builds play no sound. GV_AUDIO_PROBE=1 (Ghost VR's tests): report a
++// 48 kHz stereo speaker and log every second what arrived: frames, peak level
++// and the left channel's frequency from its zero crossings.
+ class audio
+ {
++	uint32_t rate = 0, channels = 0;
++	uint64_t frames = 0, crossings = 0;
++	int16_t last = 0;
++	int peak = 0;
++	std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
++
+ public:
+ 	audio(const audio &) = delete;
+ 	audio & operator=(const audio &) = delete;
+-	audio(const wivrn::to_headset::audio_stream_description &, wivrn_session &, xr::instance &) {}
++	audio(const wivrn::to_headset::audio_stream_description & desc, wivrn_session &, xr::instance &)
++	{
++		if (desc.speaker)
++		{
++			rate = desc.speaker->sample_rate;
++			channels = desc.speaker->num_channels;
++			spdlog::info("audio probe: speaker {} Hz, {} channels", rate, channels);
++		}
++	}
+ 	~audio() = default;
+-
+-	void operator()(wivrn::audio_data &&) {}
+-	void set_mic_state(bool running) {}
+-
+-	static void get_audio_description(wivrn::from_headset::headset_info_packet & info) {}
++	void operator()(wivrn::audio_data && data)
++	{
++		if (not channels or not rate)
++			return;
++		const size_t n = data.payload.size_bytes() / (2 * channels);
++		for (size_t i = 0; i < n; i++)
++		{
++			int16_t v;
++			std::memcpy(&v, data.payload.data() + i * 2 * channels, 2);
++			if ((v >= 0) != (last >= 0))
++				crossings++;
++			last = v;
++			peak = std::max(peak, v < 0 ? -int(v) : int(v));
++		}
++		frames += n;
++		auto now = std::chrono::steady_clock::now();
++		double t = std::chrono::duration<double>(now - since).count();
++		if (t >= 1.0)
++		{
++			spdlog::info("audio probe: {:.0f} frames/s, peak {}, left {:.0f} Hz", frames / t, peak,
++			             frames ? crossings / 2.0 / (double(frames) / rate) : 0.0);
++			frames = crossings = 0;
++			peak = 0;
++			since = now;
++		}
++	}
++	void set_mic_state(bool) {}
++	static void get_audio_description(wivrn::from_headset::headset_info_packet & info)
++	{
++		if (std::getenv("GV_AUDIO_PROBE"))
++			info.speaker = {.num_channels = 2, .sample_rate = 48000};
++	}
+ };
+ } // namespace wivrn
+-
+ #endif

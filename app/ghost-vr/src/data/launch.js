@@ -4,10 +4,11 @@
 // this app closes and gv-tool, which outlives it, starts the title once it has gone, since a big app
 // can't start another from in front of it. A PS4 game will start as itself once TGOVR can be asked
 // for its status without disturbing it. The desktop preview only pretends.
-import {BackHandler} from '@ps5-react/core';
+import {BackHandler, FileSystem} from '@ps5-react/core';
 import {ON_CONSOLE, installInfo} from './console.js';
-import {markPlayed} from './state.js';
+import {DATA_DIR, markPlayed, note} from './state.js';
 import {tool} from './engine.js';
+import {SFPC_TITLE, installStreamFromPc} from './tiles.js';
 
 const APP_TITLE = 'PPSA99480';
 
@@ -29,4 +30,38 @@ export async function launch(game) {
 /** TGOVR's state for the game page: 'running', 'stopped' or 'unknown' (no engine). */
 export function tgovrState() {
   return ON_CONSOLE ? 'unknown' : 'running';
+}
+
+// Stream from PC: the console becomes a WiVRn headset for a PC running the stock WiVRn server.
+// It starts the "Ghost VR Stream from PC" title (tiles.js installs it), which has no tile on this app's Home.
+// The title connects to the address in server.uri; without one it lists the servers it finds and asks.
+const SFPC_URI = `${DATA_DIR}/sfpc/server.uri`;
+
+/** The title's server.uri for what the player typed: an address, address:port or a whole wivrn:// link. */
+export function serverUri(address) {
+  let text = String(address || '').trim();
+  if (/^wivrn(\+tcp)?:\/\//i.test(text)) return text;
+  // what a browser habit adds (console 11-15: "https://192.168.1.20" became wivrn://[https://192.168.1.20]:9757)
+  text = text.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/\/.*$/, '').trim();
+  if (!text) return '';
+  const v6 = text.startsWith('[') || (text.match(/:/g) || []).length > 1;
+  if (v6) {
+    const host = text.replace(/^\[|\](:\d+)?$/g, '');
+    const port = /\]:(\d+)$/.exec(text)?.[1] || '9757';
+    return `wivrn://[${host}]:${port}`;
+  }
+  return /:\d+$/.test(text) ? `wivrn://${text}` : `wivrn://${text.replace(/:$/, '')}:9757`;
+}
+
+/** Writes the PC's address for the title, installs the title if needed and starts it (closes this app). */
+export async function streamFromPc(address) {
+  const uri = serverUri(address);
+  FileSystem.mkdir(`${DATA_DIR}/sfpc`, {recursive: true});
+  if (uri) FileSystem.writeFile(SFPC_URI, `${uri}\n`, {sync: true});
+  else if (FileSystem.exists(SFPC_URI)) FileSystem.remove(SFPC_URI);
+  note(`stream from pc: ${uri || 'no address, the headset lists what it finds'}`);
+  if (!ON_CONSOLE) return;
+  const state = await installStreamFromPc();
+  if (state !== 'ready') throw new Error('The console is still adding Ghost VR Stream from PC. Try again in a moment');
+  await tool('launch', {title: SFPC_TITLE, wait: APP_TITLE}, {onReady: () => BackHandler.exitApp()});
 }

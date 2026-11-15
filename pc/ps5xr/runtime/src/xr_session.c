@@ -234,11 +234,25 @@ bool sess_space_pose(ps5xr_session *s, ps5xr_space *sp, XrTime time, xpose *out,
     int hand = -1, kind = 0;
     if (!input_pose_binding(s, sp->action, sp->subaction, &hand, &kind))
         return false;
+    if (kind == 2) {
+        /* Eye gaze: a pose in headset space, turned into tracker space with the
+         * head pose. The gaze space is located against the base the app chose,
+         * as any action space is (xp_mul(... , sp->offset) below). */
+        psvr2_pose g;
+        if (!psvr2_gaze(&g))
+            return false;
+        const head_sample *h = sess_head(s, time);
+        xpose head = pose_of(&h->device);
+        *out = xp_mul(xp_mul(head, pose_of(&g)), sp->offset);
+        if (tracked)
+            *tracked = h->tracked;
+        return true;
+    }
     psvr2_controller c;
     psvr2_get_controller(hand, xr_to_us(time) > psvr2_now_us() + 40000 ? psvr2_now_us() + 40000 : xr_to_us(time), &c);
     if (!c.connected || !(c.tracked || c.source == 2))
         return false;
-    xpose p = pose_of(&c.pose);
+    xpose p = pose_of(kind == 1 && c.source == 4 ? &c.aim : &c.pose);
     if (c.source == 1) {
         /* A Sense controller's tracked pose, turned into the grip or aim pose
          * (tunable in /app0/ps5xr.ini until measured on more games). */
@@ -330,7 +344,9 @@ static XrResult XRAPI_CALL x_DestroySession(XrSession session)
     if (!s)
         return XR_ERROR_HANDLE_INVALID;
     debug_set_session(NULL);
-    if (s->out_cost.n >= 300 && s->grid_deg == 0) {
+    psvr2_info hi;
+    psvr2_get_info(&hi);
+    if (s->out_cost.n >= 300 && s->grid_deg == 0 && !hi.output_w) { /* a fixed-size output teaches nothing */
         const double n = (double)s->out_cost.n;
         output_learn(s->inst->app_name, s->out_scale, s->out_cost.app_ms / n, s->out_cost.comp_ms / n,
                      s->out_cost.frame_ms / n, 1000.0 / psvr2_refresh_hz());
@@ -1026,7 +1042,12 @@ static XrResult end_frame(ps5xr_session *s, const XrFrameEndInfo *info)
             memcpy(dev.quat, d.q, 16);
         }
     }
-    psvr2_submit(buf, frame, disp_us, &dev, tl, tr);
+    /* only when the backend captures the TV: a frame the TV didn't take is not what a capture
+     * shows, so the backend keeps the last one (the console skipped 1 in 7 for no free image) */
+    if (tv_present(s, buf) < 0)
+        psvr2_repeat_frame(frame);
+    else
+        psvr2_submit(buf, frame, disp_us, &dev, tl, tr);
     s->shown_index = buf;
     s->frames_ended++;
     render_probe_frame(s->frames_ended);
@@ -1098,6 +1119,92 @@ static XrResult XRAPI_CALL x_RequestDisplayRefreshRateFB(XrSession session, floa
     e.fromDisplayRefreshRate = from;
     e.toDisplayRefreshRate = rate == 0.0f ? 90.0f : rate;
     inst_push_event(s->inst, &e, sizeof e);
+    return XR_SUCCESS;
+}
+
+/* -- XR_EXT_hand_tracking --------------------------------------------------------- */
+static XrResult XRAPI_CALL x_CreateHandTrackerEXT(XrSession session, const XrHandTrackerCreateInfoEXT *info,
+                                                  XrHandTrackerEXT *out)
+{
+    ps5xr_session *s = sess_get(session);
+    if (!s)
+        return XR_ERROR_HANDLE_INVALID;
+    if (!info || info->type != XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT || !out)
+        return XR_ERROR_VALIDATION_FAILURE;
+    if (!psvr2_hands_supported())
+        return XR_ERROR_FEATURE_UNSUPPORTED;
+    if (info->handJointSet != XR_HAND_JOINT_SET_DEFAULT_EXT)
+        return XR_ERROR_VALIDATION_FAILURE;
+    ps5xr_hand_tracker *h = calloc(1, sizeof *h);
+    if (!h)
+        return XR_ERROR_OUT_OF_MEMORY;
+    h->magic = MAGIC_HANDTRACKER;
+    h->session = s;
+    h->side = info->hand == XR_HAND_RIGHT_EXT ? 1 : 0;
+    if (s->hand_trackers++ == 0)
+        psvr2_hands_enable(1); /* the first tracker opens the cameras */
+    *out = (XrHandTrackerEXT)h;
+    XRLOG("hand tracker created (%s)", h->side ? "right" : "left");
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_DestroyHandTrackerEXT(XrHandTrackerEXT handle)
+{
+    ps5xr_hand_tracker *h = (ps5xr_hand_tracker *)handle;
+    if (!h || h->magic != MAGIC_HANDTRACKER)
+        return XR_ERROR_HANDLE_INVALID;
+    if (--h->session->hand_trackers == 0)
+        psvr2_hands_enable(0);
+    h->magic = 0;
+    free(h);
+    return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_LocateHandJointsEXT(XrHandTrackerEXT handle, const XrHandJointsLocateInfoEXT *info,
+                                                 XrHandJointLocationsEXT *locations)
+{
+    ps5xr_hand_tracker *h = (ps5xr_hand_tracker *)handle;
+    if (!h || h->magic != MAGIC_HANDTRACKER)
+        return XR_ERROR_HANDLE_INVALID;
+    if (!info || info->type != XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT || !locations ||
+        locations->type != XR_TYPE_HAND_JOINT_LOCATIONS_EXT)
+        return XR_ERROR_VALIDATION_FAILURE;
+    if (locations->jointCount != XR_HAND_JOINT_COUNT_EXT)
+        return XR_ERROR_VALIDATION_FAILURE;
+    ps5xr_session *s = h->session;
+    XrHandJointVelocitiesEXT *vels = NULL;
+    for (XrBaseOutStructure *n = (XrBaseOutStructure *)locations->next; n; n = n->next)
+        if (n->type == XR_TYPE_HAND_JOINT_VELOCITIES_EXT)
+            vels = (XrHandJointVelocitiesEXT *)n;
+    psvr2_hand hand;
+    ps5xr_space *bs = space_get(info->baseSpace);
+    xpose base;
+    bool btracked = false;
+    if (!bs || !sess_space_pose(s, bs, info->time, &base, &btracked, NULL, NULL) ||
+        !psvr2_hand_joints(h->side, xr_to_us(info->time), &hand)) {
+        locations->isActive = XR_FALSE;
+        for (uint32_t i = 0; i < locations->jointCount; i++) {
+            locations->jointLocations[i].locationFlags = 0;
+            if (vels)
+                vels->jointVelocities[i].velocityFlags = 0;
+        }
+        return XR_SUCCESS;
+    }
+    xpose binv = xp_inv(base);
+    locations->isActive = XR_TRUE;
+    for (uint32_t i = 0; i < locations->jointCount; i++) {
+        xpose rel = xp_mul(binv, pose_of(&hand.joint[i])); /* joints are in tracker space */
+        xp_to_xr(rel, &locations->jointLocations[i].pose);
+        locations->jointLocations[i].radius = hand.radius[i];
+        locations->jointLocations[i].locationFlags =
+            XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT |
+            (btracked ? XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT | XR_SPACE_LOCATION_POSITION_TRACKED_BIT : 0);
+        if (vels) {
+            vels->jointVelocities[i].velocityFlags = 0; /* libSceVrHand gives no per-joint velocity */
+            memset(&vels->jointVelocities[i].linearVelocity, 0, sizeof(XrVector3f));
+            memset(&vels->jointVelocities[i].angularVelocity, 0, sizeof(XrVector3f));
+        }
+    }
     return XR_SUCCESS;
 }
 
@@ -1235,6 +1342,9 @@ PFN_xrGetReferenceSpaceBoundsRect ps5xr_xrGetReferenceSpaceBoundsRect = x_GetRef
 PFN_xrCreateActionSpace ps5xr_xrCreateActionSpace = x_CreateActionSpace;
 PFN_xrLocateSpace ps5xr_xrLocateSpace = x_LocateSpace;
 PFN_xrLocateSpaces ps5xr_xrLocateSpaces = x_LocateSpaces;
+PFN_xrCreateHandTrackerEXT ps5xr_xrCreateHandTrackerEXT = x_CreateHandTrackerEXT;
+PFN_xrDestroyHandTrackerEXT ps5xr_xrDestroyHandTrackerEXT = x_DestroyHandTrackerEXT;
+PFN_xrLocateHandJointsEXT ps5xr_xrLocateHandJointsEXT = x_LocateHandJointsEXT;
 PFN_xrDestroySpace ps5xr_xrDestroySpace = x_DestroySpace;
 PFN_xrEnumerateDisplayRefreshRatesFB ps5xr_xrEnumerateDisplayRefreshRatesFB = x_EnumerateDisplayRefreshRatesFB;
 PFN_xrGetDisplayRefreshRateFB ps5xr_xrGetDisplayRefreshRateFB = x_GetDisplayRefreshRateFB;

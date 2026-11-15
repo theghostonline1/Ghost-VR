@@ -1,0 +1,30 @@
+--- a/build.gradle
++++ b/build.gradle
+@@ -103,7 +103,8 @@
+     }
+ 
+     defaultConfig {
+-        applicationId "org.meumeu.wivrn"
++        // Ghost VR Wireless: its own package beside the store app (-Pgv_application_id)
++        applicationId project.hasProperty('gv_application_id') ? gv_application_id : "org.meumeu.wivrn"
+         // for Vulkan, need at least 24
+         // for AImage_getHardwareBuffer, API 26
+         minSdkVersion 29
+@@ -116,6 +117,8 @@
+         def showDebugMenu = project.hasProperty('wivrn_show_debug_menu') ? wivrn_show_debug_menu : 'OFF'
+         def compressGlb = project.hasProperty('wivrn_compress_glb') ? wivrn_compress_glb : 'OFF'
+         def fetchcontentBaseDir = project.hasProperty('fetchcontent_base_dir') ? ['-DFETCHCONTENT_BASE_DIR=' + fetchcontent_base_dir] : []
++        // the version when the tree is not a git checkout (an exported tag plus patches)
++        def gitTag = project.hasProperty('wivrn_git_tag') ? ['-DGIT_TAG=' + wivrn_git_tag] : []
+ 
+         def asan = use_asan ? 'ON': 'OFF'
+         def stl = use_asan ? 'c++_shared' : "c++_static"
+@@ -146,7 +149,7 @@
+                           '-DWIVRN_COMPRESS_GLB=' + compressGlb,
+                           '-DWIVRN_ADDRESS_SANITIZER=' + asan,
+                           ] +
+-                          fetchcontentBaseDir
++                          fetchcontentBaseDir + gitTag
+                 resValue "string", "app_name", project.hasProperty('wivrn_app_name') ? project.wivrn_app_name : "WiVRn Local"
+                 abiFilters 'arm64-v8a'//, 'x86_64'
+             }

@@ -15,6 +15,7 @@ const LETTERS = ['1234567890', 'qwertyuiop', 'asdfghjkl\'', 'zxcvbnm,.-'];
 const SYMBOLS = ['1234567890', '!@#$%^&*()', '-_=+[]{};:', '/\\?<>|~`"\''];
 const EXTRAS = {
   url: ['https://', 'http://', 'www.', '.com', '.net', '/', ':', '.', '192.168.'],
+  address: ['192.168.', '10.', '.', ':', '.local'],   // a computer on the home network (Stream from PC)
   email: ['@', '.com', '@gmail.com', '@outlook.com', '.', '_', '-'],
   number: [],
   text: [],

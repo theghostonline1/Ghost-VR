@@ -20,10 +20,12 @@ import {showToast} from '../app/events.js';
 import donateQr from '../../assets/donate-qr.png';
 import {BETA, VERSION_LABEL} from '../version.js';
 import {fixesVersion} from '../data/fixes.js';
+import {pairedHeadsets, streamingGames} from '../data/remote.js';
+import {streamFromPc} from '../data/launch.js';
 
-const LEFT = 56, WIDTH = 820;
+export const LEFT = 56, WIDTH = 820;
 
-const Row = memo(function Row({icon, label, detail, on, selected, onPress, focusKey: key, autoFocus}) {
+export const Row = memo(function Row({icon, label, detail, on, selected, onPress, focusKey: key, autoFocus}) {
   const [focused, setFocused] = useState(false);
   return (
     <View focusKey={key} autoFocus={autoFocus} onPress={onPress} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
@@ -40,7 +42,7 @@ const Row = memo(function Row({icon, label, detail, on, selected, onPress, focus
   );
 });
 
-function Heading({children}) {
+export function Heading({children}) {
   return <Text className="font-heavy text-[14px] text-muted tracking-[2px] mt-[14px] mb-[2px]">{children}</Text>;
 }
 
@@ -74,6 +76,25 @@ export function DownloadSettingsScreen({hide, covered}) {
       </View>
     </FocusScope>
   );
+}
+
+/** Settings' line for Stream to headset: how many games and headsets, or what it is. */
+function streamDetail() {
+  let games = [], headsets = [];
+  try { games = streamingGames(); headsets = pairedHeadsets(); } catch { /* the page itself says */ }
+  if (!games.length && !headsets.length) return 'Play PC games on a Quest over your network, instead of PS VR2';
+  const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+  return `${count(games.length, 'game')} set to stream, ${count(headsets.length, 'paired headset')}. PIN and pairing here`;
+}
+
+/** Asks for the PC's address and keeps it ('' = let the headset find the PC); null when cancelled. */
+async function askPcAddress(nav, value) {
+  const text = await askText(nav, {title: 'Your PC’s address', value, kind: 'address',
+    placeholder: 'As the WiVRn server on the PC shows it, like 192.168.1.20 (empty: find it)'});
+  if (text === null) return null;
+  const address = text.trim();
+  setPref('sfpcAddress', address);
+  return address;
 }
 
 export function SettingsScreen({hide, covered}) {
@@ -152,6 +173,18 @@ export function SettingsScreen({hide, covered}) {
                 if (game) nav.push('game', {key: game.k});
               }} />
             <Heading>HEADSET</Heading>
+            <Row icon="cast" label="Stream to headset" detail={streamDetail()} focusKey="set-stream" onPress={() => nav.push('stream')} />
+            <Row icon="server" label="Stream from PC" detail={`Use PS VR2 as a headset for a PC VR game over the network (WiVRn). Start the WiVRn server on the PC first${prefs.sfpcAddress ? `, then this connects to ${prefs.sfpcAddress}` : ''}`}
+              focusKey="set-stream-from-pc" onPress={async () => {
+                let address = prefs.sfpcAddress;
+                if (address === undefined) {
+                  address = await askPcAddress(nav, '');
+                  if (address === null) return;
+                }
+                try { await streamFromPc(address); } catch (error) { showToast(error.message, {error: true}); }
+              }} />
+            <Row icon="drive" label="PC to stream from" detail={prefs.sfpcAddress || 'None set: the headset lists the WiVRn servers it finds'}
+              focusKey="set-sfpc-address" onPress={() => { askPcAddress(nav, prefs.sfpcAddress || ''); }} />
             <Row icon="info" label="Show the resolution" detail="In both eyes: the size the game draws, what goes to the headset, frames a second"
               on={osd} focusKey="set-osd" onPress={() => {
                 let on;

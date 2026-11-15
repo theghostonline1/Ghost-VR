@@ -21,12 +21,14 @@ globalThis.__gv = {
     remove: path => { files.delete(path); },
     readDir: path => (dirs.get(path) || []).map(name => ({name, isDirectory: !files.has(`${path}/${name}`)})),
     chmod: (path, mode) => { globalThis.__gv.chmods.push([path, mode]); },
+    mkdir: path => { if (!dirs.has(path)) dirs.set(path, []); },
     stat: path => (files.has(path) ? {size: files.get(path).length} : dirs.has(path) ? {size: 0} : null),
   },
   chmods: [],
   Http: {request: async () => ({json: () => ({status: 0, games})})},
   notes: [],
   tools: [],
+  streaming: [],
 };
 writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'utf8')
   .replace("import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';",
@@ -39,9 +41,10 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {tool} from './engine.js';", 'const tool = async (name, args) => { globalThis.__gv.tools.push([name, args]); };')
   .replace("import {gameBySteam} from '../catalog/index.js';", 'const gameBySteam = () => null;')
   .replace("import {UEVR_PROFILE, withTopSettings} from './uevr.js';", "const UEVR_PROFILE = 'uevr-profile', withTopSettings = x => x;")
+  .replace("import {STREAM_ENV, streams, streamingGames} from './remote.js';", "const STREAM_ENV = 'PW_GV_REMOTE=1', streams = () => false, streamingGames = () => globalThis.__gv.streaming;")
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {runtimes: {kit020: [], pw020: []}};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, reclaimTileWine, refreshSettings, setOsd, osdOn, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor} = await import(join(temp, 'tiles.mjs'));
+const {registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, reclaimTileWine, refreshSettings, setOsd, osdOn, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, placeCaptureHelper, CAPTURE_DIR} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -217,5 +220,29 @@ expect('ntdll: no Wine, nothing', ntdllFor(stage, '/data/ghostvr/runtime/venture
 // The resolution view's switch: /data/ghostvr/osd, which PS5XR and TGOVR look for.
 expect('resolution view on: the flag file', setOsd(true) === true && files.has('/data/ghostvr/osd') && osdOn());
 expect('and off', setOsd(false) === false && !files.has('/data/ghostvr/osd'));
+// Stream to headset: the capture helper goes into Payload Manager's folder when a tile streams
+{
+  const stage = '/stage';
+  files.set(`${stage}/capture/gv-capture.elf`, 'ELF');
+  dirs.set('/data/pldmgr/payloads', ['local']);
+  globalThis.__gv.tools.length = 0;
+  globalThis.__gv.streaming = [];
+  expect('capture helper: nothing placed while no tile streams', await placeCaptureHelper('', () => stage) === false && !globalThis.__gv.tools.length);
+  globalThis.__gv.streaming = [{title: 'FAKE79003', name: 'Google Earth VR'}];
+  const placed = await placeCaptureHelper('', () => stage);
+  const copy = globalThis.__gv.tools.find(([name]) => name === 'copy');
+  files.set(`${CAPTURE_DIR}/gv-capture.elf`, 'ELF');   // what the copy made
+  const meta = JSON.parse(files.get(`${CAPTURE_DIR}/meta.json`) || '{}');
+  expect('capture helper: copied from the fix into Payload Manager\'s folder', placed && copy && copy[1].to === CAPTURE_DIR && copy[1].from === `${stage}/capture`);
+  expect('capture helper: meta.json as Payload Manager writes it', meta.schema === 2 && meta.kind === 'local' && meta.filename === 'gv-capture.elf');
+  globalThis.__gv.tools.length = 0;
+  expect('capture helper: not again once this fix\'s copy is there', await placeCaptureHelper('', () => stage) === false && !globalThis.__gv.tools.length);
+  files.set(`${CAPTURE_DIR}/.ghostvr-fix`, '0.9.16-1');
+  expect('capture helper: an older one is replaced', await placeCaptureHelper('', () => stage) === true);
+  dirs.delete('/data/pldmgr/payloads');
+  files.delete(`${CAPTURE_DIR}/gv-capture.elf`);
+  expect('capture helper: no Payload Manager, a note and nothing placed', await placeCaptureHelper('', () => stage) === false && globalThis.__gv.notes.some(n => n.includes('no Payload Manager')));
+  globalThis.__gv.streaming = [];
+}
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

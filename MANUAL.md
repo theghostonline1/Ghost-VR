@@ -204,8 +204,11 @@ like Open Brush don't need it.
 1. **Settings > Quest games > Sign in to Meta**, then **Open Meta's page**.
 2. Meta's page opens in the PS5's browser. **Sign in, or make an account** there, and press
    **Continue**.
-3. The browser then says it can't open the page. That's the sign-in arriving. **Go back to Ghost VR**:
-   it says you're signed in.
+3. The browser then says **"This data isn't supported by the PS5."** That's the sign-in arriving. Press
+   **OK**, close the browser and **go back to Ghost VR**. After a few seconds it says you're signed in.
+
+If it still says it's waiting after a minute, send a report from a Quest game's page: since 0.9.15 the
+app's log says what Ghost VR found in the browser, which is what's needed to fix it.
 
 One sign-in covers every Quest game and stays on the console. A game your account doesn't own may
 still stop at Meta's ownership check, as it would on a Quest. Sign out from the same Settings line.
@@ -219,6 +222,133 @@ still stop at Meta's ownership check, as it would on a Quest. Sign out from the 
 If Ghost VR or another folder app won't open after a long Quest session ("m_is_pkg" in the error),
 load ShadowMount+ again from Payload Manager. No restart needed. Ghost VR already avoids the cause it
 found (see [The PC track](pc-track.html#quest-games-venture)), so this should be rare.
+
+
+## Stream to headset (Quest)
+
+A PC VR game can play on a **Meta Quest** instead of PS VR2. The PS5 runs the game as usual and sends
+the picture and sound over your home network to **Ghost VR Wireless**, an app on the Quest. The Quest
+sends its head and controller movement back. No PC and no PS VR2 are needed.
+
+Ghost VR Wireless is the headset app of [WiVRn](https://github.com/WiVRn/WiVRn), the open source
+wireless VR streamer, changed to take the one picture the PS5 can send. Its source is in the Ghost VR
+repo under `remote/`.
+
+> **New in 0.9.17.** This is the first release with streaming. It works with PC VR games that have their own tile (the ones that start from Home). PS4 PS VR games and Quest games don't stream yet. Tell me how it goes with **Report a problem** on the game's page.
+
+### What you need
+
+[[chips]] A Meta Quest 3, Developer mode on the Quest, PS5 and Quest on the same network, A PC VR game installed in Ghost VR, Payload Manager running on the PS5 [[/chips]]
+
+The PS5 on a cable and the Quest on 5 GHz Wi-Fi near the router works best. The PS5's video encoder
+runs in a small helper that the game starts through Payload Manager, so Payload Manager has to be
+running (other payload managers can't start it).
+
+### Set it up once
+
+1. **Turn on developer mode** on the Quest (Meta Horizon app on your phone > Devices > your headset >
+   Headset settings > Developer mode).
+2. **Install Ghost VR Wireless.** The file is `GhostVR-Wireless-26.9-gv1.apk` on the Ghost VR release
+   page. Install it with SideQuest or Meta Quest Developer Hub, or from a computer with the headset
+   plugged in: `adb install -r GhostVR-Wireless-26.9-gv1.apk`. It sits next to WiVRn if you have that
+   too.
+3. **In Ghost VR on the PS5**, open the game's page and press **Stream to headset**. The button then
+   says **Streams to headset**. Press it again to go back to PS VR2.
+
+### Play
+
+1. **Start the game from its tile** on Home. It waits for the headset.
+2. **On the Quest, open Ghost VR Wireless** (Library > Unknown sources). It finds the PS5 by itself and
+   shows it as **Ghost VR**. Pick it.
+3. **The first time only**, type the 6-digit PIN. You find it in Ghost VR under **Settings > Stream to
+   headset**. After that the headset connects without it.
+4. **Play.** Take the headset off or close the app and the game waits for it again. Close the game from
+   the PS5 as usual.
+
+### Pairing
+
+The first headset pairs with the PIN. After that only paired headsets can connect, so a second Quest
+needs **Settings > Stream to headset > Pair another headset**, which opens pairing for 30 minutes.
+**New PIN** makes a new one, and the paired headsets list lets you remove one. Five wrong PINs close
+pairing until the game starts again.
+
+### What to expect
+
+- The PS5 sends one picture with both eyes side by side, 1920x2160 per eye on a 4K TV, at 60 frames a
+  second (the Quest runs at 120 Hz and shows each frame twice). The PS5's own video encoder makes it,
+  the same one Ghost Stream uses.
+- The TV shows that side-by-side picture while a game streams. That's the picture the PS5 sends.
+- The game's sound plays on the Quest. The PS5 keeps its sound on the TV too.
+- A heavy game can run below 60. On my console Google Earth VR holds 30 frames a second while it
+  streams, and the Quest keeps the view steady between frames.
+
+### If it doesn't connect
+
+- **The Quest doesn't list the PS5:** check both are on the same network, start the game first, and
+  wait for it to get to the point where it waits for the headset.
+- **"typed a wrong PIN" or "isn't paired"** on the TV: check the PIN under Settings > Stream to headset,
+  or open **Pair another headset** for a second Quest.
+- **"no picture yet ... needs Payload Manager"** on the TV: load Payload Manager. The picture starts by
+  itself once it runs.
+- **"runs another version"** on the TV: the headset app and Ghost VR come as a pair. Install the APK
+  from the same release as your Ghost VR.
+- Anything else: **Report a problem** on the game's page. The report carries the stream's own log
+  lines (connection, pairing, frames sent and lost), so nobody needs the Quest's logs.
+
+
+## Stream from PC (PS VR2 as a PC headset)
+
+This is the other way round from streaming to a Quest. A **PC** runs the VR game and sends the picture
+and sound over your home network to the PS5, which shows it in **PS VR2**. Your head, the Sense
+controllers and your eyes go back to the PC.
+
+The PC side is [WiVRn](https://github.com/WiVRn/WiVRn)'s server, the open source wireless VR streamer.
+The PS5 side is WiVRn's own headset app, built for the PS5 as **Ghost VR Stream from PC**. Ghost VR
+installs it for you the first time. Its source is in the Ghost VR repo under `remote/client/`.
+
+> **New in 0.9.17.** First release. I tested it with a test server that speaks WiVRn's protocol, not yet with a real gaming PC, so tell me how it goes with yours. Hand tracking doesn't work yet.
+
+### What you need
+
+[[chips]] PS VR2 and its Sense controllers, A PC running WiVRn's server v26.9, PS5 and PC on the same network [[/chips]]
+
+WiVRn's server runs on **Linux** (Windows isn't supported by WiVRn). The PC needs **v26.9**, the same
+version the PS5 side is built from, or they won't talk to each other. Put the PC on a **cable** if you
+can: with my test PC on Wi-Fi the sound broke up and fast head turns showed black edges, because its
+Wi-Fi held packets back for up to 200 ms.
+
+### Play
+
+1. **On the PC, start WiVRn's server** and note the PC's address on your network (in its network
+   settings, something like `192.168.1.20`).
+2. **In Ghost VR on the PS5**, go to **Settings > HEADSET > Stream from PC**. The first time it asks for
+   the PC's address. Type it and confirm. Ghost VR installs Ghost VR Stream from PC (once), closes and
+   starts it.
+3. **Put PS VR2 on.** It connects to the PC by itself.
+4. **The first time only**, WiVRn on the PC shows a PIN and the headset asks for it. Point at the keys
+   and pull the trigger once per digit.
+5. **Start a VR game on the PC** as you would with any WiVRn headset.
+
+Change the address any time under **Settings > HEADSET > PC to stream from**. Leave it empty and the
+headset lists the WiVRn servers it finds on the network instead.
+
+### What to expect
+
+- Each eye comes as its own video stream, decoded by the PS5's own hardware video decoder.
+- PS VR2's eye tracking goes to the PC, which WiVRn uses to send the sharpest picture where you look.
+- The Sense controllers show up on the PC as Touch controllers, with the same pointing angle Ghost VR
+  uses for PC games on PS VR2.
+- The sound plays from the PS5, so on the TV or in your PS VR2 earphones, like the console's own sound.
+
+### If it doesn't connect
+
+- **It sits in WiVRn's lobby:** check the address under **PC to stream from**, that WiVRn's server is
+  running, and that both are on the same network.
+- **"Incompatible WiVRn server protocol":** the PC runs another WiVRn version. Use v26.9.
+- **The PIN keeps failing:** use the one WiVRn shows on the PC for this pairing, one trigger pull per
+  digit.
+- Anything else: Ghost VR Stream from PC keeps its log in `/data/ghostvr/sfpc/wivrn.log`. Send it to me
+  on Discord in a private thread.
 
 
 ## The app
@@ -264,11 +394,14 @@ square and triangle and the triggers do what they do on the DualSense, and optio
 |---|---|
 | **Game sound on the TV too** | PC games play on the TV and in the headset. Off: the headset only (or the controller, with nothing plugged into the headset) |
 | **Add a game that isn't listed** | Your own entry for a game the list doesn't have |
+| **Stream to headset** | The PIN a Quest types once, pairing another headset, the paired headsets and the last stream. See [Stream to a Quest](https://theghostonline.dev/manual/ghost-vr/stream-to-headset.html) |
 
 ### Headset
 
 | Setting | What it does |
 |---|---|
+| **Stream from PC** | Plays a VR game from a PC running WiVRn's server in PS VR2. Asks for the PC's address the first time. See [Stream from a PC](https://theghostonline.dev/manual/ghost-vr/stream-from-pc.html) |
+| **PC to stream from** | The PC's address Stream from PC connects to. Empty: the headset lists the WiVRn servers it finds |
 | **Show the resolution** | Both eyes show the size the game draws each eye at, what goes to the headset, the frame rate and the refresh. PC games show it at once, PS4 games from their next start |
 
 ### Downloads and feel

@@ -1,0 +1,84 @@
+Ghost VR Wireless: no build machine path in the native libraries. OpenSSL is built with a
+neutral prefix (/gv-openssl), installed through DESTDIR, without the caller's CFLAGS (Configure
+bakes its flags into libcrypto); the CMake build takes -ffile-prefix-map from the gv_prefix_map
+Gradle property, and libwivrn.so gets a soname (else lld names its version definition after
+the output path).
+
+--- a/build.gradle
++++ b/build.gradle
+@@ -152,6 +152,11 @@
+                           fetchcontentBaseDir + gitTag
+                 resValue "string", "app_name", project.hasProperty('wivrn_app_name') ? project.wivrn_app_name : "WiVRn Local"
+                 abiFilters 'arm64-v8a'//, 'x86_64'
++                // Ghost VR Wireless: build machine paths mapped out of __FILE__ and debug info
++                if (project.hasProperty('gv_prefix_map')) {
++                    cFlags '-ffile-prefix-map=' + project.gv_prefix_map
++                    cppFlags '-ffile-prefix-map=' + project.gv_prefix_map
++                }
+             }
+ 
+         }
+--- a/cmake/android/FindOpenSSL.cmake
++++ b/cmake/android/FindOpenSSL.cmake
+@@ -24,25 +24,28 @@
+         set(GV_NDK_HOST linux-x86_64)
+     endif()
+ 
++    # OpenSSL compiles its prefix into libcrypto (OPENSSLDIR, ENGINESDIR, MODULESDIR): a neutral one,
++    # installed under the build folder through DESTDIR, so no build machine path ships in the app
++    set(GV_OPENSSL ${FETCHCONTENT_BASE_DIR}/openssl-root/gv-openssl)
+     execute_process(
+-        COMMAND ${CMAKE_COMMAND} -E env ANDROID_NDK_ROOT=${CMAKE_ANDROID_NDK} PATH=${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/${GV_NDK_HOST}/bin:$ENV{PATH} ./Configure
++        COMMAND ${CMAKE_COMMAND} -E env --unset=CFLAGS --unset=CXXFLAGS ANDROID_NDK_ROOT=${CMAKE_ANDROID_NDK} PATH=${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/${GV_NDK_HOST}/bin:$ENV{PATH} ./Configure
+             android-arm64
+-            --prefix=${FETCHCONTENT_BASE_DIR}/openssl
+-            --openssldir=${FETCHCONTENT_BASE_DIR}/openssl
++            --prefix=/gv-openssl
++            --openssldir=/gv-openssl
+         WORKING_DIRECTORY ${FETCHCONTENT_BASE_DIR}/openssl-src
+         OUTPUT_FILE ${CMAKE_BINARY_DIR}/openssl-config-out
+         ERROR_FILE ${CMAKE_BINARY_DIR}/openssl-config-err
+     )
+ 
+-    if (NOT EXISTS ${FETCHCONTENT_BASE_DIR}/openssl/lib/libcrypto.so)
++    if (NOT EXISTS ${GV_OPENSSL}/lib/libcrypto.so)
+         execute_process(
+-            COMMAND ${CMAKE_COMMAND} -E env ANDROID_NDK_ROOT=${CMAKE_ANDROID_NDK} PATH=${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/${GV_NDK_HOST}/bin:$ENV{PATH} make -j${CMAKE_BUILD_PARALLEL_LEVEL}
++            COMMAND ${CMAKE_COMMAND} -E env --unset=CFLAGS --unset=CXXFLAGS ANDROID_NDK_ROOT=${CMAKE_ANDROID_NDK} PATH=${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/${GV_NDK_HOST}/bin:$ENV{PATH} make -j${CMAKE_BUILD_PARALLEL_LEVEL}
+             WORKING_DIRECTORY ${FETCHCONTENT_BASE_DIR}/openssl-src
+             OUTPUT_FILE ${CMAKE_BINARY_DIR}/openssl-make-out
+             ERROR_FILE ${CMAKE_BINARY_DIR}/openssl-make-err
+         )
+         execute_process(
+-            COMMAND ${CMAKE_COMMAND} -E env ANDROID_NDK_ROOT=${CMAKE_ANDROID_NDK} PATH=${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/${GV_NDK_HOST}/bin:$ENV{PATH} make install_sw
++            COMMAND ${CMAKE_COMMAND} -E env --unset=CFLAGS --unset=CXXFLAGS ANDROID_NDK_ROOT=${CMAKE_ANDROID_NDK} PATH=${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/${GV_NDK_HOST}/bin:$ENV{PATH} make install_sw DESTDIR=${FETCHCONTENT_BASE_DIR}/openssl-root
+             WORKING_DIRECTORY ${FETCHCONTENT_BASE_DIR}/openssl-src
+             OUTPUT_FILE ${CMAKE_BINARY_DIR}/openssl-install-out
+             ERROR_FILE ${CMAKE_BINARY_DIR}/openssl-install-err
+@@ -50,10 +53,10 @@
+     endif()
+ 
+     add_library(OpenSSL::Crypto STATIC IMPORTED)
+-    set_property(TARGET OpenSSL::Crypto PROPERTY IMPORTED_LOCATION ${FETCHCONTENT_BASE_DIR}/openssl/lib/libcrypto.so)
+-    target_include_directories(OpenSSL::Crypto INTERFACE ${FETCHCONTENT_BASE_DIR}/openssl/include)
++    set_property(TARGET OpenSSL::Crypto PROPERTY IMPORTED_LOCATION ${GV_OPENSSL}/lib/libcrypto.so)
++    target_include_directories(OpenSSL::Crypto INTERFACE ${GV_OPENSSL}/include)
+ 
+     add_library(OpenSSL::SSL STATIC IMPORTED)
+-    set_property(TARGET OpenSSL::SSL PROPERTY IMPORTED_LOCATION ${FETCHCONTENT_BASE_DIR}/openssl/lib/libssl.so)
+-    target_include_directories(OpenSSL::SSL INTERFACE ${FETCHCONTENT_BASE_DIR}/openssl/include)
++    set_property(TARGET OpenSSL::SSL PROPERTY IMPORTED_LOCATION ${GV_OPENSSL}/lib/libssl.so)
++    target_include_directories(OpenSSL::SSL INTERFACE ${GV_OPENSSL}/include)
+ endif()
+--- a/client/CMakeLists.txt
++++ b/client/CMakeLists.txt
+@@ -65,6 +65,9 @@
+     target_link_libraries(wivrn native_app_glue)
+     target_compile_definitions(wivrn PRIVATE -DXR_USE_PLATFORM_ANDROID -DVK_USE_PLATFORM_ANDROID_KHR)
+     target_link_options(wivrn PRIVATE -Wl,--undefined=ANativeActivity_onCreate)
++    # Ghost VR Wireless: a module has no soname, and lld then names its version definition after the
++    # output path, a build machine path
++    target_link_options(wivrn PRIVATE -Wl,-soname,libwivrn.so)
+ 
+     target_link_options(wivrn
+         PRIVATE

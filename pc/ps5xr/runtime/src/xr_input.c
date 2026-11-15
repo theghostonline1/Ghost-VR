@@ -165,7 +165,8 @@ static XrResult XRAPI_CALL x_SuggestInteractionProfileBindings(XrInstance instan
     if (!inst)
         return XR_ERROR_HANDLE_INVALID;
     const char *profile = path_str(inst, sb->interactionProfile);
-    if (profile_index(profile) < 0) {
+    const bool eye_gaze = !strcmp(profile, "/interaction_profiles/ext/eye_gaze_interaction");
+    if (profile_index(profile) < 0 && !eye_gaze) {
         /* Mods suggest bindings for every headset they know (Pico, Cosmos,
          * HP Reverb...) and some stop at the first error, so other valid
          * profiles are accepted and ignored. */
@@ -229,7 +230,11 @@ void input_on_attach(ps5xr_session *s)
         for (ps5xr_action *a = s->attached_sets[k]->actions; a; a = a->next) {
             a->bind_count = 0;
             for (uint32_t i = 0; i < inst->suggested_count; i++) {
-                if (inst->suggested[i].profile != profile)
+                /* The chosen controller profile, and always the eye-gaze
+                 * profile (its own top-level path, independent of controllers). */
+                bool gaze = !strcmp(path_str(inst, inst->suggested[i].profile),
+                                    "/interaction_profiles/ext/eye_gaze_interaction");
+                if (inst->suggested[i].profile != profile && !gaze)
                     continue;
                 for (uint32_t j = 0; j < inst->suggested[i].count && a->bind_count < MAX_BINDINGS; j++)
                     if ((ps5xr_action *)inst->suggested[i].b[j].action == a)
@@ -296,7 +301,13 @@ static XrResult XRAPI_CALL x_GetCurrentInteractionProfile(XrSession session, XrP
         st->interactionProfile = s->profile[0];
     else if (!strcmp(p, "/user/hand/right"))
         st->interactionProfile = s->profile[1];
-    else if (strncmp(p, "/user/", 6))
+    else if (!strcmp(p, "/user/eyes_ext")) {
+        /* The eye-gaze profile when the app suggested bindings for it. */
+        for (uint32_t i = 0; i < s->inst->suggested_count; i++)
+            if (!strcmp(path_str(s->inst, s->inst->suggested[i].profile),
+                        "/interaction_profiles/ext/eye_gaze_interaction"))
+                st->interactionProfile = s->inst->suggested[i].profile;
+    } else if (strncmp(p, "/user/", 6))
         return XR_ERROR_PATH_UNSUPPORTED;
     return XR_SUCCESS;
 }
@@ -313,7 +324,8 @@ typedef struct {
     int pose;      /* 0 grip, 1 aim */
 } src_val;
 
-/* "/user/hand/<h>/input/<id>[/<comp>]" or ".../output/haptic". */
+/* "/user/hand/<h>/input/<id>[/<comp>]" or ".../output/haptic", or the eye-gaze
+ * path "/user/eyes_ext/input/gaze_ext/pose" (hand -1). */
 static bool parse_binding(const char *p, int *hand, char *id, size_t idn, char *comp, size_t compn, bool *output)
 {
     const char *rest;
@@ -323,6 +335,9 @@ static bool parse_binding(const char *p, int *hand, char *id, size_t idn, char *
     } else if (!strncmp(p, "/user/hand/right/", 17)) {
         *hand = 1;
         rest = p + 17;
+    } else if (!strncmp(p, "/user/eyes_ext/", 15)) {
+        *hand = -1;
+        rest = p + 15;
     } else {
         return false;
     }
@@ -354,6 +369,14 @@ static src_val eval_source(const ps5xr_session *s, XrPath binding)
         return v;
     if (output) {
         v.type = !strcmp(id, "haptic") ? SRC_HAPTIC : SRC_NONE;
+        return v;
+    }
+    if (v.hand == -1) {
+        /* eye gaze: /user/eyes_ext/input/gaze_ext/pose */
+        if (!strcmp(id, "gaze_ext")) {
+            v.type = SRC_POSE;
+            v.pose = 2; /* gaze */
+        }
         return v;
     }
     /* A path without a component means the identifier's default one (OpenXR
