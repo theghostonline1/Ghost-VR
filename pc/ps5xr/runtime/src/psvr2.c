@@ -71,6 +71,7 @@ int scePadSetVibrationMode(int handle, int mode);
 int scePadSetVibration(int handle, const void *vibration);
 int scePadSetMotionSensorState(int handle, int enable);
 int scePadResetOrientation(int handle);
+static int pad_rumble(int h, int sense, uint8_t left, uint8_t right);
 
 #define HMD2_FUNCS(X)                                                                        \
     X(int, sceHmd2Initialize, (const void *param))                                          \
@@ -756,11 +757,10 @@ void psvr2_poll(void)
     for (int side = 0; side < 2; side++) {
         if (P.haptic_until[side] && now >= P.haptic_until[side]) {
             P.haptic_until[side] = 0;
-            uint8_t off[2] = {0, 0};
             if (P.sense[side] >= 0 && P.sense_connected[side])
-                scePadSetVibration(P.sense[side], off);
+                pad_rumble(P.sense[side], 1, 0, 0);
             else if (P.ds >= 0)
-                scePadSetVibration(P.ds, off);
+                pad_rumble(P.ds, 0, 0, 0);
         }
     }
     triggers_poll();
@@ -998,6 +998,81 @@ void psvr2_inject(int side, int pose_set, const psvr2_pose *pose, int input_set,
     pthread_mutex_unlock(&pad_lock);
 }
 
+/* -- Sense rumble ----------------------------------------------------------------- */
+/* libScePad's DualSense setters refuse a Sense controller: pad types 3/4 fail the handle check in
+ * scePadSetVibrationMode and scePadSetVibration with 0x80920003 (sub_13e0 on 13.60; Kayak 231 logged
+ * "vibration mode (pad 0x3720701) -> 0x80920003" and no Sense ever rumbled). The Sense's own setters:
+ * scePadVrControllerSetVibrationMode (Wf6-PNCyY20, 13.60 +0x100b0, types 3/4 only) and
+ * scePadVrControllerSetVibration (DGCwN1Lmmys, +0x5610: handle and one intensity byte, an ioctl to
+ * the controller). The SDK stubs have neither, so they are found as the trigger effect is. */
+static int (*vr_vib_mode)(int handle, int mode);
+static int (*vr_vib)(int handle, uint8_t intensity);
+
+static void *pad_vr_export(int h, const char *name, const char *nid, uint32_t off1360, int *dlsym_rc,
+                           uintptr_t *base_out)
+{
+    void *fn = NULL;
+    *dlsym_rc = sceKernelDlsym(h, name, &fn);
+    if (*dlsym_rc == 0 && fn)
+        return fn;
+    static const export_anchor_t anchor = {0x1f650, "scePadCtrlpSyncInit Error : cannot open [%08x]"};
+    module_info_t mi;
+    memset(&mi, 0, sizeof mi);
+    mi.size = sizeof mi;
+    const uintptr_t base = module_base(h, "libScePad.sprx", &mi);
+    *base_out = base;
+    if (!base)
+        return NULL;
+    uintptr_t off = anchor_matches(&mi, base, &anchor) ? off1360 : 0;
+    if (!off) {
+        off = exports_file_offset("libScePad.sprx", name);
+        if (!off)
+            off = exports_file_offset("libScePad.sprx", nid);
+        if (off && !in_code(&mi, base + off))
+            off = 0;
+    }
+    return off ? (void *)(base + off) : NULL;
+}
+
+static void bind_vr_vibration(void)
+{
+    static int bound;
+    if (bound)
+        return;
+    bound = 1;
+    int32_t handles[256];
+    size_t n = 0;
+    int rc_mode = -1, rc_vib = -1, found = 0;
+    uintptr_t base = 0;
+    if (sceKernelGetModuleList(handles, 256, &n) != 0)
+        n = 0;
+    for (size_t i = 0; i < n && !found; i++) {
+        module_info_t mi;
+        memset(&mi, 0, sizeof mi);
+        mi.size = sizeof mi;
+        if (sceKernelGetModuleInfo(handles[i], &mi) != 0 || strcmp(mi.name, "libScePad.sprx"))
+            continue;
+        found = 1;
+        vr_vib_mode = pad_vr_export(handles[i], "scePadVrControllerSetVibrationMode", "Wf6-PNCyY20", 0x100b0,
+                                    &rc_mode, &base);
+        vr_vib = pad_vr_export(handles[i], "scePadVrControllerSetVibration", "DGCwN1Lmmys", 0x5610, &rc_vib, &base);
+    }
+    XRLOG("psvr2: Sense vibration setters: mode %s, intensity %s (libScePad %s, dlsym 0x%08x 0x%08x, base %p)",
+          vr_vib_mode ? "found" : "not found", vr_vib ? "found" : "not found", found ? "loaded" : "missing",
+          rc_mode, rc_vib, (void *)base);
+}
+
+/* sets a Sense controller's motor (side 0/1) or the DualSense's; under pad_lock */
+static int pad_rumble(int h, int sense, uint8_t left, uint8_t right)
+{
+    if (!sense) {
+        const uint8_t m[2] = {left, right};
+        return scePadSetVibration(h, m);
+    }
+    bind_vr_vibration();
+    return vr_vib ? vr_vib(h, left > right ? left : right) : -1;
+}
+
 void psvr2_haptic(int side, float amplitude, float seconds)
 {
     if (side < 0 || side > 1)
@@ -1011,21 +1086,34 @@ void psvr2_haptic(int side, float amplitude, float seconds)
         h = P.ds;
     }
     if (h >= 0) {
+        const int sense = slot < 2;
         if (!P.vib_mode_set[slot]) {
-            int rc = scePadSetVibrationMode(h, 2);
-            XRLOG("psvr2: vibration mode (pad 0x%x) -> 0x%08x", h, rc);
+            int rc = -1;
+            if (sense) {
+                bind_vr_vibration();
+                rc = vr_vib_mode ? vr_vib_mode(h, 2) : -1;
+            } else {
+                rc = scePadSetVibrationMode(h, 2);
+            }
+            XRLOG("psvr2: vibration mode (%s pad 0x%x) -> 0x%08x", sense ? "Sense" : "DualSense", h, rc);
             P.vib_mode_set[slot] = 1;
         }
         float a = amplitude < 0 ? 0 : amplitude > 1 ? 1 : amplitude;
-        uint8_t m[2];
-        if (h == P.ds) {
-            /* A DualSense rumbles on the side the hand is. */
-            m[0] = side ? 0 : (uint8_t)(a * 255);
-            m[1] = side ? (uint8_t)(a * 255) : 0;
-        } else {
-            m[0] = m[1] = (uint8_t)(a * 255);
+        const uint8_t v = (uint8_t)(a * 255);
+        int rc;
+        if (h == P.ds) /* A DualSense rumbles on the side the hand is. */
+            rc = pad_rumble(h, 0, side ? 0 : v, side ? v : 0);
+        else
+            rc = pad_rumble(h, sense, v, v);
+        static unsigned nfail, nok;
+        if (rc != 0 && nfail < 4) {
+            nfail++;
+            XRLOG("psvr2: vibration (%s pad 0x%x, %u) -> 0x%08x", sense ? "Sense" : "DualSense", h, v, rc);
+        } else if (rc == 0 && v && nok < 2) {
+            nok++;
+            XRLOG("psvr2: vibration (%s pad 0x%x, %u, %.0f ms) -> 0", sense ? "Sense" : "DualSense", h, v,
+                  seconds * 1000.0f);
         }
-        scePadSetVibration(h, m);
         if (seconds <= 0)
             seconds = 0.05f;
         P.haptic_until[side] = a > 0 ? psvr2_now_us() + (uint64_t)(seconds * 1e6f) : 0;

@@ -42,6 +42,9 @@ libScePad.sprx           scePadGetHandle
 libScePad.sprx           scePadVrControllerReadState
 libScePad.sprx           scePadSetVibrationMode
 libScePad.sprx           scePadSetVibration
+# the Sense controllers' own setters: the two above refuse pad types 3/4 (0x80920003, libScePad sub_13e0)
+libScePad.sprx           scePadVrControllerSetVibrationMode=Wf6-PNCyY20
+libScePad.sprx           scePadVrControllerSetVibration=DGCwN1Lmmys
 # loaded by the game, maybe after the agent went in (video.c resolves them again)
 libSceVideodec2.sprx     sceVideodec2QueryComputeMemoryInfo
 libSceVideodec2.sprx     sceVideodec2AllocateComputeQueue

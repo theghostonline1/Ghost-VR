@@ -339,12 +339,42 @@ static int keep_give(void) {
   return 1;
 }
 
-size_t h_sceKernelGetDirectMemorySize(void) {
-  size_t real = CALL_ORIG(size_t(*)(void), sceKernelGetDirectMemorySize), told = real;
+/* the size a game is told for its direct memory */
+static size_t told_of(size_t real) {
   if (g_res.size && !g_res.hidden && real > g_res.size + RESERVE_HIDE)
-    told = reserve_reported();
-  else if (g_res.hidden && g_res.took_back)
-    told = real - RESERVE_HIDE;
+    return reserve_reported();
+  if (g_res.hidden && g_res.took_back)
+    return real - RESERVE_HIDE;
+  return real;
+}
+
+/* A range narrower than the game's memory is a slot the game picked: Skyrim VR (report 265) asks for
+ * 2 MB at 0x200000-0x400000, then each next 2 MB, and lays its heap out by those offsets. A block
+ * from the extra segment (0x4155c00000 there) breaks that layout; it died 0.65 s later in libkernel
+ * (rip 0x80003a7ca, as 211 on 0.9.15). Such a request keeps the kernel's own answer, and the log
+ * names what holds the slot, the part no report has shown yet. */
+static int game_slot(s64 start, s64 end) {
+  size_t told = told_of(CALL_ORIG(size_t(*)(void), sceKernelGetDirectMemorySize));
+  return start > 0 || (end > 0 && (size_t)end < told);
+}
+
+/* 1 when the slot is in the PS VR2 hold (the game then gets the hold back, as keep_give's last resort) */
+static int log_slot_holder(const char *what, s64 start, s64 end, size_t len, int rc) {
+  static u32 n;
+  s64 q[3] = {0, 0, -1};
+  int qrc = sceKernelDirectMemoryQuery ? sceKernelDirectMemoryQuery(start, 1, q, sizeof q) : -1;
+  int in = qrc == 0 && q[0] < end && q[1] > start;
+  LOG_FIRST(n, 12, "mem: the game's %s of %lu KB in its own range 0x%lx-0x%lx failed (0x%x), no block from elsewhere: "
+            "%s 0x%lx-0x%lx (%lu KB, type %ld)%s", what, len >> 10, start, end, rc,
+            in ? "in use there" : "next in use", qrc == 0 ? q[0] : 0, qrc == 0 ? q[1] : 0,
+            qrc == 0 ? (unsigned long)((q[1] - q[0]) >> 10) : 0, q[2],
+            in && g_res.keep && q[0] <= g_res.keep && q[1] > g_res.keep ? " = the PS VR2 hold"
+            : in && g_res.hand_keep && q[0] <= g_res.hand_keep && q[1] > g_res.hand_keep ? " = the hand tracking hold" : "");
+  return in && g_res.keep && g_res.keep < end && g_res.keep + (s64)RESERVE_HIDE > start;
+}
+
+size_t h_sceKernelGetDirectMemorySize(void) {
+  size_t real = CALL_ORIG(size_t(*)(void), sceKernelGetDirectMemorySize), told = told_of(real);
   static u32 nq;
   if (nq < 4) {
     const char *mod;
@@ -364,6 +394,11 @@ int h_sceKernelAllocateDirectMemory(s64 start, s64 end, size_t len, size_t align
             len >> 10, start, end, align, type, rc, rc == 0 && phys ? *phys : 0);
   if (rc == 0 || !g_res.size)
     return rc;
+  if (g_res.hidden && game_slot(start, end)) {
+    if (log_slot_holder("allocation", start, end, len, rc) && keep_give())
+      rc = CALL_ORIG(fn, sceKernelAllocateDirectMemory, start, end, len, align, type, phys);
+    return rc;
+  }
   if (g_res.hidden) {
     size_t given0 = g_res.given;
     do
@@ -375,8 +410,9 @@ int h_sceKernelAllocateDirectMemory(s64 start, s64 end, size_t len, size_t align
     static u32 nspill;
     static size_t spilled;
     spilled += rc == 0 ? len : 0;
-    LOG_FIRST(nspill, 32, "mem: the game's %lu KB allocation (type %d, align 0x%lx) goes to the extra segment (%lu MB of "
-              "the reserve added to it, %lu MB left, %lu KB there in all) -> 0x%x at 0x%lx", len >> 10, type, align,
+    LOG_FIRST(nspill, 32, "mem: the game's %lu KB allocation (0x%lx-0x%lx, type %d, align 0x%lx) goes to the extra segment "
+              "(%lu MB of the reserve added to it, %lu MB left, %lu KB there in all) -> 0x%x at 0x%lx", len >> 10, start, end,
+              type, align,
               (g_res.given - given0) >> 20, g_res.size >> 20, spilled >> 10, rc, rc == 0 && phys ? *phys : 0);
     if (rc != 0 && keep_give())
       rc = CALL_ORIG(fn, sceKernelAllocateDirectMemory, start, end, len, align, type, phys);
@@ -409,6 +445,11 @@ int h_sceKernelMemoryPoolExpand(s64 start, s64 end, size_t len, size_t align, s6
             len >> 20, start, end, align, rc, rc == 0 && phys ? *phys : 0);
   if (rc == 0 || !g_res.size)
     return rc;
+  if (g_res.hidden && game_slot(start, end)) {
+    if (log_slot_holder("pool", start, end, len, rc) && keep_give())
+      rc = CALL_ORIG(fn, sceKernelMemoryPoolExpand, start, end, len, align, phys);
+    return rc;
+  }
   if (g_res.hidden) {
     size_t given0 = g_res.given;
     do
@@ -738,6 +779,49 @@ static int tracker_init(void) {
   return 0;
 }
 
+/* VrTracker2 on a stack of the agent's own. The game's tracker, reprojection and Move calls come
+ * on its threads, and some have little stack left: L.A. Noire (227/228, 13.42) died in its
+ * SubmitThread with a write at 0x7eeceade8 and rsp 0x7eeceade0, the stack's end, inside
+ * sceVrTracker2GetResult under vr2_head_pose <- vr_get_pose <- h_sceHmdReprojectionStart2dVr. So the
+ * call runs here on 512 KB, one caller at a time, with its request and result buffer here too, and
+ * the first `n` bytes of the result are copied out. tests/ps4/test_agent_stack.c runs it from a
+ * thread with too little stack. */
+static u8 g_tstack[0x80000] __attribute__((aligned(64)));
+static u8 g_tgp[0x20] __attribute__((aligned(16)));
+static u8 g_tres[0x400] __attribute__((aligned(16)));
+static volatile u32 g_tlock;
+
+__attribute__((noinline)) int vr2_on_agent_stack(int (*fn)(const void *, void *), const void *a, void *b,
+                                                  void *stack_top) {
+  int rc;
+  __asm__ volatile("mov %%rsp, %%rbx\n\t"
+                   "mov %[top], %%rsp\n\t"
+                   "call *%[fn]\n\t"
+                   "mov %%rbx, %%rsp"
+                   : "=&a"(rc), "+D"(a), "+S"(b)
+                   : [top] "r"(stack_top), [fn] "r"(fn)
+                   : "rbx", "rcx", "rdx", "r8", "r9", "r10", "r11", "memory", "cc", "xmm0", "xmm1", "xmm2",
+                     "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13",
+                     "xmm14", "xmm15");
+  return rc;
+}
+
+int vr2_tracker_result(const void *gp, void *out, size_t n) {
+  if (!sceVrTracker2GetResult)
+    return -1;
+  if (n > sizeof g_tres)
+    n = sizeof g_tres;
+  while (__atomic_exchange_n(&g_tlock, 1, __ATOMIC_ACQUIRE))
+    sceKernelUsleep(20);
+  memcpy(g_tgp, gp, sizeof g_tgp);
+  int rc = vr2_on_agent_stack((int (*)(const void *, void *))sceVrTracker2GetResult, g_tgp, g_tres,
+                              g_tstack + sizeof g_tstack);
+  if (rc == 0)
+    memcpy(out, g_tres, n);
+  __atomic_store_n(&g_tlock, 0, __ATOMIC_RELEASE);
+  return rc;
+}
+
 /* Head pose in VrTracker2 space at `time` (process time, us; 0 = now). Called by the game's
  * tracker hooks (vr.c) on game threads. */
 static volatile u32 g_tracking_live;
@@ -746,14 +830,14 @@ int vr2_tracking_live(void) { return g_tracking_live; }
 int vr2_head_pose(u64 time, float pos[3], float quat[4]) {
   if (!g_tracker_ok)
     return 0;
-  u8 gp[0x20], res[0x400] __attribute__((aligned(16)));
+  u8 gp[0x20], res[0xa0] __attribute__((aligned(16)));
   memset(gp, 0, sizeof gp);
   *(u32 *)(gp + 0x00) = 0x20;
   *(s32 *)(gp + 0x04) = g_hmd;
   /* no further ahead than Horizon Call of the Mountain asks: now + 24 ms (research/03 sec. 9) */
   u64 limit = now_us() + 24000;
   *(u64 *)(gp + 0x10) = time > limit ? limit : time;
-  if (sceVrTracker2GetResult(gp, res) != 0)
+  if (vr2_tracker_result(gp, res, sizeof res) != 0)
     return 0;
   /* Right after registration the tracker answers with fixed default poses, not the head; a
    * tracked head changes on every sample: wait for 8 changing samples in a row. */

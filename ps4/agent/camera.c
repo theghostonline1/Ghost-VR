@@ -147,7 +147,14 @@ static void draw_frame(u64 n) {
   cam_unlock();
 }
 
-s32 h_sceCameraIsAttached(s32 index) { return index == 0 ? 1 : 0; }
+/* The camera checks a game makes before it offers VR: logged once each, so a report shows whether a
+ * game that never opened the headset asked for the camera first (Minecraft 277: GetDeviceInformation
+ * ready and worn, the setup dialog, then 90 s without sceHmdOpen and no camera line to say why). */
+s32 h_sceCameraIsAttached(s32 index) {
+  static u32 n;
+  LOG_FIRST(n, 4, "cam: IsAttached(%d) -> %d", index, index == 0 ? 1 : 0);
+  return index == 0 ? 1 : 0;
+}
 
 s32 h_sceCameraOpen(s32 user, s32 type, s32 index, void *param) {
   LOG("cam: Open(user %d, type %d, index %d) -> %d", user, type, index, CAM_HANDLE);
@@ -216,6 +223,8 @@ s32 h_sceCameraGetConfig(s32 handle, struct cam_config *c) {
 s32 h_sceCameraIsConfigChangeDone(void) { return 1; }
 
 s32 h_sceCameraGetDeviceInfo(s32 handle, u32 *info) {
+  static u32 n;
+  LOG_FIRST(n, 2, "cam: GetDeviceInfo(%d)", handle);
   if (!info)
     return CAM_ERR_PARAM;
   info[1] = 1, info[2] = 2, info[3] = 0; /* info and device revision */
@@ -228,12 +237,16 @@ s32 h_sceCameraGetDeviceConfig(s32 handle, void *cfg) {
 }
 s32 h_sceCameraGetDeviceConfigWithoutHandle(void *cfg) { return cfg ? 0 : (s32)CAM_ERR_PARAM; }
 s32 h_sceCameraGetProductInfo(u8 *info) {
+  static u32 n;
+  LOG_FIRST(n, 2, "cam: GetProductInfo");
   if (!info)
     return CAM_ERR_PARAM;
   memset(info, 0, 16);
   return 0;
 }
 s32 h_sceCameraGetMmapConnectedCount(u32 *count) {
+  static u32 n;
+  LOG_FIRST(n, 2, "cam: GetMmapConnectedCount -> 1");
   if (count)
     *count = 1;
   return 0;

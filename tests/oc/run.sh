@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# OpenComposite on the Mac: runs our openvr_api.dll under Wine with OpenVR clients built on three SDKs
+# (openvr215_client.cpp; 2.15.6 is the shape of Steam's Half-Life: Alyx) against a stand-in OpenXR runtime
+# (stub_openxr.cpp). Checks the client's
+# own CHECK lines, that the app's red/green eye pictures reach the runtime's projection layer, and OpenComposite's
+# log for aborts.
+#
+#   tests/oc/run.sh [openvr_api.dll]
+#
+#   OC_SRC        OpenComposite source with our patch applied (openxr-sdk + OpenVRHeaders/openvr-2.15.6.h)
+#                 default: pc/refs/OpenComposite, else the main checkout's
+#   GVR_WINE      Wine's Resources/wine folder   default: ~/.local/opt/wine-11.0_1/Wine Stable.app/Contents/Resources/wine
+#                 (Gcenx macOS build 11.0_1, the one Homebrew's disabled wine-stable cask pointed at)
+#   WINEPREFIX    default: ~/.local/opt/wine-11.0_1/prefix
+#   GVR_DXVK      DXVK's x64 folder (D3D11 over MoltenVK, as the console runs games on DXVK)
+#                 default: ~/.local/opt/dxvk-macOS-1.10.3/dxvk-macOS-async-v1.10.3-20230507-repack/x64
+#   OC_TEST_OUT   build/run folder               default: $TMPDIR/gvr-oc-test
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+pc=$(cd -- "$here/../../pc" && pwd)
+dll=${1:-$pc/opencomposite/out/openvr_api.dll}
+src=${OC_SRC:-$pc/refs/OpenComposite}
+[ -f "$src/OpenVRHeaders/openvr-2.15.6.h" ] || src=$HOME/Developer/NuvioPS5/ghostvr/pc/refs/OpenComposite
+wine_root=${GVR_WINE:-$HOME/.local/opt/wine-11.0_1/Wine Stable.app/Contents/Resources/wine}
+dxvk=${GVR_DXVK:-$HOME/.local/opt/dxvk-macOS-1.10.3/dxvk-macOS-async-v1.10.3-20230507-repack/x64}
+export WINEPREFIX=${WINEPREFIX:-$HOME/.local/opt/wine-11.0_1/prefix}
+out=${OC_TEST_OUT:-${TMPDIR:-/tmp}/gvr-oc-test}
+cxx=x86_64-w64-mingw32-g++
+
+for need in "$dxvk/d3d11.dll" "$dll" "$src/OpenVRHeaders/openvr-2.15.6.h" "$src/libs/openxr-sdk/include/openxr/openxr.h" "$wine_root/bin/wine"; do
+    [ -e "$need" ] || { echo "missing: $need" >&2; exit 2; }
+done
+mkdir -p "$out"
+cp "$dll" "$out/openvr_api.dll"
+cp "$dxvk/d3d11.dll" "$dxvk/d3d10core.dll" "$out/"
+
+# Import library from the DLL's own export table
+{ echo "LIBRARY openvr_api.dll"; echo EXPORTS
+  x86_64-w64-mingw32-objdump -p "$out/openvr_api.dll" \
+      | awk '/\[Ordinal\/Name Pointer\] Table/{t=1;next} t==1&&/\[/{print $NF} t==1&&/^$/{t=2}'
+} > "$out/openvr_api.def"
+x86_64-w64-mingw32-dlltool -d "$out/openvr_api.def" -l "$out/libopenvr_api.dll.a"
+
+$cxx -O2 -std=c++17 -shared -static -Wall -Wno-unused-function -o "$out/gvr_stub_openxr.dll" "$here/stub_openxr.cpp" \
+    -I"$src/libs/openxr-sdk/include" -I"$src/libs/openxr-sdk/src/common" -ld3d11 -ldxgi
+
+cat > "$out/gvr_stub_runtime.json" <<'EOF'
+{ "file_format_version": "1.0.0", "runtime": { "name": "Ghost VR stub", "library_path": "gvr_stub_openxr.dll" } }
+EOF
+
+user_dir="$WINEPREFIX/drive_c/users/$(id -un)"
+oclog="$user_dir/AppData/Local/OpenComposite/logs/opencomposite.log"
+cd "$out"
+# The loader skips XR_RUNTIME_JSON in a high-integrity process, and Wine runs everything as an elevated
+# administrator: register the stub as the active runtime, as an installed runtime would
+win_json="Z:$(echo "$out/gvr_stub_runtime.json" | tr / '\\')"
+WINEDEBUG=-all "$wine_root/bin/wine" reg add 'HKLM\Software\Khronos\OpenXR\1' /v ActiveRuntime /d "$win_json" /f > /dev/null 2>&1
+
+# One game per SDK generation: 2.15.6 (Steam's Half-Life: Alyx), 2.5.1 (what 0.9.17 spoke up to: System_022,
+# Compositor_028, Input_010) and 1.0.10 (The Lab's era: System_017, Compositor_021, no IVRInput)
+fail=0
+for sdk in ${OC_TEST_SDKS:-2.15.6 2.5.1 1.0.10}; do
+    case $sdk in
+        2.15.6) defs="-DGVR_SDK_215 -DGVR_HAS_INPUT" ;;
+        2.5.1) defs="-DGVR_HAS_INPUT" ;;
+        *) defs="" ;;
+    esac
+    run="$out/sdk-$sdk"
+    rm -rf "$run"; mkdir -p "$run/inc"
+    cp "$src/OpenVRHeaders/openvr-$sdk.h" "$run/inc/openvr.h"
+    $cxx -O1 -std=c++17 -static -Wall -Wno-unused-variable -Wno-unused-but-set-variable $defs -o "$out/client-$sdk.exe" \
+        "$here/openvr215_client.cpp" -I"$run/inc" "$out/libopenvr_api.dll.a" -ld3d11
+    rm -f "$oclog"
+    # OpenComposite's temporary device needs D3D11 feature level 11_0, which wined3d on macOS gives neither through
+    # OpenGL 4.1 nor through MoltenVK: DXVK's d3d11.dll next to the exe does
+    set +e
+    GVR_STUB_LOG="Z:$run/gvr_stub_openxr.log" WINEDEBUG=${WINEDEBUG:--all} WINEDLLOVERRIDES="d3d11,d3d10core=n,b" \
+        timeout 120 "$wine_root/bin/wine" "client-$sdk.exe" > "$run/client.txt" 2> "$run/wine.txt"
+    rc=$?
+    "$wine_root/bin/wineserver" -k 2> /dev/null # an OpenComposite abort leaves its message box waiting
+    set -e
+    [ -f "$oclog" ] && cp "$oclog" "$run/opencomposite.log"
+
+    echo "== OpenVR $sdk client (exit $rc): $(grep '^SDK header' "$run/client.txt" | cut -d' ' -f3-)"
+    grep -E "^CHECK|^CLIENT" "$run/client.txt" || { echo "no client output"; tail -20 "$run/wine.txt"; }
+    grep -q "^CLIENT PASS" "$run/client.txt" || fail=1
+    grep -E "xrCreateSession|xrDestroySession|centre pixel|xrGetVulkanGraphicsDevice" "$run/gvr_stub_openxr.log" 2>/dev/null | sed 's/^/  runtime: /' || true
+    # The last read-back of each eye: left red, right green
+    l=$(grep "view 0 .*centre pixel" "$run/gvr_stub_openxr.log" 2>/dev/null | tail -1 || true)
+    r=$(grep "view 1 .*centre pixel" "$run/gvr_stub_openxr.log" 2>/dev/null | tail -1 || true)
+    if [[ "$l" == *"rgba ff 00 00"* && "$r" == *"rgba 00 ff 00"* ]]; then
+        echo "CHECK ok   the app's eye pictures reached the runtime (left red, right green)"
+    else
+        echo "CHECK FAIL the app's eye pictures did not reach the runtime: left '${l##*: }' right '${r##*: }'"; fail=1
+    fi
+    if [ -f "$run/opencomposite.log" ]; then
+        grep -E "\[once\]|Abort|Stub answered|IVR[A-Za-z]+_[0-9]{3}$|App built with|App asked" "$run/opencomposite.log" |
+            cut -c27-200 | sed 's/^/  oc: /' | head -30
+        if grep -q "uses a destroyed swapchain\|uses a unknown swapchain" "$run/gvr_stub_openxr.log" 2>/dev/null; then
+            echo "CHECK FAIL xrEndFrame got a layer whose swapchain the app had destroyed (the console's GPU page fault)"
+            grep "uses a" "$run/gvr_stub_openxr.log" | head -3 | sed 's/^/  runtime: /'; fail=1
+        else
+            echo "CHECK ok   no frame named a destroyed swapchain"
+        fi
+        # oovr_abort_raw_va writes "Abort!"; a soft abort only logs and carries on
+        if grep -q "oovr_abort_raw_va" "$run/opencomposite.log"; then echo "CHECK FAIL OpenComposite aborted"; fail=1; fi
+    else
+        echo "CHECK FAIL no OpenComposite log"; fail=1
+    fi
+done
+[ $fail = 0 ] && echo "OC TEST PASS (OpenVR 2.15.6, 2.5.1, 1.0.10)" || echo "OC TEST FAIL (files in $out)"
+exit $fail

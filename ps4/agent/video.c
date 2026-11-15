@@ -17,6 +17,16 @@ static struct {
   volatile u32 used;
 } g_vq[VQ_N];
 
+/* Videodec2's own call when no queue of ours is free: the game's import (the original behind our
+ * hook, which the payload's re-patch fills when the game loads Videodec2 later), else the agent's
+ * import (filled by CMD_RESOLVE in video_queues_make). A game that loads Videodec2 after VR started
+ * gets no queues of ours and, until then, neither pointer: Virry Safari (222) and ALTDEUS (280,
+ * "repatched eD+X2SmxUt4 (was 0x801030660)") both called address 0 here and died 1.5-2 s after
+ * LoadModule(0xcf). */
+typedef int (*vq_alloc_fn)(const void *, const void *, u64 *);
+typedef int (*vq_release_fn)(u64);
+#define VQ_NONE ((int)0x80020002) /* nothing to call: as a missing module would answer */
+
 static int vq_alloc(const void *cfg, const void *mem, u64 *out) {
   for (u32 i = 0; i < VQ_N && out; i++)
     if (g_vq[i].handle && !__atomic_exchange_n(&g_vq[i].used, 1, __ATOMIC_ACQ_REL)) {
@@ -24,8 +34,13 @@ static int vq_alloc(const void *cfg, const void *mem, u64 *out) {
       LOG("video: decoder queue %u lent", i);
       return 0;
     }
-  int rc = sceVideodec2AllocateComputeQueue(cfg, mem, out);
-  LOG("video: no free decoder queue; the caller's own -> 0x%x", rc);
+  vq_alloc_fn own = (vq_alloc_fn)orig_sceVideodec2AllocateComputeQueue;
+  const char *whose = "the game's import";
+  if (!own)
+    own = (vq_alloc_fn)sceVideodec2AllocateComputeQueue, whose = "the agent's import";
+  int rc = own ? own(cfg, mem, out) : VQ_NONE;
+  LOG("video: no free decoder queue (%u made at VR start); the caller's own through %s -> 0x%x",
+      (u32)(g_vq[0].handle != 0) + (u32)(g_vq[1].handle != 0), own ? whose : "nothing (no address yet)", rc);
   return rc;
 }
 
@@ -35,7 +50,15 @@ static int vq_release(u64 q) {
       __atomic_store_n(&g_vq[i].used, 0, __ATOMIC_RELEASE);
       return 0;
     }
-  return sceVideodec2ReleaseComputeQueue(q);
+  vq_release_fn own = (vq_release_fn)orig_sceVideodec2ReleaseComputeQueue;
+  if (!own)
+    own = (vq_release_fn)sceVideodec2ReleaseComputeQueue;
+  int rc = own ? own(q) : VQ_NONE;
+  if (!own) {
+    static u32 n;
+    LOG_FIRST(n, 4, "video: release of queue 0x%lx with no address to call -> 0x%x", (unsigned long)q, rc);
+  }
+  return rc;
 }
 
 /* vr2.c, before the PS5 libraries load. AvPlayer (which games load at start) loads Videodec2 only

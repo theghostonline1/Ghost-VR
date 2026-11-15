@@ -438,6 +438,9 @@ float output_next(float scale, double app_ms, double comp_ms, double frame_ms, d
 float warp_strength(void);
 void render_size(const char *app, uint32_t *w, uint32_t *h);
 void render_probe_frame(uint64_t frames);
+/* the app's frame-loop calls (in = 0 on entry, 1 on return with rc), for the line when its frames stop */
+enum { PROBE_CALL_WAIT, PROBE_CALL_BEGIN, PROBE_CALL_END, PROBE_CALL_POLL, PROBE_CALL_N };
+void render_probe_call(int which, int out, int rc);
 void render_probe_start(void);
 
 /* config (/app0/ps5xr.ini) */

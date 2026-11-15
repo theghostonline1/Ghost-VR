@@ -150,6 +150,30 @@ static inline const struct fw_profile *fw_profile(unsigned version) {
       .av_record = 1,
     },
     {
+      /* From ivmreg's dumps (Discord private support, 11-11, TGOVR's own dump mode). Every library has
+       * 9.00's size and 9.00's code: the 27-28 bytes that differ per library are all outside the
+       * executable segments (build/version bytes). Its libSceVrHand is 9.60's 7.6 MB build, so no hand
+       * tracking. */
+      .version = 0x905, .name = "9.05",
+      .libs = {
+        {"libSceAgcDriver",141248,"650e9c585deb1d5bcba353a6d331e1d76bf5ee421d46b0d95d6e7e2ace9033ca"},
+        {"libSceAgc",366488,"d75cdd12bfd2588a702c96fefe224ceb7c0e8ca8ad77e1227d14af20315137ee"},
+        {"libSceHmd2",1891240,"b04ae793d911b6accffc0c569fc5a02edd0841f6708ef5870e6d3bdd811d9dc8"},
+        {"libSceVrTracker2",1352844,"81ad818ae30b23fa417108e6d542294708410803bfc8618c80c4e6315d347261"},
+        {"libSceVideoOut",244484,"eac4b62a226e1a82fc545571e019fcce66507d952cd54582d46cc5ba98f5162f"},
+      },
+      .hmd_sdk_plt = 0x118490, .hmd_shader_va = 0x194f00,
+      .hmd_sdk_orig = {0xff,0x25,0xc2,0x60,0x07,0},
+      .shader_src_dwords = 3526, .shader_out_dwords = 3878,
+      .vo_layout = 0x358c4, .vo_lookup = 0x102b0, .vo_release = 0x10270,
+      .vo_flags = {0x30018,0x3001c,0x30078,0x30078,0x30078},
+      .av = {
+        {0x4167dd,2,{0x74,0x2e},{0xeb,0x2e}},
+        {0x430964,5,{0x4c,0x89,0xef,0x4c,0x89},{0x45,0x31,0xff,0xeb,0x16}},
+      },
+      .av_record = 1,
+    },
+    {
       /* From marrinerwolverine's dumps. Every library has 9.00's size; every offset and both AV
        * sites match 9.00 byte for byte; only the library builds differ. Its libSceVrHand is
        * another, much larger build, not looked at yet, so no hand tracking. */
@@ -243,6 +267,30 @@ static inline const struct fw_profile *fw_profile(unsigned version) {
       .av = {
         {0x417532,2,{0x74,0x2e},{0xeb,0x2e}},
         {0x431b98,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
+      },
+      .av_record = 1,
+    },
+    {
+      /* From Cosmo099's dumps (Discord private support, 11-11, TGOVR's own dump mode). Every library has
+       * 11.40's size; derived from these files with astrovr/tools/fwprofile (sdkplt, shader, volayout,
+       * voexport, checked first against 9.05/9.00): SDK stub, shader, VideoOut layout, lookup, release and
+       * flag globals are 11.40's; the AV sites are checked by tests/fw. No hand tracking (11.40 has none). */
+      .version = 0x1100, .name = "11.00",
+      .libs = {
+        {"libSceAgcDriver",174016,"2e1d586a77d17133fc2bae0ca1701c7fdb333ef96381bdcb01f1a16e6265d5f8"},
+        {"libSceAgc",366552,"a6428a0ef58afc9b53d46ae9d4bdc33d2b99dad8518c4f93a1e07df1c6c3b4dc"},
+        {"libSceHmd2",1870808,"82009ee232d3866ed5abac0af4508c4c077d6609e33088dc5bd20bb35d609e32"},
+        {"libSceVrTracker2",1378556,"11ca91b527d1dac9231eb8d2f0d787a1157610cc3bd587d85582b88d74ecd1ba"},
+        {"libSceVideoOut",244964,"d7511aae0bb0cffd5a6ed31195d0baa411f200daeb6b3a03d2b5d9ba1554aae2"},
+      },
+      .hmd_sdk_plt = 0x112e00, .hmd_shader_va = 0x190f00,
+      .hmd_sdk_orig = {0xff,0x25,0xba,0x75,0x07,0},
+      .shader_src_dwords = 3526, .shader_out_dwords = 3878,
+      .vo_layout = 0x358d4, .vo_lookup = 0x10170, .vo_release = 0x10130,
+      .vo_flags = {0x3007c,0x30018,0x30080,0x30084,0x30088},
+      .av = {
+        {0x41733b,6,{0x0f,0x84,0xfd,0,0,0},{0x66,0x0f,0x1f,0x44,0,0}},
+        {0x431f68,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
       },
       .av_record = 1,
     },

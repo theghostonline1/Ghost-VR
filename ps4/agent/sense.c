@@ -131,13 +131,14 @@ int sense_read(int side, u64 time, struct sense_state *out) {
   memcpy(out->imu_gyro, raw + 0x20, 12);
   if (!g_s.registered[side] || !sceVrTracker2GetResult)
     return 1;
-  u8 gp[0x20], res[0x400] __attribute__((aligned(16)));
+  u8 gp[0x20], res[0xa0] __attribute__((aligned(16)));
   memset(gp, 0, sizeof gp);
   *(u32 *)(gp + 0x00) = 0x20;
   *(s32 *)(gp + 0x04) = h;
   u64 limit = now_us() + 24000; /* as CotM: no further ahead than now + 24 ms */
   *(u64 *)(gp + 0x10) = time > limit ? limit : time;
-  if (sceVrTracker2GetResult(gp, res) == 0 && *(u32 *)(res + 4)) {
+  /* on the agent's stack: the game's Move reads come on its own threads (vr2_tracker_result) */
+  if (vr2_tracker_result(gp, res, sizeof res) == 0 && *(u32 *)(res + 4)) {
     out->tracked = 1;
     memcpy(out->pos, res + 0x60, 12);
     memcpy(out->rot, res + 0x70, 16);
@@ -152,25 +153,31 @@ int sense_connected(int side) { return g_s.connected[side & 1]; }
 /* amp 0..1 for ms (0: until changed) */
 void sense_vibrate(int side, float amp, u32 ms) {
   s32 h = g_s.pad[side & 1];
-  if (h < 0 || !scePadSetVibration)
+  side &= 1;
+  if (h < 0 || !scePadVrControllerSetVibration)
     return;
   lock();
-  /* libScePad takes these only from a PS5 thread, and the game's Move calls come on its own: Beat
-   * Saber's rumble never reached the controllers (report 106, "vibration mode -> 0x80920003"). */
+  /* A Sense controller is pad type 3/4, and libScePad's DualSense setters refuse those
+   * (scePadSetVibrationMode/scePadSetVibration -> 0x80920003 in its handle check, sub_13e0 on 13.60:
+   * reports 235/244 and every Beat Saber run before). Its own setters take them:
+   * scePadVrControllerSetVibrationMode (Wf6-PNCyY20) and scePadVrControllerSetVibration
+   * (DGCwN1Lmmys, one intensity byte, an ioctl to the controller). Still from a PS5 thread. */
   ps5compat_borrow(1);
-  if (!g_s.vib_mode[side] && scePadSetVibrationMode) {
-    s32 rc = scePadSetVibrationMode(h, 2);
+  if (!g_s.vib_mode[side] && scePadVrControllerSetVibrationMode) {
+    s32 rc = scePadVrControllerSetVibrationMode(h, 2);
     static u32 nm;
-    LOG_FIRST(nm, 4, "sense: vibration mode (pad 0x%x) -> 0x%x", h, rc);
-    g_s.vib_mode[side] = rc == 0;
+    LOG_FIRST(nm, 4, "sense: vibration mode (Sense pad 0x%x, VR setter) -> 0x%x", h, rc);
+    g_s.vib_mode[side] = 1; /* once: the intensity call answers for itself */
   }
   amp = amp < 0 ? 0 : amp > 1 ? 1 : amp;
-  u8 m[2] = {(u8)(amp * 255), (u8)(amp * 255)};
-  s32 vrc = scePadSetVibration(h, m);
+  u8 m = (u8)(amp * 255);
+  s32 vrc = scePadVrControllerSetVibration(h, m);
   ps5compat_borrow(0);
-  static u32 nv;
+  static u32 nv, nok;
   if (vrc != 0)
-    LOG_FIRST(nv, 4, "sense: vibration (pad 0x%x, %u) -> 0x%x", h, m[0], vrc);
+    LOG_FIRST(nv, 4, "sense: vibration (Sense pad 0x%x, %u) -> 0x%x", h, m, vrc);
+  else if (m)
+    LOG_FIRST(nok, 2, "sense: vibration (Sense pad 0x%x, %u, %u ms) -> 0x0", h, m, ms);
   g_s.amp[side] = amp;
   g_s.amp_until[side] = amp > 0 && ms ? now_us() + (u64)ms * 1000 : 0;
   unlock();

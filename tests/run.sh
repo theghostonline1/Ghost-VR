@@ -43,6 +43,33 @@ cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$
 sed -n '/^static u8 g_mod_in/,/^\/\* A game PRX loaded later/p' $a/system.c | sed '$d' > "$out/sysmodule_src.inc"
 cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -I"$out" -Icore -o "$out/test_sysmodule" \
     tests/ps4/test_sysmodule.c && "$out/test_sysmodule" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# TGOVR's Sense rumble (sense.c) against libScePad's 13.60 handle rule: the 0.9.17 code reproduces
+# reports 235/244's 0x80920003, the VR setters rumble
+awk '/^void sense_vibrate\(/,/^}/' $a/sense.c > "$out/sense_new.inc"
+git show 2379bb1:ps4/agent/sense.c | awk '/^void sense_vibrate\(/,/^}/' > "$out/sense_old.inc"
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_sense_rumble" \
+    tests/ps4/test_sense_rumble.c && "$out/test_sense_rumble" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# TGOVR's direct memory hooks (vr2.c) on Skyrim VR's start (report 265): 0.9.17 answered a fixed slot from the
+# extra segment (reproduced), now a slot stays in its range and the log names the holder
+awk '/^#define RESERVE_SIZE/,/^\/\* A7, Tetris Effect/' $a/vr2.c | sed '$d' > "$out/dmem_new.inc"
+git show 2379bb1:ps4/agent/vr2.c | awk '/^#define RESERVE_SIZE/,/^\/\* A7, Tetris Effect/' | sed '$d' > "$out/dmem_old.inc"
+for m in OLD NEW; do
+  cc -arch x86_64 -std=gnu11 -O1 -g -w -D$m -fsanitize=address,undefined -I"$out" -o "$out/test_dmem_slot_$m" \
+      tests/ps4/test_dmem_slot.c && "$out/test_dmem_slot_$m" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+done
+# TGOVR's decoder queues (video.c) when the game loads Videodec2 after VR started (222/280): 0.9.17 called
+# the unresolved agent import (address 0, reproduced), now the game's own function or an error
+awk '/^typedef int \(\*vq_alloc_fn\)/,/^\/\* vr2.c, before the PS5 libraries load/' $a/video.c | sed '$d' > "$out/video_new.inc"
+git show 2379bb1:ps4/agent/video.c | awk '/^static int vq_alloc\(/,/^\/\* vr2.c, before the PS5 libraries load/' | sed '$d' > "$out/video_old.inc"
+for m in OLD NEW; do
+  cc -arch x86_64 -std=gnu11 -O1 -g -w -D$m -fsanitize=address,undefined -I"$out" -o "$out/test_video_queue_$m" \
+      tests/ps4/test_video_queue.c && "$out/test_video_queue_$m" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+done
+# TGOVR's VrTracker2 calls on the agent's own stack (vr2.c): L.A. Noire's SubmitThread ran out (227/228);
+# a 64 KB thread runs a 240 KB call through it (no ASan: it can't follow a stack switch)
+awk '/^__attribute__\(\(noinline\)\) int vr2_on_agent_stack\(/,/^}/' $a/vr2.c > "$out/agent_stack.inc"
+cc -arch x86_64 -std=gnu11 -O1 -g -w -I"$out" -o "$out/test_agent_stack" tests/ps4/test_agent_stack.c && \
+    "$out/test_agent_stack" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # TGOVR's PS Camera pictures (camera.c) read back with Dreams' MmTracker maths (research/07)
 { sed -n '/^#define CAM_HANDLE/,/^s32 h_sceCameraIsAttached/p' $a/camera.c | sed '$d'
   awk '/^s32 h_sceCameraGetCalibrationData\(/,/^}/' $a/camera.c; } > "$out/camera_src.inc"
@@ -85,6 +112,16 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         { grep -E 'FAIL|wrong' "$out/pc_layers_warp.txt" | head -20; tail -5 "$out/pc_layers_warp.log"; fail=1; }
 else
     echo "pc_layers: skipped (no Vulkan loader under $vk)"
+fi
+# OpenComposite under Wine (tests/oc): an OpenVR 2.15.6 client (Steam HL:A's shape, MSVC struct returns) against our
+# openvr_api.dll and a stand-in OpenXR runtime, D3D11 through DXVK. Skipped without the built DLL
+# (pc/opencomposite/build.sh) or Wine + DXVK under ~/.local/opt (tests/oc/run.sh says where they come from).
+oc_wine=${GVR_WINE:-$HOME/.local/opt/wine-11.0_1/Wine Stable.app/Contents/Resources/wine}
+if [ -f pc/opencomposite/out/openvr_api.dll ] && [ -x "$oc_wine/bin/wine" ]; then
+    OC_TEST_OUT="$out/oc" tests/oc/run.sh >"$out/oc.txt" 2>&1 && echo "oc: $(tail -1 "$out/oc.txt")" ||
+        { grep -E 'FAIL|missing' "$out/oc.txt" | head -20; fail=1; }
+else
+    echo "oc: skipped (no pc/opencomposite/out/openvr_api.dll or no Wine at $oc_wine)"
 fi
 # The app: catalog rules, VR method detection over tests/app/samples, the entry and tile data, the
 # R.E.A.L. VR, UEVR and community-mod install steps, and the shell title's real start-up code against entry.ini files (needs

@@ -839,7 +839,7 @@ static void sess_cadence(ps5xr_session *s, uint64_t latency)
     }
 }
 
-static XrResult XRAPI_CALL x_WaitFrame(XrSession session, const XrFrameWaitInfo *wait, XrFrameState *fs)
+static XrResult x_WaitFrame_body(XrSession session, const XrFrameWaitInfo *wait, XrFrameState *fs)
 {
     (void)wait;
     ps5xr_session *s = sess_get(session);
@@ -912,7 +912,15 @@ static XrResult XRAPI_CALL x_WaitFrame(XrSession session, const XrFrameWaitInfo 
     return XR_SUCCESS;
 }
 
-static XrResult XRAPI_CALL x_BeginFrame(XrSession session, const XrFrameBeginInfo *info)
+static XrResult XRAPI_CALL x_WaitFrame(XrSession session, const XrFrameWaitInfo *wait, XrFrameState *fs)
+{
+    render_probe_call(PROBE_CALL_WAIT, 0, 0);
+    const XrResult rc = x_WaitFrame_body(session, wait, fs);
+    render_probe_call(PROBE_CALL_WAIT, 1, rc);
+    return rc;
+}
+
+static XrResult x_BeginFrame_body(XrSession session, const XrFrameBeginInfo *info)
 {
     (void)info;
     ps5xr_session *s = sess_get(session);
@@ -931,9 +939,17 @@ static XrResult XRAPI_CALL x_BeginFrame(XrSession session, const XrFrameBeginInf
     return XR_SUCCESS;
 }
 
+static XrResult XRAPI_CALL x_BeginFrame(XrSession session, const XrFrameBeginInfo *info)
+{
+    render_probe_call(PROBE_CALL_BEGIN, 0, 0);
+    const XrResult rc = x_BeginFrame_body(session, info);
+    render_probe_call(PROBE_CALL_BEGIN, 1, rc);
+    return rc;
+}
+
 static XrResult end_frame(ps5xr_session *s, const XrFrameEndInfo *info);
 
-static XrResult XRAPI_CALL x_EndFrame(XrSession session, const XrFrameEndInfo *info)
+static XrResult x_EndFrame_body(XrSession session, const XrFrameEndInfo *info)
 {
     ps5xr_session *s = sess_get(session);
     if (!s)
@@ -991,6 +1007,14 @@ static XrResult XRAPI_CALL x_EndFrame(XrSession session, const XrFrameEndInfo *i
         s->tm_t0 = t_out;
     }
     return r;
+}
+
+static XrResult XRAPI_CALL x_EndFrame(XrSession session, const XrFrameEndInfo *info)
+{
+    render_probe_call(PROBE_CALL_END, 0, 0);
+    const XrResult rc = x_EndFrame_body(session, info);
+    render_probe_call(PROBE_CALL_END, 1, rc);
+    return rc;
 }
 
 static XrResult end_frame(ps5xr_session *s, const XrFrameEndInfo *info)

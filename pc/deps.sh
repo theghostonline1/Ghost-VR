@@ -71,6 +71,11 @@ if [ ! -d refs/OpenComposite ]; then
     git -C refs/OpenComposite submodule update --init --quiet libs/glm libs/openxr-sdk
     git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0001-opencomposite-ps5.patch"
 fi
+# 0002: OpenVR 2.12/2.15 interfaces (Steam's Half-Life: Alyx asks IVRSystem_026). Also lands on a checkout made
+# before it existed; a build directory configured before it has to be removed (its generated interfaces are old)
+if [ ! -f refs/OpenComposite/OpenVRHeaders/openvr-2.15.6.h ]; then
+    git -C refs/OpenComposite apply --whitespace=nowarn "$PWD/opencomposite/patches/0002-openvr-2.15.patch"
+fi
 
 # The Wine runtime of Playden's kit 0.12 (prospero-win f729534, github.com/leolobato/prospero-win):
 # v0.2.0's plus the memory fixes a game this size needs (patches 0603 and 0982). Its lib/ and share/ only.

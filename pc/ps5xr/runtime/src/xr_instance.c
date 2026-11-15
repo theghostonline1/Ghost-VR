@@ -267,7 +267,7 @@ void inst_push_event(ps5xr_instance *inst, const void *event, size_t size)
     pthread_mutex_unlock(&inst->lock);
 }
 
-static XrResult XRAPI_CALL x_PollEvent(XrInstance instance, XrEventDataBuffer *data)
+static XrResult poll_event_body(XrInstance instance, XrEventDataBuffer *data)
 {
     ps5xr_instance *inst = inst_get(instance);
     if (!inst)
@@ -294,6 +294,14 @@ static XrResult XRAPI_CALL x_PollEvent(XrInstance instance, XrEventDataBuffer *d
     inst->event_count--;
     pthread_mutex_unlock(&inst->lock);
     return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_PollEvent(XrInstance instance, XrEventDataBuffer *data)
+{
+    render_probe_call(PROBE_CALL_POLL, 0, 0);
+    const XrResult rc = poll_event_body(instance, data);
+    render_probe_call(PROBE_CALL_POLL, 1, rc);
+    return rc;
 }
 
 /* -- paths ------------------------------------------------------------------- */
@@ -991,6 +999,52 @@ static void probe_tell(const char *message)
     (void)sceKernelSendNotificationRequest(0, &request, sizeof request, 0);
 }
 
+/* What the app's frame loop last did. I Expect You To Die (240) and Virtual Virtual Reality (239) stopped
+ * at frame 3 of the session OpenComposite made after "Restarting session for inputs", at every size the
+ * learner tried, and the log couldn't say whether the app still called in or sat inside one of ours. */
+static struct {
+    volatile uint64_t calls, in_us, out_us;
+    volatile int rc, inside;
+} probe_calls[PROBE_CALL_N];
+
+void render_probe_call(int which, int out, int rc)
+{
+    if (which < 0 || which >= PROBE_CALL_N)
+        return;
+    const uint64_t now = psvr2_now_us();
+    if (!out) {
+        probe_calls[which].calls++;
+        probe_calls[which].in_us = now;
+        probe_calls[which].inside = 1;
+    } else {
+        probe_calls[which].out_us = now;
+        probe_calls[which].rc = rc;
+        probe_calls[which].inside = 0;
+    }
+}
+
+static void probe_calls_line(uint64_t now)
+{
+    static const char *const names[PROBE_CALL_N] = {"xrWaitFrame", "xrBeginFrame", "xrEndFrame", "xrPollEvent"};
+    char line[600];
+    size_t n = 0;
+    for (int k = 0; k < PROBE_CALL_N && n < sizeof line; k++) {
+        const uint64_t in = probe_calls[k].in_us, out = probe_calls[k].out_us;
+        n += (size_t)snprintf(line + n, sizeof line - n, "%s%s %llu calls, ", k ? "; " : "", names[k],
+                              (unsigned long long)probe_calls[k].calls);
+        if (n >= sizeof line)
+            break;
+        if (probe_calls[k].inside)
+            n += (size_t)snprintf(line + n, sizeof line - n, "inside one for %.1f s", (double)(now - in) / 1e6);
+        else if (out)
+            n += (size_t)snprintf(line + n, sizeof line - n, "last returned %d %.1f s ago", probe_calls[k].rc,
+                                  (double)(now - out) / 1e6);
+        else
+            n += (size_t)snprintf(line + n, sizeof line - n, "never");
+    }
+    XRLOG("render: where the app was when its frames stopped: %s; headset %s", line, psvr2_worn() ? "worn" : "off");
+}
+
 /* Frames that stop for 20 s with the headset worn at any point of the launch, or none in the first 60 s
  * of the session: this size failed
  * (the game hangs; the player closes it, and the next launch tries smaller). */
@@ -1027,10 +1081,13 @@ static void *probe_watch(void *arg)
             probe_write(probe.app, &r);
             XRLOG("render: \"%s\" stopped rendering at %ux%u (frame %lu, headset worn): the next launch tries smaller",
                   probe.app, probe.w, probe.h, (unsigned long)probe.frames);
+            probe_calls_line(now);
             /* RE2's first launch at the full size ran out of graphics memory and showed black (11-08): the
-             * player otherwise waits on a black headset with no word of what to do. */
-            probe_tell("This game ran out of graphics memory at this level of detail. Close it and start it "
-                       "again: Ghost VR remembers a smaller size for it.");
+             * player otherwise waits on a black headset with no word of what to do. Only what was seen,
+             * though: frames stopping is all PS5XR knows (I Expect You To Die's tester took the old
+             * "ran out of graphics memory" for the cause, report 240, where nothing ran out). */
+            probe_tell("This game stopped sending pictures to the headset. Close it and start it again: Ghost VR "
+                       "tries a smaller picture size for it next time.");
         }
         pthread_mutex_unlock(&probe.lock);
     }

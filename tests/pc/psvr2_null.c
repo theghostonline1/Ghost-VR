@@ -192,3 +192,17 @@ void psvr2_direct_memory(uint64_t *pool, uint64_t *allocated, uint64_t *largest_
 {
     *pool = *allocated = *largest_free = 0;
 }
+
+/* Eye gaze and hand tracking (psvr2.h since 0.9.17's WiVRn work): the null headset has neither. */
+int psvr2_gaze(psvr2_pose *out)
+{
+    (void)out;
+    return 0;
+}
+int psvr2_hands_supported(void) { return 0; }
+void psvr2_hands_enable(int on) { (void)on; }
+int psvr2_hand_joints(int side, uint64_t time_us, psvr2_hand *out)
+{
+    (void)side, (void)time_us, (void)out;
+    return 0;
+}

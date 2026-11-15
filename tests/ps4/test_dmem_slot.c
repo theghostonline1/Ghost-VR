@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// TGOVR's direct memory hooks (vr2.c, the reserve through sceKernelMemoryPoolExpand, extracted by run.sh)
+// on a simulated direct memory set up as Skyrim VR's start was (report 265, 13.20, 5468 MB): the game
+// asks for 2 MB at exactly 0x200000-0x400000 and that slot is already in use. 0.9.17's code (built with
+// -DOLD from 2379bb1) answered with a block from the extra segment, 0x4155c00000, outside the range the
+// game asked for (the console logged exactly that, then the game died). Now a slot keeps the kernel's
+// answer and the log names the holder; a slot in TGOVR's own PS VR2 hold gets the hold back; a request
+// for the whole range still goes to the extra segment as before.
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+typedef unsigned char u8;
+typedef unsigned int u32;
+typedef int s32;
+typedef long s64;
+typedef unsigned long u64;
+
+static int fails;
+#define EXPECT(what, cond) do { if (!(cond)) { printf("FAIL %s\n", what); fails++; } else printf("ok   %s\n", what); } while (0)
+
+/* ---- direct memory: the game's range and the SISR segment after it (offset 0x4000000000 + size) ---- */
+#define TOTAL 0x155c00000ul /* 5468 MB */
+#define EBUSY_ (int)0x80020023
+static struct blk { s64 a, b; int type; } g_used[256];
+static int g_n;
+static int seg_ok(s64 a, s64 b) {
+  return (a >= 0 && b <= (s64)TOTAL) || (a >= 0x4000000000l + (s64)TOTAL && b <= 0x4000000000l + (s64)TOTAL + 0x20000000l);
+}
+static int busy(s64 a, s64 b) {
+  for (int i = 0; i < g_n; i++)
+    if (g_used[i].a < b && g_used[i].b > a) return 1;
+  return 0;
+}
+static int sim_alloc(s64 start, s64 end, size_t len, size_t align, int type, s64 *phys) {
+  if (!align) align = 0x4000;
+  for (s64 a = (start + (s64)align - 1) & ~((s64)align - 1); a + (s64)len <= end; a += (s64)align)
+    if (seg_ok(a, a + (s64)len) && !busy(a, a + (s64)len)) {
+      g_used[g_n++] = (struct blk){a, a + (s64)len, type};
+      *phys = a;
+      return 0;
+    }
+  return EBUSY_;
+}
+static int sim_release(s64 a, size_t len) {
+  for (int i = 0; i < g_n; i++)
+    if (g_used[i].a == a && g_used[i].b == a + (s64)len) { g_used[i] = g_used[--g_n]; return 0; }
+  return -1;
+}
+static int sim_query(s64 at, int flags, void *info, size_t size) {
+  s64 *q = info, best = -1;
+  for (int i = 0; i < g_n; i++)
+    if (g_used[i].b > at && (best < 0 || g_used[i].a < g_used[best].a)) best = i;
+  if (best < 0) return EBUSY_;
+  q[0] = g_used[best].a, q[1] = g_used[best].b, q[2] = g_used[best].type;
+  return 0;
+}
+static size_t orig_sceKernelGetDirectMemorySize_f(void) { return TOTAL; }
+static void *orig_sceKernelGetDirectMemorySize = orig_sceKernelGetDirectMemorySize_f;
+static void *orig_sceKernelAllocateDirectMemory = sim_alloc;
+static int pool_expand(s64 s, s64 e, size_t len, size_t align, s64 *phys) { return sim_alloc(s, e, len, align, 0, phys); }
+static void *orig_sceKernelMemoryPoolExpand = pool_expand;
+#define CALL_ORIG(type, name, ...) (((type)orig_##name)(__VA_ARGS__))
+static size_t sceKernelGetDirectMemorySize(void) { return TOTAL; }
+static int sceKernelAllocateDirectMemory(s64 s, s64 e, size_t l, size_t al, int t, s64 *p) { return sim_alloc(s, e, l, al, t, p); }
+static int sceKernelReleaseDirectMemory(s64 a, size_t l) { return sim_release(a, l); }
+static int (*sceKernelDirectMemoryQuery)(s64, int, void *, size_t) = sim_query;
+static int sceKernelMapDirectMemory(void **va, size_t len, int prot, int flags, s64 phys, size_t align) {
+  static char space[1]; *va = space; return 0;
+}
+static int sceKernelMunmap(void *va, size_t len) { return 0; }
+static int sceKernelAvailableDirectMemorySize(s64 s, s64 e, size_t al, s64 *p, size_t *sz) { *p = 0, *sz = TOTAL; return 0; }
+#define memset(p, v, n) ((void)0) /* the simulated mapping holds no bytes */
+
+static char g_log[8192];
+static void LOG(const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  size_t n = strlen(g_log);
+  vsnprintf(g_log + n, sizeof g_log - n, fmt, ap);
+  va_end(ap);
+  strncat(g_log, "\n", sizeof g_log - strlen(g_log) - 1);
+}
+#define LOG_FIRST(counter, n, ...) do { if ((counter) < (n)) { (counter)++; LOG(__VA_ARGS__); } } while (0)
+#define PROFILE_NO_RESERVE 0x1
+#define PROFILE_TAKE_BACK 0x2
+static u32 vr_profile(void) { return 0; }
+static struct { int hands; } tgovr_hdr = {1};
+static u64 vr2_module_of(u64 from, const char **mod) { *mod = "eboot.bin"; return 0; }
+
+#ifdef OLD
+#include "dmem_old.inc"
+#else
+#include "dmem_new.inc"
+#endif
+
+static void setup(void) {
+  g_n = 0, g_log[0] = 0;
+  memset(&g_res, 0, sizeof g_res);
+  g_used[g_n++] = (struct blk){0x0, 0x400000, 0}; /* the slot's holder: in use before the game's first ask */
+  vr2_reserve();
+}
+
+int main(void) {
+  setup();
+  EXPECT("reserve at the extra segment's top, as 265 logged", g_res.hidden && g_res.phys == 0x4161c00000l);
+  EXPECT("PS VR2 hold at 0x153c00000, hand hold at 0x14fc00000", g_res.keep == 0x153c00000l && g_res.hand_keep == 0x14fc00000l);
+  s64 phys = 0;
+  g_log[0] = 0;
+  int rc = h_sceKernelAllocateDirectMemory(0x200000, 0x400000, 0x200000, 0x200000, 0, &phys);
+  printf("slot 0x200000: rc 0x%x phys 0x%lx\n%s", rc, phys, g_log);
+#ifdef OLD
+  EXPECT("0.9.17: the slot is answered from the extra segment at 0x4155c00000 (265's line)", rc == 0 && phys == 0x4155c00000l);
+  printf("%s: dmem slot (0.9.17 reproduces 265) %d failures\n", fails ? "FAIL" : "PASS", fails);
+  return fails != 0;
+#else
+  EXPECT("a slot keeps the kernel's answer", rc == EBUSY_);
+  EXPECT("nothing handed outside the range", !(phys && (phys < 0x200000 || phys >= 0x400000)));
+  EXPECT("the log names the holder", strstr(g_log, "in use there 0x0-0x400000 (4096 KB, type 0)") != 0);
+  rc = h_sceKernelAllocateDirectMemory(0x400000, 0x600000, 0x200000, 0x200000, 0, &phys);
+  EXPECT("the next free slot works", rc == 0 && phys == 0x400000);
+
+  /* a slot inside TGOVR's own PS VR2 hold: the hold goes back and the game gets its slot */
+  g_log[0] = 0;
+  rc = h_sceKernelAllocateDirectMemory(0x154000000l, 0x154010000l, 0x10000, 0x10000, 3, &phys);
+  printf("slot in the hold: rc 0x%x phys 0x%lx\n%s", rc, phys, g_log);
+  EXPECT("slot in the PS VR2 hold: named, hold given back, slot allocated",
+         rc == 0 && phys == 0x154000000l && g_res.keep == 0 && strstr(g_log, "= the PS VR2 hold"));
+
+  /* the whole range, nothing left in it: the extra segment, as before */
+  setup();
+  g_used[g_n++] = (struct blk){0x400000, 0x14fc00000l, 0}; /* the game's memory is all in use */
+  g_log[0] = 0;
+  rc = h_sceKernelAllocateDirectMemory(0, (s64)TOTAL, 0x10000, 0x10000, 3, &phys);
+  printf("whole range: rc 0x%x phys 0x%lx\n%s", rc, phys, g_log);
+  EXPECT("a whole-range request still spills to the extra segment", rc == 0 && phys >= 0x4155c00000l && phys < 0x4161c00000l);
+  EXPECT("the spill line carries the asked range", strstr(g_log, "allocation (0x0-0x155c00000, type 3") != 0);
+
+  printf("%s: dmem slot %d failures\n", fails ? "FAIL" : "PASS", fails);
+  return fails != 0;
+#endif
+}

@@ -31,6 +31,8 @@ void vr2_notify(const char *msg);
 int waitprof_enter(int fn, u64 from, u64 up, u64 arg);
 void waitprof_leave(int slot);
 void waitprof_stalls(u64 min_us, const char *why);
+/* sceVrTracker2GetResult on the agent's own stack, one caller at a time; first n bytes of the result */
+int vr2_tracker_result(const void *param, void *out, size_t n);
 int vr2_tracking_live(void); /* PS VR2's head tracking has started (the VR thread runs) */
 void flip_trace_report(void); /* system.c: the flip events the game got, for a stall report */
 

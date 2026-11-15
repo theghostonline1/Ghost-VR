@@ -157,6 +157,9 @@ static const export_sig_t klibSceVrTracker2Exports_1000[] = {
 };
 static const export_anchor_t klibSceVrTracker2Anchor_1000 = {0x11aa7d, "MININLIERS-FOR-MULTICAMSTRICTGRAVITYBOOT"};
 static const export_sig_t klibSceHmd2Exports_900[] = {
+  {"sceHmd2GazeGetResult", 0x35ec0},
+  {"sceHmd2InternalGazeStart", 0x31870},
+  {"sceHmd2InternalGazeStop", 0x31890},
   {"sceHmd2Initialize", 0x2a310},
   {"sceHmd2Open", 0x2a3d0},
   {"sceHmd2GetDeviceInformation", 0x2a820},
