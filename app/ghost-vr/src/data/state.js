@@ -23,7 +23,7 @@ const DEFAULTS = {
   swapped: [],         // PS4 games whose Move controllers go to the other hands (data/tgovr.js)
   sent: [],            // reports this console sent, newest first: {id, key}, so the player can delete them
   custom: [],          // games the player added that the catalog doesn't list: {k: 'pc:<slug>', n, t}
-  prefs: {sounds: true, vibration: true, motion: true, lightBar: true, music: false, installTo: 'data', guide: true, tvSound: false},
+  prefs: {sounds: true, vibration: true, motion: true, lightBar: true, music: false, installTo: 'data', howTo: false, tvSound: false},
 };
 
 function read() {

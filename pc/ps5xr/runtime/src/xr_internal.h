@@ -449,5 +449,6 @@ const char *cfg_str(const char *key, const char *def);
 
 /* debug server */
 void debug_start(void);
+void debug_stop(void); /* x_DestroyInstance: joins the debug server, the runtime may be unloaded next */
 ps5xr_session *debug_session(void);
 void debug_set_session(ps5xr_session *s);

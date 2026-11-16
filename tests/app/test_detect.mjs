@@ -95,6 +95,21 @@ const REPORTS = [
   ['Robinson, bin/', 'openvr', 'Robinson: The Journey', {'bin/win_x64/Robinson.exe': 50000000,
     'bin/win_x64/openvr_api.dll': 600000, 'tools/bin/Other.exe': 90000000}, 'bin/win_x64/Robinson.exe'],
 ];
+// Report 255 (Time Machine VR): the game one folder down, so Unreal's OpenVR DLL is 7 deep; it got UEVR
+// over a native OpenVR game. And a native game whose VR DLL isn't there gets no method, never UEVR.
+for (const [what, hint, spec, method, exe] of [
+  ['report 255 Time Machine VR', 'openvr', {'game/Nautilus/Binaries/Win64/Nautilus-Win64-Shipping.exe': 44181504,
+    'game/Engine/Binaries/ThirdParty/OpenVR/OpenVRv1_0_16/Win64/openvr_api.dll': 600000, 'steam_api64.dll': 1},
+    'openvr', 'game/Nautilus/Binaries/Win64/Nautilus-Win64-Shipping.exe'],
+  ['native OpenVR, no DLL', 'openvr', {'Game/Binaries/Win64/Game-Win64-Shipping.exe': 1, 'Engine/Content/x.pak': 1}, null, null],
+  ['flat Unreal, no catalog type', null, {'Game/Binaries/Win64/Game-Win64-Shipping.exe': 1, 'Engine/Content/x.pak': 1}, 'uevr',
+    'Game/Binaries/Win64/Game-Win64-Shipping.exe'],
+]) {
+  const found = await detectGame('', tree(spec), hint, null, null, what);
+  const ok = found.method === method && found.exe === exe;
+  if (!ok) failed += 1;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${what} -> ${found.method} ${found.exe}`);
+}
 for (const [what, hint, name, spec, exe] of REPORTS) {
   const found = await detectGame('', tree(spec), hint, null, null, name);
   const ok = found.exe === exe;

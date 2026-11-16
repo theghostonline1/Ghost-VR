@@ -270,6 +270,23 @@ function newestIn(root, sub, pattern) {
   return best?.path || null;
 }
 
+/** REFramework's VR, OpenXR, error and warning lines, the first time each says something (a repeat only counts). */
+export function refwVrLines(path, bytes = 64 * 1024) {
+  let text;
+  try { text = FileSystem.readFile(path); } catch { return null; }
+  if (!text) return null;
+  const seen = new Map();
+  for (const line of String(text).split('\n')) {
+    if (!/\[VR\]|VR::|VR: |OpenXR|openxr|\[error\]|\[warning\]|\[critical\]/.test(line)) continue;
+    const key = line.replace(/^\[[^\]]*\] /, '');
+    const was = seen.get(key);
+    if (was) was.count += 1;
+    else seen.set(key, {line, count: 1});
+  }
+  const out = [...seen.values()].map(({line, count}) => (count > 1 ? `${line}  (x${count})` : line)).join('\n');
+  return out ? out.slice(0, bytes) : null;
+}
+
 /** What the run was made of: versions, firmware and the game. */
 function context(game, extra = []) {
   let device = {};
@@ -295,11 +312,28 @@ function pcLogs(entry) {
   if (runtime) add('ps5xr.ini', `/data/ghostvr/runtime/${runtime}/pcvr/ps5xr.ini`, 64 * 1024);
   if (dir) {
     add('reframework.log', `${exeDir}/re2_framework_log.txt`);
+    // Every VR line of REFramework's whole log, each once with its count: reframework.log keeps only its head and
+    // tail, and on HAKIM's 9.00 console (254-264, black screen, "Failed to get primary camera!" in the tail) the
+    // cut took out exactly the VR start (11-15: the same game, build and settings reach the title screen here).
+    const vr = refwVrLines(`${exeDir}/re2_framework_log.txt`);
+    if (vr) logs['reframework-vr.txt'] = vr;
     add('bepinex.log', `${exeDir}/BepInEx/LogOutput.log`);
     add('install.json', `${dir}/ghostvr.json`, 64 * 1024);
     const deep = exeDir !== dir && exeDir.startsWith(`${dir}/`);
     const files = [...listing(dir), ...(deep ? listing(exeDir, 0, `${exeDir.slice(dir.length + 1)}/`) : [])];
     if (files.length) logs['files.txt'] = files.join('\n');
+    // A Unity game's VR plugins and the XR subsystems it registers: Paper Beast and Until You Fall (reports 282,
+    // 283) started without VR, opened neither OpenVR nor OpenXR and said nothing why; files.txt stops two levels
+    // down, above <Game>_Data/Plugins and UnitySubsystems.
+    const data = exe ? `${exeDir}/${stemOf(exe)}_Data` : null;
+    if (data && list(data).length) {
+      const unity = [...listing(`${data}/Plugins`, 1, 'Plugins/'), ...listing(`${data}/UnitySubsystems`, 1, 'UnitySubsystems/')];
+      for (const sub of list(`${data}/UnitySubsystems`)) {
+        const text = sub.isDirectory && headAndTail(`${data}/UnitySubsystems/${sub.name}/UnitySubsystemsManifest.json`, 4096);
+        if (text) unity.push(`--- UnitySubsystems/${sub.name}/UnitySubsystemsManifest.json`, text);
+      }
+      if (unity.length) logs['unity.txt'] = unity.join('\n');
+    }
   }
   if (user) {
     add('uevr.log', exe ? `${user}/AppData/Roaming/UnrealVRMod/${stemOf(exe)}/log.txt` : null);
@@ -321,7 +355,7 @@ export function collectLogs(game, failed) {
     const logs = {'app.log': app, 'context.txt': context(game, [`install ${failed.source} stopped: ${failed.error}`,
       ...(failed.detail?.path ? [`folder ${failed.detail.path}`] : [])])};
     // What the folder held: report 79 said "No VR files in /mnt/usb0/pcvr/RE2" and nothing showed why.
-    const files = failed.detail?.path ? listing(failed.detail.path, 2) : [];
+    const files = failed.detail?.path ? listing(failed.detail.path, 4) : []; // 4: report 294 stopped at Binaries/
     if (files.length) logs['files.txt'] = files.join('\n');
     return {logs, install: true};
   }
@@ -372,7 +406,9 @@ export const LOG_ABOUT = {
   'opencomposite.log': 'OpenComposite’s log (OpenVR games).',
   'ps5xr.ini': 'The VR runtime’s settings file.',
   'reframework.log': 'REFramework’s log (RE Engine games).',
+  'reframework-vr.txt': 'REFramework’s VR and error lines from its whole log (RE Engine games).',
   'uevr.log': 'UEVR’s log (Unreal games).',
+  'unity.txt': 'A Unity game’s plugin files and the VR systems it lists (Unity games).',
 };
 export const ALWAYS_SENT = 'context.txt';
 

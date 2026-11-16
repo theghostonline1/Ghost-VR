@@ -49,6 +49,11 @@ awk '/^void sense_vibrate\(/,/^}/' $a/sense.c > "$out/sense_new.inc"
 git show 2379bb1:ps4/agent/sense.c | awk '/^void sense_vibrate\(/,/^}/' > "$out/sense_old.inc"
 cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_sense_rumble" \
     tests/ps4/test_sense_rumble.c && "$out/test_sense_rumble" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# TGOVR's Aim (aim.c) on a console whose special port has a racing wheel: the game gets the wheel's
+# port while it is in, the Aim from the Sense controllers when the port is empty (0.9.20 hid wheels)
+sed -n '/^#define PAD_PORT_SPECIAL/,$p' $a/aim.c > "$out/aim_src.inc"
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_aim_special" \
+    tests/ps4/test_aim_special.c && "$out/test_aim_special" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # TGOVR's direct memory hooks (vr2.c) on Skyrim VR's start (report 265): 0.9.17 answered a fixed slot from the
 # extra segment (reproduced), now a slot stays in its range and the log names the holder
 awk '/^#define RESERVE_SIZE/,/^\/\* A7, Tetris Effect/' $a/vr2.c | sed '$d' > "$out/dmem_new.inc"
@@ -110,6 +115,40 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
     ASAN_OPTIONS=detect_leaks=0 "$out/pc_layers" >"$out/pc_layers_warp.txt" 2>"$out/pc_layers_warp.log" &&
         echo "pc_layers (warp): $(tail -1 "$out/pc_layers_warp.txt")" ||
         { grep -E 'FAIL|wrong' "$out/pc_layers_warp.txt" | head -20; tail -5 "$out/pc_layers_warp.log"; fail=1; }
+    # A game that frees the runtime and loads it again (research/10 4.1, tests/pc/test_reload.c): the
+    # runtime as its own image under a stand-in ntdll folder, through prospero-win's pw_wine_dl rules
+    # (remote/tests/pw_dl_sim.c), with its real debug server. Pinned (bridge init, as on the console)
+    # and not pinned must both pass; 0.9.18's debug server not pinned must fail, or the test is blind.
+    rl="$out/reload"
+    rm -rf "$rl" && mkdir -p "$rl/now/x86_64-unix" "$rl/old/x86_64-unix"
+    reload_image() { # $1 the debug server's source, $2 the image
+        cc -std=gnu11 -O1 -g -w -dynamiclib -DPS5XR_HOSTED=1 -DPSVR2_NULL_DEBUG_SERVER -I$rt -Itests/pc -Icore \
+            -Iremote/backend -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -install_name @rpath/wineopenxr.so \
+            -o "$2" $rt/xr_instance.c $rt/xr_session.c $rt/xr_input.c $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_log.c \
+            $rt/xr_tv.c "$1" tests/pc/psvr2_null.c tests/pc/reload_bridge.c remote/tests/mac_runtime/bridge_sim.c \
+            core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 | grep -v 'ld: warning' || true
+    }
+    reload_run() { # $1 name, $2 image folder; the rest is the environment
+        local name=$1 dir=$2
+        shift 2
+        env "$@" WINE_PS5_NTDLL_DIR="$dir" PW_PS5XR_DEBUG_PORT=$((19330 + $$ % 400)) "$out/test_reload" >"$rl/$name.log" 2>&1
+    }
+    cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Iremote/backend -Ipc/ps5xr/third_party/openxr/include \
+        -o "$out/test_reload" tests/pc/test_reload.c remote/tests/pw_dl_sim.c -Wl,-export_dynamic 2>&1 | grep -v 'ld: warning' || true
+    reload_image $rt/xr_debug.c "$rl/now/x86_64-unix/wineopenxr.so"
+    for m in pinned unpinned; do
+        if [ $m = pinned ]; then reload_run $m "$rl/now"; else reload_run $m "$rl/now" GV_SIM_NO_PIN=1; fi &&
+            echo "reload ($m): $(grep 'test_reload: PASS' "$rl/$m.log")" || { grep 'test_reload' "$rl/$m.log"; fail=1; }
+        rm -f "$rl/now/x86_64-unix/"wineopenxr.so.image*
+    done
+    if git show aa64454:pc/ps5xr/runtime/src/xr_debug.c >"$rl/xr_debug_0918.c" 2>/dev/null; then
+        reload_image "$rl/xr_debug_0918.c" "$rl/old/x86_64-unix/wineopenxr.so"
+        if reload_run old "$rl/old" GV_SIM_NO_PIN=1; then
+            echo "reload: 0.9.18's debug server passed without the pin: the test can't see the bug"; fail=1
+        else
+            echo "reload (0.9.18 debug server, not pinned): fails as on the console ($(grep -c 'cannot listen' "$rl/old.log") cannot listen)"
+        fi
+    fi
 else
     echo "pc_layers: skipped (no Vulkan loader under $vk)"
 fi
@@ -123,12 +162,21 @@ if [ -f pc/opencomposite/out/openvr_api.dll ] && [ -x "$oc_wine/bin/wine" ]; the
 else
     echo "oc: skipped (no pc/opencomposite/out/openvr_api.dll or no Wine at $oc_wine)"
 fi
+# winebus's PS5 bus with the special controllers (tests/winebus): wheels, flight sticks and a guitar on a
+# stand-in libScePad, read as Wine's DirectInput reads them. Needs pc/winebus/build_unix.sh's tree.
+if [ -f pc/winebus/out/src/dlls/winebus.sys/bus_ps5.c ]; then
+    WINEBUS_TEST_OUT="$out/winebus" tests/winebus/run.sh >"$out/winebus.txt" 2>&1 && echo "winebus: $(tail -1 "$out/winebus.txt")" ||
+        { grep -E 'FAIL|error' "$out/winebus.txt" | head -20; fail=1; }
+else
+    echo "winebus: skipped (no pc/winebus/out/src: pc/winebus/build_unix.sh pc/winebus/out)"
+fi
 # The app: catalog rules, VR method detection over tests/app/samples, the entry and tile data, the
 # R.E.A.L. VR, UEVR and community-mod install steps, and the shell title's real start-up code against entry.ini files (needs
 # pc/prospero-win, deps.sh).
 python3 tests/app/test_catalog.py || fail=1
 node --no-warnings tests/app/test_detect.mjs || fail=1
 node --no-warnings tests/app/test_tiles.mjs || fail=1
+node --no-warnings tests/app/test_picture.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_entry.mjs || fail=1
 node --no-warnings tests/app/test_reports.mjs || fail=1
 node --no-warnings tests/app/test_tgovr.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1

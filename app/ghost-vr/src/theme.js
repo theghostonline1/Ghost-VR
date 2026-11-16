@@ -15,7 +15,7 @@ export const TYPES = {
   refw: {label: 'REFramework', band: 'REFRAMEWORK', color: '#f04848', rgb: [240, 72, 72], section: 'REFramework'},
   realvr: {label: 'R.E.A.L. VR', band: 'R.E.A.L. VR', color: '#f0479a', rgb: [240, 71, 154], section: 'R.E.A.L. VR'},
   mod: {label: 'VR mod', band: 'VR MOD', color: '#c6e03a', rgb: [198, 224, 58], section: 'VR mods (Flat2VR)', ink: '#0d0c16'},
-  quest: {label: 'Quest', band: 'QUEST', color: '#a77bff', rgb: [167, 123, 255], section: 'Quest (Venture, experimental)'},
+  quest: {label: 'Quest', band: 'QUEST', color: '#a77bff', rgb: [167, 123, 255], section: 'Quest'},
   other: {label: 'Other', band: 'OTHER', color: '#f5b82e', rgb: [245, 184, 46], section: 'More VR'},
 };
 
@@ -34,9 +34,9 @@ export const bandOf = game => (game?.t === 'other' && OTHER_BAND[game.w]) || typ
 
 export const STATUS = {
   works: {label: 'Works', tone: 'good'},
-  fails: {label: 'Not working yet', tone: 'bad'},
-  untested: {label: 'Untested', tone: 'muted'},
-  parked: {label: 'Not supported yet', tone: 'warn'},
+  fails: {label: 'Doesn’t work', tone: 'bad'},
+  untested: {label: 'Not tried yet', tone: 'muted'},
+  parked: {label: 'On hold', tone: 'warn'},
 };
 
 export const WHY = {

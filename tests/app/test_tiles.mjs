@@ -34,17 +34,18 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';",
     "const {FileSystem, Http} = globalThis.__gv, Archives = {}, Downloads = {}, Platform = {OS: 'ps5'};")
   .replace("import {coverOf, loadHero} from '../art.js';", 'const coverOf = () => null, loadHero = () => null;')
-  .replace("import {typeOf} from '../theme.js';", 'const typeOf = () => null;')
+  .replace("import {typeOf} from '../theme.js';", 'const typeOf = () => ({color: "#8a8f9c"});')
   .replace("import {DATA_DIR, note, prefs} from './state.js';", "const DATA_DIR = '/data/ghostvr', note = text => globalThis.__gv.notes.push(text), prefs = {};")
   .replace("import {makeEntry, entryIni, paramJson, gameData, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,\n  DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV} from './entry.js';",
     "const makeEntry = null, entryIni = null, paramJson = null, gameData = () => ({}), OLD_WINEDEBUG = ['err+all,+loaddll'], WINEDEBUG = 'err+all,+loaddll,+dialog,+msgbox', OVERRIDES_ADDED = ['vulkan-1=b'], SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']}, RUNTIME = {refw: 'pw020', quest: 'kit012', default: 'kit020'}, VENTURE = 'venture-0201', VENTURE_EXE = 'venture-runtime.exe', DXVK_CONF = 'dxvk.allowMemoryOvercommit = True\\ndxgi.maxDeviceMemory = 4096\\n', DXVK_ENV = 'DXVK_CONFIG_FILE=Z:/data/ghostvr/dxvk.conf', OLD_DXVK_ENV = 'DXVK_CONFIG=dxvk.allowMemoryOvercommit=True';")
   .replace("import {tool} from './engine.js';", 'const tool = async (name, args) => { globalThis.__gv.tools.push([name, args]); };')
-  .replace("import {gameBySteam} from '../catalog/index.js';", 'const gameBySteam = () => null;')
+  .replace("import {gameBySteam, gameByKey} from '../catalog/index.js';", 'const gameBySteam = () => null; const gameByKey = () => null;')
   .replace("import {UEVR_PROFILE, withTopSettings} from './uevr.js';", "const UEVR_PROFILE = 'uevr-profile', withTopSettings = x => x;")
   .replace("import {STREAM_ENV, streams, streamingGames} from './remote.js';", "const STREAM_ENV = 'PW_GV_REMOTE=1', streams = () => false, streamingGames = () => globalThis.__gv.streaming;")
+  .replace("import {pictureScale, withPictureScale} from './picture.js';", 'const pictureScale = () => null, withPictureScale = x => x;')
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {runtimes: {kit020: [], pw020: []}};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, reclaimTileWine, refreshSettings, setOsd, osdOn, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, placeCaptureHelper, CAPTURE_DIR} = await import(join(temp, 'tiles.mjs'));
+const {registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, placeCaptureHelper, CAPTURE_DIR} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -155,6 +156,30 @@ const reclaimed = await reclaimTileWine(['FAKE79000', 'FAKE79001', 'FAKE79002'],
 expect('Wine: only the tile on the kit\'s shell with its runtime\'s Wine there loses its copy', reclaimed.join() === 'FAKE79000' &&
   JSON.stringify(globalThis.__gv.tools) === JSON.stringify([['rmtree', {path: '/data/homebrew/FAKE79000/win'}]]));
 expect('Wine: nothing on the Mac preview (no shell in the kit)', (await reclaimTileWine(['FAKE79000'], '-1')).length === 0);
+// 1.0 (Imperfect, 11-16): Home shows a tile's background only from pic0.dds; a tile made before gets one from
+// the art it kept, with its title so the console's /user/appmeta copy is refreshed; a tile that has one is left.
+files.set('/data/homebrew/FAKE79000/sce_sys/param.json', '{}');
+files.set('/data/homebrew/FAKE79001/sce_sys/param.json', '{}');
+files.set('/data/homebrew/FAKE79001/sce_sys/pic0.dds', 'dds');
+files.set('/data/ghostvr/games/FAKE79000/art/hero.jpg', 'jpg');
+games = [];
+globalThis.__gv.tools.length = 0;
+const backdrops = await applyBackdrops(['FAKE79000', 'FAKE79001', 'FAKE79002']);
+const artCall = globalThis.__gv.tools[0];
+expect('backgrounds: only the tile without pic0.dds is drawn again, from its kept art and with its title',
+  backdrops.join() === 'FAKE79000' && globalThis.__gv.tools.length === 1 && artCall[0] === 'art' &&
+  artCall[1].out === '/data/homebrew/FAKE79000/sce_sys' && artCall[1].title === 'FAKE79000' &&
+  artCall[1].hero === '/data/ghostvr/games/FAKE79000/art/hero.jpg' && !('cover' in artCall[1]) && /^#/.test(artCall[1].color));
+// An installed tile also loses its console record, so ShadowMount installs it again (Home reads the
+// background only at install, console 11-16).
+files.delete('/data/homebrew/FAKE79000/sce_sys/pic0.dds');
+games = [{title_id: 'FAKE79000', path: '/data/homebrew/FAKE79000', installed: true, source_available: true, source_type: 'folder', managed: true}];
+globalThis.__gv.tools.length = 0;
+await applyBackdrops(['FAKE79000']);
+expect('backgrounds: an installed tile is removed from the console\'s list after its art, to install again',
+  JSON.stringify(globalThis.__gv.tools.map(([name]) => name)) === '["art","remove"]' &&
+  globalThis.__gv.tools[1][1].title === 'FAKE79000');
+games = [];
 // User 11-08: REFramework games start in first person; an RE2 tile made before gets the line once, a
 // tile that set the key itself keeps it.
 files.set('/data/ghostvr/games/FAKE79000/entry.ini', '[game]\nmethod = refw\n\n[settings]\nre2_fw_config.txt VR_AlternateFrameRendering=true\n');
@@ -217,6 +242,13 @@ files.set('/data/homebrew/FAKE79009/win/wine/lib/wine/x86_64-unix/ntdll.prx', 'd
 expect('ntdll: a shipped one of the matching size gets the fix', ntdllFor(stage, '/data/ghostvr/runtime/kit012') === `${stage}/ntdll/3`);
 expect('ntdll: another build keeps its own', ntdllFor(stage, '/data/homebrew/FAKE79009') === null);
 expect('ntdll: no Wine, nothing', ntdllFor(stage, '/data/ghostvr/runtime/venture-0201') === null);
+// winebus with the special controllers: only over kit021's own (by its size), not pw020's or kit012's
+files.set(`${stage}/winebus/5/winebus.prx`, 'special');
+files.set('/data/ghostvr/runtime/kit021/win/wine/lib/wine/x86_64-unix/winebus.prx', 'kit21');
+files.set('/data/ghostvr/runtime/kit012/win/wine/lib/wine/x86_64-unix/winebus.prx', 'kit012-bus');
+expect('winebus: kit021\'s size gets the special controllers', unixFixFor(stage, '/data/ghostvr/runtime/kit021', 'winebus') === `${stage}/winebus/5`);
+expect('winebus: another runtime\'s keeps its own', unixFixFor(stage, '/data/ghostvr/runtime/kit012', 'winebus') === null);
+expect('winebus: a runtime without one, nothing', unixFixFor(stage, '/data/ghostvr/runtime/pw020', 'winebus') === null);
 // The resolution view's switch: /data/ghostvr/osd, which PS5XR and TGOVR look for.
 expect('resolution view on: the flag file', setOsd(true) === true && files.has('/data/ghostvr/osd') && osdOn());
 expect('and off', setOsd(false) === false && !files.has('/data/ghostvr/osd'));

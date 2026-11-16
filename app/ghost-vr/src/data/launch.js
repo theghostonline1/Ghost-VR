@@ -17,7 +17,7 @@ export async function launch(game) {
   const info = installInfo(game);
   if (!info) throw new Error(`${game.n} isn’t on this console`);
   if (ON_CONSOLE) {
-    if (info.kind === 'ps4') throw new Error('PS4 games start from Home for now, with TGOVR running');
+    if (info.kind === 'ps4') throw new Error('Start PS4 games from Home, with TGOVR running');
     const title = info.kind === 'ps5' ? info.id : info.tile;
     if (!title) throw new Error(`${game.n} has no Home tile yet`);
     markPlayed(game.k);

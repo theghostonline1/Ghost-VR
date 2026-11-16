@@ -34,7 +34,7 @@ export function restoreSteam() {
 /** Starts a QR sign-in; pollQrSignIn gives the code to draw. */
 export function startQrSignIn() {
   if (!ON_CONSOLE) return Promise.resolve();
-  if (!engine) return Promise.reject(new Error('Steam sign-in isn’t in this build yet'));
+  if (!engine) return Promise.reject(new Error('Steam sign-in needs the console'));
   call('steam.qr.start');
   return Promise.resolve();
 }

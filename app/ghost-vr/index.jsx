@@ -21,13 +21,13 @@ import {KeyboardScreen} from './src/screens/keyboard.jsx';
 import {AddScreen} from './src/screens/add.jsx';
 import {appEvents, showToast} from './src/app/events.js';
 import {getJobs, subscribeJobs} from './src/data/jobs.js';
-import {prefs} from './src/data/state.js';
+import {getState, prefs, setPref} from './src/data/state.js';
 import {restoreSteam} from './src/data/steam.js';
 import {watchWorks} from './src/data/works.js';
 import {installedGames, refreshInstalled} from './src/data/console.js';
 import {BetaScreen} from './src/screens/beta.jsx';
 import {StreamScreen} from './src/screens/stream.jsx';
-import {BETA} from './src/version.js';
+import {VERSION} from './src/version.js';
 import {refreshFixes} from './src/data/fixes.js';
 import {saveCrashes} from './src/data/reports.js';
 import {writeTgovrProfiles, applyAutoloadDefault} from './src/data/tgovr.js';
@@ -39,15 +39,16 @@ const SCREENS = {
   game: GameScreen, keyboard: KeyboardScreen, add: AddScreen, downloadSettings: DownloadSettingsScreen, beta: BetaScreen, stream: StreamScreen,
 };
 
-// The beta notice, over Home on every start (screens/beta.jsx).
-function BetaNotice() {
+// The welcome (screens/beta.jsx), over Home once for each new version.
+function WelcomeNotice() {
   const nav = useNav();
   const shown = useRef(false);
   useEffect(() => {
-    if (BETA && !shown.current) {
-      shown.current = true;
-      nav.push('beta');
-    }
+    if (shown.current) return;
+    shown.current = true;
+    if (getState().prefs.welcomeSeen === VERSION) return;
+    setPref('welcomeSeen', VERSION);
+    nav.push('beta');
   }, [nav]);
   return null;
 }
@@ -100,7 +101,7 @@ function Shell() {
       <Navigator screens={SCREENS} chrome={chrome}>
         <Shortcuts />
         <JobWatch />
-        <BetaNotice />
+        <WelcomeNotice />
       </Navigator>
       <Toast toast={toast} />
     </View>

@@ -22,6 +22,36 @@ static u32 g_aim_count;
 
 int aim_handle(s32 h) { return h == AIM_HANDLE && g_aim_open; }
 
+/* A real special controller wins over the Aim. The PS5's own special port does answer when one is
+ * plugged in (a racing wheel, class 6; a flight stick, 8; libScePad keeps them there for PS4 games),
+ * so the Aim's open also opens Sony's port for that user, and while a controller of a special class
+ * is connected on it, every call on the Aim's handle goes to that port: the game finds its wheel
+ * (DRIVECLUB VR, DiRT Rally) as on a PS4. With nothing there the Aim answers as before. */
+static s32 g_real = -1;
+static s32 g_real_class = -1; /* the real port's class while one is connected, else -1 */
+
+static int real_on(void) {
+  static u64 next;
+  if (g_real < 0)
+    return 0;
+  u64 now = now_us();
+  if (now >= next) {
+    u8 info[0x1c];
+    memset(info, 0, sizeof info);
+    s32 rc = CALL_ORIG(s32(*)(s32, u8 *), scePadGetControllerInformation, g_real, info);
+    s32 cls = rc == 0 && info[0xc] ? *(s32 *)(info + 0x10) : -1;
+    if (cls == PAD_CLASS_STANDARD)
+      cls = -1; /* only a special class is a controller the game looks for there */
+    if (cls != g_real_class)
+      LOG("pad: the special port (handle 0x%x) %s (info -> 0x%x, connected %u, class %d)", g_real,
+          cls >= 0 ? "has a controller: the game gets it, not the Aim" : "has nothing: the Aim answers", rc, info[0xc],
+          *(s32 *)(info + 0x10));
+    g_real_class = cls;
+    next = now + 500000;
+  }
+  return g_real_class >= 0;
+}
+
 /* Sony's libScePad gives one special handle per user: a second open by that user is
  * ALREADY_OPENED (0x80920004, measured on a PS4 Pro by AnyPS5's survey; the code is in the 13.60
  * PS4 libScePad). Farpoint's UE4 pad layer opens the special port again before every standard pad
@@ -36,8 +66,13 @@ s32 h_scePadOpen(s32 user, s32 type, s32 index, const void *param) {
       return (s32)0x80920004;
     sense_poll();
     int ok = sense_connected(1) || sense_connected(0);
+    g_real = CALL_ORIG(s32(*)(s32, s32, s32, const void *), scePadOpen, user, type, index, param);
     static u32 n; /* Farpoint opens it again before every pad */
-    LOG_FIRST(n, 2, "aim: scePadOpen(special) -> %s", ok ? "the Aim (two Sense controllers)" : "no Sense controller on: not connected for now");
+    LOG_FIRST(n, 2, "aim: scePadOpen(special) -> %s; the console's special port -> 0x%x",
+              ok ? "the Aim (two Sense controllers)" : "no Sense controller on: not connected for now", g_real);
+    if (g_real < 0)
+      g_real = -1;
+    g_real_class = -1;
     g_aim_user = user;
     g_aim_open = 1;
     return AIM_HANDLE;
@@ -51,6 +86,9 @@ s32 h_scePadOpen(s32 user, s32 type, s32 index, const void *param) {
 s32 h_scePadClose(s32 h) {
   if (aim_handle(h)) {
     g_aim_open = 0;
+    if (g_real >= 0)
+      CALL_ORIG(s32(*)(s32), scePadClose, g_real);
+    g_real = g_real_class = -1;
     return 0;
   }
   return CALL_ORIG(s32(*)(s32), scePadClose, h);
@@ -80,6 +118,8 @@ static int aim_connected(void) {
 s32 h_scePadGetControllerInformation(s32 h, u8 *info) {
   if (!aim_handle(h))
     return CALL_ORIG(s32(*)(s32, u8 *), scePadGetControllerInformation, h, info);
+  if (real_on())
+    return CALL_ORIG(s32(*)(s32, u8 *), scePadGetControllerInformation, g_real, info);
   if (!info)
     return (s32)0x80920001;
   memset(info, 0, 0x1c);
@@ -142,24 +182,47 @@ static void aim_fill(u8 *d) {
   }
 }
 
-/* system.c's pad hooks hand the Aim's handle here: 1 = done */
-int aim_read(s32 h, u8 *data, s32 num, s32 *out) {
+/* system.c's pad hooks hand the Aim's handle here: 1 = done, *out the call's result (scePadRead:
+ * samples; scePadReadState, state 1: its return code) */
+int aim_read(s32 h, u8 *data, s32 num, s32 *out, int state) {
   if (!aim_handle(h))
     return 0;
+  if (real_on()) {
+    *out = state ? CALL_ORIG(s32(*)(s32, u8 *), scePadReadState, g_real, data)
+                 : CALL_ORIG(s32(*)(s32, u8 *, s32), scePadRead, g_real, data, num);
+    return 1;
+  }
   if (data && num > 0)
     aim_fill(data);
-  *out = data && num > 0 ? 1 : 0;
+  *out = state ? 0 : data && num > 0 ? 1 : 0;
   return 1;
 }
 
+/* a wheel's or flight stick's values (libScePad parses the pad data's device bytes) */
+s32 h_scePadDeviceClassParseData(s32 h, const u8 *data, u8 *out) {
+  if (aim_handle(h) && real_on())
+    h = g_real;
+  return CALL_ORIG(s32(*)(s32, const u8 *, u8 *), scePadDeviceClassParseData, h, data, out);
+}
+
+s32 h_scePadDeviceClassGetExtendedInformation(s32 h, u8 *info) {
+  if (aim_handle(h) && real_on())
+    h = g_real;
+  return CALL_ORIG(s32(*)(s32, u8 *), scePadDeviceClassGetExtendedInformation, h, info);
+}
+
 s32 h_scePadSetLightBar(s32 h, const void *colour) {
-  if (aim_handle(h))
+  if (aim_handle(h) && real_on())
+    h = g_real;
+  else if (aim_handle(h))
     return 0; /* the sphere colour: nothing on PS VR2 to show it */
   return CALL_ORIG(s32(*)(s32, const void *), scePadSetLightBar, h, colour);
 }
 
 s32 h_scePadSetVibration(s32 h, const u8 *v) {
-  if (aim_handle(h)) {
+  if (aim_handle(h) && real_on())
+    h = g_real;
+  else if (aim_handle(h)) {
     if (v)
       sense_vibrate(1, (float)(v[0] > v[1] ? v[0] : v[1]) / 255.0f, 0);
     return 0;
@@ -168,7 +231,9 @@ s32 h_scePadSetVibration(s32 h, const u8 *v) {
 }
 
 s32 h_scePadResetOrientation(s32 h) {
-  if (aim_handle(h))
+  if (aim_handle(h) && real_on())
+    h = g_real;
+  else if (aim_handle(h))
     return 0;
   return CALL_ORIG(s32(*)(s32), scePadResetOrientation, h);
 }

@@ -19,5 +19,6 @@ int sceKernelSendNotificationRequest(int device, void *request, size_t size, int
 /* xr_debug.c (the debug server) is left out of host builds. */
 struct ps5xr_session;
 void debug_start(void) {}
+void debug_stop(void) {}
 struct ps5xr_session *debug_session(void) { return 0; }
 void debug_set_session(struct ps5xr_session *s) { (void)s; }

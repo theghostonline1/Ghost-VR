@@ -2,7 +2,7 @@
 // Copyright (C) 2026 theghostonline
 // Ghost VR keeps itself current, as LZ4 Compression does, but with nothing to press and no dialog: every
 // player runs the newest fixes. A few seconds after start it reads the newest release on
-// theghostonline.dev (pre-releases too: the beta is one), downloads the app zip, checks it against the
+// theghostonline.dev (pre-releases too, as the betas were), downloads the app zip, checks it against the
 // release's SHA256SUMS and swaps the new files into the app's folder. The running app keeps the files it
 // has open, so the new version is the one that starts next time. tgovr.elf is replaced the same way where
 // Payload Manager keeps it, on disk only, and loads at the next console start (never sent live). A toast
@@ -24,7 +24,7 @@ const TGOVR_ELFS = ['/data/pldmgr/payloads/local/tgovr/tgovr.elf', '/data/pldmgr
 
 const parts = version => String(version || '').replace(/^v/i, '').split(/[.-]/).map(part => parseInt(part, 10) || 0);
 
-/** Whether release tag `tag` is a newer version than `current` (v0.9.1-beta > 0.9.0). */
+/** Whether release tag `tag` is a newer version than `current` (v1.0.0 > 0.9.21, v0.9.1-beta > 0.9.0). */
 export function isNewer(tag, current) {
   const a = parts(tag), b = parts(current);
   for (let i = 0; i < Math.max(a.length, b.length); i++) {

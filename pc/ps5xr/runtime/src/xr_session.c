@@ -387,6 +387,12 @@ static XrResult XRAPI_CALL x_BeginSession(XrSession session, const XrSessionBegi
     s->vis_frames = 0;
     render_probe_start();
     XRLOG("session: running, %ux%u per eye, mode %d", s->eye_w, s->eye_h, s->mode);
+    /* The process's direct memory each session: a game that frees the runtime and loads it again
+     * gets a new image, and an image that isn't kept loaded allocates Hmd2's buffers anew. */
+    uint64_t pool = 0, used = 0, largest = 0;
+    psvr2_direct_memory(&pool, &used, &largest);
+    XRLOG("session: direct memory %llu MB allocated of %llu MB, largest free %llu MB",
+          (unsigned long long)(used >> 20), (unsigned long long)(pool >> 20), (unsigned long long)(largest >> 20));
     return XR_SUCCESS;
 }
 

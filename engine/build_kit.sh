@@ -4,7 +4,8 @@
 # What the app carries to make games ready (app/ghost-vr/data/kit, app.json's resources): the title
 # shell as a zip, our OpenComposite and UEVR loader as zips (the app can only make a binary file by
 # unpacking one) and gv-tool.
-# Needs pc/build.sh shell, pc/opencomposite/build.sh, pc/uevr_loader/build.sh and build_tool.sh first.
+# Needs pc/build.sh shell, pc/opencomposite/build.sh, pc/uevr_loader/build.sh, pc/winebus/build_unix.sh
+# and build_tool.sh first.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 kit=app/ghost-vr/data/kit
@@ -46,7 +47,15 @@ for runtime in kit012 pw020; do
   mv "$tmp/ntdll.prx" "$fix/ntdll/$size/"
   rm -rf "$tmp"
 done
-( cd "$fix" && zip -qr9X "$OLDPWD/$kit/runtime-fix.zip" win ntdll capture )
+# winebus with the PS5's special controllers (pc/winebus/build_unix.sh: wheels, flight sticks), made
+# from kit021's Wine: only over the builds pc/winebus/replaces.txt lists by size (tiles.js unixFixFor).
+[[ -f pc/winebus/out/winebus.prx ]] || { echo "no pc/winebus/out/winebus.prx: run pc/winebus/build_unix.sh pc/winebus/out" >&2; exit 1; }
+while read -r size _; do
+  [[ $size =~ ^[0-9]+$ ]] || continue
+  mkdir -p "$fix/winebus/$size"
+  cp pc/winebus/out/winebus.prx "$fix/winebus/$size/"
+done < pc/winebus/replaces.txt
+( cd "$fix" && zip -qr9X "$OLDPWD/$kit/runtime-fix.zip" win ntdll capture winebus )
 rm -rf "$fix"
 [[ -f engine/out/gv-tool.elf ]] && cp engine/out/gv-tool.elf "$kit/"
 # Mozilla's CA list, the date and hash Playden pins, for Steam's TLS (gv_steam.cpp).

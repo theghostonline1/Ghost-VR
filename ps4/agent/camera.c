@@ -125,10 +125,12 @@ static void draw_frame(u64 n) {
     clear_boxes(set, 1);
     struct cam_sphere sp[CAM_MAX_SPHERES];
     int ns = move_camera_spheres(sp, CAM_MAX_SPHERES);
-    int mirror = (vr_profile() & PROFILE_CAM_MIRROR) != 0;
+    int old = (vr_profile() & PROFILE_CAM_MIRROR) != 0;
     for (int i = 0; i < ns; i++) {
-      /* the camera looks at the player along +Z: the player's right (+X) is the camera's left */
-      float z = sp[i].pos[2], x = mirror ? sp[i].pos[0] : -sp[i].pos[0], y = sp[i].pos[1];
+      /* The PS Camera's pictures come mirrored, the player's right on the picture's right: drawn
+       * the other way, Dreams' tracker swapped the hands and moved them backwards (console 11-16,
+       * the user in the headset; mirrored, both right). PROFILE_CAM_MIRROR draws the old way. */
+      float z = sp[i].pos[2], x = old ? -sp[i].pos[0] : sp[i].pos[0], y = sp[i].pos[1];
       if (z < 0.15f || z > 5.5f)
         continue;
       float u = CAM_CX + CAM_F * x / z, v = CAM_CY - CAM_F * y / z, r = CAM_F * sp[i].radius / z;

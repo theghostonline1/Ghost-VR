@@ -16,9 +16,10 @@ import {DATA_DIR, note, prefs} from './state.js';
 import {makeEntry, entryIni, paramJson, gameData, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,
   DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV} from './entry.js';
 import {tool} from './engine.js';
-import {gameBySteam} from '../catalog/index.js';
+import {gameBySteam, gameByKey} from '../catalog/index.js';
 import {UEVR_PROFILE, withTopSettings} from './uevr.js';
 import {STREAM_ENV, streams, streamingGames} from './remote.js';
+import {pictureScale, withPictureScale} from './picture.js';
 import RELEASE from './runtimes.json';
 
 const ON_CONSOLE = Platform.OS === 'ps5';
@@ -199,7 +200,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '0.9.20-1';
+const FIX = '0.9.21-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 // The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
 // a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
@@ -288,8 +289,15 @@ export async function placeCaptureHelper(root = '', stageOf = () => (FileSystem.
 /** The fix's ntdll folder for the shipped ntdll.prx in `folder` (a runtime or a tile's copy), by its size;
  * null when the file there is no build the fix was made from (or already the patched one). */
 export function ntdllFor(stage, folder) {
-  const size = FileSystem.stat(`${folder}/${NTDLL}/ntdll.prx`)?.size;
-  return size && FileSystem.exists(`${stage}/ntdll/${size}/ntdll.prx`) ? `${stage}/ntdll/${size}` : null;
+  return unixFixFor(stage, folder, 'ntdll');
+}
+
+/** A Wine Unix module the fix carries only for the builds it was made for (stage/<name>/<size>/<name>.prx,
+ * by the size of the one the runtime has): ntdll's thread table fix, and winebus with the special
+ * controllers (pc/winebus, made from kit021's Wine; the other runtimes keep theirs). */
+export function unixFixFor(stage, folder, name) {
+  const size = FileSystem.stat(`${folder}/${NTDLL}/${name}.prx`)?.size;
+  return size && FileSystem.exists(`${stage}/${name}/${size}/${name}.prx`) ? `${stage}/${name}/${size}` : null;
 }
 
 /** Runtimes and tiles without this level's PS5XR; games without its OpenComposite (OpenVR), settings
@@ -601,6 +609,32 @@ export function shellBehind(titles = gameTitles(), level = shellLevel()) {
     .filter(tile => FileSystem.exists(`${tile}/eboot.bin`) && textOf(`${tile}/${SHELL_MARK}`).trim() !== level);
 }
 
+/** Tiles made before 1.0 have no pic0.dds, and Home shows a background only from a DDS like a retail
+ * install's (Imperfect, 11-16): each gets one from the art it kept, written into its sce_sys and the
+ * console's copy in /user/appmeta, once. Home only takes a title's background in when the title is
+ * installed (console 11-16: the files in appmeta changed nothing until then), so an installed tile's
+ * record goes and ShadowMount installs it again when this app closes, as for new art. */
+export async function applyBackdrops(titles = gameTitles()) {
+  const done = [], again = [];
+  for (const title of titles) {
+    const tile = `${HOMEBREW}/${title}`, home = `${GAMES}/${title}`;
+    if (!FileSystem.exists(`${tile}/sce_sys/param.json`) || FileSystem.exists(`${tile}/sce_sys/pic0.dds`)) continue;
+    let record = null;
+    try { record = JSON.parse(textOf(`${home}/game.json`)); } catch { record = null; }
+    const game = record?.key ? gameByKey(record.key) : null;
+    const art = {};
+    for (const name of ['cover', 'hero']) if (FileSystem.exists(`${home}/art/${name}.jpg`)) art[name] = `${home}/art/${name}.jpg`;
+    await tool('art', {out: `${tile}/sce_sys`, color: typeOf(game).color, ...art, title});
+    done.push(title);
+    if (await registration(title).catch(() => null) === 'ready') {
+      await tool('remove', {title});
+      again.push(title);
+    }
+  }
+  if (done.length) note(`backgrounds: ${done.join(', ')}${again.length ? `; installs again when the app closes: ${again.join(', ')}` : ''}`);
+  return done;
+}
+
 async function applyShellFix() {
   const level = shellLevel();
   const tiles = shellBehind(gameTitles(), level);
@@ -636,6 +670,11 @@ export async function applyRuntimeFix() {
   } catch (error) {
     note(`shell fix: ${error?.message || error}`);
   }
+  try {
+    await applyBackdrops();
+  } catch (error) {
+    note(`backgrounds: ${error?.message || error}`);
+  }
   for (const [what, step] of [['profiles.lst', () => listTilesInIndex()], ['winedebug', () => refreshWinedebug()], ['dxvk', () => refreshDxvk()],
     ['overrides', () => refreshOverrides()], ['sound', () => refreshSound()], ['launch', () => refreshLaunchArgs()], ['settings', () => refreshSettings()]]) {
     try {
@@ -656,11 +695,12 @@ export async function applyRuntimeFix() {
     if (runtimes.length && FileSystem.exists(FIX_ZIP)) {
       const stage = await staged(FIX_ZIP, 'runtime-fix');
       for (const folder of runtimes) {
-        const ntdll = ntdllFor(stage, folder);   // read before anything is copied
+        // read before anything is copied
+        const modules = ['ntdll', 'winebus'].map(name => [name, unixFixFor(stage, folder, name)]).filter(([, from]) => from);
         await tool('copy', {from: `${stage}/win`, to: `${folder}/win`});
-        if (ntdll) await tool('copy', {from: ntdll, to: `${folder}/${NTDLL}`});
+        for (const [, from] of modules) await tool('copy', {from, to: `${folder}/${NTDLL}`});
         FileSystem.writeFile(`${folder}/win/${FIX_MARK}`, FIX, {sync: true});
-        done.push(folder.slice(folder.lastIndexOf('/') + 1) + (ntdll ? ' ntdll' : ''));
+        done.push([folder.slice(folder.lastIndexOf('/') + 1), ...modules.map(([name]) => name)].join(' '));
       }
     }
     if (games.length) {
@@ -770,13 +810,14 @@ async function buildTile(game, record, title, progress) {
   const face = faceOf();
   const installed = record.tile ? await registration(title).catch(() => null) === 'ready' : false;
 
-  // Stream to headset (remote.js) is the player's: a tile made again keeps it.
+  // Stream to headset (remote.js) and the picture size (picture.js) are the player's: a tile made again keeps them.
   const streaming = streams(title);
+  const scale = pictureScale(title);
   const entry = makeEntry(game, {...record, tile: title}, RUNTIMES);
   if ((prefs.tvSound || streaming) && !entry.env.includes(TV_SOUND)) entry.env = [...entry.env, TV_SOUND];
   // First in [env]: the shell keeps at most 12 lines and drops the rest.
   if (streaming && !entry.env.includes(STREAM_ENV)) entry.env = [STREAM_ENV, ...entry.env];
-  const ini = entryIni(entry);
+  const ini = scale ? withPictureScale(entryIni(entry), scale) : entryIni(entry);
   FileSystem.writeFile(`${home}/entry.ini`, ini, {sync: true});
   progress(0.1);
 
@@ -801,7 +842,7 @@ async function buildTile(game, record, title, progress) {
   if (!FileSystem.exists(wine) && ON_CONSOLE) throw new Error(`Ghost VR’s PC runtime (${entry.runtime}) isn’t on this console`);
   progress(0.6);
 
-  await tool('art', {out: `${tile}/sce_sys`, color: typeOf(game).color, ...art});
+  await tool('art', {out: `${tile}/sce_sys`, color: typeOf(game).color, ...art, title});
   // Last: to ShadowMount's scan a folder with a param.json is a title, finished or not.
   FileSystem.writeFile(`${tile}/sce_sys/param.json`, paramJson(game, title), {sync: true});
   openToAll(tile);

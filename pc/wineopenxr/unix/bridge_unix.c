@@ -90,7 +90,8 @@ static const void *module_export(const char *module, const char *name)
 
 static int host_set;
 static int loads; /* PE side inits: 2 and up mean the game freed the runtime and loaded it again (it stayed
-                   * loaded because Stream to headset pinned it, gv_runtime_pin) */
+                   * loaded: gv_runtime_pin at the first init) */
+int gv_runtime_pin(char *msg, size_t size);
 
 /* Half-Life: Alyx keeps the archives it has read from open (458 files), and
  * Wine's in-process server holds a descriptor for each beside the client's.
@@ -152,6 +153,13 @@ static NTSTATUS u_init(void *args)
         logf_("init: title display release %s", cfg.release_display ? "found" : "not found (older prospero-win)");
         ps5xr_set_host(&cfg);
         raise_fd_limit();
+        /* Kept loaded on every path, not only while Stream to headset runs: Unity games and
+         * OpenComposite free the runtime after a probe instance (32 of 59 reports in round 222 show
+         * the unload), and an unloaded image left PS5XR's own threads in unmapped code and its Hmd2
+         * buffers allocated, which the next image then allocated again (research/10 4.1). */
+        char msg[400];
+        gv_runtime_pin(msg, sizeof msg);
+        logf_("init: %s", msg);
         host_set = 1;
     }
     p->ok = 1;
@@ -236,13 +244,18 @@ const unixlib_entry_t __wine_unix_call_funcs[] = {
 };
 _Static_assert(sizeof(__wine_unix_call_funcs) / sizeof(__wine_unix_call_funcs[0]) == WXR_CALL_COUNT, "unix calls");
 
-/* For the remote backend (Stream to headset, psvr2_remote.cpp start): keeps this PRX loaded for the
- * process, see remote/backend/gv_runtime_pin.h. */
+/* Keeps this PRX loaded for the process (remote/backend/gv_runtime_pin.h). Pinned once, at the first
+ * init (u_init); the remote backend's start asks again and gets the same answer. */
 int gv_runtime_pin(char *msg, size_t size)
 {
-    return gv_runtime_pin_with((gv_pin_dlopen_fn)(uintptr_t)module_export("ntdll", "dlopen"),
-                               (gv_pin_dlsym_fn)(uintptr_t)module_export("ntdll", "dlsym"),
-                               getenv("WINE_PS5_NTDLL_DIR"), __wine_unix_call_funcs, msg, size);
+    static int result = -2;
+    static char said[400];
+    if (result == -2)
+        result = gv_runtime_pin_with((gv_pin_dlopen_fn)(uintptr_t)module_export("ntdll", "dlopen"),
+                                     (gv_pin_dlsym_fn)(uintptr_t)module_export("ntdll", "dlsym"),
+                                     getenv("WINE_PS5_NTDLL_DIR"), __wine_unix_call_funcs, said, sizeof said);
+    snprintf(msg, size, "%s", said);
+    return result;
 }
 
 /* For the title: every exit path takes the headset down (VrTracker2 faults

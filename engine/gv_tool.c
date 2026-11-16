@@ -9,7 +9,7 @@
 // Request: "GVT1", the verb, then key=value lines, then an empty line.
 // Answer lines: "p <done> <total>" while it works, then "ok <json>" or "fail <reason>".
 //
-//   art     out, color, [cover], [hero]         icon0.png, pic0.png, pic1.png in out
+//   art     out, color, [cover], [hero], [title] icon0.png, pic0/pic1 .png + .dds in out (+ /user/appmeta/<title>)
 //   copy    from, to                            the folder, each file written whole, all 777
 //   allow   list, titles                        the helper's allow-list, owned by root
 //   remove  title                               takes a title out of the console's inventory
@@ -43,6 +43,7 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STBI_WRITE_NO_STDIO
 #include "stb_image_write.h"
+#include "dds.h"      // home screen backgrounds as BC7 DDS (pic0.dds / pic1.dds)
 #include "JXRGlue.h"   // jxrlib (third_party/jxrlib, BSD-2-Clause): the PS5's clip thumbnails are JPEG XR
 
 #define MAX_KEYS 16
@@ -180,6 +181,24 @@ static int save_png(const char *folder, const char *name, const Picture *picture
   return 0;
 }
 
+// Written beside its name and renamed in, like save_png.
+static int save_bytes(const char *folder, const char *name, const unsigned char *data, size_t size) {
+  char path[PATH_MAX], part[PATH_MAX];
+  snprintf(path, sizeof path, "%s/%s", folder, name);
+  snprintf(part, sizeof part, "%s.part", path);
+  int fd = open(part, O_WRONLY | O_CREAT | O_TRUNC, 0777);
+  if (fd < 0) return -1;
+  size_t done = 0;
+  while (done < size) {
+    const ssize_t n = write(fd, data + done, size - done);
+    if (n <= 0) break;
+    done += (size_t)n;
+  }
+  close(fd);
+  if (done != size || chmod(part, 0777) != 0 || rename(part, path) != 0) { unlink(part); return -1; }
+  return 0;
+}
+
 static int color_of(const char *text, unsigned char color[3]) {
   unsigned value;
   if (text[0] != '#' || sscanf(text + 1, "%6x", &value) != 1) return 0;
@@ -196,18 +215,51 @@ static int do_art(void) {
   Picture cover = load(arg("cover")), hero = load(arg("hero"));
   Picture icon = blank(512, 512), wide = blank(1920, 1080);
   if (!icon.rgb || !wide.rgb) return fail("art: out of memory");
-  say("p 0 3");
+  say("p 0 4");
   if (cover.rgb) fill(&icon, &cover);
   else plate(&icon, color);
   if (save_png(out, "icon0.png", &icon)) return fail("art: can't write icon0.png in %s: %s", out, strerror(errno));
-  say("p 1 3");
+  say("p 1 4");
   if (hero.rgb) fill(&wide, &hero);
   else if (cover.rgb) { fill(&wide, &cover); darken(&wide, 0.45); }
   else plate(&wide, color);
   if (save_png(out, "pic0.png", &wide)) return fail("art: can't write pic0.png in %s: %s", out, strerror(errno));
-  say("p 2 3");
+  say("p 2 4");
   if (save_png(out, "pic1.png", &wide)) return fail("art: can't write pic1.png in %s: %s", out, strerror(errno));
-  say("ok {\"cover\":%s,\"hero\":%s}", cover.rgb ? "true" : "false", hero.rgb ? "true" : "false");
+  // The background Home shows behind the focused tile and while it starts: a DDS like a retail install's
+  // (dds.h). Made from the source at 4K, not from the 1080p PNG.
+  say("p 3 4");
+  Picture big = blank(3840, 2160);
+  if (!big.rgb) return fail("art: out of memory");
+  if (hero.rgb) fill(&big, &hero);
+  else if (cover.rgb) { fill(&big, &cover); darken(&big, 0.45); }
+  else plate(&big, color);
+  size_t dds_size = 0;
+  unsigned char *dds = dds_encode(big.rgb, big.w, big.h, &dds_size);
+  free(big.rgb);
+  if (!dds) return fail("art: out of memory");
+  const int written = save_bytes(out, "pic0.dds", dds, dds_size) == 0 && save_bytes(out, "pic1.dds", dds, dds_size) == 0;
+  if (!written) { free(dds); return fail("art: can't write pic0.dds in %s: %s", out, strerror(errno)); }
+  // An installed tile: Home reads its copy in /user/appmeta, which ShadowMount fills at install only, so the
+  // new pictures go there too (as Game Updater refreshes its own tile).
+  const char *title = arg("title");
+  int meta = 0;
+  if (title[0]) {
+    char folder[PATH_MAX];
+    struct stat st;
+    snprintf(folder, sizeof folder, "/user/appmeta/%s", title);
+    if (stat(folder, &st) == 0 && S_ISDIR(st.st_mode)) {
+      meta = save_bytes(folder, "pic0.dds", dds, dds_size) == 0 && save_bytes(folder, "pic1.dds", dds, dds_size) == 0
+          ? 1 : -1;
+      if (meta > 0) {
+        if (save_png(folder, "pic0.png", &wide) || save_png(folder, "pic1.png", &wide) || save_png(folder, "icon0.png", &icon))
+          meta = -1;
+      }
+    }
+  }
+  free(dds);
+  say("ok {\"cover\":%s,\"hero\":%s,\"dds\":true,\"appmeta\":%s}", cover.rgb ? "true" : "false",
+      hero.rgb ? "true" : "false", meta > 0 ? "\"written\"" : meta < 0 ? "\"failed\"" : "null");
   return 0;
 }
 

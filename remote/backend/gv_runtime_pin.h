@@ -1,8 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 theghostonline
  *
- * Keeps wineopenxr.prx loaded for the rest of the process once the stream
- * server runs (Stream to headset, remote backend).
+ * Keeps wineopenxr.prx loaded for the rest of the process. Since research/10
+ * (11-15) on every path, from the Unix bridge's first init (bridge_unix.c
+ * u_init); the remote backend asks again before its threads start and gets the
+ * same answer. The plain PS VR2 path needs it too: PS5XR's debug server thread
+ * stayed behind in an unloaded image holding :9330, and each new image
+ * allocated Hmd2's buffers again (direct_alloc never frees).
  *
  * Why: the server's threads (accept loop, the headset session's network and
  * worker threads, the encoder) run in wineopenxr.prx and live for the
@@ -74,6 +78,6 @@ static inline int gv_runtime_pin_with(gv_pin_dlopen_fn open_fn, gv_pin_dlsym_fn 
 		snprintf(msg, size, "runtime not pinned: %s is another module (funcs %p, ours %p)", path, funcs, own_funcs);
 		return 0;
 	}
-	snprintf(msg, size, "runtime pinned (%s stays loaded while the stream server runs)", path);
+	snprintf(msg, size, "runtime pinned (%s stays loaded for the process)", path);
 	return 1;
 }

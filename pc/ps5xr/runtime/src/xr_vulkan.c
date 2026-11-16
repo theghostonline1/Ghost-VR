@@ -1411,6 +1411,7 @@ static void record_layer_jobs(ps5xr_session *s, VkCommandBuffer cb, int buf, con
 }
 
 static void osd_draw(ps5xr_session *s, int buf);
+void osd_spot(ps5xr_session *s, int e, uint32_t *cx, uint32_t *y);
 XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, float tan_l[4], float tan_r[4],
                     xpose view_pose[2], XrSpace *view_space)
 {
@@ -1676,11 +1677,48 @@ static void osd_draw(ps5xr_session *s, int buf)
     for (int e = 0; e < 2; e++) {
         const uint32_t x0 = (uint32_t)e * s->eye_w;
         uint32_t wa = osd_width(a, scale), wb = osd_width(b, scale);
-        uint32_t y = s->eye_h * 64u / 100u;
-        osd_line((uint32_t *)s->out_ptr[buf], pitch, x0 + s->eye_w, s->eye_h, x0 + (s->eye_w > wa ? (s->eye_w - wa) / 2 : 0), y,
+        uint32_t cx, y;
+        osd_spot(s, e, &cx, &y);
+        osd_line((uint32_t *)s->out_ptr[buf], pitch, x0 + s->eye_w, s->eye_h, x0 + (cx > wa / 2 ? cx - wa / 2 : 0), y,
                  scale, a, OSD_RGBA8);
-        osd_line((uint32_t *)s->out_ptr[buf], pitch, x0 + s->eye_w, s->eye_h, x0 + (s->eye_w > wb ? (s->eye_w - wb) / 2 : 0),
+        osd_line((uint32_t *)s->out_ptr[buf], pitch, x0 + s->eye_w, s->eye_h, x0 + (cx > wb / 2 ? cx - wb / 2 : 0),
                  y + lh + scale, scale, b, OSD_RGBA8);
+    }
+}
+
+/* Where the resolution view's text goes in one eye's output picture: the same direction for both eyes,
+ * not the same pixel. PS VR2's eye pictures are asymmetric about the lenses (the inner side is
+ * narrower) and the output warp bends them further, so text at each picture's middle sat at two
+ * different angles and never fused (Imperfect, 11-15: "only readable with one eye closed"). The spot
+ * is 17 degrees below straight ahead (tangent 0.30), centred, converged at 1.5 m for a 64 mm IPD
+ * (each eye turned in by 0.032 / 1.5), through the eye's warp axes (warp.h: tangent -> rectilinear
+ * position -> stored position); with no warp, the headset's own field of view, rectilinear.
+ * cx is the text's centre and y its top, in the eye's own picture. */
+void osd_spot(ps5xr_session *s, int e, uint32_t *cx, uint32_t *y)
+{
+    warp_axis ax[2];
+    if (s->warp[e][0].lo + s->warp[e][0].hi > 0.0f) {
+        ax[0] = s->warp[e][0];
+        ax[1] = s->warp[e][1];
+    } else {
+        psvr2_info info;
+        memset(ax, 0, sizeof ax);
+        psvr2_get_info(&info);
+        if (info.fov[0] > 0.0f)
+            warp_eye(info.fov, e, 0.0f, ax);
+    }
+    const double tx = e ? -0.032 / 1.5 : 0.032 / 1.5, ty = 0.30;
+    *cx = s->eye_w / 2;
+    *y = s->eye_h * 64u / 100u;
+    if (ax[0].lo + ax[0].hi > 0.0f) {
+        double u = ((double)ax[0].lo + tx) / ((double)ax[0].lo + ax[0].hi);
+        u = u < 0.0 ? 0.0 : u > 1.0 ? 1.0 : u;
+        *cx = (uint32_t)(warp_w_of_u(&ax[0], u) * s->eye_w);
+    }
+    if (ax[1].lo + ax[1].hi > 0.0f) {
+        double v = ((double)ax[1].lo + ty) / ((double)ax[1].lo + ax[1].hi);
+        v = v < 0.0 ? 0.0 : v > 1.0 ? 1.0 : v;
+        *y = (uint32_t)(warp_w_of_u(&ax[1], v) * s->eye_h);
     }
 }
 

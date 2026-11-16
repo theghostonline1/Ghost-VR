@@ -82,8 +82,13 @@ def main():
     ps5_ids = [i for g in ps5 for i in g.get("i", {}).get("ps5", [])]
     if len(ps5_ids) != len(set(ps5_ids)):
         errors.append("a PS5 title id is in two games")
-    if path.stat().st_size > 2 * 1024 * 1024:
-        errors.append("catalog over 2 MB")
+    # 1.0 added the whole Quest store (quest_import.py, ~2.9 MB in all): a guard against runaway growth, the
+    # start-up time is measured on the console.
+    if path.stat().st_size > 4 * 1024 * 1024:
+        errors.append("catalog over 4 MB")
+    quest = [g for g in heads if g["t"] == "quest"]
+    if len(quest) < 5000:
+        errors.append(f"only {len(quest)} Quest games (quest.json missing?)")
     for e in errors[:20]:
         print(e)
     print(f"{len(heads)} games ({len(games)} versions), {len(errors)} problems")

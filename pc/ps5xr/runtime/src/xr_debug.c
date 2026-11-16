@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -340,6 +341,27 @@ static void handle(int fd, char *line)
     }
 }
 
+/* The server lives with the instance, not the image. It used to be a detached thread that waited
+ * in accept() for ever: when a Unity game or OpenComposite frees the runtime after its probe
+ * instance, prospero-win unloads the PRX (gv_runtime_pin.h) and that thread stayed behind in
+ * unmapped code, holding the port. The next image then logged "cannot listen" (no answer in
+ * OpenComposite titles, LESSONS) and a connection would have woken the orphan into code that was
+ * gone, the Quest RC1 crash (ntdll+0x3972). So it waits with a timeout, checks `stop`, and
+ * x_DestroyInstance joins it (debug_stop). */
+static struct {
+    pthread_t thread;
+    int running;
+    volatile int stop;
+} srv;
+
+/* Waits up to 250 ms for fd to be readable: 1 ready, 0 not yet, -1 error. */
+static int wait_readable(int fd)
+{
+    struct pollfd p = {.fd = fd, .events = POLLIN};
+    const int r = poll(&p, 1, 250);
+    return r < 0 ? -1 : r > 0 ? 1 : 0;
+}
+
 static void *server(void *arg)
 {
     const int port = (int)(intptr_t)arg;
@@ -361,14 +383,22 @@ static void *server(void *arg)
         return NULL;
     }
     XRLOG("debug: listening on port %d", port);
-    for (;;) {
+    while (!srv.stop) {
+        const int ready = wait_readable(ls);
+        if (ready <= 0)
+            continue;
         int fd = accept(ls, NULL, NULL);
         if (fd < 0)
             continue;
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
         char buf[1024];
         size_t have = 0;
-        for (;;) {
+        while (!srv.stop) {
+            const int in = wait_readable(fd);
+            if (in < 0)
+                break;
+            if (in == 0)
+                continue;
             ssize_t r = recv(fd, buf + have, sizeof buf - 1 - have, 0);
             if (r <= 0)
                 break;
@@ -389,19 +419,32 @@ static void *server(void *arg)
         }
         close(fd);
     }
+    close(ls);
+    XRLOG("debug: stopped listening on port %d", port);
     return NULL;
 }
 
 void debug_start(void)
 {
-    static int started;
-    if (started)
+    if (srv.running)
         return;
-    started = 1;
     const int port = (int)cfg_float("debug_port", 9330);
     if (port <= 0)
         return;
-    pthread_t t;
-    if (pthread_create(&t, NULL, server, (void *)(intptr_t)port) == 0)
-        pthread_detach(t);
+    srv.stop = 0;
+    if (pthread_create(&srv.thread, NULL, server, (void *)(intptr_t)port) == 0)
+        srv.running = 1;
+}
+
+/* With the last instance (x_DestroyInstance): the runtime may be unloaded right after. */
+void debug_stop(void)
+{
+    if (!srv.running)
+        return;
+    srv.stop = 1;
+    if (pthread_equal(pthread_self(), srv.thread))
+        pthread_detach(srv.thread); /* a command of its own ended the instance: it leaves by itself */
+    else
+        pthread_join(srv.thread, NULL);
+    srv.running = 0;
 }

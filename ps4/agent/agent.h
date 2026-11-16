@@ -106,7 +106,12 @@ extern struct agent_header tgovr_hdr; /* core.c */
 #define PROFILE_OWN_RENDER_SIZE 0x8000 /* the game draws at its own size (no UE4/Unity render size raise) */
 #define PROFILE_NO_WARP 0x800    /* compose's eye pictures flat (rectilinear), no Hmd2 tables */
 #define PROFILE_COMPOSE_GRID 0x1000 /* compose draws a 10 degree grid over the picture (checks) */
-#define PROFILE_CAM_MIRROR 0x10000 /* camera.c draws the PS Camera's pictures mirrored: for comparison */
+#define PROFILE_CAM_MIRROR 0x10000 /* camera.c draws the PS Camera's pictures unmirrored (before 11-16): for comparison */
+/* The Move's motion sensors turned a further 180 degrees about its x, y or z axis (move.c), for
+ * comparison: RX gives back the frame before 11-16 */
+#define PROFILE_MOVE_IMU_RX 0x20000
+#define PROFILE_MOVE_IMU_RY 0x40000
+#define PROFILE_MOVE_IMU_RZ 0x80000
 u32 vr_profile(void);
 
 struct size_align {

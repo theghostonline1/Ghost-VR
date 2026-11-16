@@ -101,7 +101,9 @@ export function DownloadsScreen({hide, covered}) {
         )}
         <View className="absolute left-0 bottom-0 w-screen h-[80px] bg-gradient-to-t from-ink to-transparent" />
         <View className="absolute right-[56px] bottom-[18px]">
-          <Hints items={[['cross', 'Open game'], ['square', 'Stop'], ['triangle', 'Clear finished'], ['shoulders', 'Tabs']]} />
+          <Hints items={ordered.length
+            ? [['cross', 'Open game'], ['square', 'Stop'], ['triangle', 'Clear finished'], ['shoulders', 'Tabs']]
+            : [['shoulders', 'Tabs']]} />
         </View>
       </View>
     </FocusScope>

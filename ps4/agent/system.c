@@ -647,7 +647,7 @@ static int cq_psvr2(u32 p, u32 q) { return (p == 1 && q == 0) || (p == 2 && q < 
  * queues are mapped before the libraries load (vr2.c), on rings of our own, and lent to a game whose
  * map is refused: at each DingDong the commands it added to its ring are copied onto ours, and its
  * read pointer moves up to what was copied, so its ring always looks drained. */
-#define CQ_SPARES 2
+#define CQ_SPARES CQ_PIPES /* one per pipe: a lent queue raises its pipe's events (see cq_lend) */
 #define CQ_SPARE_DW 16384
 static struct {
   s32 vqid;
@@ -672,16 +672,18 @@ void cq_spares_make(void) {
     return;
   }
   for (int k = 0; k < CQ_SPARES; k++) {
-    u32 p = 0, q = 0;
+    u32 p = (u32)k, q = 0;
     int found = 0;
-    for (int i = CQ_PIPES * CQ_QUEUES - 1; i >= 0 && !found; i--) {
-      p = (u32)i / CQ_QUEUES, q = (u32)i % CQ_QUEUES;
+    for (int i = CQ_QUEUES - 1; i >= 0 && !found; i--) {
+      q = (u32)i;
       found = !cq_psvr2(p, q) && !g_cq_used[p][q];
     }
     u8 *m = found ? vr2_dalloc(CQ_SPARE_DW * 4 + 0x10000, 0x10000) : 0;
     if (!m) {
       LOG("gnm: spare compute queue %d: %s", k, found ? "no memory" : "no free queue");
-      return;
+      if (found)
+        return;
+      continue;
     }
     u32 *ring = (u32 *)m;
     volatile u32 *rptr = (volatile u32 *)(m + CQ_SPARE_DW * 4);
@@ -698,11 +700,18 @@ void cq_spares_make(void) {
   }
 }
 
-static int cq_lend(void *ring, u32 dw, void *rptr) {
+/* A spare on the pipe the game asked for first: a compute queue's end-of-work interrupt is its pipe's
+ * (sceGnmAddEqEvent compute 0-6), and Dreams waits for its pipe's event after each job. Lent the
+ * spare on pipe 6 for its pipe-5 camera tracker, the event it waited for never came and its main
+ * thread waited in 10 ms rounds for ever (console 11-16: queue 909 timeouts / 10 s, Main in
+ * WaitEqueue, 0 frames). Any free spare after that. */
+static int cq_lend(u32 pipe, void *ring, u32 dw, void *rptr) {
   if (!ring || !dw)
     return -1;
+  for (int pass = 0; pass < 2; pass++)
   for (int k = 0; k < CQ_SPARES; k++)
-    if (g_cqs[k].vqid > 0 && !__atomic_exchange_n(&g_cqs[k].lent, 1, __ATOMIC_ACQ_REL)) {
+    if (g_cqs[k].vqid > 0 && (pass || g_cqs[k].pipe == pipe) &&
+        !__atomic_exchange_n(&g_cqs[k].lent, 1, __ATOMIC_ACQ_REL)) {
       g_cqs[k].g_ring = ring, g_cqs[k].g_dw = dw, g_cqs[k].g_wp = 0;
       g_cqs[k].g_rptr = rptr;
       if (rptr)
@@ -784,10 +793,16 @@ static s32 cq_map(const char *what, u32 pipe, u32 queue, void *ring, u32 dw, voi
                   int with_prio) {
   u32 p = pipe, q = queue;
   s32 rc = -1;
-  for (int i = CQ_PIPES * CQ_QUEUES; i >= 0; i--) {
-    if (i < CQ_PIPES * CQ_QUEUES) { /* the request is PS VR2's or taken: the free ones, top down */
+  /* The request first; if it's PS VR2's or taken, the free queues of the same pipe (its events stay
+   * the pipe's, see cq_lend), then any free queue, top down. */
+  for (int i = CQ_QUEUES + CQ_PIPES * CQ_QUEUES; i >= 0; i--) {
+    if (i < CQ_PIPES * CQ_QUEUES) {
       p = (u32)i / CQ_QUEUES, q = (u32)i % CQ_QUEUES;
       if (cq_psvr2(p, q) || g_cq_used[p][q])
+        continue;
+    } else if (i < CQ_QUEUES + CQ_PIPES * CQ_QUEUES) {
+      p = pipe, q = (u32)(i - CQ_PIPES * CQ_QUEUES);
+      if (pipe >= CQ_PIPES || cq_psvr2(p, q) || g_cq_used[p][q])
         continue;
     } else if (pipe < CQ_PIPES && queue < CQ_QUEUES && (cq_psvr2(pipe, queue) || g_cq_used[pipe][queue])) {
       continue;
@@ -796,13 +811,13 @@ static s32 cq_map(const char *what, u32 pipe, u32 queue, void *ring, u32 dw, voi
                                sceGnmMapComputeQueueWithPriority, p, q, ring, dw, rptr, prio)
                    : CALL_ORIG(s32(*)(u32, u32, void *, u32, void *), sceGnmMapComputeQueue, p, q,
                                ring, dw, rptr);
-    if (rc >= 0 || i == CQ_PIPES * CQ_QUEUES)
+    if (rc >= 0 || i == CQ_QUEUES + CQ_PIPES * CQ_QUEUES)
       break;
   }
   if (rc >= 0 && p < CQ_PIPES && q < CQ_QUEUES)
     g_cq_used[p][q] = 1;
   if (rc < 0) {
-    int k = cq_lend(ring, dw, rptr);
+    int k = cq_lend(pipe, ring, dw, rptr);
     if (k >= 0) {
       LOG("gnm: %s(pipe %u, queue %u, %u dwords) -> 0x%x, refused (PS VR2's libraries are in): "
           "lent spare %d (pipe %u queue %u, vqid 0x%x)", what, pipe, queue, dw, rc, k, g_cqs[k].pipe,
@@ -815,6 +830,15 @@ static s32 cq_map(const char *what, u32 pipe, u32 queue, void *ring, u32 dw, voi
   else
     LOG("gnm: %s(pipe %u, queue %u, %u dwords): PS VR2 needs that queue, mapped on pipe %u queue %u "
         "-> 0x%x", what, pipe, queue, dw, p, q, rc);
+  return rc;
+}
+
+/* The GPU events a game waits on (compute pipes 0-6 end of work, graphics end of pipe): logged, so a
+ * game that waits for one that never comes shows which. */
+s32 h_sceGnmAddEqEvent(void *eq, u64 id, void *udata) {
+  s32 rc = CALL_ORIG(s32(*)(void *, u64, void *), sceGnmAddEqEvent, eq, id, udata);
+  static u32 n;
+  LOG_FIRST(n, 16, "gnm: AddEqEvent(eq %p, event 0x%lx, udata %p) -> 0x%x", eq, (unsigned long)id, udata, rc);
   return rc;
 }
 
@@ -981,7 +1005,7 @@ static void pad_trace(s32 handle, const char *what, s32 rc, const u8 *d) {
 
 s32 h_scePadRead(s32 handle, u8 *data, s32 num) {
   s32 got;
-  if (aim_read(handle, data, num, &got)) {
+  if (aim_read(handle, data, num, &got, 0)) {
     pad_trace(handle, "Read", got, got > 0 ? data + (u64)(got - 1) * 0x78 : 0);
     return got;
   }
@@ -996,9 +1020,9 @@ s32 h_scePadRead(s32 handle, u8 *data, s32 num) {
 
 s32 h_scePadReadState(s32 handle, u8 *data) {
   s32 got;
-  if (aim_read(handle, data, 1, &got)) {
-    pad_trace(handle, "ReadState", 0, data);
-    return 0;
+  if (aim_read(handle, data, 1, &got, 1)) {
+    pad_trace(handle, "ReadState", got, got == 0 ? data : 0);
+    return got;
   }
   s32 rc = CALL_ORIG(s32(*)(s32, u8 *), scePadReadState, handle, data);
   if (g_player < 0 && rc == 0)

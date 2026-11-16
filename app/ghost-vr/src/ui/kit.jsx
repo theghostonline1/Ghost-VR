@@ -37,7 +37,7 @@ function lighten(hex, k = 0.22) {
  * The main action in the game's colour (or the house purple), with the running light when focused;
  * the others are quiet panel buttons that take a light ring.
  */
-export function Button({icon, label, onPress, primary, color = '#8466ff', autoFocus, focusKey, onFocus, onBlur, disabled}) {
+export function Button({icon, label, onPress, primary, color = '#8466ff', autoFocus, focusKey, onFocus, onBlur, disabled, lit}) {
   const [focused, setFocused] = useState(false);
   if (primary) {
     return (
@@ -51,12 +51,14 @@ export function Button({icon, label, onPress, primary, color = '#8466ff', autoFo
       </View>
     );
   }
+  const rim = lit && !focused ? {borderColor: lit} : undefined;
   return (
     <View onPress={disabled ? undefined : onPress} autoFocus={autoFocus} focusKey={focusKey}
       onFocus={() => { setFocused(true); onFocus?.(); }} onBlur={() => { setFocused(false); onBlur?.(); }}
-      className="flex-row items-center h-[56px] px-[20px] gap-[10px] rounded-2xl bg-raised/90 border-2 border-line focused:border-snow focused:bg-lifted">
-      {icon ? <Icon name={icon} size={20} color={focused ? COLOR.snow : COLOR.soft} /> : null}
-      <Text className={focused ? 'font-semi text-[16px] text-snow' : 'font-semi text-[16px] text-soft'}>{label}</Text>
+      className="flex-row items-center h-[56px] px-[20px] gap-[10px] rounded-2xl bg-raised/90 border-2 border-line focused:border-snow focused:bg-lifted"
+      style={rim}>
+      {icon ? <Icon name={icon} size={20} color={lit && !focused ? lit : focused ? COLOR.snow : COLOR.soft} /> : null}
+      <Text className={focused || lit ? 'font-semi text-[16px] text-snow' : 'font-semi text-[16px] text-soft'}>{label}</Text>
     </View>
   );
 }

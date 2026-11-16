@@ -30,6 +30,7 @@ import {drives, preferredDrive} from '../data/drives.js';
 import {ALWAYS_SENT, INSTALL_PROBLEM, LOG_ABOUT, PROBLEMS, REPORTS_PAGE, collectLogs, deleteReport, ebootInfo, lastRun, sendReport} from '../data/reports.js';
 import {showToast} from '../app/events.js';
 import {CLIENT_NAME, ensurePin, setStreams, streams} from '../data/remote.js';
+import {nextPictureSize, pictureLabel, pictureScale, pictureSize} from '../data/picture.js';
 import {placeCaptureHelper} from '../data/tiles.js';
 import {factsOf} from './home.jsx';
 import {ShowcasePanel} from './showcase.jsx';
@@ -50,13 +51,13 @@ const HOW = {
   refw: 'An RE Engine game made for flat screens. Ghost VR adds REFramework, which has the VR mode.',
   realvr: 'A flat game with Luke Ross’s R.E.A.L. VR mod. The mod is yours to bring, in the game’s folder.',
   mod: 'A flat game with a community VR mod. Ghost VR fetches the mod from its maker’s release page and puts it beside the game.',
-  quest: 'Experimental. A Meta Quest game: Ghost VR runs its Android build in Venture, the Quest emulator, on PS VR2. Bring your own copy: the APK and its OBB files, from your Quest or your Meta library.',
-  other: 'Ghost VR doesn’t run this kind of game yet.',
+  quest: 'A Meta Quest game: Ghost VR runs its Android build in Venture, the Quest emulator, on PS VR2. Bring your own copy: the APK and its OBB files, from your Quest or your Meta library.',
+  other: 'Ghost VR doesn’t run this kind of game.',
 };
 
 const OTHER_HOW = {
   viveport: 'A Viveport game. Add your own copy and Ghost VR runs it like a SteamVR game.',
-  libovr: 'This game only speaks the Oculus SDK, which Ghost VR can’t run yet.',
+  libovr: 'This game only speaks the Oculus SDK, which Ghost VR can’t run.',
   quest: 'A Quest game. Add your own APK and its OBB files with Add from a folder, and Ghost VR runs it in Venture, the Quest emulator. Store games also need a Meta account.',
   mod: 'This game needs a community VR mod that Ghost VR doesn’t install. Add the game with the mod in place to try it.',
 };
@@ -106,7 +107,7 @@ const guideFor = game => (GUIDE[game.t] && game.f?.includes('h')
   : GUIDE[game.t]) || (game.t === 'other' ? null
   : {play: PC_EXTRA[game.t] ? [...PC_PLAY, PC_EXTRA[game.t]] : PC_PLAY, fix: PC_FIX});
 
-const PLATFORM = {psvr: 'PS4', ps5vr: 'PS5'};
+const PLATFORM = {psvr: 'PS4', ps5vr: 'PS5', quest: 'Quest'};
 
 function useVersion(subscribeFn) {
   const [version, setVersion] = useState(0);
@@ -470,6 +471,20 @@ export function GameScreen({params, hide, covered}) {
         }
       }} />);
   }
+  // The size a PC game renders at: Ghost VR's pick, or fixed for a heavy game (data/picture.js).
+  if (info?.tile && !job && pc && game.t !== 'quest') {
+    const scale = streamTick >= 0 ? pictureScale(info.tile) : null;
+    buttons.push(<Button key="picture" focusKey="act-picture" icon="picture" label={pictureLabel(scale)}
+      onPress={() => {
+        try {
+          const next = nextPictureSize(info.tile);
+          setStreamTick(tick => tick + 1);
+          showToast(next ? `${game.n} renders ${pictureSize(next)} per eye from its next start` : `Ghost VR picks ${game.n}’s picture size again from its next start`);
+        } catch (error) {
+          showToast(error.message, {error: true});
+        }
+      }} />);
+  }
   // PS VR games take Move 0 as either hand; a PS4 player held the wands the other way round, a Sense
   // controller can't be (data/tgovr.js). Offered unless the catalog says the game has no Move: 129 of its
   // 370 PS VR games have no controller list, Vader Immortal among them (reports 123, 124: hands swapped,
@@ -489,8 +504,9 @@ export function GameScreen({params, hide, covered}) {
   }
   buttons.push(<IconButton key="fav" focusKey="act-fav" icon="star" lit={isFavourite(game.k) ? COLOR.gold : null} autoFocus={!buttons.length}
     onPress={() => showToast(toggleFavourite(game.k) ? `${game.n} is in Favourites` : `${game.n} left Favourites`)} />);
-  buttons.push(<IconButton key="guide" focusKey="act-guide" icon="question" lit={prefs.guide ? type.color : null}
-    onPress={() => setPref('guide', !prefs.guide)} />);
+  // How to play starts closed (user 11-16); the pref was `guide` (open by default) before 1.0.
+  buttons.push(<Button key="guide" focusKey="act-guide" icon="question" label={prefs.howTo ? 'Hide how to play' : 'How to play'}
+    lit={prefs.howTo ? type.color : null} onPress={() => setPref('howTo', !prefs.howTo)} />);
   // Clips the player recorded in this game, to send to the showcase (screens/showcase.jsx).
   if (info && !job && game.t !== 'ps5vr') {
     buttons.push(<Button key="showcase" focusKey="act-showcase" icon="video" label="Showcase" onPress={() => setShowcasing(true)} />);
@@ -536,6 +552,8 @@ export function GameScreen({params, hide, covered}) {
             {game.drm ? <Text className="font-mid text-[15px] text-warn">{`Has ${game.drm}. Add your own copy.`}</Text> : null}
             {/* research/08-viveport.md: without the Viveport app the SDK's licence check never answers. */}
             {info?.viveport_drm ? <Text className="font-mid text-[15px] text-warn">This copy has Viveport’s licence check, which waits for the Viveport app. A PS5 can’t run that app, so the game may stop before its menu.</Text> : null}
+            {/* install.js programOf: a .bind section, Steam's DRM wrapper (SteamStub). Running Steam's own client in the tile is planned (PLAN G3). */}
+            {info?.steamstub ? <Text numberOfLines={3} className="font-mid text-[15px] text-warn">This copy is wrapped in Steam’s DRM, which needs the Steam client running. Ghost VR doesn’t run the Steam client, so this copy closes as it starts. A DRM-free copy of the game works.</Text> : null}
             {game.x?.length ? <Text numberOfLines={2} className="font-mid text-[15px] text-soft">
               {`VR mod: ${game.x.map(([name, author]) => (author ? `${name} by ${author}` : name)).join(', ')}`}
             </Text> : null}
@@ -560,7 +578,7 @@ export function GameScreen({params, hide, covered}) {
             {pc && !info && !job && !parked ? <DownloadsTo /> : null}
           </View>
           <View className="gap-[16px]" style={{marginTop: px(26)}}>
-            {prefs.guide ? <PlayGuide game={game} color={type.color} how={how} where={where} /> : null}
+            {prefs.howTo ? <PlayGuide game={game} color={type.color} how={how} where={where} /> : null}
             <View className="h-[120px]" />
           </View>
           </View>

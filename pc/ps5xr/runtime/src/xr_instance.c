@@ -529,6 +529,7 @@ static XrResult XRAPI_CALL x_DestroyInstance(XrInstance instance)
     g_instance = NULL;
     free(inst);
     render_probe_stop();
+    debug_stop();
     XRLOG("instance destroyed");
     if (host.shutdown_on_destroy)
         psvr2_shutdown();

@@ -137,10 +137,10 @@ int main(void) {
     float z = 65.890396f / (ru * 1280.0f - du * 1280.0f);
     float zr = 823.63f * 0.0225f / rL;
     float x = (ru * 1280.0f - 640.0f) / 823.63f * z, y = (rv * 800.0f - 400.0f) / -823.63f * z;
-    float ex = x - (-b->pos[0]), ey = y - b->pos[1], ez = z - b->pos[2];
+    float ex = x - b->pos[0], ey = y - b->pos[1], ez = z - b->pos[2]; /* mirrored: x as it is (11-16) */
     float e = sqrtf(ex * ex + ey * ey + ez * ez) * 1000.0f, erz = fabsf(zr - b->pos[2]) * 1000.0f;
     printf("  sphere %d: put %.3f %.3f %.3f, MmTracker reads %.4f %.4f %.4f (radius %.2f px: depth %.4f), off %.2f mm, radius depth off %.1f mm\n",
-           i, -b->pos[0], b->pos[1], b->pos[2], x, y, z, rL, zr, e, erz);
+           i, b->pos[0], b->pos[1], b->pos[2], x, y, z, rL, zr, e, erz);
     worst_mm = e > worst_mm ? e : worst_mm;
     worst_rz = erz > worst_rz ? erz : worst_rz;
     EXPECT("same row in both pictures", fabsf(vL - vR) < 0.05f);
@@ -163,10 +163,14 @@ int main(void) {
   for (size_t k = 0; k < (size_t)CAM_W * CAM_H; k++)
     lit += g_cam.img[0][0][k] != 0 || g_cam.img[0][1][k] != 0;
   EXPECT("a frame with no spheres is black (old ones cleared)", lit == 0);
-  /* mirrored: the player's right is the picture's right */
-  g_profile = PROFILE_CAM_MIRROR, g_nballs = 1;
+  /* mirrored by default (Dreams, console 11-16): the player's right is the picture's right; the
+   * profile bit draws the old unmirrored way */
+  g_profile = 0, g_nballs = 1;
   draw_frame(24);
-  EXPECT("mirrored picture puts the right hand right of centre", find(g_cam.img[0][0], k_balls[0].rgb, &u, &v, &r) && u > 640);
+  EXPECT("the picture is mirrored: the right hand right of centre", find(g_cam.img[0][0], k_balls[0].rgb, &u, &v, &r) && u > 640);
+  g_profile = PROFILE_CAM_MIRROR;
+  draw_frame(26);
+  EXPECT("PROFILE_CAM_MIRROR draws the old way: the right hand left of centre", find(g_cam.img[0][0], k_balls[0].rgb, &u, &v, &r) && u < 640);
   printf("%s: camera pictures\n", fails ? "FAIL" : "PASS");
   return fails != 0;
 }

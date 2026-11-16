@@ -52,16 +52,20 @@ export const worksNow = game => statusOf(game) === 'works' && game.t !== 'ps5vr'
 const RANK = {works: 0, untested: 1, fails: 2, parked: 3};
 const UEVR_RANK = {well: 0, ok: 1, poor: 2};
 
+// A to Z by the name's first letter or digit: "!N1GHT TAGGERS!" and "(Demo) ..." don't head the list.
+const sortName = name => name.replace(/^[^A-Za-z0-9]+/, '') || name;
+const byName = (a, b) => sortName(a.n).localeCompare(sortName(b.n));
+
 /** Library order: working games first, then the most played on Steam, then A to Z. */
 export function byStanding(a, b) {
   return (RANK[statusOf(a)] - RANK[statusOf(b)]) || ((b.p || 0) - (a.p || 0)) ||
-    ((UEVR_RANK[a.q] ?? 3) - (UEVR_RANK[b.q] ?? 3)) || a.n.localeCompare(b.n);
+    ((UEVR_RANK[a.q] ?? 3) - (UEVR_RANK[b.q] ?? 3)) || byName(a, b);
 }
 
 export const SORTS = {
   standing: byStanding,
-  name: (a, b) => a.n.localeCompare(b.n),
-  newest: (a, b) => (b.y || 0) - (a.y || 0) || a.n.localeCompare(b.n),
+  name: byName,
+  newest: (a, b) => (b.y || 0) - (a.y || 0) || byName(a, b),
 };
 
 // Both lists follow the players' list: computed again when it changes.

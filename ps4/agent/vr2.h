@@ -88,7 +88,7 @@ void sense_vibrate(int side, float amp, u32 ms);
 
 /* aim.c: the virtual Aim controller */
 int aim_handle(s32 h);
-int aim_read(s32 h, u8 *data, s32 num, s32 *out);
+int aim_read(s32 h, u8 *data, s32 num, s32 *out, int state);
 
 /* vr.c: controllers */
 void vr_device_pose(u32 type, s32 handle, u64 time, struct tracked *out);

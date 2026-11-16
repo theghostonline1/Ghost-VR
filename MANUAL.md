@@ -5,7 +5,8 @@ The manual is easier to read on the web, with a menu and diagrams: [https://theg
 
 ## Start here
 
-Ghost VR plays **PS4 PS VR games** and **PC VR games** on **PlayStation VR2**, on a jailbroken PS5.
+Ghost VR plays **PS4 PS VR games**, **PC VR games**, **flat PC games in VR** and **Quest games** on
+**PlayStation VR2**, on a jailbroken PS5.
 It's one app with your whole VR library: install, play and say what works, all from the console.
 
 - **New here?**: Get the app and TGOVR on your console in four steps.
@@ -13,7 +14,7 @@ It's one app with your whole VR library: install, play and say what works, all f
 - **PC games**: Add a game from Steam, a folder or a link, and play it from its own tile.
 - **How it works**: What goes on between the game and your headset.
 
-> **This is a beta.** Quite a few games already work, and many more haven't been tried yet. If a game you have isn't tested, give it a go and press It works or send a report either way. That's what the beta is for.
+> **Tell me how your games go.** The library has every VR game I could find, over 15,000, and most haven't been reported on yet. Give yours a go and press **It works** or **Report a problem** either way. Both show up for everyone on theghostonline.dev/gvr, and reports are what the fixes come from.
 
 ### What Ghost VR does
 
@@ -45,10 +46,10 @@ what was built to make it possible. Use the menu on the left, or the buttons at 
 
 ### Firmware
 
-Ghost VR is tested on **13.60**. PS4 games are set up for every firmware below. PC games on other
-firmware haven't been tried yet.
+Ghost VR is made on **13.60**. PS4 games are set up for every firmware below. Players run PC games on
+9.00 and up as well; on another firmware, send a report either way.
 
-13.60, 13.42, 13.40, 13.20, 13.00, 12.70, 12.60, 12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 10.60, 10.20, 10.01, 9.60, 9.00, 8.40, 7.61, 7.40, 5.50
+13.60, 13.42, 13.40, 13.20, 13.00, 12.70, 12.60, 12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 11.00, 10.60, 10.20, 10.01, 9.60, 9.05, 9.00, 8.40, 7.61, 7.40, 5.50
 
 > **Not sure what you have?.** Your firmware is in the PS5's **Settings > System > System Software**. The jailbreak tools you use will also tell you.
 
@@ -66,7 +67,7 @@ firmware haven't been tried yet.
 1. **Download the release.** Get `Ghost-VR-PPSA99480.zip` and `tgovr.elf` from the
    [latest release](https://theghostonline.dev/theghostonline/Ghost-VR/releases).
 2. **Copy the app.** Unzip it and copy the `PPSA99480` folder to `/data/homebrew/` on the console.
-   ShadowMount+ installs it as a **Ghost VR Beta** tile on Home.
+   ShadowMount+ installs it as a **Ghost VR** tile on Home.
 3. **Add TGOVR.** Upload `tgovr.elf` to Payload Manager as `tgovr`. PS4 games need it running.
 4. **Open Ghost VR**, then restart the console once. **Start TGOVR with the console** is on by default,
    so Payload Manager loads TGOVR after every start (Settings > PS VR GAMES turns it off).
@@ -101,7 +102,7 @@ PS VR2. The game thinks it's talking to a PS VR.
 | **PS Move** | The two Sense controllers, as two Moves |
 | **Aim controller** | Both Sense controllers as one gun: hold the left one ahead of the right and it becomes the front grip, like on the real Aim |
 | **DualShock 4** | Your DualSense |
-| **DualShock 4 light bar tracking** | Hand tracking from the headset's cameras, once you turn on **Settings > PS VR GAMES > Hand tracking**. Off, the controller stays at its place and only turns |
+| **DualShock 4 light bar tracking** | Hand tracking from the headset's cameras, once you turn on **Settings > PS VR games > Hand tracking**. Off, the controller stays at its place and only turns |
 
 ### Move buttons on a Sense controller
 
@@ -175,15 +176,18 @@ install the game.
 
 > **Picture settings for RE Engine games.** REFramework games get TAA on and film grain, chromatic aberration and depth of field off. In the lenses, those flat-screen camera effects read as noise and blur.
 
-Flat2VR packs and other VR mods are in the list too, but haven't been tested yet.
+Flat2VR packs and other VR mods are in the list too. Ghost VR installs some of those mods itself, and the
+game's page says so. For the rest, add the game with the mod already in its folder.
 
 
-## Quest games (experimental)
+## Quest games
 
 Ghost VR can run Meta Quest games. A Quest game is an Android app, so Ghost VR runs it in
 **Venture**, the Quest emulator, and Venture talks to PS VR2 the way a PC game does.
 
-> **Experimental.** Open Brush, the free painting app, runs on the console at about 54 frames a second once it has warmed up. Batman: Arkham Shadow gets as far as its opening loading screen with a Meta sign-in. Other Quest games haven't been tried yet. Tell me how yours goes with **Report a problem**.
+Meta's Quest store games are in the library (**Library > Quest**), over 6,500 of them.
+
+> **How Quest games run so far.** Open Brush, the free painting app, runs at about 54 frames a second once it has warmed up. Players have got Batman: Arkham Shadow and GORN 2 going, both with some stutter in the headset. Tell me how yours goes with **Report a problem** or **It works**.
 
 1. **Get your own copy** of the game: its `.apk` and, for bigger games, its `.obb` files. They come
    from your own Quest (developer mode, then copy them off) or your own Meta library.
@@ -270,7 +274,7 @@ running (other payload managers can't start it).
 ### Pairing
 
 The first headset pairs with the PIN. After that only paired headsets can connect, so a second Quest
-needs **Settings > Stream to headset > Pair another headset**, which opens pairing for 30 minutes.
+needs **Settings > Streaming > Stream to headset > Pair another headset**, which opens pairing for 30 minutes.
 **New PIN** makes a new one, and the paired headsets list lets you remove one. Five wrong PINs close
 pairing until the game starts again.
 
@@ -297,7 +301,7 @@ pairing until the game starts again.
 - **"the PS5's screen capture didn't start"** on the TV: the PS5 refused its video encoder three times
   and stopped trying until the headset connects again. Send **Report a problem** from the game's page,
   the report carries the reason.
-- **"typed a wrong PIN" or "isn't paired"** on the TV: check the PIN under Settings > Stream to headset,
+- **"typed a wrong PIN" or "isn't paired"** on the TV: check the PIN under Settings > Streaming > Stream to headset,
   or open **Pair another headset** for a second Quest.
 - **"no picture yet ... needs Payload Manager"** on the TV: load Payload Manager. The picture starts by
   itself once it runs.
@@ -317,7 +321,7 @@ The PC side is [WiVRn](https://github.com/WiVRn/WiVRn)'s server, the open source
 The PS5 side is WiVRn's own headset app, built for the PS5 as **Ghost VR Stream from PC**. Ghost VR
 installs it for you the first time. Its source is in the Ghost VR repo under `remote/client/`.
 
-> **New in 0.9.17.** First release. I tested it with a test server that speaks WiVRn's protocol, not yet with a real gaming PC, so tell me how it goes with yours. Hand tracking doesn't work yet.
+> **Tell me how it goes with your PC.** I made it against a server that speaks WiVRn's protocol on my Mac. If it doesn't connect to your PC or drops out, send **Report a problem** right after. Hand tracking isn't sent to the PC.
 
 ### What you need
 
@@ -332,7 +336,7 @@ Wi-Fi held packets back for up to 200 ms.
 
 1. **On the PC, start WiVRn's server** and note the PC's address on your network (in its network
    settings, something like `192.168.1.20`).
-2. **In Ghost VR on the PS5**, go to **Settings > HEADSET > Stream from PC**. The first time it asks for
+2. **In Ghost VR on the PS5**, go to **Settings > Streaming > Stream from PC**. The first time it asks for
    the PC's address. Type it and confirm. Ghost VR installs Ghost VR Stream from PC (once), closes and
    starts it.
 3. **Put PS VR2 on.** It connects to the PC by itself.
@@ -340,7 +344,7 @@ Wi-Fi held packets back for up to 200 ms.
    and pull the trigger once per digit.
 5. **Start a VR game on the PC** as you would with any WiVRn headset.
 
-Change the address any time under **Settings > HEADSET > PC to stream from**. Leave it empty and the
+Change the address any time under **Settings > Streaming > PC to stream from**. Leave it empty and the
 headset lists the WiVRn servers it finds on the network instead.
 
 ### What to expect
@@ -372,6 +376,10 @@ headset lists the WiVRn servers it finds on the network instead.
 ### A game's page
 
 - **Install / Play** for the version you pick.
+- **How to play** opens the steps for that kind of game and what to do if it doesn't start. It
+  stays open on every game page until you close it.
+- **Picture size** (PC games) is Ghost VR's pick until you set a smaller size per eye for a heavy
+  game. It takes effect from the game's next start.
 - **It works** tells everyone the game runs for you. It goes to the shared list other players see.
 - **Report a problem** sends what Ghost VR logged about the game's last run. See
   [Sending a report](https://theghostonline.dev/manual/ghost-vr/reports.html).
@@ -386,12 +394,22 @@ square and triangle and the triggers do what they do on the DualSense, and optio
 
 ## Settings
 
+Settings has its sections down the left. Move onto one and its options show on the right.
+
+### PC games
+
+| Setting | What it does |
+|---|---|
+| **Sign in to Steam** | With the Steam app on your phone: games from your Steam library then install from the game's page. Press it again to sign out |
+| **Game sound on the TV too** | PC games play on the TV and in the headset. Off: the headset only (or the controller, with nothing plugged into the headset) |
+| **Add a game that isn't listed** | Your own entry for a game the list doesn't have |
+
 ### PS VR games
 
 | Setting | What it does |
 |---|---|
 | **Start TGOVR with the console** | On by default: Payload Manager loads TGOVR once at every console start. Off: you load it by hand |
-| **Hand tracking** | Off by default. For games that followed the DualShock 4's light bar: the headset's cameras follow your hands instead. Some games crash the console with it on |
+| **Hand tracking** | Off by default. For games that followed the DualShock 4's light bar: the headset's cameras follow your hands instead. A few games crash the console with it on |
 
 ### Quest games
 
@@ -399,28 +417,27 @@ square and triangle and the triggers do what they do on the DualSense, and optio
 |---|---|
 | **Sign in to Meta** | Store games like Batman: Arkham Shadow need a Meta account to start. Meta's page opens in the PS5's browser; one sign-in covers every Quest game. Press it again to sign out |
 
-### PC games
+### Streaming
 
 | Setting | What it does |
 |---|---|
-| **Game sound on the TV too** | PC games play on the TV and in the headset. Off: the headset only (or the controller, with nothing plugged into the headset) |
-| **Add a game that isn't listed** | Your own entry for a game the list doesn't have |
-| **Stream to headset** | The PIN a Quest types once, pairing another headset, the paired headsets and the last stream. See [Stream to a Quest](https://theghostonline.dev/manual/ghost-vr/stream-to-headset.html) |
-
-### Headset
-
-| Setting | What it does |
-|---|---|
+| **Stream to headset** | Plays PC games on a Quest over your network instead of PS VR2: the PIN a Quest types once, pairing another headset, the paired headsets and the last stream. See [Stream to a Quest](https://theghostonline.dev/manual/ghost-vr/stream-to-headset.html) |
 | **Stream from PC** | Plays a VR game from a PC running WiVRn's server in PS VR2. Asks for the PC's address the first time. See [Stream from a PC](https://theghostonline.dev/manual/ghost-vr/stream-from-pc.html) |
 | **PC to stream from** | The PC's address Stream from PC connects to. Empty: the headset lists the WiVRn servers it finds |
-| **Show the resolution** | Both eyes show the size the game draws each eye at, what goes to the headset, the frame rate and the refresh. PC games show it at once, PS4 games from their next start |
 
-### Downloads and feel
+### In the headset
 
 | Setting | What it does |
 |---|---|
-| **Download to** | Where downloads go: internal storage, an M.2 drive or a USB drive |
+| **Show the resolution** | Both eyes show the size the game draws each eye at, what goes to the headset, the frame rate and the refresh. PC games show it at once, PS4 games from their next start |
+
+### Feel, downloads and about
+
+| Setting | What it does |
+|---|---|
 | **Sounds, vibration, background motion, controller light** | How the app itself feels |
+| **Download to** | Where downloads go: the console's storage or an M.2 drive |
+| **What's in Ghost VR** | The welcome screen: what Ghost VR plays, what the icons mean and how to tell me about a game |
 
 
 ## When something goes wrong
@@ -539,7 +556,7 @@ So every light-based device had to be rebuilt from what PS VR2 sees.
 | **Move controllers** | The Sense controllers. The tracked point moves to where a Move's sphere would be, and the motion sensors are turned into the Move's own axes (measured on the console) |
 | **Move speed** | PS VR2's tracker gives the Sense controllers no speed at all, so TGOVR works it out from their positions. That's why Iron Man's punches didn't land at first |
 | **Aim controller** | Both Sense controllers, as one gun: the right hand is the trigger grip, the left the front grip, and the barrel runs between them |
-| **DualShock 4 light bar** | Hand tracking from the headset's cameras (Settings > PS VR GAMES > Hand tracking, off by default: a few games crash the console with it) |
+| **DualShock 4 light bar** | Hand tracking from the headset's cameras (Settings > PS VR games > Hand tracking, off by default: a few games crash the console with it) |
 | **The PS Camera itself** | Games that read the camera's pictures to find the Moves (Dreams) get a camera that draws lit spheres where your Sense controllers are |
 | **Buttons, rumble, triggers** | The Sense controllers. Rumble is only allowed from a PS5 process, so TGOVR sends it as one |
 
@@ -623,7 +640,7 @@ PS5XR does two things for every PC game:
 
 ### See it yourself
 
-**Settings > HEADSET > Show the resolution** puts the numbers in both eyes: the size the game draws
+**Settings > In the headset > Show the resolution** puts the numbers in both eyes: the size the game draws
 each eye at, what goes to the headset, the frame rate and the refresh.
 
 

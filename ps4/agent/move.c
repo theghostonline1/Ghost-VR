@@ -123,6 +123,31 @@ static int read_one(s32 handle, struct move_data *d) {
     d->gyro[1] = -s.imu_gyro[2];
     d->gyro[2] = s.imu_gyro[1];
   }
+  {
+    /* Sony's Move frame is the one above turned a half turn about x: Dreams, which fuses the raw
+     * sensors itself (MmTracker), drew its imps upside down until it was (console 11-16, the user in
+     * the headset). The 10-31 mapping only matched TGOVR's own pose frame, which games that track
+     * through Sony's libraries never check. A half turn about one axis keeps that axis and negates
+     * the other two (a proper rotation: the gyro turns with the gravity). The profile's RX/RY/RZ add
+     * one more, for comparison (RX gives back the old frame). */
+    u32 pf = vr_profile();
+    int extra = (pf & PROFILE_MOVE_IMU_RX) ? 0 : (pf & PROFILE_MOVE_IMU_RY) ? 1 : (pf & PROFILE_MOVE_IMU_RZ) ? 2 : -1;
+    for (int pass = 0; pass < 2; pass++) {
+      int keep = pass ? extra : 0;
+      if (keep < 0)
+        continue;
+      for (int a = 0; a < 3; a++)
+        if (a != keep) {
+          d->accelerometer[a] = -d->accelerometer[a];
+          d->gyro[a] = -d->gyro[a];
+        }
+    }
+    static u32 said;
+    if (!said && extra >= 0) {
+      said = 1;
+      LOG("move: motion sensors turned a further half turn about %c (profile)", "xyz"[extra]);
+    }
+  }
   u32 b = s.buttons, o = 0;
   const u32 L2 = 0x100, R2 = 0x200, L1 = 0x400, R1 = 0x800, TRI = 0x1000, CIR = 0x2000,
             CRO = 0x4000, SQU = 0x8000, OPT = 0x8, L3 = 0x2, R3 = 0x4, CREATE = 0x1;

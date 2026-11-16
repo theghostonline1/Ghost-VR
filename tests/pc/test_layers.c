@@ -21,6 +21,7 @@
 
 #include "ps5xr_host.h"
 #include "psvr2_null.h"
+#include "xr_internal.h" /* osd_spot's session and warp axes */
 
 void eye_size(uint32_t *w, uint32_t *h); /* xr_instance.c */
 
@@ -1181,6 +1182,35 @@ int main(void)
         printf("%-34s %s (cross %d, trigger %d, Vive set idle %d)\n", "Unity's per-profile action sets", a_ok && t_ok && v_ok ? "ok" : "FAIL",
                a_ok, t_ok, v_ok);
         failures += !(a_ok && t_ok && v_ok);
+    }
+
+    /* The resolution view's text (osd_spot): both eyes' spots, taken back to directions through the same
+     * warp axes, agree but for the 1.5 m convergence; each picture's middle, where 0.9.20 drew it, is
+     * a few degrees apart between the eyes on PS VR2's asymmetric field of view (Imperfect 11-15). */
+    {
+        extern void osd_spot(ps5xr_session * s, int e, uint32_t *cx, uint32_t *y);
+        ps5xr_session *ps = sess_get(ss);
+        double tan_x[2], tan_y[2], mid_x[2];
+        for (int e = 0; ps && e < 2; e++) {
+            uint32_t cx, y;
+            osd_spot(ps, e, &cx, &y);
+            warp_axis ax[2] = {ps->warp[e][0], ps->warp[e][1]};
+            if (!(ax[0].lo + ax[0].hi > 0.0f)) {
+                psvr2_info info;
+                memset(ax, 0, sizeof ax);
+                psvr2_get_info(&info);
+                warp_eye(info.fov, e, 0.0f, ax);
+            }
+            tan_x[e] = warp_u_of_w(&ax[0], (double)cx / ps->eye_w) * (ax[0].lo + ax[0].hi) - ax[0].lo;
+            tan_y[e] = warp_u_of_w(&ax[1], (double)y / ps->eye_h) * (ax[1].lo + ax[1].hi) - ax[1].lo;
+            mid_x[e] = warp_u_of_w(&ax[0], 0.5) * (ax[0].lo + ax[0].hi) - ax[0].lo;
+        }
+        const double conv = atan(tan_x[0]) - atan(tan_x[1]), want = 2.0 * atan(0.032 / 1.5);
+        const double vert = fabs(atan(tan_y[0]) - atan(tan_y[1])), old = fabs(atan(mid_x[0]) - atan(mid_x[1]));
+        const int ok = ps && fabs(conv - want) < 0.004 && vert < 0.004 && fabs(atan(tan_y[0]) - atan(0.30)) < 0.01;
+        printf("%-34s %s (eyes %.2f deg apart, %.2f wanted; heights %.2f deg apart; picture middles %.1f deg off)\n",
+               "resolution view fuses", ok ? "ok" : "FAIL", conv * 57.2958, want * 57.2958, vert * 57.2958, old * 57.2958);
+        failures += !ok;
     }
 
     XR(xrRequestExitSession(ss));

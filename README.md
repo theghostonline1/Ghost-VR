@@ -2,44 +2,41 @@
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-Support_this_project-8466FF?style=for-the-badge&logo=buymeacoffee&logoColor=white)](https://buymeacoffee.com/theghostonline) [![Ko-fi](https://img.shields.io/badge/Ko--fi-8466FF?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/theghostonline) [![Discord](https://img.shields.io/badge/Discord-%23ghost--vr-8466FF?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/EDgef9yqbF)
 
-Play PS4 PS VR games and PC VR games on **PlayStation VR2**, on a jailbroken PS5.
-One app with your whole VR library: install, play and say what works, all from the console.
+Play PS4 PS VR games, PC VR games, flat PC games in VR and Quest games on **PlayStation VR2**, on a
+jailbroken PS5. One app with your whole VR library: over 15,000 games with their art, installed, played
+and marked as working from the console.
 
-> **This is a beta.** I've decided to release an early build of Ghost VR so games can be
-> tested. Quite a few games already work, and a beta makes it much faster to log errors.
-> Please assume a game that hasn't been tested may not work straight away. If you want
-> most games to be playable, please wait for the main release. Thank you very much to the
-> whole community for your understanding 🙂
+## What it plays
 
-## What works
+- **PS4 PS VR games, through TGOVR:** Superhot VR, Batman: Arkham VR, Star Wars: Squadrons, Farpoint,
+  DOOM VFR, Moss, Beat Saber, Tetris Effect, Astro Bot Rescue Mission, Until Dawn: Rush of Blood,
+  The Playroom VR, Marvel's Iron Man VR and Dreams. Head tracking, Sense controllers in place of Move
+  and Aim (Dreams included, with its own camera tracking), and hand tracking for games that follow the
+  DualShock 4's light bar.
+- **PC VR games:** Half-Life: Alyx, Beat Saber, Pistol Whip, The Lab, Google Earth VR and many more
+  from Steam, a folder or a link. Each game gets its own Home tile with its cover and background.
+- **Flat PC games in VR:** UEVR games like Stray, and Resident Evil 7 and Resident Evil 2 through
+  REFramework. Flat2VR profiles and community VR mods install with the game.
+- **Quest games:** the whole Meta Quest store is in the library, played through Venture, the Quest
+  emulator, from your own APK and OBB files or your Meta account.
+- **Streaming to a Quest:** PC VR games play on a Meta Quest over your home network instead of PS VR2,
+  with Ghost VR Wireless (WiVRn's headset app, changed for the PS5) from the release.
+- **Streaming from a PC:** PS VR2 becomes a headset for a PC running WiVRn's server, with the Sense
+  controllers and eye tracking going back to the PC.
+- **Wheels and flight sticks:** plugged into the PS5, PC games see them as a wheel or stick, and PS4
+  games get them over the Aim.
+- **Picture size:** every PC game picks the biggest size it holds by itself, and a heavy game can be
+  set smaller on its page.
 
-Tested on my console:
+Every game page says what's known about that game. Players mark games as working from the app, so the
+list grows every day: [theghostonline.dev/gvr](https://theghostonline.dev/gvr/).
 
-- **PS4 PS VR games, through TGOVR:** Superhot VR, Batman: Arkham VR, Star Wars: Squadrons,
-  Farpoint, DOOM VFR, Moss, Beat Saber, Tetris Effect, Astro Bot Rescue Mission,
-  Until Dawn: Rush of Blood, The Playroom VR. Head tracking, Sense controllers in place of
-  Move and Aim, and hand tracking for games that follow the DualShock 4's light bar
-  (Settings > PS VR GAMES > Hand tracking).
-- **PC VR games:** Half-Life: Alyx, Beat Saber, Pistol Whip, The Lab, Google Earth VR.
-- **Flat PC games in VR:** Stray (UEVR), Resident Evil 7 and Resident Evil 2 (REFramework).
-- **Quest games, experimental:** Open Brush, and Batman: Arkham Shadow up to its first loading screen,
-  through Venture, the Quest emulator. Bring your own APK and OBB files. Store games need a Meta
-  account: sign in from Settings.
-- **Streaming to a Quest 3:** PC VR games play on a Meta Quest over your home network instead of PS VR2,
-  with Ghost VR Wireless (WiVRn's headset app, changed for the PS5) from the release. Google Earth VR
-  and The Lab stream at 60 frames a second with their sound.
-- **Streaming from a PC:** PS VR2 becomes a headset for a PC running WiVRn's server. The PC renders the
-  game and the PS5 shows it in PS VR2, with the Sense controllers and eye tracking going back to the PC.
-
-Everything else in the library hasn't been tried yet. That's what the beta is for.
-
-Not yet:
+Can't run:
 
 - Easy Anti-Cheat games. They're marked in the library and never run.
-- Oculus Store games, and Viveport games that use Viveport's licence check (they wait for the
-  Viveport app). Viveport games without it run like any PC game.
+- Oculus Store games, and Viveport games that use Viveport's licence check. Viveport games without it
+  run like any PC game.
 - 32-bit games and Windows Vulkan games.
-- Flat2VR packs and VR mods are in the library but haven't been tested.
 
 If a game is cracked, the crack may be why it doesn't work. A legit copy may work.
 
@@ -48,9 +45,9 @@ If a game is cracked, the crack may be why it doesn't work. A legit copy may wor
 - A jailbroken PS5 with kstuff, an ELF loader on port 9021 (Payload Manager or elfldr) and
   ShadowMount+ (it installs the app and each PC game's Home tile)
 - PS VR2 and its Sense controllers, set up
-- Firmware: tested on **13.60**. PS4 games should also run on 13.42, 13.40, 13.20, 13.00, 12.70, 12.60, 12.40,
-  12.20, 12.02, 12.00, 11.60, 11.40, 10.60, 10.20, 10.01, 9.60, 9.00, 8.40, 7.61, 7.40 and 5.50. PC games on other
-  firmware haven't been tried yet.
+- Firmware: made on **13.60**. PS4 games are set up for 13.60, 13.42, 13.40, 13.20, 13.00, 12.70, 12.60,
+  12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 11.00, 10.60, 10.20, 10.01, 9.60, 9.05, 9.00, 8.40, 7.61, 7.40
+  and 5.50. Players run PC games on 9.00 and up.
 - For PC games, the game itself: from your Steam account, a folder on the console or a link
 
 ## Manual
@@ -63,10 +60,10 @@ installing to playing, page by page, and explains how it all works under the hoo
 1. Download `Ghost-VR-PPSA99480.zip` and `tgovr.elf` from the
    [latest release](https://theghostonline.dev/theghostonline/Ghost-VR/releases).
 2. Unzip the app and copy the `PPSA99480` folder to `/data/homebrew/`. ShadowMount+ installs
-   it as a "Ghost VR Beta" tile.
+   it as a "Ghost VR" tile.
 3. Upload `tgovr.elf` to Payload Manager as `tgovr`. PS4 games need it. The app adds it to
    Payload Manager's autoload the first time it opens, so it's running after every console start
-   (Settings > PS VR GAMES turns that off). You can also send it to port 9021 once after each start.
+   (Settings > PS VR games turns that off). You can also send it to port 9021 once after each start.
 4. Open Ghost VR. The first PC game you install downloads the PC runtime it needs (about 300 MB)
    once.
 
@@ -75,16 +72,18 @@ installing to playing, page by page, and explains how it all works under the hoo
 | | |
 |---|---|
 | Play | PS4 games from the app or Home, with TGOVR running. PC games from their own Home tile |
+| How to play | On the game's page: how that kind of game plays and what to do if it doesn't |
 | It works | On the game's page, once it really plays in VR. It shows as working for everyone |
 | Report a problem | On the game's page after playing it once. It sends that run's log |
+| Picture size | On a PC game's page: Ghost VR's pick, or a fixed size per eye for a heavy game, from its next start |
 | Showcase | On the game's page: pick a clip you recorded in that game and send it to #showcase on Discord. I watch each one before it goes up, and you can remove yours any time |
-| Stream to headset | On a PC game's page: the game plays on a Quest instead of PS VR2 from its next start. PIN and paired headsets in Settings > Stream to headset ([guide](https://theghostonline.dev/manual/ghost-vr/stream-to-headset.html)) |
-| Stream from PC | Settings > HEADSET > Stream from PC: type your PC's address once, then PS VR2 plays what WiVRn's server on the PC sends ([guide](https://theghostonline.dev/manual/ghost-vr/stream-from-pc.html)) |
+| Stream to headset | On a PC game's page: the game plays on a Quest instead of PS VR2 from its next start. PIN and paired headsets in Settings > Streaming ([guide](https://theghostonline.dev/manual/ghost-vr/stream-to-headset.html)) |
+| Stream from PC | Settings > Streaming > Stream from PC: type your PC's address once, then PS VR2 plays what WiVRn's server on the PC sends ([guide](https://theghostonline.dev/manual/ghost-vr/stream-from-pc.html)) |
 | Swap hands | On a PS4 Move game's page, when your left hand is the right one in the game. It takes effect the next time the game starts |
 | Reports | [theghostonline.dev/gvr](https://theghostonline.dev/gvr/), every game players have marked or reported |
-| Hand tracking | Settings > PS VR GAMES. Off by default: a few games crash the console with it on |
-| Show the resolution | Settings > HEADSET. The game's size, what goes to the headset and the frame rate, in both eyes |
-| The beta notice | Settings > About this beta |
+| Hand tracking | Settings > PS VR games. Off by default: a few games crash the console with it on |
+| Show the resolution | Settings > In the headset. The game's size, what goes to the headset and the frame rate, in both eyes |
+| What's in 1.0 | Settings > About |
 
 ## Updates
 
@@ -119,7 +118,7 @@ It builds on a Mac (Apple silicon) against the
 [PS5 React](https://github.com/half144/ps5-react).
 
     make -C ps4                                   # tgovr.elf
-    pc/deps.sh && pc/build.sh shell && pc/build.sh runtime pw020 && pc/build.sh runtime kit012
+    pc/deps.sh && pc/build.sh shell && pc/build.sh runtime && pc/build.sh runtime pw020 && pc/build.sh runtime kit012
     engine/build_tool.sh && engine/build_kit.sh && engine/build_app.py
     tests/run.sh
 

@@ -262,6 +262,7 @@ sceGnmMapComputeQueueWithPriority
 sceGnmDingDong
 sceGnmDingDongForWorkload
 sceGnmUnmapComputeQueue
+sceGnmAddEqEvent
 scePadSetTiltCorrectionState
 scePadSetAngularVelocityDeadbandState
 scePadSetVrTrackingMode
@@ -318,6 +319,8 @@ sceKernelWaitEventFlag
 scePadOpen
 scePadClose
 scePadGetControllerInformation
+scePadDeviceClassParseData
+scePadDeviceClassGetExtendedInformation
 scePadSetLightBar
 scePadSetVibration
 scePadResetOrientation

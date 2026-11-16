@@ -182,11 +182,15 @@ void psvr2_get_stats(psvr2_stats *out)
 }
 void psvr2_note_gpu(uint64_t us) { g_null.gpu_us = us; }
 
-/* xr_debug.c (the debug server) is left out of host builds. */
+/* xr_debug.c (the debug server) is left out of host builds, except the reload test
+ * (tests/pc/test_reload.c, PSVR2_NULL_DEBUG_SERVER), which runs the real one. */
+#ifndef PSVR2_NULL_DEBUG_SERVER
 struct ps5xr_session;
 void debug_start(void) {}
+void debug_stop(void) {}
 struct ps5xr_session *debug_session(void) { return 0; }
 void debug_set_session(struct ps5xr_session *s) { (void)s; }
+#endif
 
 void psvr2_direct_memory(uint64_t *pool, uint64_t *allocated, uint64_t *largest_free)
 {

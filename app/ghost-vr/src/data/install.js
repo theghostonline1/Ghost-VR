@@ -432,7 +432,7 @@ async function putRealVr(job, game, root, found, update, placed) {
   if (!match) throw new Error(`This R.E.A.L. VR build has no setup for ${found.exe}`);
   const exe = join(home, match.exe);
   const section = realVrSection(script, match.key);
-  if (!section) throw new Error('This R.E.A.L. VR game installs outside its folder, which Ghost VR can’t do yet');
+  if (!section) throw new Error('This R.E.A.L. VR game installs outside its folder, which Ghost VR can’t do');
   // What an earlier install put here is replaced, not kept as the game's original.
   const ours = new Set((found.before?.files || []).filter(file => !file.original).map(file => file.path));
   if (!update && ours.has(join(home, 'dxgi.dll'))) return exe;
@@ -651,6 +651,8 @@ export async function runInstall(job, game, report) {
   const ours = new Set((earlier?.files || []).filter(file => !file.original).map(file => `${root}/${file.path}`));
   const own = path => list(path).filter(entry => !ours.has(`${path}/${entry.name}`));
   const found = await detectGame(root, own, game.t, pause, realVrOnConsole(), game.n);
+  if (!found.method && (game.t === 'openvr' || game.t === 'openxr'))
+    throw new Error(`${game.n} is a native ${game.t === 'openvr' ? 'OpenVR' : 'OpenXR'} game, but no ${game.t === 'openvr' ? 'openvr_api.dll' : 'openxr_loader.dll'} was found in ${root}`);
   if (!found.method) throw new Error(`No VR files in ${root}, and it isn’t an Unreal or RE Engine game`);
   // The program the player picked by hand (Add from a folder, Pick the .exe) wins over every rule, and
   // a reinstall or update keeps it.

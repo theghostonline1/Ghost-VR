@@ -16,7 +16,10 @@
 
 import {matchRealVr} from './realvr.js';
 
-const MAX_DEPTH = 6;
+// Unreal keeps its VR DLLs 6 folders down (Engine/Binaries/ThirdParty/OpenVR/OpenVRv1_x/Win64), one more
+// in a release with the game in its own folder (Time Machine VR, report 255: game/Engine/...); at 6 the
+// scan never saw the DLL and the game got UEVR.
+const MAX_DEPTH = 9;
 const MAX_DIRS = 4000;
 
 // Folders that hold what Ghost VR or another tool added, not the game.
@@ -117,6 +120,9 @@ export function chooseMethod(scan, hint = null) {
   // OpenVR and ships OpenXR in Unreal's plugin folder): its own runtime then, not UEVR over it.
   const native = {openvr: 'openxr', openxr: 'openvr'}[hint];
   if (native && (strong.includes(native) || weak.includes(native))) return native;
+  // A native VR game never gets UEVR (or REFramework) over it: without its own VR files found, it has
+  // no method (install.js says so) rather than one that shows the game's "no headset" box (report 255).
+  if (native) return null;
   return strong[0] || weak[0] || null;
 }
 
@@ -185,7 +191,8 @@ const UNREAL_STEAM = /(^|\/)Engine\/Binaries\/ThirdParty\/Steamworks\/[^/]+\/Win
 export function chooseSteamDir(scan, exe) {
   const home = parent(exe || '');
   if (scan.steam.includes(home)) return home;
-  const inside = scan.steam.filter(dir => !home || dir.startsWith(`${home}/`));
+  // Unreal's Steamworks folder is an Unreal program's only (a Unity game beside an Unreal tool keeps its own)
+  const inside = scan.steam.filter(dir => (!home || dir.startsWith(`${home}/`)) && (SHIPPING.test(exe || '') || !UNREAL_STEAM.test(dir)));
   const shortest = list => [...list].sort((a, b) => a.length - b.length)[0] || '';
   if (inside.length) return shortest(inside);
   return SHIPPING.test(exe || '') ? shortest(scan.steam.filter(dir => UNREAL_STEAM.test(dir))) : '';
