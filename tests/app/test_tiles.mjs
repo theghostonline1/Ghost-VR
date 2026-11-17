@@ -30,14 +30,19 @@ globalThis.__gv = {
   tools: [],
   streaming: [],
 };
+// the real programHome (entry.js) and its folderOf, for refreshProgramHome
+const entrySrc = readFileSync(join(source, 'entry.js'), 'utf8');
+const homeAt = entrySrc.indexOf('export function programHome');
+const programHomeSrc = "const folderOf = path => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');\n"
+  + entrySrc.slice(homeAt, entrySrc.indexOf('\n}\n', homeAt) + 3).replace('export function', 'function') + '\n';
 writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'utf8')
   .replace("import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';",
     "const {FileSystem, Http} = globalThis.__gv, Archives = {}, Downloads = {}, Platform = {OS: 'ps5'};")
   .replace("import {coverOf, loadHero} from '../art.js';", 'const coverOf = () => null, loadHero = () => null;')
   .replace("import {typeOf} from '../theme.js';", 'const typeOf = () => ({color: "#8a8f9c"});')
   .replace("import {DATA_DIR, note, prefs} from './state.js';", "const DATA_DIR = '/data/ghostvr', note = text => globalThis.__gv.notes.push(text), prefs = {};")
-  .replace("import {makeEntry, entryIni, paramJson, gameData, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,\n  DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV} from './entry.js';",
-    "const makeEntry = null, entryIni = null, paramJson = null, gameData = () => ({}), OLD_WINEDEBUG = ['err+all,+loaddll'], WINEDEBUG = 'err+all,+loaddll,+dialog,+msgbox', OVERRIDES_ADDED = ['vulkan-1=b'], SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']}, RUNTIME = {refw: 'pw020', quest: 'kit012', default: 'kit020'}, VENTURE = 'venture-0201', VENTURE_EXE = 'venture-runtime.exe', DXVK_CONF = 'dxvk.allowMemoryOvercommit = True\\ndxgi.maxDeviceMemory = 4096\\n', DXVK_ENV = 'DXVK_CONFIG_FILE=Z:/data/ghostvr/dxvk.conf', OLD_DXVK_ENV = 'DXVK_CONFIG=dxvk.allowMemoryOvercommit=True';")
+  .replace("import {makeEntry, entryIni, paramJson, gameData, programHome, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,\n  DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV} from './entry.js';",
+    programHomeSrc + "const makeEntry = null, entryIni = null, paramJson = null, gameData = () => ({}), OLD_WINEDEBUG = ['err+all,+loaddll'], WINEDEBUG = 'err+all,+loaddll,+dialog,+msgbox', OVERRIDES_ADDED = ['vulkan-1=b'], SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']}, RUNTIME = {refw: 'pw020', quest: 'kit012', default: 'kit020'}, VENTURE = 'venture-0201', VENTURE_EXE = 'venture-runtime.exe', DXVK_CONF = 'dxvk.allowMemoryOvercommit = True\\ndxgi.maxDeviceMemory = 4096\\n', DXVK_ENV = 'DXVK_CONFIG_FILE=Z:/data/ghostvr/dxvk.conf', OLD_DXVK_ENV = 'DXVK_CONFIG=dxvk.allowMemoryOvercommit=True';")
   .replace("import {tool} from './engine.js';", 'const tool = async (name, args) => { globalThis.__gv.tools.push([name, args]); };')
   .replace("import {gameBySteam, gameByKey} from '../catalog/index.js';", 'const gameBySteam = () => null; const gameByKey = () => null;')
   .replace("import {UEVR_PROFILE, withTopSettings} from './uevr.js';", "const UEVR_PROFILE = 'uevr-profile', withTopSettings = x => x;")
@@ -45,7 +50,7 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {pictureScale, withPictureScale} from './picture.js';", 'const pictureScale = () => null, withPictureScale = x => x;')
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {runtimes: {kit020: [], pw020: []}};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, placeCaptureHelper, CAPTURE_DIR} = await import(join(temp, 'tiles.mjs'));
+const {registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, refreshProgramHome, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, placeCaptureHelper, CAPTURE_DIR} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -276,5 +281,13 @@ expect('and off', setOsd(false) === false && !files.has('/data/ghostvr/osd'));
   expect('capture helper: no Payload Manager, a note and nothing placed', await placeCaptureHelper('', () => stage) === false && globalThis.__gv.notes.some(n => n.includes('no Payload Manager')));
   globalThis.__gv.streaming = [];
 }
+// RE Engine tiles made before 1.0.3 with the program a level down (313/314) start it in its own folder; others stay
+files.set('/data/ghostvr/games/FAKE79004/entry.ini', '[game]\nid = FAKE79004\ndir = /mnt/usb0/pcvr/RE2\nexe = RESIDENT EVIL 2 DX12/re2.exe\nlauncher = \nmethod = refw\nsteam_dir = RESIDENT EVIL 2 DX12\n');
+files.set('/data/ghostvr/games/FAKE79001/entry.ini', '[game]\nid = FAKE79001\ndir = /data/pcvr/HLA\nexe = game/bin/win64/hlvr.exe\nmethod = openvr\nsteam_dir = game/bin/win64\n');
+const moved = refreshProgramHome(['FAKE79004', 'FAKE79001']);
+const re2Ini = files.get('/data/ghostvr/games/FAKE79004/entry.ini');
+expect('RE Engine tile a level down: dir, exe, steam_dir rewritten', moved.join() === 'FAKE79004' && re2Ini.includes('dir = /mnt/usb0/pcvr/RE2/RESIDENT EVIL 2 DX12\n')
+  && re2Ini.includes('exe = re2.exe\n') && re2Ini.includes('steam_dir = \n') && files.get('/data/ghostvr/games/FAKE79001/entry.ini').includes('dir = /data/pcvr/HLA\n'));
+expect('and only once', refreshProgramHome(['FAKE79004']).length === 0);
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

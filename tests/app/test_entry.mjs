@@ -84,5 +84,19 @@ expect('quest: no Steam emulator', quest.steam_appid === '' && has(questIni, 'st
 expect('quest: on the default Wine', quest.runtime === 'kit012' && has(questIni, 'method = quest'));
 const nested = makeEntry({k: 'quest:x', n: 'X', i: {}}, {dir: '/data/q', exe: 'com.x/base.apk', method: 'quest', tile: 'FAKE79006'});
 expect('quest: an APK in a subfolder is the game folder', nested.args.startsWith('--runtime-worker --game "Z:\\data\\q\\com.x"'));
+// RE2 313 / RE3 314: the program a level down started in the folder above (re2_config.ini written there, no sound, no
+// camera): an RE Engine tile names the program's own folder, gbe_fork beside it; other methods keep the top folder.
+const deep = makeEntry({k: 'steam:883710', n: 'Resident Evil 2', i: {steam: 883710}},
+  {dir: '/mnt/usb0/pcvr/RE2', exe: 'RESIDENT EVIL 2 DX12/re2.exe', steam_dir: 'RESIDENT EVIL 2 DX12', method: 'refw', tile: 'FAKE79004'});
+expect('RE Engine a level down: dir is the program\'s folder', deep.dir === '/mnt/usb0/pcvr/RE2/RESIDENT EVIL 2 DX12' && deep.exe === 're2.exe' && deep.steam_dir === '');
+const top = makeEntry({k: 'steam:883710', n: 'Resident Evil 2', i: {steam: 883710}},
+  {dir: '/data/ghostvr/pc/steam-883710/RESIDENT EVIL 2 DX12', exe: 're2.exe', steam_dir: '', method: 'refw', tile: 'FAKE79000'});
+expect('RE Engine at the top: as before', top.dir === '/data/ghostvr/pc/steam-883710/RESIDENT EVIL 2 DX12' && top.exe === 're2.exe');
+const hlaDeep = makeEntry({k: 'steam:546560', n: 'Half-Life: Alyx', i: {steam: 546560}},
+  {dir: '/data/pcvr/HLA', exe: 'game/bin/win64/hlvr.exe', steam_dir: 'game/bin/win64', method: 'openvr', tile: 'FAKE79001'});
+expect('other methods keep the top folder (HL:A)', hlaDeep.dir === '/data/pcvr/HLA' && hlaDeep.exe === 'game/bin/win64/hlvr.exe');
+const outside = makeEntry({k: 'steam:952060', n: 'Resident Evil 3', i: {steam: 952060}},
+  {dir: '/mnt/usb0/pcvr/RE3', exe: 'Resident Evil 3/re3.exe', steam_dir: 'other', method: 'refw', tile: 'FAKE79005'});
+expect('gbe_fork outside the program\'s folder: the top folder stays', outside.dir === '/mnt/usb0/pcvr/RE3');
 console.log(failed ? `${failed} failed` : 'entry: all passed');
 process.exit(failed ? 1 : 0);

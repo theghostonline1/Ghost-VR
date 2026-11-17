@@ -13,7 +13,7 @@ import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';
 import {coverOf, loadHero} from '../art.js';
 import {typeOf} from '../theme.js';
 import {DATA_DIR, note, prefs} from './state.js';
-import {makeEntry, entryIni, paramJson, gameData, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,
+import {makeEntry, entryIni, paramJson, gameData, programHome, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,
   DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV} from './entry.js';
 import {tool} from './engine.js';
 import {gameBySteam, gameByKey} from '../catalog/index.js';
@@ -392,6 +392,27 @@ export function refreshOverrides(titles = gameTitles()) {
   return done;
 }
 
+/** RE Engine tiles made before 1.0.3 whose program sits a level down start it in its own folder
+ * (entry.js programHome): dir, exe and steam_dir rewritten once; the game's own files don't move. */
+export function refreshProgramHome(titles = gameTitles()) {
+  const done = [];
+  const value = (text, key) => new RegExp(`^${key}[ \\t]*=[ \\t]*(.*)$`, 'm').exec(text)?.[1]?.trim() || '';
+  for (const title of titles) {
+    const path = `${GAMES}/${title}/entry.ini`;
+    const text = textOf(path);
+    if (!text) continue;
+    const home = programHome(value(text, 'method'), value(text, 'dir'), value(text, 'exe'), value(text, 'steam_dir'), value(text, 'launcher'));
+    if (!home) continue;
+    const next = text.replace(/^dir[ \t]*=.*$/m, `dir = ${home.dir}`).replace(/^exe[ \t]*=.*$/m, `exe = ${home.exe}`)
+      .replace(/^steam_dir[ \t]*=.*$/m, `steam_dir = ${home.steam_dir}`);
+    if (next === text) continue;
+    FileSystem.writeFile(path, next, {sync: true});
+    done.push(title);
+  }
+  if (done.length) note(`RE Engine programs start in their own folder: ${done.join(', ')}`);
+  return done;
+}
+
 /** The resolution debug view: PS5XR (PC games) and TGOVR (PS4 games) draw the game's eye size, what goes
  * to the headset and the frame rate in both eyes while this file is there. */
 const OSD_FLAG = `${DATA_DIR}/osd`;
@@ -676,7 +697,7 @@ export async function applyRuntimeFix() {
     note(`backgrounds: ${error?.message || error}`);
   }
   for (const [what, step] of [['profiles.lst', () => listTilesInIndex()], ['winedebug', () => refreshWinedebug()], ['dxvk', () => refreshDxvk()],
-    ['overrides', () => refreshOverrides()], ['sound', () => refreshSound()], ['launch', () => refreshLaunchArgs()], ['settings', () => refreshSettings()]]) {
+    ['overrides', () => refreshOverrides()], ['sound', () => refreshSound()], ['launch', () => refreshLaunchArgs()], ['settings', () => refreshSettings()], ['program home', () => refreshProgramHome()]]) {
     try {
       step();
     } catch (error) {

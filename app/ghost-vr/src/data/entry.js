@@ -78,6 +78,22 @@ export function questArgs(found) {
 
 export const gameData = key => liveFix('gamedata', key) || GAME_DATA[key] || {};
 
+/** Where a tile starts an RE Engine program: its own folder. RE Engine reads its data from the working
+ * directory, and the tile shell sets that to the entry's dir (pc/vrtitle 0001: working_directory = dir). A
+ * Steam install has the program at its top, so the two are one folder; a copy whose program is a level
+ * down started in the folder above it: RE2 313 (dir .../RE2, exe RESIDENT EVIL 2 DX12/re2.exe) and RE3 314
+ * wrote re2_config.ini / re3_config.ini there, never loaded their sound (no mmdevapi.dll, where the working
+ * copy loads it 2 s after the D3D12 hook) and REFramework logged "Failed to get primary camera!" for good: a
+ * black headset. REFramework, MFReadWrite and gbe_fork already sit beside the program (install.js), so
+ * steam_dir follows it. Returns {dir, exe, steam_dir} or null (other methods, a launcher, gbe_fork outside). */
+export function programHome(method, dir, exe, steamDir, launcher) {
+  const folder = folderOf(exe || '');
+  if (method !== 'refw' || !folder || launcher || !dir) return null;
+  const inside = !steamDir || steamDir === folder ? '' : steamDir.startsWith(`${folder}/`) ? steamDir.slice(folder.length + 1) : null;
+  if (inside === null) return null;
+  return {dir: `${dir}/${folder}`, exe: exe.slice(folder.length + 1), steam_dir: inside};
+}
+
 /** One game's entry from what the install found: dir, exe, method, source, tile. */
 export function makeEntry(game, found, runtimes = '/data/ghostvr/runtime') {
   const data = gameData(game.k);
@@ -105,6 +121,8 @@ export function makeEntry(game, found, runtimes = '/data/ghostvr/runtime') {
     settings: [...klass.settings, ...(data.settings || [])],
     addon: data.addon || null,
   };
+  const home = !quest && programHome(entry.method, entry.dir, entry.exe, entry.steam_dir, entry.launcher);
+  if (home) Object.assign(entry, home);
   return entry;
 }
 

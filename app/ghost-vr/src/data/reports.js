@@ -318,7 +318,9 @@ function pcLogs(entry) {
     const vr = refwVrLines(`${exeDir}/re2_framework_log.txt`);
     if (vr) logs['reframework-vr.txt'] = vr;
     add('bepinex.log', `${exeDir}/BepInEx/LogOutput.log`);
-    add('install.json', `${dir}/ghostvr.json`, 64 * 1024);
+    // Ghost VR's record sits in the game's folder, which an RE Engine tile's dir can be a level below (entry.js programHome)
+    const record = [dir, parentOf(dir), parentOf(parentOf(dir))].find(at => at && tail(`${at}/ghostvr.json`, 16) != null);
+    if (record) add('install.json', `${record}/ghostvr.json`, 64 * 1024);
     const deep = exeDir !== dir && exeDir.startsWith(`${dir}/`);
     const files = [...listing(dir), ...(deep ? listing(exeDir, 0, `${exeDir.slice(dir.length + 1)}/`) : [])];
     if (files.length) logs['files.txt'] = files.join('\n');

@@ -637,7 +637,14 @@ s32 h_sceVideoOutGetResolutionStatus(s32 h, u32 *st) {
 #define CQ_QUEUES 8
 static u8 g_cq_used[CQ_PIPES][CQ_QUEUES]; /* mapped by the game, where it asked or where it was moved */
 
-static int cq_psvr2(u32 p, u32 q) { return (p == 1 && q == 0) || (p == 2 && q < 2); }
+/* PS VR2's hardware queues: Hmd2's (pipe 1 queue 0), Videodec2's (pipe 2 queues 0-1) and, with hand
+ * tracking on, VrHand's (pipe 5 queue 0, hand.c HAND_PIPE/HAND_QUEUE). Moss maps its own compute
+ * queue on pipe 5 queue 0, so every VrHand submit came back 0x8a6d0103 and the orb never followed
+ * the hands (report 205: `gnm: MapComputeQueue(pipe 5, queue 0, ...)`, then `hand: submit on queue
+ * 0x48 -> 0x8a6d0103`). The game gets another queue of the same pipe instead (cq_map). */
+static int cq_psvr2(u32 p, u32 q) {
+  return (p == 1 && q == 0) || (p == 2 && q < 2) || (p == 5 && q == 0 && tgovr_hdr.hands);
+}
 
 /* Once PS VR2's libraries are in the game the kernel refuses every new gen1 compute queue
  * (0x80d170ff on all pipes; queues mapped before keep working). Videodec2 has its own fix (video.c);

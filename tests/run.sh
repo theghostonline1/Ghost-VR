@@ -70,6 +70,19 @@ for m in OLD NEW; do
   cc -arch x86_64 -std=gnu11 -O1 -g -w -D$m -fsanitize=address,undefined -I"$out" -o "$out/test_video_queue_$m" \
       tests/ps4/test_video_queue.c && "$out/test_video_queue_$m" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 done
+# TGOVR's compute queue moves (system.c): Moss maps pipe 5 queue 0, VrHand's queue with hand tracking on
+# (205); 1.0 left it there (reproduced), now it moves to another queue of pipe 5
+cq_extract() { sed -n '/^#define CQ_PIPES/,/^static u8 g_cq_used/p'; }
+cq_fn() { awk '/^static int cq_psvr2\(/{f=1} f{print; if (/}$/) exit}' "$1"; }   # one line in 1.0, three now
+{ cq_extract < $a/system.c; cq_fn $a/system.c; awk '/^static s32 cq_map\(/,/^}/' $a/system.c
+  awk '/^s32 h_sceGnmMapComputeQueue\(/,/^}/' $a/system.c; awk '/^s32 h_sceGnmMapComputeQueueWithPriority\(/,/^}/' $a/system.c; } > "$out/cq_new.inc"
+git show ghostvr-1.0.0:ps4/agent/system.c > "$out/system_1.0.c"
+{ cq_extract < "$out/system_1.0.c"; cq_fn "$out/system_1.0.c"; awk '/^static s32 cq_map\(/,/^}/' "$out/system_1.0.c"
+  awk '/^s32 h_sceGnmMapComputeQueue\(/,/^}/' "$out/system_1.0.c"; } > "$out/cq_old.inc"
+for m in OLD NEW; do
+  cc -arch x86_64 -std=gnu11 -O1 -g -w -D$m -fsanitize=address,undefined -I"$out" -o "$out/test_compute_queue_$m" \
+      tests/ps4/test_compute_queue.c && "$out/test_compute_queue_$m" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+done
 # TGOVR's VrTracker2 calls on the agent's own stack (vr2.c): L.A. Noire's SubmitThread ran out (227/228);
 # a 64 KB thread runs a 240 KB call through it (no ASan: it can't follow a stack switch)
 awk '/^__attribute__\(\(noinline\)\) int vr2_on_agent_stack\(/,/^}/' $a/vr2.c > "$out/agent_stack.inc"
