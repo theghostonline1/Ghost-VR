@@ -1,0 +1,17 @@
+{
+ "astrobot-dualsense": {
+  "label": "DualSense",
+  "titles": [
+   "CUSA12392",
+   "CUSA12431",
+   "CUSA13610",
+   "CUSA14802",
+   "CUSA12307",
+   "CUSA11436",
+   "CUSA12308"
+  ],
+  "url": "https://theghostonline.dev/theghostonline/Ghost-VR/releases/download/v1.0.6/tgovr-mods-astrobot-dualsense.zip",
+  "bytes": 47483532,
+  "sha256": "53d0f356bfb10f512c21d9ed459d12ad77b89001112a5c0711ce5835a58431bd"
+ }
+}

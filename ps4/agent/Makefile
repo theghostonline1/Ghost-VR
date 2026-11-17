@@ -7,7 +7,7 @@ CFLAGS := -target x86_64-unknown-freebsd12 -ffreestanding -fno-builtin -nostdlib
 	-fvisibility=hidden -O2 -Wall -fno-stack-protector -fno-asynchronous-unwind-tables \
 	-fno-unwind-tables -mno-red-zone -std=gnu11 -fno-omit-frame-pointer -I../../core
 SRCS := core.c table.c defaults.c hmd.c vrtracker.c camera.c move.c system.c sense.c vr.c vr2.c \
-	compose.c gen1.c ps5compat.c mirror.c video.c exitlog.c np_score.c waitprof.c aim.c hand.c
+	compose.c gen1.c ps5compat.c mirror.c video.c exitlog.c np_score.c waitprof.c aim.c hand.c mods.c
 # the payload's shader translator, for libSceVrHand's shaders (hand.c)
 OBJS := $(SRCS:%.c=build/%.o) build/gvr_stats.o build/psvr1_optics.o build/rdna2gcn.o
 CORE := ../../core

@@ -6,6 +6,7 @@ libkernel.sprx           scePthreadAttrSetstacksize
 libkernel.sprx           scePthreadAttrDestroy
 libkernel.sprx           scePthreadSelf
 libkernel.sprx           sceKernelUsleep
+libkernel.sprx           sceKernelStat
 libkernel.sprx           sceKernelGetProcessTime
 libkernel.sprx           sceKernelAddUserEvent
 libkernel.sprx           sceKernelAddUserEventEdge

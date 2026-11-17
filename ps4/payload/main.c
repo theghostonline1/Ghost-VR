@@ -88,10 +88,12 @@ struct a_header {
   uint64_t ue4_value[4];    /* the statics holding the address of its value (engine_patch) */
   uint32_t osd, render_pct; /* the resolution debug view (/data/ghostvr/osd), the render scale set (%) */
   uint32_t hands;           /* hand tracking on (OUT_DIR/hands, the app's setting) */
+  uint32_t mods;            /* this title's mod files are mounted at /tgovr_mods (mount_mods) */
 };
 _Static_assert(offsetof(struct a_header, ue4_value) == 120, "agent header");
 _Static_assert(offsetof(struct a_header, osd) == 152, "agent header");
 _Static_assert(offsetof(struct a_header, hands) == 160, "agent header");
+_Static_assert(offsetof(struct a_header, mods) == 164, "agent header");
 struct a_shared_head {
   uint64_t log_wpos;
   uint32_t log_lock, boot_done, cmd, cmd_seq;
@@ -237,6 +239,59 @@ static void unmount_libs(int force) {
     say("libs: unmounted from %s", SANDBOX_LIBS);
   } else {
     say("libs: unmount %s%s: errno %d (kept)", SANDBOX_LIBS, force ? " (forced)" : "", errno);
+  }
+}
+
+/* A title's own mod files: OUT_DIR/mods/<TITLEID>/ holds files laid out as the game's own (data/...),
+ * mounted read-only at /tgovr_mods in its sandbox for the whole run (the libraries' mount goes once
+ * they are loaded). The agent opens a copy there in place of the game's file (agent/mods.c: file
+ * opens and AvPlayer's sources). OUT_DIR/mods/<TITLEID>.off keeps the game's own files. */
+static char g_mods_path[104];
+static int g_mods_mounted;
+
+static void mount_mods(void) {
+  char src[96], off[100];
+  struct stat st;
+  g_mods_mounted = 0;
+  snprintf(src, sizeof src, OUT_DIR "/mods/%s", g_title);
+  snprintf(off, sizeof off, OUT_DIR "/mods/%s.off", g_title);
+  if (stat(src, &st) != 0 || !S_ISDIR(st.st_mode))
+    return;
+  if (stat(off, &st) == 0) {
+    say("mods: %s.off: the game's own files", g_title);
+    return;
+  }
+  size_t n = strlen(SANDBOX_LIBS);
+  if (n < 6 || n + 6 > sizeof g_mods_path)
+    return;
+  snprintf(g_mods_path, sizeof g_mods_path, "%.*s/tgovr_mods", (int)(n - 6), SANDBOX_LIBS);
+  if (mkdir(g_mods_path, 0755) != 0 && errno != EEXIST) {
+    say("mods: mkdir %s: errno %d", g_mods_path, errno);
+    return;
+  }
+  struct iovec iov[] = {
+      {(void *)"fstype", 7}, {(void *)"nullfs", 7},
+      {(void *)"fspath", 7}, {(void *)g_mods_path, strlen(g_mods_path) + 1},
+      {(void *)"target", 7}, {(void *)src, strlen(src) + 1},
+  };
+  if (nmount(iov, 6, MNT_RDONLY) != 0) {
+    say("mods: nullfs mount of %s on %s failed: errno %d", src, g_mods_path, errno);
+    rmdir(g_mods_path);
+    return;
+  }
+  g_mods_mounted = 1;
+  say("mods: %s mounted read-only on %s", src, g_mods_path);
+}
+
+static void unmount_mods(void) {
+  if (!g_mods_mounted)
+    return;
+  if (unmount(g_mods_path, MNT_FORCE) == 0) {
+    g_mods_mounted = 0;
+    rmdir(g_mods_path);
+    say("mods: unmounted from %s", g_mods_path);
+  } else {
+    say("mods: unmount %s: errno %d (kept)", g_mods_path, errno);
   }
 }
 
@@ -687,6 +742,7 @@ static int load_agent(pid_t pid) {
     struct stat st;
     hdr->osd = stat("/data/ghostvr/osd", &st) == 0;
     hdr->hands = stat(OUT_DIR "/hands", &st) == 0;
+    hdr->mods = g_mods_mounted;
     hdr->render_pct = g_engine.render_pct;
   }
   for (int i = 0; i < 4; i++)
@@ -2450,6 +2506,7 @@ int main(void) {
     int adopted = adopt_agent(pid) == 0;
     if (!adopted) {
       find_sandbox();
+      mount_mods();
       mark_vr2_app(pid);
       int ir = inject(pid);
       if (ir != 0) {
@@ -2473,6 +2530,7 @@ int main(void) {
     int quit = serve(pid, proc, adopted);
     restore_av_service();
     unmount_libs(1);
+    unmount_mods();
     if (!quit) {
       /* why it went, from the kernel while its lines are still in the buffer (kernel_end.c) */
       usleep(500000);

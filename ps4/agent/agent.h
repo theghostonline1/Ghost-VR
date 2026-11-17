@@ -84,10 +84,14 @@ struct agent_header {
    * Settings > PS VR GAMES > Hand tracking; off by default since 0.9.10: four games took the console
    * down inside sceVrHandInitialize) */
   u32 hands;
+  /* written by the injector: this title's mod files are mounted at /tgovr_mods (OUT_DIR/mods/
+   * <TITLEID>, payload mount_mods): mods.c opens a copy there in place of the game's file */
+  u32 mods;
 };
 _Static_assert(__builtin_offsetof(struct agent_header, ue4_value) == 120, "agent header");
 _Static_assert(__builtin_offsetof(struct agent_header, osd) == 152, "agent header");
 _Static_assert(__builtin_offsetof(struct agent_header, hands) == 160, "agent header");
+_Static_assert(__builtin_offsetof(struct agent_header, mods) == 164, "agent header");
 extern struct agent_header tgovr_hdr; /* core.c */
 
 /* per-title behaviour (payload/profiles.c) */

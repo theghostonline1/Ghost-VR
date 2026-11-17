@@ -123,6 +123,14 @@ TGOVR places you where the headset is when VR starts. It re-seats you on its own
 tracking jumps, for example when it first finds the room.
 
 
+### Astro Bot's DualSense
+
+In **ASTRO BOT Rescue Mission** the controller you see in the game can be a DualSense. Open Astro Bot's
+page in Ghost VR and press **DualSense**. The first time, it downloads the DualSense (about 47 MB); from
+the next start the intro, the hub, the levels, the calibration screen and the tutorial videos show it,
+and its buttons, sticks and touchpad move with yours. The button is lit while it's on. Press it again to
+get the DualShock 4 back.
+
 ## PC VR games
 
 PC games run on the console through Ghost VR's own PC layer. Each one gets its own tile on Home.
@@ -572,7 +580,7 @@ PC games run in **prospero-win**, a port of Wine to the PS5. Ghost VR builds on 
 | **A tile per game** | ShadowMount+ installs each PC game as its own app on Home. Every tile shares one shell, and since 0.9.10 one copy of Wine too, instead of 414 MB each |
 | **A Steam emulator** | Games start without the Steam client, which can't run beside a game here. Ghost VR also knows each game's Steam launch options for over 1,100 VR games |
 | **Fixes in Wine** | Like Google Earth VR's crash in Wine's internet code, and many in the shell: file limits, memory, sound on the TV, controller input |
-| **The newest prospero-win** | The runtime is built from the newest prospero-win and Playden's runtime kit (prospero-win 0.3 with kit 0.21 since 0.9.16; Resident Evil games stay on an older one until REFramework runs on it), with Wine, DXVK and vkd3d-proton from the kit. A newer one reaches your games by itself: the app downloads it in the background and moves each game over |
+| **The newest prospero-win** | The runtime is built from the newest prospero-win and Playden's runtime kit (Playden's kit 0.28 since 1.0.5; Resident Evil games stay on an older one until REFramework runs on it, and Quest games on theirs until the new one is checked with them), with Wine, DXVK and vkd3d-proton from the kit. A newer one reaches your games by itself: the app downloads it in the background and moves each game over |
 
 ### PS5XR
 

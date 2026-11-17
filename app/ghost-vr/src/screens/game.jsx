@@ -23,6 +23,7 @@ import {STEP_LABEL, enqueue, cancel, getJobs, subscribeJobs} from '../data/jobs.
 import {launch} from '../data/launch.js';
 import {isFavourite, note, prefs, setPref, subscribe, toggleFavourite, isSwapped, toggleSwapped, sentReports, rememberReport, forgetReport} from '../data/state.js';
 import {writeGameProfiles} from '../data/tgovr.js';
+import {modSetFor, modState, setMods} from '../data/titlemods.js';
 import {steamState, subscribeSteam} from '../data/steam.js';
 import {metaState, subscribeMeta} from '../data/meta.js';
 import {sendWorks, sentWorks, subscribeWorks} from '../data/works.js';
@@ -384,6 +385,9 @@ export function GameScreen({params, hide, covered}) {
   const [streamHelp, setStreamHelp] = useState(false);
   const closeStreamHelp = useCallback(() => setStreamHelp(false), []);
   const [streamTick, setStreamTick] = useState(0);
+  // A PS4 game's mod set (data/titlemods.js): its state, and whether it's downloading.
+  const [modTick, setModTick] = useState(0);
+  const [modBusy, setModBusy] = useState(false);
   useEffect(() => { if (game && !covered) lightFor(game); }, [game, covered]);
   useEffect(() => { note(`game page ${params.key}`); }, [params.key]);
 
@@ -510,6 +514,27 @@ export function GameScreen({params, hide, covered}) {
   // Clips the player recorded in this game, to send to the showcase (screens/showcase.jsx).
   if (info && !job && game.t !== 'ps5vr') {
     buttons.push(<Button key="showcase" focusKey="act-showcase" icon="video" label="Showcase" onPress={() => setShowcasing(true)} />);
+  }
+  // A PS4 game with a mod set gets a switch for it (ASTRO BOT's DualSense, user 11-17): lit when on; the
+  // first press downloads the set.
+  const modSet = game.t === 'psvr' && info && !job ? modSetFor(info.id) : null;
+  if (modSet) {
+    const state = modTick >= 0 ? (() => { try { return modState(modSet.id); } catch { return 'none'; } })() : 'none';
+    buttons.push(<Button key="mods" focusKey="act-mods" icon={modBusy ? 'download' : 'ps5'} label={modBusy ? `Getting the ${modSet.label}` : modSet.label}
+      lit={state === 'on' ? type.color : null} onPress={async () => {
+        if (modBusy) return;
+        const on = state !== 'on';
+        if (on && state === 'none') { setModBusy(true); showToast(`Downloading the ${modSet.label} for ${game.n}`); }
+        try {
+          const now = await setMods(modSet, on);
+          showToast(now === 'on' ? `${modSet.label} on from the next time ${game.n} starts` : `${game.n} looks as it was made from the next start`);
+        } catch (error) {
+          showToast(error.message, {error: true});
+        } finally {
+          setModBusy(false);
+          setModTick(t => t + 1);
+        }
+      }} />);
   }
   // In the first row so it's seen without scrolling: after a run, or after an install that stopped.
   const stopped = !info && !job && failed && failed.error !== 'Cancelled';

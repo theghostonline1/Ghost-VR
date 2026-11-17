@@ -269,6 +269,10 @@ scePadSetVrTrackingMode
 # video.c
 sceAvPlayerInit
 sceAvPlayerInitEx
+# mods.c
+sceAvPlayerAddSource
+sceFiosFHOpenWithMode
+sceFiosFileExistsSync
 sceVideodec2AllocateComputeQueue
 sceVideodec2ReleaseComputeQueue
 # exitlog.c

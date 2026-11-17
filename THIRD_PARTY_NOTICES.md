@@ -111,6 +111,15 @@ Downloaded by the app the first time a Quest game needs it.
 | `ghostvr_jitmap.dll` (this repo, `quest/jitmap/`), loaded by `venture-runtime.exe` | GPL-3.0-or-later |
 | `java/ghostvr-quest.jar` (this repo, `quest/java/`): Venture's `ApkCache.java` changed to run its steps in-process, with Ghost VR's own classes | GPL-3.0 |
 
+## Astro Bot's DualSense (`tgovr-mods-astrobot-dualsense.zip`)
+
+The DualSense models are made from "[Playstation 5 Dualsense](https://sketchfab.com/models/878c1f882808477ab81c2fe86d5a3936)"
+by AHarmlessPotato and "[DualSense](https://sketchfab.com/models/42a8cf0910324e93a7e3debeb19ce293)" by johnwilliam, both
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: split into ASTRO BOT Rescue Mission's controller
+parts, re-meshed, recoloured and placed on the game's joints. The tutorial videos are the game's own with the
+controller in them redrawn as the DualSense; the app downloads the set only when you turn it on for your own copy
+of the game. `CREDITS.txt` in the zip says the same.
+
 ## Installed with games
 
 | Component | License |
