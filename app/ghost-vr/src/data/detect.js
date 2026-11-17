@@ -54,6 +54,8 @@ export async function scanFolder(root, list, pause = null, realvr = null) {
     // A Unity player is the program beside its <name>_Data folder (LESSONS: Unity is known by it).
     const dataDirs = new Set(entries.filter(entry => entry.isDirectory && /_Data$/i.test(entry.name))
       .map(entry => lower(entry.name.slice(0, -5))));
+    const configs = new Set(entries.filter(entry => !entry.isDirectory && /\.exe\.config$/i.test(entry.name))
+      .map(entry => lower(entry.name)));
     if (realvr && !scan.realvrGame) {
       const game = matchRealVr(realvr, entries.filter(entry => !entry.isDirectory).map(entry => entry.name));
       if (game) scan.realvrGame = {key: game.key, dir, exe: join(dir, game.exe)};
@@ -84,7 +86,11 @@ export async function scanFolder(root, list, pause = null, realvr = null) {
         if (SHIPPING.test(name)) scan.shipping.push(path);
         if (!HELPER_EXE.test(name)) {
           const unity = dataDirs.has(lower(name.slice(0, -4))) ? join(dir, `${name.slice(0, -4)}_Data`) : null;
-          scan.exes.push({path, dir, size: entry.size || 0, unity});
+          // A .NET program (its <name>.exe.config beside it) is a launcher that starts the game as a second
+          // process, which Wine here can't do: Assetto Corsa's AssettoCorsa.exe, named for the game, won over
+          // acs.exe, the game itself (report 253).
+          const dotnet = configs.has(`${file}.config`);
+          scan.exes.push({path, dir, size: entry.size || 0, unity, dotnet});
         }
       }
     }
@@ -157,7 +163,9 @@ export function chooseExe(scan, method, name = null) {
     : method === 'openvr' ? scan.openvr
       : method === 'openxr' ? scan.openxr
         : method === 'realvr' ? [parent(scan.realvr || '')] : [];
-  const exes = namedFor(scan.exes, name);
+  // a launcher only when nothing else is there to start
+  const native = scan.exes.filter(exe => !exe.dotnet);
+  const exes = namedFor(native.length ? native : scan.exes, name);
   const biggest = list => [...list].sort((a, b) => b.size - a.size)[0]?.path || null;
   if (method !== 'refw' && method !== 'realvr') {
     const players = exes.filter(exe => exe.unity);

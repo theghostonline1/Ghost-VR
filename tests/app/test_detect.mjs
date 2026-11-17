@@ -94,6 +94,9 @@ const REPORTS = [
   // a short folder name inside a longer game name is not that game (bin/ in Robinson)
   ['Robinson, bin/', 'openvr', 'Robinson: The Journey', {'bin/win_x64/Robinson.exe': 50000000,
     'bin/win_x64/openvr_api.dll': 600000, 'tools/bin/Other.exe': 90000000}, 'bin/win_x64/Robinson.exe'],
+  // 253: AssettoCorsa.exe is the game's .NET launcher (its .exe.config beside it), named for the game; acs.exe is the game
+  ['report 253 Assetto Corsa', 'openvr', 'Assetto Corsa', {'AssettoCorsa.exe': 5364224, 'AssettoCorsa.exe.config': 331,
+    'acs.exe': 22890776, 'acs_x86.exe': 21895384, 'acShowroom.exe': 17253888, 'openvr_api.dll': 600000}, 'acs.exe'],
 ];
 // Report 255 (Time Machine VR): the game one folder down, so Unreal's OpenVR DLL is 7 deep; it got UEVR
 // over a native OpenVR game. And a native game whose VR DLL isn't there gets no method, never UEVR.

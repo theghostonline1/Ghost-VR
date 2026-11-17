@@ -95,7 +95,7 @@ writeFileSync(join(stubs, 'state.mjs'), 'export const DATA_DIR = globalThis.__gv
 writeFileSync(join(stubs, 'tiles.mjs'), "export const publishTile = async () => 'FAKE79009', removeTile = async () => {};");
 writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = (...args) => globalThis.__gvTool(...args);');
 writeFileSync(join(stubs, 'entry.mjs'), 'export const gameData = () => ({});');
-writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false});');
+writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false}), ownsApp = () => true;');
 writeFileSync(join(stubs, 'uevr.mjs'), 'export const UEVR_BUILD = {}, UEVR_PROFILE = "uevr-profile", uevrPack = () => null, profileUrl = () => "", isUevrProfile = () => false, withTopSettings = text => text;');
 writeFileSync(join(stubs, 'mods.mjs'), text(join(source, 'mods.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;')
   .replace("import RECIPES from './modrecipes.json';", `const RECIPES = ${JSON.stringify(RECIPES)};`));

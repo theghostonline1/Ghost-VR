@@ -45,6 +45,7 @@
 #include "stb_image_write.h"
 #include "dds.h"      // home screen backgrounds as BC7 DDS (pic0.dds / pic1.dds)
 #include "JXRGlue.h"   // jxrlib (third_party/jxrlib, BSD-2-Clause): the PS5's clip thumbnails are JPEG XR
+#include "gv_unbind.h" // SteamStub (Steam DRM) unwrap for a player's own copy (gv_unbind.h + gv_aes256.h)
 
 #define MAX_KEYS 16
 
@@ -345,11 +346,46 @@ static int do_api(void) {
   const unsigned count = read_u16(head + pe + 6), optional = read_u16(head + pe + 20);
   const uint32_t table = pe + 24 + optional;
   const uint32_t imports = read_u32(head + pe + 24 + (read_u16(head + pe + 24) == 0x20b ? 112 : 96) + 8);
-  int opengl = 0, direct3d = 0, steamstub = 0;
-  // Steam's DRM wrapper (SteamStub) adds a .bind section; the wrapped program needs the Steam client
-  // running and ends at once without it (no Wine error, no DLL unloads).
+  int opengl = 0, direct3d = 0, bind = -1;
+  // Steam's DRM wrapper (SteamStub) adds a .bind section and points the entry point (or, in one form,
+  // the first TLS callback) into it; that program needs the Steam client and ends at once without it.
+  // A .bind section alone is not that: copies from Steam keep .bind with the entry point already the
+  // program's own (RE2, Stray: they run), so only a start inside .bind counts (gv_unbind.h).
   for (unsigned i = 0; table + (i + 1) * 40 <= (uint32_t)got && i < count; i++)
-    steamstub |= !memcmp(head + table + i * 40, ".bind\0", 6);
+    if (!memcmp(head + table + i * 40, ".bind\0", 6)) bind = (int)i;
+  const char *stub = "none";
+  uint32_t stub_appid = 0, stub_flags = 0;
+  if (bind >= 0 && table + count * 40 <= (uint32_t)got) {
+    const uint8_t *b = head + table + bind * 40;
+    const uint32_t bind_va = read_u32(b + 12), bind_end = bind_va + (read_u32(b + 8) ? read_u32(b + 8) : read_u32(b + 16));
+    const int wide = read_u16(head + pe + 24) == 0x20b;
+    const uint32_t entry = read_u32(head + pe + 24 + 16);
+    const uint64_t base = wide ? ((uint64_t)read_u32(head + pe + 24 + 28) << 32 | read_u32(head + pe + 24 + 24)) : read_u32(head + pe + 24 + 28);
+    if (entry >= bind_va && entry < bind_end) {
+      stub = "entry";
+      // the v3.1 header (0xF0 bytes before the entry point, SteamXor-coded) names the Steam app
+      uint8_t header[GV_STUB_HDR];
+      const off_t at = pe_offset(head + table, count, entry);
+      struct gv_stub_header h;
+      if (at >= (off_t)GV_STUB_HDR && pread(file, header, sizeof header, at - GV_STUB_HDR) == (ssize_t)sizeof header) {
+        gv_steam_xor(header, GV_STUB_HDR, 0);
+        if (gv_parse_header(header, &h)) { stub_appid = h.steam_app_id; stub_flags = h.flags; }
+      }
+    } else {
+      const uint32_t dirs = pe + 24 + (wide ? 112 : 96), tls = dirs + 9 * 8 + 8 <= (uint32_t)got ? read_u32(head + dirs + 9 * 8) : 0;
+      uint8_t dir[40], first[8];
+      const off_t tls_at = tls ? pe_offset(head + table, count, tls) : -1;
+      if (tls_at >= 0 && pread(file, dir, sizeof dir, tls_at) == (ssize_t)sizeof dir) {
+        const uint64_t list = wide ? ((uint64_t)read_u32(dir + 28) << 32 | read_u32(dir + 24)) : read_u32(dir + 12);
+        const off_t list_at = list > base ? pe_offset(head + table, count, (uint32_t)(list - base)) : -1;
+        if (list_at >= 0 && pread(file, first, wide ? 8 : 4, list_at) == (wide ? 8 : 4)) {
+          const uint64_t callback = wide ? ((uint64_t)read_u32(first + 4) << 32 | read_u32(first)) : read_u32(first);
+          if (callback > base && callback - base >= bind_va && callback - base < bind_end) stub = "tls";
+        }
+      }
+    }
+  }
+  const int steamstub = strcmp(stub, "none") != 0;
   if (table + count * 40 <= (uint32_t)got) {
     const off_t start = pe_offset(head + table, count, imports);
     for (int i = 0; start >= 0 && i < 512; i++) {
@@ -364,8 +400,63 @@ static int do_api(void) {
     }
   }
   close(file);
-  say("ok {\"opengl\":%s,\"direct3d\":%s,\"steamstub\":%s,\"machine\":%u}", opengl ? "true" : "false",
-      direct3d ? "true" : "false", steamstub ? "true" : "false", read_u16(head + pe + 4));
+  say("ok {\"opengl\":%s,\"direct3d\":%s,\"steamstub\":%s,\"bind\":%s,\"stub\":\"%s\",\"stub_appid\":%u,\"stub_flags\":%u,\"machine\":%u}",
+      opengl ? "true" : "false", direct3d ? "true" : "false", steamstub ? "true" : "false", bind >= 0 ? "true" : "false",
+      stub, stub_appid, stub_flags, read_u16(head + pe + 4));
+  return 0;
+}
+
+// Unwrap a player's own SteamStub-wrapped copy: a .bind section means Steam's DRM wrapper, which
+// closes the program at once without the Steam client. We reverse the wrapper (Steamless's
+// v3.1 x64 algorithm, reimplemented in gv_unbind.h) on the player's OWN file: the original is kept as
+// <path>.ghostvr-orig and <path> becomes the unwrapped program, which then runs offline through
+// gbe_fork like a DRM-free copy. No licence is read, skipped or forged past the player's ownership.
+// unbind {"path": "<program>"}  ->  ok {"stripped":true|false,"appid":N,"reason":"..."}
+static int do_unbind(void) {
+  const char *path = arg("path");
+  if (!path[0]) return fail("unbind: path is needed");
+  int file = open(path, O_RDONLY);
+  if (file < 0) return fail("unbind: %s: %s", path, strerror(errno));
+  struct stat info;
+  if (fstat(file, &info) != 0 || info.st_size <= 0 || info.st_size > 512 * 1024 * 1024) {
+    close(file);
+    return fail("unbind: %s isn't a readable program", path);
+  }
+  uint32_t len = (uint32_t)info.st_size;
+  uint8_t *img = malloc(len);
+  if (!img) { close(file); return fail("unbind: out of memory"); }
+  ssize_t got = 0, n;
+  while (got < (ssize_t)len && (n = pread(file, img + got, len - got, got)) > 0) got += n;
+  close(file);
+  if (got != (ssize_t)len) { free(img); return fail("unbind: %s couldn't be read whole", path); }
+
+  struct gv_unbind_result out;
+  int rc = gv_unbind(img, len, &out);
+  const char *why = rc == GV_UNBIND_NO_BIND ? "no SteamStub wrapper"
+    : rc == GV_UNBIND_NOT_PE ? "not a 64-bit Windows program"
+    : rc == GV_UNBIND_INACTIVE ? "a .bind section, but the program starts at its own entry point (it runs without Steam)"
+    : rc == GV_UNBIND_TLS ? "a SteamStub form that starts from a TLS callback, which Ghost VR doesn't unwrap"
+    : rc == GV_UNBIND_NO_SIGNATURE ? "a .bind section but not a known SteamStub variant"
+    : rc != GV_UNBIND_OK ? "the SteamStub wrapper couldn't be read" : NULL;
+  if (why) { free(img); say("ok {\"stripped\":false,\"code\":%d,\"reason\":\"%s\"}", rc, why); return 0; }
+
+  // Keep the player's original beside it as <path>.ghostvr-orig (only if we don't already have one).
+  char kept[PATH_MAX];
+  if (snprintf(kept, sizeof kept, "%s.ghostvr-orig", path) >= (int)sizeof kept) { free(img); return fail("unbind: path too long"); }
+  // Write the unwrapped program beside it first, then move the original aside and this into its place.
+  char tmp[PATH_MAX];
+  if (snprintf(tmp, sizeof tmp, "%s.ghostvr-new", path) >= (int)sizeof tmp) { free(img); return fail("unbind: path too long"); }
+  int dst = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (dst < 0) { free(img); return fail("unbind: writing %s: %s", tmp, strerror(errno)); }
+  ssize_t wrote = 0;
+  while (wrote < (ssize_t)len && (n = write(dst, img + wrote, len - wrote)) > 0) wrote += n;
+  const int synced = fsync(dst) == 0;
+  close(dst);
+  free(img);
+  if (wrote != (ssize_t)len || !synced) { unlink(tmp); return fail("unbind: %s couldn't be written whole", tmp); }
+  if (access(kept, F_OK) != 0 && rename(path, kept) != 0) { unlink(tmp); return fail("unbind: keeping the original %s: %s", kept, strerror(errno)); }
+  if (rename(tmp, path) != 0) { unlink(tmp); return fail("unbind: replacing %s: %s", path, strerror(errno)); }
+  say("ok {\"stripped\":true,\"appid\":%u,\"decrypted\":%s}", out.app_id, out.decrypted ? "true" : "false");
   return 0;
 }
 
@@ -1509,7 +1600,7 @@ int main(void) {
   static const struct { const char *name; int (*run)(void); } verbs[] = {
     {"art", do_art}, {"copy", do_copy}, {"allow", do_allow}, {"remove", do_remove}, {"rmtree", do_rmtree}, {"launch", do_launch},
     {"api", do_api}, {"exports", do_exports}, {"clips", do_clips}, {"crashes", do_crashes}, {"titles", do_titles},
-    {"apk", do_apk}, {"meta", do_meta},
+    {"apk", do_apk}, {"meta", do_meta}, {"unbind", do_unbind},
   };
   for (size_t i = 0; i < sizeof verbs / sizeof verbs[0]; i++)
     if (!strcmp(verb, verbs[i].name)) return verbs[i].run();

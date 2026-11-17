@@ -19,7 +19,7 @@ const files = {
   'console.mjs': 'export const ON_CONSOLE = false, addPreviewInstall = () => {}, refreshInstalled = () => {};',
   'install.mjs': 'export const folderFor = () => "game", runRemove = async () => {}, runInstall = (job, game, report) => globalThis.__gvRun(report);',
   'state.mjs': "export const DATA_DIR = '/data/ghostvr', note = () => {}, setCustomType = () => {};",
-  'steam.mjs': 'export const downloadApp = async () => {};',
+  'steam.mjs': 'export const downloadApp = async () => {}, ownsApp = () => true;',
   'drives.mjs': "export const drives = () => [], preferredDrive = () => ({base: '/data/ghostvr'});",
 };
 for (const [name, text] of Object.entries(files)) writeFileSync(join(stubs, name), text);

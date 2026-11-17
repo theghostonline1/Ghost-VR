@@ -58,7 +58,7 @@ writeFileSync(join(stubs, 'core.mjs'), `export const FileSystem = globalThis.__g
 writeFileSync(join(stubs, 'state.mjs'), 'export const DATA_DIR = globalThis.__gvData, note = text => globalThis.__gvNotes.push(text);');
 writeFileSync(join(stubs, 'tiles.mjs'), "export const publishTile = async () => 'FAKE79010', removeTile = async () => {};");
 writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = (verb, args) => globalThis.__gvTool(verb, args);');
-writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false});');
+writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false}), ownsApp = () => true;');
 const data = text(join(source, 'gamedata.json'));
 writeFileSync(join(stubs, 'entry.mjs'), text(join(source, 'entry.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;')
   .replace("import GAME_DATA from './gamedata.json';", `const GAME_DATA = ${data};`)

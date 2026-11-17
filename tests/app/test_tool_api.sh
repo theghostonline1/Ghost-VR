@@ -48,7 +48,9 @@ check both.exe '"opengl":true,"direct3d":true'
 check compiler.exe '"opengl":true,"direct3d":false'
 check gl.exe '"machine":'
 check neither.exe '"opengl":false,"direct3d":false'
-check wrapped.exe '"steamstub":true'
+# a .bind section alone, the entry point the program's own (RE2, Stray as Steam ships them): not the
+# wrapper; an active stub (entry point in .bind) is checked in test_tool_unbind.sh
+check wrapped.exe '"steamstub":false,"bind":true,"stub":"none"'
 check dx.exe '"steamstub":false'
 check binder.exe '"steamstub":false'
 check not.exe "isn't a Windows program"

@@ -122,6 +122,16 @@ expect('PC: Unity\'s log from the folder app.info names, not the tile\'s earlier
 rmSync(join(root, 'data/homebrew/Synth Riders/SynthRiders_Data/app.info'));
 const synthScan = collectLogs({k: 'steam:885000', t: 'openvr'}).logs?.['Player.log'] || '';
 expect('PC: without app.info, only a Unity log of this game\'s folder', synthScan.includes('synth unity'));
+// Moss VR (report 238): Unreal run from its own folder writes Saved/ next to Binaries/, and its crash folder
+// has the error an empty "Fatal error!" box leaves out.
+put('data/ghostvr/games/FAKE79006/entry.ini', '[game]\nprofile = fake79006\ndir = /mnt/ext1/moss\nexe = Moss/Binaries/Win64/Moss-Win64-Shipping.exe\n');
+put('data/prospero-win/logs/session-6.log', line(5, 70, 'PW_WINE64 tile entry: /data/ghostvr/games/FAKE79006/entry.ini profile=fake79006 dir=/mnt/ext1/moss exe=Moss/Binaries/Win64/Moss-Win64-Shipping.exe launcher=') + '\n' + line(6, 71, 'gvr: moss'));
+put('mnt/ext1/moss/Moss/Binaries/Win64/Moss-Win64-Shipping.exe', 'MZ');
+put('mnt/ext1/moss/Moss/Saved/Logs/Moss.log', 'LogWindows: Error: Fatal error: [File:D3D12Util.cpp]');
+put('mnt/ext1/moss/Moss/Saved/Crashes/UE4CC-Windows-1/CrashContext.runtime-xml', '<ErrorMessage>Assertion failed: Pool</ErrorMessage>');
+globalThis.__gvInstalled['steam:846470'] = {tile: 'FAKE79006'};
+const mossPc = collectLogs({k: 'steam:846470', t: 'openxr'}).logs || {};
+expect('PC: Unreal\'s log and crash record next to Binaries/ (238)', mossPc['unreal.log']?.includes('D3D12Util') && mossPc['unreal-crash.txt']?.includes('Assertion failed'));
 const moss = collectLogs({k: 'ps4:CUSA09760', t: 'psvr'}).logs;
 expect('PS4: last game is this one, after TGOVR\'s firmware and build', moss?.['agent.log']?.startsWith('tgovr: firmware 13.60\ntgovr: resident')
   && moss['agent.log'].includes('PS VR game: Moss') && !moss['agent.log'].includes('ASTRO'));

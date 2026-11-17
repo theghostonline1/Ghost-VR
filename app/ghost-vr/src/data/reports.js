@@ -342,6 +342,21 @@ function pcLogs(entry) {
     if (!logs['opencomposite.log']) add('opencomposite.log', `${exeDir}/opencomposite.log`);
     add('unreal.log', newestIn(`${user}/AppData/Local`, 'Saved/Logs', /\.log$/i));
   }
+  // Unreal by its project name (the folder above Binaries/): no report has ever carried unreal.log through the
+  // folder search above, and Moss VR (report 238) ended on an empty "Fatal error!" box with nothing else to read.
+  // A shipped game writes Saved/ under the user's AppData/Local/<Project> or, run from its own folder, next to
+  // Binaries/. Its crash folder holds the error and the call stack the box leaves out (CrashContext.runtime-xml).
+  const project = /^(?:.*\/)?([^/]+)\/Binaries\/Win(?:64|32)\//i.exec(exe || '')?.[1];
+  if (project) {
+    const roots = [user && `${user}/AppData/Local/${project}/Saved`, dir && `${dir}/${project}/Saved`].filter(Boolean);
+    for (const root of roots) {
+      if (!logs['unreal.log']) add('unreal.log', `${root}/Logs/${project}.log`);
+      if (!logs['unreal-crash.txt']) {
+        const crash = newestIn(`${root}/Crashes`, '.', /^CrashContext\.runtime-xml$/i);
+        if (crash) add('unreal-crash.txt', crash, 64 * 1024);
+      }
+    }
+  }
   add('app.log', '/data/ghostvr/app.log', 64 * 1024);
   return logs;
 }
@@ -409,6 +424,8 @@ export const LOG_ABOUT = {
   'reframework-vr.txt': 'REFramework’s VR and error lines from its whole log (RE Engine games).',
   'uevr.log': 'UEVR’s log (Unreal games).',
   'unity.txt': 'A Unity game’s plugin files and the VR systems it lists (Unity games).',
+  'unreal.log': 'The game’s own Unreal log.',
+  'unreal-crash.txt': 'Unreal’s record of the game’s last crash: the error and where it happened.',
 };
 export const ALWAYS_SENT = 'context.txt';
 

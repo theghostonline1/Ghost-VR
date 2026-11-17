@@ -80,7 +80,7 @@ writeFileSync(join(stubs, 'state.mjs'), 'export const DATA_DIR = globalThis.__gv
 writeFileSync(join(stubs, 'tiles.mjs'), "export const publishTile = async () => 'FAKE79009', removeTile = async () => {};");
 writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = async () => ({});');
 writeFileSync(join(stubs, 'entry.mjs'), 'export const gameData = () => ({});');
-writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false});');
+writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false}), ownsApp = () => true;');
 writeFileSync(join(stubs, 'mods.mjs'), text(join(source, 'mods.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;').replace("import RECIPES from './modrecipes.json';", 'const RECIPES = {};'));
 // The real uevr.js, with its JSON as the test's (the app's bundler resolves the bare import).
 writeFileSync(join(stubs, 'uevr.mjs'), text(join(source, 'uevr.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;')

@@ -77,9 +77,9 @@ writeFileSync(join(stubs, 'core.mjs'), `export const FileSystem = globalThis.__g
   Downloads = globalThis.__gvDownloads, Http = globalThis.__gvHttp, Platform = {OS: 'test'};`);
 writeFileSync(join(stubs, 'state.mjs'), 'export const DATA_DIR = globalThis.__gvData, note = text => globalThis.__gvNotes.push(text);');
 writeFileSync(join(stubs, 'tiles.mjs'), "export const publishTile = async () => 'FAKE79009', removeTile = async () => {};");
-writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = async () => ({});');
+writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = async (verb, args) => (globalThis.__gvTool ? globalThis.__gvTool(verb, args) : {});');
 writeFileSync(join(stubs, 'entry.mjs'), 'export const gameData = () => ({});');
-writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false});');
+writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false}), ownsApp = () => true;');
 writeFileSync(join(stubs, 'mods.mjs'), text(join(source, 'mods.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;').replace("import RECIPES from './modrecipes.json';", 'const RECIPES = {};'));
 // The real uevr.js, with its JSON as the test's (the app's bundler resolves the bare import).
 writeFileSync(join(stubs, 'uevr.mjs'), text(join(source, 'uevr.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;')
@@ -98,12 +98,12 @@ writeFileSync(join(stubs, 'install.mjs'), text(join(source, 'install.js'))
 const {runInstall, restoreFolder} = await import(url('install.mjs'));
 
 
-const install = async (dir, exe, source_ = 'folder') => {
+const install = async (dir, exe, source_ = 'folder', ids = {}) => {
   const path = join(temp, 'games', dir);
   if (!existsSync(path)) put(path, {[exe]: 'exe', [`${dirname(exe)}/re_chunk_000.pak`.replace(/^\.\//, '')]: 'pak'});
   asked.length = 0;
-  const job = {source: source_, state: 'running', detail: {path, exe}};
-  const record = await runInstall(job, {k: 'steam:883710', n: 'Resident Evil 2', t: 'refw', i: {}}, () => {});
+  const job = {source: source_, state: 'running', detail: {path, exe, ...(source_ === 'steam' ? {appid: ids.steam} : {})}};
+  const record = await runInstall(job, {k: 'steam:883710', n: 'Resident Evil 2', t: 'refw', i: ids}, () => {});
   return {path, record};
 };
 
@@ -125,6 +125,34 @@ expect('removal takes the parts and keeps the game', !existsSync(join(home, 'din
 // A Steam-style folder with the program at the top: as before.
 ({path, record} = await install('re7', 're7.exe'));
 expect('program at the top: parts at the top', existsSync(join(path, 'MFReadWrite.dll')) && existsSync(join(path, 'dinput8.dll')));
+
+// SteamStub: only an active stub (gv-tool api steamstub) on a copy downloaded with the player's own Steam
+// account, whose stub names that same app, is unwrapped. RE2 as Steam ships it keeps .bind but starts at
+// its own entry point (bind_section, runs without Steam): never touched.
+const calls = [];
+const stubbed = api => { calls.length = 0; globalThis.__gvTool = async (verb, args) => { calls.push(verb); return verb === 'api' ? api : verb === 'unbind' ? {stripped: true, appid: api.stub_appid, decrypted: true} : {}; }; };
+const active = {steamstub: true, bind: true, stub: 'entry', stub_appid: 883710};
+stubbed(active);
+({record} = await install('re2-steam', 're2.exe', 'steam', {steam: 883710}));
+expect('a Steam download whose stub names it is unwrapped', calls.includes('unbind') && record.unwrapped === true
+  && record.files.some(file => file.path === 're2.exe' && file.original));
+stubbed(active);
+({record} = await install('re2-steam', 're2.exe', 'vr', {steam: 883710}));
+expect('a reinstall of that download still counts as the download', calls.includes('unbind'));
+stubbed(active);
+({record} = await install('re2-folder', 're2.exe', 'folder', {steam: 883710}));
+expect('a folder copy stays wrapped', !calls.includes('unbind') && !record.unwrapped && record.steamstub === true && record.steamstub_app === 883710);
+stubbed({...active, stub_appid: 952060});
+({record} = await install('re2-other', 're2.exe', 'steam', {steam: 883710}));
+expect('a stub naming another app stays wrapped', !calls.includes('unbind') && !record.unwrapped);
+stubbed({...active, stub: 'tls'});
+({record} = await install('re2-tls', 're2.exe', 'steam', {steam: 883710}));
+expect('the TLS form goes to unbind, which declines it', calls.includes('unbind'));
+stubbed({steamstub: false, bind: true, stub: 'none', stub_appid: 0});
+({record} = await install('re2-shipped', 're2.exe', 'steam', {steam: 883710}));
+expect('.bind with its own entry point: not steamstub, not unwrapped, recorded apart', !calls.includes('unbind')
+  && !record.steamstub && record.bind_section === true);
+globalThis.__gvTool = null;
 
 rmSync(temp, {recursive: true, force: true});
 console.log(failed ? `test_refw: ${failed} FAILED` : 'test_refw: all ok');

@@ -552,8 +552,9 @@ export function GameScreen({params, hide, covered}) {
             {game.drm ? <Text className="font-mid text-[15px] text-warn">{`Has ${game.drm}. Add your own copy.`}</Text> : null}
             {/* research/08-viveport.md: without the Viveport app the SDK's licence check never answers. */}
             {info?.viveport_drm ? <Text className="font-mid text-[15px] text-warn">This copy has Viveport’s licence check, which waits for the Viveport app. A PS5 can’t run that app, so the game may stop before its menu.</Text> : null}
-            {/* install.js programOf: a .bind section, Steam's DRM wrapper (SteamStub). Running Steam's own client in the tile is planned (PLAN G3). */}
-            {info?.steamstub ? <Text numberOfLines={3} className="font-mid text-[15px] text-warn">This copy is wrapped in Steam’s DRM, which needs the Steam client running. Ghost VR doesn’t run the Steam client, so this copy closes as it starts. A DRM-free copy of the game works.</Text> : null}
+            {/* install.js programOf: Steam's DRM wrapper (SteamStub) where the program starts. install.js unwraps it on a copy downloaded with the player's Steam account (unwrapSteamStub); running Steam's own client in the tile is planned (PLAN G3). */}
+            {info?.steamstub ? <Text numberOfLines={3} className="font-mid text-[15px] text-warn">This copy is wrapped in Steam’s DRM, which needs the Steam client running, so it closes as it starts. Download the game with your Steam account in Ghost VR instead: Ghost VR unwraps the DRM on your own download.</Text> : null}
+            {info?.unwrapped ? <Text numberOfLines={2} className="font-mid text-[15px] text-soft">Ghost VR unwrapped Steam’s DRM on your own copy so it runs without the Steam client.</Text> : null}
             {game.x?.length ? <Text numberOfLines={2} className="font-mid text-[15px] text-soft">
               {`VR mod: ${game.x.map(([name, author]) => (author ? `${name} by ${author}` : name)).join(', ')}`}
             </Text> : null}
