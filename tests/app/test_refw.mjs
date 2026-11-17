@@ -203,6 +203,19 @@ changedTiles = await recheckSteamStubs();
 t2 = readTile('FAKE79102');
 expect('start-up check after a sign-in: the owned folder copy is unwrapped; settled ones are not read again',
   t2.unwrapped === true && !t2.steamstub && changedTiles.join() === 'FAKE79102' && !asked2.some(line => / (leftover|re7dl|done)$/.test(line)));
+// Roboquest VR 41 at start: a native OpenXR record still listing UEVR's files gets them taken back, a checked level or not
+const rq = gameDir('rq');
+put(rq, {'Bin/version.dll': 'uevr loader', 'Bin/uevr/UEVRBackend.dll': 'x', 'Bin/openvr_api.dll': 'oc'});
+apiFor.rq = {steamstub: false, bind: false};
+tileRecord('FAKE79104', {key: 'steam:1286680', dir: rq, exe: 'game.exe', method: 'openxr', source: 'folder', stub_check: STUB_CHECK, version: 'nightly-01143',
+  files: [{path: 'Bin/version.dll', original: false}, {path: 'Bin/uevr', original: false}]});
+tileRecord('FAKE79105', {key: 'steam:2', dir: rq, exe: 'game.exe', method: 'openvr', source: 'folder', stub_check: STUB_CHECK,
+  files: [{path: 'Bin/openvr_api.dll', original: false}]});
+changedTiles = await recheckSteamStubs();
+const t4 = readTile('FAKE79104');
+expect('start-up: UEVR leftovers beside a native OpenXR game taken back', changedTiles.includes('FAKE79104') && !existsSync(join(rq, 'Bin/version.dll'))
+  && !existsSync(join(rq, 'Bin/uevr')) && !t4.files.length && !t4.version);
+expect('start-up: OpenComposite\'s own file beside an OpenVR game stays', existsSync(join(rq, 'Bin/openvr_api.dll')) && !changedTiles.includes('FAKE79105'));
 globalThis.__gvSignedIn = false;
 globalThis.__gvOwned = null;
 globalThis.__gvTool = null;

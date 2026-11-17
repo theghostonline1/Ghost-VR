@@ -42,7 +42,9 @@ check() {
   out=$(printf 'GVT1\napi\npath=%s\n\n' "$work/$1" | "$work/gv-tool" || true)
   if [[ $out == *"$2"* ]]; then echo "ok   $1"; else echo "FAIL $1: $out"; exit 1; fi
 }
-check gl.exe '"opengl":true,"direct3d":false'
+check gl.exe '"opengl":true,"direct3d":false,"openvr":true'
+# Fallout 4 VR 207: OpenVR linked in by name, found from the import table when no openvr_api.dll is beside it
+check dx.exe '"openvr":false'
 check dx.exe '"opengl":false,"direct3d":true'
 check both.exe '"opengl":true,"direct3d":true'
 check compiler.exe '"opengl":true,"direct3d":false'

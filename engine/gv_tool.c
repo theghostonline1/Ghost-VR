@@ -346,7 +346,7 @@ static int do_api(void) {
   const unsigned count = read_u16(head + pe + 6), optional = read_u16(head + pe + 20);
   const uint32_t table = pe + 24 + optional;
   const uint32_t imports = read_u32(head + pe + 24 + (read_u16(head + pe + 24) == 0x20b ? 112 : 96) + 8);
-  int opengl = 0, direct3d = 0, bind = -1;
+  int opengl = 0, direct3d = 0, openvr = 0, bind = -1;
   // Steam's DRM wrapper (SteamStub) adds a .bind section and points the entry point (or, in one form,
   // the first TLS callback) into it; that program needs the Steam client and ends at once without it.
   // A .bind section alone is not that: copies from Steam keep .bind with the entry point already the
@@ -395,13 +395,16 @@ static int do_api(void) {
       const off_t at = pe_offset(head + table, count, read_u32(descriptor + 12));
       if (at < 0 || pread(file, name, sizeof name - 1, at) <= 0) continue;
       opengl |= !strcasecmp(name, "opengl32.dll");
+      // OpenVR linked in: Fallout 4 VR's program imports openvr_api.dll, and a copy without the DLL beside it
+      // (report 207) found no VR files; the install puts OpenComposite's there instead
+      openvr |= !strcasecmp(name, "openvr_api.dll");
       direct3d |= !strncasecmp(name, "d3d", 3) && strcasecmp(name, "d3dcompiler_47.dll") && strncasecmp(name, "d3dx", 4);
       direct3d |= !strcasecmp(name, "dxgi.dll");
     }
   }
   close(file);
-  say("ok {\"opengl\":%s,\"direct3d\":%s,\"steamstub\":%s,\"bind\":%s,\"stub\":\"%s\",\"stub_appid\":%u,\"stub_flags\":%u,\"machine\":%u}",
-      opengl ? "true" : "false", direct3d ? "true" : "false", steamstub ? "true" : "false", bind >= 0 ? "true" : "false",
+  say("ok {\"opengl\":%s,\"direct3d\":%s,\"openvr\":%s,\"steamstub\":%s,\"bind\":%s,\"stub\":\"%s\",\"stub_appid\":%u,\"stub_flags\":%u,\"machine\":%u}",
+      opengl ? "true" : "false", direct3d ? "true" : "false", openvr ? "true" : "false", steamstub ? "true" : "false", bind >= 0 ? "true" : "false",
       stub, stub_appid, stub_flags, read_u16(head + pe + 4));
   return 0;
 }

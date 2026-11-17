@@ -323,6 +323,43 @@ void input_on_attach(ps5xr_session *s)
         XRLOG("input: set '%s': %u of %u actions bound%s%s", s->attached_sets[k]->name, bound, n,
               bound < n ? "; none for " : "", bound < n ? unbound : "");
     }
+    /* Every action's bindings in that profile, and with "none" those it has none for (the summary above stops at
+     * 160 characters): Vertigo Remastered (report 305, "square and cross not registered") listed 24 unbound of 42
+     * there, and OpenComposite logs only the paths it translates, so neither said whether its reload had a button
+     * on Touch. Paths short: left/ and right/ for /user/hand/<hand>/input/. */
+    for (uint32_t k = 0; k < s->attached_count; k++) {
+        char line[720];
+        size_t used = 0;
+        unsigned part = 0;
+        for (ps5xr_action *a = s->attached_sets[k]->actions; a; a = a->next) {
+            if (a->type == XR_ACTION_TYPE_VIBRATION_OUTPUT)
+                continue;
+            char item[320];
+            int n = snprintf(item, sizeof item, "%s <-%s", a->name, a->bind_count ? "" : " none");
+            for (uint32_t b = 0; b < a->bind_count && n > 0 && (size_t)n < sizeof item - 1; b++) {
+                const char *p = path_str(inst, a->binds[b]);
+                const char *hand = !strncmp(p, "/user/hand/left/input/", 22) ? "left/" : !strncmp(p, "/user/hand/right/input/", 23) ? "right/" : "";
+                const char *rest = *hand ? p + (hand[0] == 'l' ? 22 : 23) : p;
+                n += snprintf(item + n, sizeof item - (size_t)n, "%s %s%s", b ? "," : "", hand, rest);
+            }
+            size_t len = n < 0 ? 0 : (size_t)n >= sizeof item ? sizeof item - 1 : (size_t)n;
+            if (used && used + 2 + len >= sizeof line) {
+                XRLOG("input: set '%s' bindings %u: %s", s->attached_sets[k]->name, ++part, line);
+                used = 0;
+            }
+            if (used) {
+                memcpy(line + used, "; ", 2);
+                used += 2;
+            }
+            if (len >= sizeof line - used)
+                len = sizeof line - used - 1;
+            memcpy(line + used, item, len);
+            used += len;
+            line[used] = 0;
+        }
+        if (used)
+            XRLOG("input: set '%s' bindings %u: %s", s->attached_sets[k]->name, ++part, line);
+    }
     XrEventDataInteractionProfileChanged e = {XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED};
     e.session = (XrSession)s;
     inst_push_event(inst, &e, sizeof e);
@@ -645,6 +682,27 @@ static XrResult XRAPI_CALL u_SyncActions(XrSession session, const XrActionsSyncI
             return XR_ERROR_HANDLE_INVALID;
         if (!set->attached)
             return XR_ERROR_ACTIONSET_NOT_ATTACHED;
+    }
+    /* Which sets the game syncs, when that changes (the first 16 times): a set the game never activates hears no
+     * press however it is bound (report 305's open question). */
+    static uintptr_t last_sets;
+    static unsigned set_changes;
+    uintptr_t sig = info->countActiveActionSets;
+    for (uint32_t i = 0; i < info->countActiveActionSets; i++)
+        sig = sig * 31u + (uintptr_t)info->activeActionSets[i].actionSet + (uintptr_t)info->activeActionSets[i].subactionPath;
+    if (sig != last_sets && set_changes < 16) {
+        char names[600];
+        size_t used = 0;
+        names[0] = 0;
+        for (uint32_t i = 0; i < info->countActiveActionSets && used < sizeof names - 1; i++) {
+            const ps5xr_actionset *set = set_get(info->activeActionSets[i].actionSet);
+            const char *sub = info->activeActionSets[i].subactionPath ? path_str(s->inst, info->activeActionSets[i].subactionPath) : "";
+            int n = snprintf(names + used, sizeof names - used, "%s%s%s%s", used ? ", " : "", set->name, *sub ? " " : "", sub);
+            used = n < 0 ? used : used + (size_t)n >= sizeof names ? sizeof names - 1 : used + (size_t)n;
+        }
+        XRLOG("input: game syncs %u set(s): %s", info->countActiveActionSets, names);
+        last_sets = sig;
+        set_changes++;
     }
     /* Adaptive triggers: a hand whose weapon action set is active gets a gun's
      * trigger. Half-Life: Alyx (through OpenComposite) activates its weapon set

@@ -178,6 +178,24 @@ let message = '';
 try { await install(9, {'Game.exe': 'exe'}); } catch (error) { message = error.message; }
 expect('no recipe, no install', /No VR mod recipe/.test(message));
 
+// Fallout 4 VR 207: the copy has Fallout4VR.exe and no openvr_api.dll; the program imports it by name, so it is an
+// OpenVR game and OpenComposite's DLL goes beside it. A folder whose programs import no OpenVR still has no VR files.
+{
+  const tool0 = globalThis.__gvTool;
+  globalThis.__gvTool = async (verb, args) => (verb === 'api' ? {openvr: /Fallout4VR\.exe$/.test(args.path)} : tool0(verb, args));
+  const path = join(temp, 'games', 'fo4vr');
+  put(path, {'Fallout4VR.exe': 'x'.repeat(40), 'bink2w64.dll': 'x', 'Data/Fallout4_VR.esm': 'x'});
+  const rec = await runInstall({source: 'folder', state: 'running', detail: {path}}, {k: 'steam:611660', n: 'Fallout 4 VR', t: 'openvr', i: {}}, () => {});
+  expect('207: OpenVR from the import table', rec.method === 'openvr' && rec.exe === 'Fallout4VR.exe');
+  expect('207: OpenComposite beside the program', text(join(path, 'openvr_api.dll')) === 'opencomposite' && has(path, 'opencomposite.ini'));
+  const none = join(temp, 'games', 'nonevr');
+  put(none, {'Game.exe': 'x'});
+  let error = '';
+  try { await runInstall({source: 'folder', state: 'running', detail: {path: none}}, {k: 'steam:9', n: 'Flat', t: 'openvr', i: {}}, () => {}); } catch (e) { error = e.message; }
+  expect('no OpenVR import: still no VR files', /no openvr_api\.dll was found/.test(error));
+  globalThis.__gvTool = tool0;
+}
+
 rmSync(temp, {recursive: true, force: true});
 console.log(failed ? `mods: ${failed} FAILED` : 'mods: all passed');
 process.exit(failed ? 1 : 0);

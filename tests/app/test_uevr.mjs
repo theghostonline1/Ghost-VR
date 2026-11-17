@@ -150,6 +150,25 @@ expect('no pack build means the nightly', asked.some(u => u.endsWith('/repos/pra
   expect('a picked program with no Shipping under it stays', shippingUnder('Tool/tool.exe', ['Game/Binaries/Win64/G-Win64-Shipping.exe']) === null);
 }
 
+// Roboquest VR 41: a native OpenXR game whose record already says openxr still listed UEVR's loader, uevr/ and
+// openxr_loader.dll from an earlier install; UEVR started over the game's own VR. A reinstall takes them back.
+{
+  const path = join(temp, 'games', 'roboquest');
+  const bin = 'game/RoboquestVR/Binaries/Win64';
+  put(path, {[`${bin}/RoboQuest-Win64-Shipping.exe`]: 'exe', 'game/Engine/Binaries/ThirdParty/OpenXR/win64/openxr_loader.dll': 'native',
+    [`${bin}/version.dll`]: 'uevr loader', [`${bin}/openxr_loader.dll`]: 'uevr openxr', [`${bin}/uevr/UEVRBackend.dll`]: 'x'});
+  writeFileSync(join(path, 'ghostvr.json'), JSON.stringify({key: 'steam:2', method: 'openxr', exe: `${bin}/RoboQuest-Win64-Shipping.exe`,
+    version: 'nightly-01143', files: [{path: `${bin}/uevr`, original: false}, {path: `${bin}/version.dll`, original: false},
+      {path: `${bin}/openxr_loader.dll`, original: false}]}));
+  const job = {source: 'folder', state: 'running', detail: {path}};
+  const rec = await runInstall(job, {k: 'steam:1286680', n: 'Roboquest VR', t: 'openxr', i: {}}, () => {});
+  expect('Roboquest: native OpenXR', rec.method === 'openxr');
+  expect('Roboquest: UEVR\'s leftovers taken back', !existsSync(join(path, bin, 'version.dll')) && !existsSync(join(path, bin, 'uevr'))
+    && !existsSync(join(path, bin, 'openxr_loader.dll')) && existsSync(join(path, 'game/Engine/Binaries/ThirdParty/OpenXR/win64/openxr_loader.dll')));
+  expect('Roboquest: the record lists none of them, no UEVR version', !rec.files.some(file => /version\.dll|uevr|openxr_loader/.test(file.path)) && !rec.version);
+  expect('Roboquest: the game stays', existsSync(join(path, bin, 'RoboQuest-Win64-Shipping.exe')));
+}
+
 // No pack at all.
 ({home} = await install(3));
 const onlyOurs = folder => existsSync(folder) && readdirSync(folder).join() === 'user_script.txt';

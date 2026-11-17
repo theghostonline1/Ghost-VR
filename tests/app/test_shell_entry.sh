@@ -23,9 +23,15 @@ grep -q 'static void tile_setup' "$work/tile_block.inc"
 root=$work/fs
 cc -std=gnu11 -w -DPW_VR_SHELL=1 -DPW_WINE64_ROOT_DATA="\"$root/prospero-win\"" -DTILE_RUNTIMES="\"$root/runtime\"" \
    -DTILE_GAMES="\"$root/games\"" -I"$work" -I"$tree/src" -I"$tree/include" "$here/shell_harness.c" -o "$work/harness"
-cc -std=gnu11 -w -I"$tree/src" -I"$tree/include" "$here/profile_check.c" "$tree/src/pw_game_profile.c" "$tree/src/pw_app_profile.c" \
-   "$tree/src/pw_result.c" -o "$work/check" 2>/dev/null || \
-cc -std=gnu11 -w -I"$tree/src" -I"$tree/include" "$here/profile_check.c" "$tree"/src/pw_game_profile.c "$tree"/src/pw_app_profile.c -o "$work/check"
+# The parser's own sources. pw_result.c and pw_steam_view.c ([steam]
+# install_dir, prospero-win d9c00be on) are only in the revisions that have
+# them, so each is named only when the pinned tree carries it.
+profile_src="$tree/src/pw_game_profile.c $tree/src/pw_app_profile.c"
+for optional in pw_result.c pw_steam_view.c; do
+    [ -f "$tree/src/$optional" ] && profile_src="$profile_src $tree/src/$optional"
+done
+# shellcheck disable=SC2086
+cc -std=gnu11 -w -I"$tree/src" -I"$tree/include" "$here/profile_check.c" $profile_src -o "$work/check"
 
 fails=0
 expect() {

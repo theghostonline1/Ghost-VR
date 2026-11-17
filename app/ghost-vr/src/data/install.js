@@ -672,6 +672,15 @@ async function unwrapProgram(game, root, exe, placed, source, catalogApp, api) {
   return {stripped: true, appid: result.appid, why: mine.why};
 }
 
+/** Files of ours another method put beside a native OpenXR game (we place nothing) or an OpenVR one (only
+ * OpenComposite's openvr_api.dll and opencomposite.ini): Roboquest VR 41 kept UEVR's loader after its record
+ * said openxr. Other methods merge trees and list only what they newly placed, so they are left alone. */
+export function leftovers(method, files = [], placed = []) {
+  if (method !== 'openxr' && method !== 'openvr') return [];
+  const ours = file => method === 'openvr' && /(^|\/)(openvr_api\.dll|opencomposite\.ini)$/i.test(file.path);
+  return files.filter(file => !file.original && !file.moved && !ours(file) && !placed.some(item => item.path === file.path));
+}
+
 /** The start-up check's level: a game whose record holds a lower one is looked at again. */
 export const STUB_CHECK = 1;
 const GAMES = `${DATA_DIR}/games`;
@@ -690,7 +699,19 @@ export async function recheckSteamStubs() {
     const home = `${GAMES}/${entry.name}`;
     let record;
     try { record = JSON.parse(FileSystem.readFile(`${home}/game.json`)); } catch { continue; }
-    if (!record?.dir || !record.exe || record.method === 'quest' || /\.apk$/i.test(record.exe) || (record.stub_check || 0) >= STUB_CHECK) continue;
+    if (!record?.dir || !record.exe || record.method === 'quest' || /\.apk$/i.test(record.exe)) continue;
+    // another method's files beside a native game come out first (the same as a reinstall, leftovers())
+    const left = leftovers(record.method, record.files);
+    if (left.length) {
+      for (const file of left) clear(`${record.dir}/${file.path}`);
+      record = {...record, files: record.files.filter(file => !left.includes(file)), version: null};
+      note(`stub check ${record.key}: took back ${left.map(file => file.path).join(', ')} (another method's, not ${record.method}'s)`);
+      const {tile: own, ...rest} = record;
+      FileSystem.writeFile(`${home}/game.json`, `${JSON.stringify(record)}\n`, {sync: true});
+      if (FileSystem.exists(`${record.dir}/${GAME_FILE}`)) FileSystem.writeFile(`${record.dir}/${GAME_FILE}`, `${JSON.stringify({...rest, tile: own}, null, 2)}\n`, {sync: true});
+      changed.push(entry.name);
+    }
+    if ((record.stub_check || 0) >= STUB_CHECK) continue;
     if (!FileSystem.exists(`${record.dir}/${record.exe}`)) continue;
     let api;
     try { api = await tool('api', {path: `${record.dir}/${record.exe}`}); } catch { continue; }
@@ -715,7 +736,17 @@ export async function recheckSteamStubs() {
       : next.steamstub ? `still wrapped (app ${next.steamstub_app || '?'})` : next.bind_section ? '.bind only, runs without Steam' : 'no Steam DRM'}`);
     changed.push(entry.name);
   }
-  return changed;
+  return [...new Set(changed)];
+}
+
+/** The biggest of a folder's programs whose import table names openvr_api.dll (gv-tool api), or null. */
+async function importsOpenVr(root, exes = []) {
+  for (const exe of [...exes].sort((a, b) => (b.size || 0) - (a.size || 0)).slice(0, 8)) {
+    let api = null;
+    try { api = await tool('api', {path: `${root}/${exe.path}`}); } catch { api = null; }
+    if (api?.openvr === true) return exe.path;
+  }
+  return null;
 }
 
 /** 'opengl' for a program that only draws with OpenGL: it needs Mesa in its Wine prefix, and its frames
@@ -759,7 +790,16 @@ export async function runInstall(job, game, report) {
   const earlier = readGameFile(root);
   const ours = new Set((earlier?.files || []).filter(file => !file.original).map(file => `${root}/${file.path}`));
   const own = path => list(path).filter(entry => !ours.has(`${path}/${entry.name}`));
-  const found = await detectGame(root, own, game.t, pause, realVrOnConsole(), game.n);
+  let found = await detectGame(root, own, game.t, pause, realVrOnConsole(), game.n);
+  // No openvr_api.dll in the folder, but the game's program links OpenVR by name (its import table): Fallout 4
+  // VR's copy in report 207 had Fallout4VR.exe and no DLL ("No VR files"). OpenComposite's goes beside it.
+  if (!found.method) {
+    const named = await importsOpenVr(root, found.scan.exes);
+    if (named) {
+      note(`install ${game.k}: ${named} imports openvr_api.dll and none is beside it: OpenComposite's goes there`);
+      found = {...found, method: 'openvr', exe: named, scan: {...found.scan, openvr: [dirOf(named)]}};
+    }
+  }
   if (!found.method && (game.t === 'openvr' || game.t === 'openxr'))
     throw new Error(`${game.n} is a native ${game.t === 'openvr' ? 'OpenVR' : 'OpenXR'} game, but no ${game.t === 'openvr' ? 'openvr_api.dll' : 'openxr_loader.dll'} was found in ${root}`);
   if (!found.method) throw new Error(`No VR files in ${root}, and it isn’t an Unreal or RE Engine game`);
@@ -788,8 +828,21 @@ export async function runInstall(job, game, report) {
   // come out first, or UEVR's loader would still start over the game's own VR.
   const moved = earlier && earlier.method !== found.method;
   if (moved) restoreFolder(root);
-  const before = moved ? {...earlier, files: [], version: null} : earlier;
+  let before = moved ? {...earlier, files: [], version: null} : earlier;
   const {placed, version, exe: named} = await putVr(job, game, root, {...found, exe: chosen, before}, report);
+  // A native OpenXR game (nothing of ours beside it) or an OpenVR one (only OpenComposite's openvr_api.dll) keeps
+  // no file another method put there. A record already saying openxr still listed UEVR's loader, uevr/ and
+  // openxr_loader.dll from an earlier install, and UEVR started over the game's own VR (Roboquest VR 41:
+  // `xrCreateInstance 'UEVR_RoboQuest-Win64-Shipping' ... -> -10` after the game's two instances, then faults).
+  // Only these two methods: the others merge trees and list only what they newly placed.
+  if (before) {
+    const left = leftovers(found.method, before.files, placed);
+    for (const file of left) clear(`${root}/${file.path}`);
+    if (left.length) {
+      note(`install ${game.k}: took back ${left.map(file => file.path).join(', ')} (another method's, not ${found.method}'s)`);
+      before = {...before, files: before.files.filter(file => !left.includes(file)), version: null};
+    }
+  }
   // A Quest APK may have moved in beside its data (putQuest): its new place wins over the pick.
   const exe = (found.method === 'quest' && named) || picked || gameData(game.k).exe || named || chosen;
   // Unwrap Steam's DRM on the player's own copy (SteamStub) so the game runs offline: before programOf
