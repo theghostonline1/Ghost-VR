@@ -120,6 +120,14 @@ struct Client {
 
 Client *client = nullptr;
 std::mutex guard;
+// The account's games (its active licences), for one question: is a copy the player added from a
+// folder theirs? Steam's DRM is unwrapped only on a copy of an app this list holds (install.js
+// unwrapSteamStub, legit-copy path). Fetched once per sign-in; the app polls steam.owned.poll.
+struct OwnedState {
+  bool running = false, done = false;
+  std::string error;
+  std::vector<std::uint32_t> apps;
+} owned;
 
 // The sign-in's state, read and written only on JavaScript's thread: pump() brings it up to date.
 std::atomic<bool> restored{false};
@@ -282,6 +290,10 @@ std::string qr_poll() {
 }
 
 std::string sign_out() {
+  {
+    std::lock_guard<std::mutex> lock(guard);
+    if (!owned.running) owned = OwnedState{};   // another account's games never count
+  }
   get().service.SignOut();
   signed_in = false;
   offline = false;
@@ -445,8 +457,72 @@ bool write_launch(const playden::StoredSession &session, std::string *error) {
   return true;
 }
 
+// The CM connection is shared: a download and the owned-games fetch take turns on it.
+std::mutex cm_use;
+
+
+void *owned_worker(void *) {
+  auto &steam_client = get();
+  std::string error;
+  std::vector<std::uint32_t> apps;
+  {
+    std::lock_guard<std::mutex> turn(cm_use);
+    const auto loaded = steam_client.install_sessions.Load();
+    if (!loaded.ok() || !loaded.value()) {
+      error = "Sign in to Steam first.";
+    } else {
+      playden::StoredSession session = *loaded.value();
+      std::atomic<bool> cancel{false};
+      const auto result = steam_client.install_cm.FetchAcquisitionDates(session, cancel);
+      if (!result.ok()) {
+        log(std::string("owned error=") + steam::CmErrorName(result.error));
+        error = "Couldn't read this account's games.";
+      } else {
+        apps.assign(result.owned_apps.begin(), result.owned_apps.end());
+        log("owned apps=" + std::to_string(apps.size()));
+      }
+    }
+  }
+  std::lock_guard<std::mutex> lock(guard);
+  owned.running = false;
+  owned.done = true;
+  owned.error = error;
+  owned.apps = std::move(apps);
+  return nullptr;
+}
+
+std::string owned_start() {
+  std::lock_guard<std::mutex> lock(guard);
+  if (owned.running || (owned.done && owned.error.empty())) return "{}";   // running, or already here
+  owned.running = true;
+  owned.done = false;
+  owned.error.clear();
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, 2 * 1024 * 1024);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  pthread_t thread;
+  const int started = pthread_create(&thread, &attr, owned_worker, nullptr);
+  pthread_attr_destroy(&attr);
+  if (started != 0) {
+    owned.running = false;
+    return error_reply("No thread for the owned-games list.");
+  }
+  return "{}";
+}
+
+std::string owned_poll() {
+  std::lock_guard<std::mutex> lock(guard);
+  if (!owned.done) return "{\"done\":false}";
+  if (!owned.error.empty()) return error_reply(owned.error);
+  std::string out = "{\"done\":true,\"apps\":[";
+  for (std::size_t i = 0; i < owned.apps.size(); i++) out += (i ? "," : "") + std::to_string(owned.apps[i]);
+  return out + "]}";
+}
+
 void *install_worker(void *) {
   auto &steam_client = get();
+  std::lock_guard<std::mutex> turn(cm_use);
   const auto loaded = steam_client.install_sessions.Load();
   if (!loaded.ok() || !loaded.value()) { finish("Sign in to Steam first."); return nullptr; }
   playden::StoredSession session = *loaded.value();
@@ -538,6 +614,8 @@ std::string call(const std::string &name, const std::string &args) {
   if (name == "steam.install.start") return install_start(args);
   if (name == "steam.install.poll") return install_poll();
   if (name == "steam.install.stop") { install.cancel = true; return "{}"; }
+  if (name == "steam.owned.start") return owned_start();
+  if (name == "steam.owned.poll") return owned_poll();
   return error_reply("Unknown call " + name);
 }
 

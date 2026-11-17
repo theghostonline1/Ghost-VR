@@ -22,7 +22,8 @@ import {AddScreen} from './src/screens/add.jsx';
 import {appEvents, showToast} from './src/app/events.js';
 import {getJobs, subscribeJobs} from './src/data/jobs.js';
 import {getState, prefs, setPref} from './src/data/state.js';
-import {restoreSteam} from './src/data/steam.js';
+import {restoreSteam, steamState, subscribeSteam} from './src/data/steam.js';
+import {recheckSteamStubs} from './src/data/install.js';
 import {watchWorks} from './src/data/works.js';
 import {installedGames, refreshInstalled} from './src/data/console.js';
 import {BetaScreen} from './src/screens/beta.jsx';
@@ -86,9 +87,29 @@ function JobWatch() {
   return null;
 }
 
+// Installed PC games' programs checked for Steam's DRM again (install.js recheckSteamStubs): a little after
+// start, when no install is running, and whenever a Steam sign-in begins, since that can show a copy from a
+// folder is the player's own. No Reinstall VR press needed after an update.
+function useStubChecks() {
+  useEffect(() => {
+    let running = false, stopped = false, was = steamState().signedIn, timer = null;
+    const run = async () => {
+      if (running || stopped) return;
+      if (getJobs().some(job => job.state === 'running' || job.state === 'queued')) { timer = setTimeout(run, 15000); return; }
+      running = true;
+      try { if ((await recheckSteamStubs()).length) refreshInstalled(); } catch { /* the next start looks again */ }
+      running = false;
+    };
+    timer = setTimeout(run, 8000);
+    const off = subscribeSteam(() => { const now = steamState().signedIn; if (now && !was) run(); was = now; });
+    return () => { stopped = true; clearTimeout(timer); off(); };
+  }, []);
+}
+
 function Shell() {
   const [toast, showToast] = useToast();
   useFeedback();
+  useStubChecks();
   useEffect(() => { saveCrashes().then(applyRuntimeFix); refreshInstalled(); restoreSteam(); watchWorks(); writeTgovrProfiles(); try { applyAutoloadDefault(); } catch {} refreshFixes().then(() => writeTgovrProfiles()); }, []);
   // The app updates itself out of the way, a little after start (data/update.js).
   useEffect(() => { const id = setTimeout(updateInBackground, 6000); return () => clearTimeout(id); }, []);

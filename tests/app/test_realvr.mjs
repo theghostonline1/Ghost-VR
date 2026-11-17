@@ -86,7 +86,7 @@ writeFileSync(join(stubs, 'uevr.mjs'), 'export const UEVR_BUILD = {}, UEVR_PROFI
 writeFileSync(join(stubs, 'tiles.mjs'), "export const publishTile = async () => 'FAKE79009', removeTile = async () => {};");
 writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = (...args) => globalThis.__gvTool(...args);');
 writeFileSync(join(stubs, 'entry.mjs'), 'export const gameData = () => ({});');
-writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false}), ownsApp = () => true;');
+writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false}), ownsApp = () => true, verifiedOwned = async () => globalThis.__gvOwned ?? null;');
 const url = name => pathToFileURL(join(stubs, name)).href;
 const code = text(join(source, 'install.js'))
   .replace("'@ps5-react/core'", `'${url('core.mjs')}'`)

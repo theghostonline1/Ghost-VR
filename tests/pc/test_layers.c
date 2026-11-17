@@ -1184,6 +1184,75 @@ int main(void)
         failures += !(a_ok && t_ok && v_ok);
     }
 
+    /* 14. Unreal's one action set (Moss VR, report 238: "set 'ue4': 14 of 27 actions bound", stuck on its
+     * play-area screen): shown as the profile whose suggestions bind the most of its actions. An Unreal
+     * game whose Touch map is whole (Subside) and Unity's per-controller sets keep Touch. */
+    {
+        XrPath touch, index, vive, b[5];
+        XR(xrStringToPath(xi, "/interaction_profiles/oculus/touch_controller", &touch));
+        XR(xrStringToPath(xi, "/interaction_profiles/valve/index_controller", &index));
+        XR(xrStringToPath(xi, "/interaction_profiles/htc/vive_controller", &vive));
+        XR(xrStringToPath(xi, "/user/hand/right/input/trigger/click", &b[0]));
+        XR(xrStringToPath(xi, "/user/hand/left/input/squeeze/value", &b[1]));
+        XR(xrStringToPath(xi, "/user/hand/left/input/thumbstick", &b[2]));
+        XR(xrStringToPath(xi, "/user/hand/right/input/b/click", &b[3]));
+        XR(xrStringToPath(xi, "/user/hand/left/input/trackpad", &b[4]));
+        const char *names[3] = {"ue4", "ue", "oculustouchcontroller2"};
+        XrActionSet sets[3];
+        XrAction acts[3][4];
+        for (int k = 0; k < 3; k++) {
+            XrActionSetCreateInfo sc = {XR_TYPE_ACTION_SET_CREATE_INFO};
+            snprintf(sc.actionSetName, sizeof sc.actionSetName, "%s", names[k]);
+            snprintf(sc.localizedActionSetName, sizeof sc.localizedActionSetName, "%s test", names[k]);
+            XR(xrCreateActionSet(xi, &sc, &sets[k]));
+            const char *an[4] = {"ui_click", "leftgrab", "heromove", "ui_menu"};
+            for (int j = 0; j < 4; j++) {
+                XrActionCreateInfo ac = {XR_TYPE_ACTION_CREATE_INFO};
+                ac.actionType = j == 1 ? XR_ACTION_TYPE_FLOAT_INPUT : j == 2 ? XR_ACTION_TYPE_VECTOR2F_INPUT : XR_ACTION_TYPE_BOOLEAN_INPUT;
+                snprintf(ac.actionName, sizeof ac.actionName, "%s", an[j]);
+                snprintf(ac.localizedActionName, sizeof ac.localizedActionName, "%s", an[j]);
+                XR(xrCreateAction(sets[k], &ac, &acts[k][j]));
+            }
+        }
+        XrInteractionProfileSuggestedBinding sb = {XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+        XrPath shown[3];
+        /* Moss: Touch binds only the stick, Index all four, Vive three */
+        XrActionSuggestedBinding mt[1] = {{acts[0][2], b[2]}};
+        XrActionSuggestedBinding mi[4] = {{acts[0][0], b[0]}, {acts[0][1], b[1]}, {acts[0][2], b[2]}, {acts[0][3], b[3]}};
+        XrActionSuggestedBinding mv[3] = {{acts[0][0], b[0]}, {acts[0][1], b[1]}, {acts[0][2], b[4]}};
+        sb.interactionProfile = touch, sb.countSuggestedBindings = 1, sb.suggestedBindings = mt;
+        XR(xrSuggestInteractionProfileBindings(xi, &sb));
+        sb.interactionProfile = index, sb.countSuggestedBindings = 4, sb.suggestedBindings = mi;
+        XR(xrSuggestInteractionProfileBindings(xi, &sb));
+        sb.interactionProfile = vive, sb.countSuggestedBindings = 3, sb.suggestedBindings = mv;
+        XR(xrSuggestInteractionProfileBindings(xi, &sb));
+        ps5xr_actionset *one = (ps5xr_actionset *)sets[0];
+        shown[0] = input_choose_profile(inst_get(xi), &one, 1);
+        /* Subside: Touch and Index both whole */
+        XrActionSuggestedBinding st[4] = {{acts[1][0], b[0]}, {acts[1][1], b[1]}, {acts[1][2], b[2]}, {acts[1][3], b[3]}};
+        sb.interactionProfile = touch, sb.countSuggestedBindings = 4, sb.suggestedBindings = st;
+        XR(xrSuggestInteractionProfileBindings(xi, &sb));
+        sb.interactionProfile = index, sb.countSuggestedBindings = 4, sb.suggestedBindings = st;
+        XR(xrSuggestInteractionProfileBindings(xi, &sb));
+        one = (ps5xr_actionset *)sets[1];
+        shown[1] = input_choose_profile(inst_get(xi), &one, 1);
+        /* Unity's touch set, partly bound on Touch and whole on Index: Touch as before */
+        XrActionSuggestedBinding ut[1] = {{acts[2][0], b[0]}};
+        XrActionSuggestedBinding ui[4] = {{acts[2][0], b[0]}, {acts[2][1], b[1]}, {acts[2][2], b[2]}, {acts[2][3], b[3]}};
+        sb.interactionProfile = touch, sb.countSuggestedBindings = 1, sb.suggestedBindings = ut;
+        XR(xrSuggestInteractionProfileBindings(xi, &sb));
+        sb.interactionProfile = index, sb.countSuggestedBindings = 4, sb.suggestedBindings = ui;
+        XR(xrSuggestInteractionProfileBindings(xi, &sb));
+        one = (ps5xr_actionset *)sets[2];
+        shown[2] = input_choose_profile(inst_get(xi), &one, 1);
+        const int ok = shown[0] == index && shown[1] == touch && shown[2] == touch;
+        printf("%-34s %s (Moss-like %s, Subside-like %s, Unity set %s)\n", "Unreal's set: its most complete map", ok ? "ok" : "FAIL",
+               shown[0] == index ? "index" : "other", shown[1] == touch ? "touch" : "other", shown[2] == touch ? "touch" : "other");
+        failures += !ok;
+        for (int k = 0; k < 3; k++)
+            xrDestroyActionSet(sets[k]);
+    }
+
     /* The resolution view's text (osd_spot): both eyes' spots, taken back to directions through the same
      * warp axes, agree but for the 1.5 m convergence; each picture's middle, where 0.9.20 drew it, is
      * a few degrees apart between the eyes on PS VR2's asymmetric field of view (Imperfect 11-15). */

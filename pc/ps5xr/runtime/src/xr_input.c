@@ -221,10 +221,71 @@ static XrPath choose_profile(ps5xr_instance *inst)
     return path;
 }
 
+/* Unreal's OpenXR plugin puts every action in one set ("ue4"; "ue" in UE5) and suggests, for each
+ * profile, the keys the game's input settings map for that controller. A game whose Touch keys leave
+ * actions out can't be played on Touch: Moss VR (report 238) logged "set 'ue4': 14 of 27 actions bound;
+ * none for ui_menu, ui_click, ui_back, rightgrab, leftgrab, heroprimary ..." and its player couldn't get
+ * past its play-area screen, while its Index map has 21 bindings and Vive's 20. For an Unreal set the
+ * controllers are shown as the profile that binds the most of its actions (ties keep the preference
+ * order, so a game whose Touch map is whole, Subside's 26 of 26, stays on Touch). Unity's one set per
+ * controller and OpenComposite's legacy trackpad actions, which only Vive/Index bind by design, keep
+ * the preference order: their games work on Touch as they are. */
+static bool unreal_set(const char *name)
+{
+    return !strcmp(name, "ue4") || !strcmp(name, "ue") || !strcmp(name, "ue5");
+}
+
+static uint32_t bound_in(const ps5xr_instance *inst, uint32_t slot, const ps5xr_actionset *set)
+{
+    uint32_t n = 0;
+    for (const ps5xr_action *a = set->actions; a; a = a->next) {
+        if (a->type == XR_ACTION_TYPE_VIBRATION_OUTPUT)
+            continue;
+        for (uint32_t j = 0; j < inst->suggested[slot].count; j++)
+            if ((const ps5xr_action *)inst->suggested[slot].b[j].action == a) {
+                n++;
+                break;
+            }
+    }
+    return n;
+}
+
+XrPath input_choose_profile(ps5xr_instance *inst, ps5xr_actionset *const *sets, uint32_t count)
+{
+    XrPath path = choose_profile(inst);
+    for (uint32_t k = 0; k < count; k++) {
+        if (!unreal_set(sets[k]->name))
+            continue;
+        uint32_t best = 0, shown = 0;
+        int best_rank = -1;
+        XrPath pick = path;
+        for (uint32_t i = 0; i < inst->suggested_count; i++) {
+            const int rank = profile_index(path_str(inst, inst->suggested[i].profile));
+            if (rank < 0)
+                continue;
+            const uint32_t n = bound_in(inst, i, sets[k]);
+            if (inst->suggested[i].profile == path)
+                shown = n;
+            if (n > best || (n && n == best && rank < best_rank)) {
+                best = n;
+                best_rank = rank;
+                pick = inst->suggested[i].profile;
+            }
+        }
+        if (pick != path && best > shown) {
+            XRLOG("input: Unreal's set '%s' binds %u actions in %s and %u in %s: shown as %s", sets[k]->name, shown,
+                  path ? path_str(inst, path) : "(none)", best, path_str(inst, pick), path_str(inst, pick));
+            path = pick;
+        }
+        break;
+    }
+    return path;
+}
+
 void input_on_attach(ps5xr_session *s)
 {
     ps5xr_instance *inst = s->inst;
-    XrPath profile = choose_profile(inst);
+    XrPath profile = input_choose_profile(inst, s->attached_sets, s->attached_count);
     s->profile[0] = s->profile[1] = profile;
     for (uint32_t k = 0; k < s->attached_count; k++)
         for (ps5xr_action *a = s->attached_sets[k]->actions; a; a = a->next) {

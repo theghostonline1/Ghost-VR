@@ -19,7 +19,7 @@ import {UEVR_BUILD, UEVR_PROFILE, isUevrProfile, profileUrl, uevrPack, withTopSe
 import {isArchive, keeps, modRecipe, pickAsset, recipeExe, takes} from './mods.js';
 import {publishTile, removeTile} from './tiles.js';
 import {tool} from './engine.js';
-import {downloadApp, steamState, ownsApp} from './steam.js';
+import {downloadApp, steamState, verifiedOwned} from './steam.js';
 
 export const KIT = '/app0/data/kit';
 const ORIGINAL = '.ghostvr-orig';
@@ -612,39 +612,110 @@ export function catalogLaunch(game, root, exes = []) {
 const VR_ARG = /(^|\s)-vr(\s|$)/i;
 const unrealVr = (method, exe, args) => (method === 'openvr' || method === 'openxr') && SHIPPING.test(exe || '') && !VR_ARG.test(args);
 
-/** Unwrap a player's own SteamStub-wrapped copy. Steam's DRM wrapper (its stub in .bind, where the
- * program starts) closes the program at once without the Steam client; Ghost VR can't run the Steam
- * client, so the game page told the player to find a DRM-free copy. On a copy the player downloaded with
- * their own Steam account, gv-tool unbind reverses the wrapper (the program is kept as <exe>.ghostvr-orig
- * and <exe> becomes the unwrapped one), which then runs offline through gbe_fork like a DRM-free copy.
- * Legit-copy path only (denuvo-legit-copy-ok): the proof of ownership is the download itself, since Steam
- * hands out depot keys only for an app the account owns (ownsApp can't tell on the console: the owned
- * list is never loaded there, so it answers yes). A copy from a folder or a link stays wrapped, and so
- * does one whose stub names another app. A .bind section alone is not a wrapper (RE2 and Stray keep one
- * and start at their own entry point): gv-tool api says steamstub only when the stub is where it starts.
- * Returns {stripped, appid} or null. The strip is recorded as an original file so Remove / a method
- * change restores it (restoreFolder). */
+/** Whether Steam's DRM may come off this copy: it has to be the player's own (denuvo-legit-copy-ok), and
+ * the wrapper has to name the app that shows it. A copy downloaded with Get from Steam shows it by the
+ * download itself (Steam hands out depot keys only for an app the account owns). A copy from a folder or
+ * a link shows it when the app is in the signed-in account's games as Steam lists them (verifiedOwned:
+ * the engine asks Steam for the account's licences; ownsApp can't tell, it answers yes on the console).
+ * Ghost Town 258 and BONEWORKS 293 were folder copies: their programs end 0.5 s in, right after
+ * UnityPlayer.dll loads, where a working Unity copy goes on to make its window. */
+async function stubIsTheirs(source, catalogApp, stubApp) {
+  if (!stubApp) return {ok: false, why: 'the wrapper names no Steam app'};
+  if (source === 'steam') {
+    return catalogApp === stubApp ? {ok: true, why: 'downloaded with Get from Steam'}
+      : {ok: false, why: `downloaded as app ${catalogApp || '?'}, the wrapper names app ${stubApp}`};
+  }
+  // retry: the answer can change (a sign-in, Steam reachable again, the game bought): the start-up check looks again
+  if (!steamState().signedIn) return {ok: false, retry: true, why: 'not signed in to Steam, so it can\u2019t be shown as yours'};
+  const owned = await verifiedOwned();
+  if (!owned) return {ok: false, retry: true, why: 'Steam\u2019s list of the account\u2019s games couldn\u2019t be read'};
+  return owned.has(stubApp) ? {ok: true, why: 'in the signed-in Steam account\u2019s games'}
+    : {ok: false, retry: true, why: `app ${stubApp} isn\u2019t in the signed-in Steam account\u2019s games`};
+}
+
+/** gv-tool api's view of a program's Steam DRM, as the record keeps it (programOf, recheckSteamStubs). */
+const stubFields = api => ({steamstub: api.steamstub === true || undefined,
+  bind_section: api.bind === true && api.steamstub !== true || undefined,
+  steamstub_app: api.steamstub === true && Number(api.stub_appid) || undefined});
+
+/** Unwrap a player's own SteamStub-wrapped copy. Steam's DRM wrapper (its stub where the program starts)
+ * closes the program at once without the Steam client, and Ghost VR can't run the Steam client. On the
+ * player's own copy (stubIsTheirs), gv-tool unbind reverses the wrapper: the program is kept as
+ * <exe>.ghostvr-orig and <exe> becomes the unwrapped one, which then runs offline through gbe_fork like a
+ * DRM-free copy. A .bind section alone is not a wrapper (RE2 and Stray keep one and start at their own
+ * entry point): gv-tool api says steamstub only when the stub is where the program starts.
+ * Returns {stripped, appid, why} (stripped false with why when it stays wrapped) or null (not wrapped).
+ * The strip is recorded as an original file so Remove / a method change restores it (restoreFolder). */
 async function unwrapSteamStub(job, game, root, exe, placed, before) {
   let api = {};
   try { api = await tool('api', {path: `${root}/${exe}`}) || {}; } catch { api = {}; }
   if (api.steamstub !== true) return null;
+  return unwrapProgram(game, root, exe, placed, before?.source || job.source, Number(job.detail?.appid || game.i?.steam) || 0, api);
+}
+
+async function unwrapProgram(game, root, exe, placed, source, catalogApp, api) {
   const stubApp = Number(api.stub_appid) || 0;
-  const downloaded = (before?.source || job.source) === 'steam' ? Number(job.detail?.appid || game.i?.steam) || 0 : 0;
-  if (!downloaded || stubApp !== downloaded) {
-    note(`install ${game.k}: ${exe} is in Steam's DRM wrapper (stub ${api.stub || '?'}, app ${stubApp || '?'}); `
-      + `left as is: only a copy downloaded with the player's Steam account is unwrapped${downloaded ? ` (downloaded app ${downloaded})` : ''}`);
-    return null;
+  const mine = await stubIsTheirs(source, catalogApp, stubApp);
+  if (!mine.ok) {
+    note(`install ${game.k}: ${exe} is in Steam's DRM wrapper (stub ${api.stub || '?'}, app ${stubApp || '?'}); left as is: ${mine.why}`);
+    return {stripped: false, appid: stubApp, why: mine.why, retry: mine.retry};
   }
   let result;
   try { result = await tool('unbind', {path: `${root}/${exe}`}); } catch (error) { result = {reason: String(error?.message || error)}; }
   if (!result?.stripped) {
     note(`install ${game.k}: ${exe} SteamStub unwrap did not run${result?.reason ? ` (${result.reason})` : ''}`);
-    return null;
+    return {stripped: false, appid: stubApp, why: result?.reason || 'gv-tool unbind failed'};
   }
   // The original is kept as <exe>.ghostvr-orig; record the exe as ours-with-original so Remove restores it.
   if (!placed.some(file => file.path === exe)) placed.push({path: exe, original: true});
-  note(`install ${game.k}: unwrapped Steam's DRM on the player's own ${exe} (app ${result.appid}, code ${result.decrypted ? 'decrypted' : 'was plain'})`);
-  return {stripped: true, appid: result.appid};
+  note(`install ${game.k}: unwrapped Steam's DRM on the player's own ${exe} (app ${result.appid}, ${mine.why}, code ${result.decrypted ? 'decrypted' : 'was plain'})`);
+  return {stripped: true, appid: result.appid, why: mine.why};
+}
+
+/** The start-up check's level: a game whose record holds a lower one is looked at again. */
+export const STUB_CHECK = 1;
+const GAMES = `${DATA_DIR}/games`;
+
+/** As the app starts: every installed PC game's program is checked for Steam's DRM again, so nobody has
+ * to press Reinstall VR after an update. Before 1.0.1 a .bind section alone counted as the wrapper (RE2
+ * and Stray from Steam run with one), and nothing was unwrapped: those records are put right, and a copy
+ * that really is wrapped and is the player's own (stubIsTheirs) is unwrapped now (RE7 172, RE2 173, RE3
+ * 174: Steam downloads whose game ended 36 ms after its last import's DllMain, where its entry point runs,
+ * while REFramework was still starting; B&S 215, Skyrim VR 216 the same way). A game whose ownership
+ * couldn't be read (signed out, Steam unreachable) keeps its level, so the next start looks again.
+ * Returns the tiles whose records changed. */
+export async function recheckSteamStubs() {
+  const changed = [];
+  for (const entry of list(GAMES)) {
+    const home = `${GAMES}/${entry.name}`;
+    let record;
+    try { record = JSON.parse(FileSystem.readFile(`${home}/game.json`)); } catch { continue; }
+    if (!record?.dir || !record.exe || record.method === 'quest' || /\.apk$/i.test(record.exe) || (record.stub_check || 0) >= STUB_CHECK) continue;
+    if (!FileSystem.exists(`${record.dir}/${record.exe}`)) continue;
+    let api;
+    try { api = await tool('api', {path: `${record.dir}/${record.exe}`}); } catch { continue; }
+    if (!api) continue;
+    const next = {...record, steamstub: undefined, bind_section: undefined, steamstub_app: undefined, ...stubFields(api)};
+    let settled = true;
+    if (next.steamstub && !record.unwrapped) {
+      const placed = [...(record.files || [])];
+      const catalogApp = Number(/^steam:(\d+)$/.exec(record.key || '')?.[1]) || 0;
+      const done = await unwrapProgram({k: record.key}, record.dir, record.exe, placed, record.source, catalogApp, api);
+      if (done.stripped) Object.assign(next, {files: placed, unwrapped: true, wrapped_why: undefined, ...stubFields({})});
+      else Object.assign(next, {wrapped_why: done.why});
+      settled = !done.retry;
+    }
+    if (settled) next.stub_check = STUB_CHECK;
+    const clean = JSON.stringify(next, (key, value) => (value === undefined ? undefined : value));
+    if (clean === JSON.stringify(record)) continue;
+    const {tile, ...rest} = JSON.parse(clean);
+    FileSystem.writeFile(`${home}/game.json`, `${clean}\n`, {sync: true});
+    if (FileSystem.exists(`${record.dir}/${GAME_FILE}`)) FileSystem.writeFile(`${record.dir}/${GAME_FILE}`, `${JSON.stringify({...rest, tile}, null, 2)}\n`, {sync: true});
+    note(`stub check ${record.key}: ${record.steamstub ? 'steamstub' : 'clear'} -> ${next.unwrapped && !record.unwrapped ? 'unwrapped'
+      : next.steamstub ? `still wrapped (app ${next.steamstub_app || '?'})` : next.bind_section ? '.bind only, runs without Steam' : 'no Steam DRM'}`);
+    changed.push(entry.name);
+  }
+  return changed;
 }
 
 /** 'opengl' for a program that only draws with OpenGL: it needs Mesa in its Wine prefix, and its frames
@@ -664,8 +735,7 @@ async function programOf(root, exe) {
   // install.json shows it.
   // A .bind section with the program starting at its own entry point runs without Steam: recorded apart
   // (bind_section) so a report shows which one it was, and only an active stub is called steamstub.
-  return {graphics: !unity && api.opengl && !api.direct3d ? 'opengl' : '', steamstub: api.steamstub === true || undefined,
-    bind_section: api.bind === true && api.steamstub !== true || undefined, steamstub_app: api.steamstub === true && Number(api.stub_appid) || undefined};
+  return {graphics: !unity && api.opengl && !api.direct3d ? 'opengl' : '', ...stubFields(api), stub_check: STUB_CHECK};
 }
 
 function readGameFile(root) {
@@ -736,6 +806,10 @@ export async function runInstall(job, game, report) {
     viveport_drm: found.scan.viveport != null || undefined,
     // Steam's DRM unwrapped on the player's own copy (no longer steamstub): the game page says so.
     unwrapped: unwrapped?.stripped || undefined,
+    // why a wrapped copy stayed wrapped (stubIsTheirs), for the game page and reports
+    wrapped_why: unwrapped && !unwrapped.stripped ? unwrapped.why : undefined,
+    // the start-up check looks again at a copy whose ownership may still be shown (recheckSteamStubs)
+    ...(unwrapped?.retry ? {stub_check: undefined} : {}),
     // The folder Ghost VR made for a download (Remove deletes it); none for a folder of the player's own.
     home: job.detail.home || before?.home || null,
     version: version || before?.version || null, tile: before?.tile || null,

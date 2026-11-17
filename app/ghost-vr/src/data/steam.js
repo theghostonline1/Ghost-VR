@@ -75,6 +75,25 @@ export function ownsApp(appid) {
 
 const pause = ms => new Promise(resolve => { setTimeout(resolve, ms); });
 
+/** The signed-in account's games as Steam itself lists them (its active licences), as a Set, or null when
+ * that can't be known (signed out, Steam unreachable, no engine). Only for one question: is a copy from a
+ * folder or a link the player's own, so Steam's DRM may come off it (install.js stubIsTheirs). ownsApp is
+ * the shop's lenient answer and stays so: its list is never loaded on the console. The engine fetches the
+ * list once per sign-in. The desktop preview answers from its pretend account. */
+export async function verifiedOwned({timeoutMs = 30000} = {}) {
+  if (!state.signedIn) return null;
+  if (!engine) return ON_CONSOLE ? null : new Set(state.owned || []);
+  try {
+    call('steam.owned.start');
+    for (const until = Date.now() + timeoutMs; Date.now() < until;) {
+      const reply = call('steam.owned.poll');
+      if (reply.done) return new Set((reply.apps || []).map(Number));
+      await pause(250);
+    }
+  } catch { /* signed out or Steam unreachable: not known */ }
+  return null;
+}
+
 /** Downloads an app's depots into `path` and checks them, on the engine's worker, then writes Steam's
  * program for it (.ghostvr-launch.json); launchOnly writes only that. A second run picks up where a
  * stopped one ended. */

@@ -409,6 +409,8 @@ void sess_recenter_checks(ps5xr_session *s, uint64_t now);
 
 /* input */
 void input_on_attach(ps5xr_session *s);
+/* The profile the controllers are shown as for these sets (xr_input.c: Unreal's one set, its most complete map). */
+XrPath input_choose_profile(ps5xr_instance *inst, ps5xr_actionset *const *sets, uint32_t count);
 bool input_pose_binding(ps5xr_session *s, ps5xr_action *a, XrPath sub, int *hand, int *kind);
 void input_sync_controllers(ps5xr_session *s, XrTime time);
 

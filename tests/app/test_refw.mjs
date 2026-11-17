@@ -79,7 +79,7 @@ writeFileSync(join(stubs, 'state.mjs'), 'export const DATA_DIR = globalThis.__gv
 writeFileSync(join(stubs, 'tiles.mjs'), "export const publishTile = async () => 'FAKE79009', removeTile = async () => {};");
 writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = async (verb, args) => (globalThis.__gvTool ? globalThis.__gvTool(verb, args) : {});');
 writeFileSync(join(stubs, 'entry.mjs'), 'export const gameData = () => ({});');
-writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false}), ownsApp = () => true;');
+writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: Boolean(globalThis.__gvSignedIn)}), ownsApp = () => true, verifiedOwned = async () => globalThis.__gvOwned ?? null;');
 writeFileSync(join(stubs, 'mods.mjs'), text(join(source, 'mods.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;').replace("import RECIPES from './modrecipes.json';", 'const RECIPES = {};'));
 // The real uevr.js, with its JSON as the test's (the app's bundler resolves the bare import).
 writeFileSync(join(stubs, 'uevr.mjs'), text(join(source, 'uevr.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;')
@@ -95,7 +95,7 @@ writeFileSync(join(stubs, 'install.mjs'), text(join(source, 'install.js'))
   .replace("'./mods.js'", `'${url('mods.mjs')}'`)
   .replace("'./detect.js'", `'${pathToFileURL(join(source, 'detect.js')).href}'`)
   .replace("'./realvr.js'", `'${pathToFileURL(join(source, 'realvr.js')).href}'`));
-const {runInstall, restoreFolder} = await import(url('install.mjs'));
+const {runInstall, restoreFolder, recheckSteamStubs, STUB_CHECK} = await import(url('install.mjs'));
 
 
 const install = async (dir, exe, source_ = 'folder', ids = {}) => {
@@ -141,7 +141,22 @@ stubbed(active);
 expect('a reinstall of that download still counts as the download', calls.includes('unbind'));
 stubbed(active);
 ({record} = await install('re2-folder', 're2.exe', 'folder', {steam: 883710}));
-expect('a folder copy stays wrapped', !calls.includes('unbind') && !record.unwrapped && record.steamstub === true && record.steamstub_app === 883710);
+expect('a folder copy, not signed in to Steam, stays wrapped and is looked at again later', !calls.includes('unbind') && !record.unwrapped
+  && record.steamstub === true && record.steamstub_app === 883710 && /not signed in/.test(record.wrapped_why) && record.stub_check === undefined);
+globalThis.__gvSignedIn = true;
+globalThis.__gvOwned = new Set([620980]);
+stubbed(active);
+({record} = await install('re2-folder2', 're2.exe', 'folder', {steam: 883710}));
+expect('a folder copy of a game the account doesn\'t own stays wrapped', !calls.includes('unbind') && !record.unwrapped && /isn.t in the signed-in/.test(record.wrapped_why));
+globalThis.__gvOwned = new Set([620980, 883710]);
+stubbed(active);
+({record} = await install('re2-folder3', 're2.exe', 'folder', {steam: 883710}));
+expect('a folder copy of a game the account owns (Steam\'s own list) is unwrapped', calls.includes('unbind') && record.unwrapped === true);
+globalThis.__gvOwned = null;
+stubbed(active);
+({record} = await install('re2-folder4', 're2.exe', 'folder', {steam: 883710}));
+expect('Steam\'s list unreadable: stays wrapped, looked at again later', !calls.includes('unbind') && /couldn.t be read/.test(record.wrapped_why) && record.stub_check === undefined);
+globalThis.__gvSignedIn = false;
 stubbed({...active, stub_appid: 952060});
 ({record} = await install('re2-other', 're2.exe', 'steam', {steam: 883710}));
 expect('a stub naming another app stays wrapped', !calls.includes('unbind') && !record.unwrapped);
@@ -152,6 +167,44 @@ stubbed({steamstub: false, bind: true, stub: 'none', stub_appid: 0});
 ({record} = await install('re2-shipped', 're2.exe', 'steam', {steam: 883710}));
 expect('.bind with its own entry point: not steamstub, not unwrapped, recorded apart', !calls.includes('unbind')
   && !record.steamstub && record.bind_section === true);
+globalThis.__gvTool = null;
+
+// The start-up check (recheckSteamStubs): records from before 1.0.1 are put right and wrapped copies that
+// are the player's own are unwrapped, with no Reinstall VR press; a checked record isn't read again.
+const games = join(globalThis.__gvData, 'games');
+const tileRecord = (tile, rec) => { mkdirSync(join(games, tile), {recursive: true}); writeFileSync(join(games, tile, 'game.json'), JSON.stringify({...rec, tile})); };
+const gameDir = name => { const dir = join(temp, 'rc', name); put(dir, {'game.exe': 'exe'}); writeFileSync(join(dir, 'ghostvr.json'), '{}'); return dir; };
+const readTile = tile => JSON.parse(readFileSync(join(games, tile, 'game.json'), 'utf8'));
+const apiFor = {};
+const asked2 = [];
+globalThis.__gvTool = async (verb, args) => { asked2.push(`${verb} ${args.path.split('/').slice(-2, -1)[0]}`);
+  return verb === 'api' ? apiFor[args.path.split('/').slice(-2, -1)[0]] : verb === 'unbind' ? {stripped: true, appid: 418370, decrypted: true} : {}; };
+const leftover = gameDir('leftover'), re7 = gameDir('re7dl'), folder = gameDir('bw'), done1 = gameDir('done');
+apiFor.leftover = {steamstub: false, bind: true, stub: 'none', stub_appid: 0};
+apiFor.re7dl = {steamstub: true, bind: true, stub: 'entry', stub_appid: 418370};
+apiFor.bw = {steamstub: true, bind: true, stub: 'entry', stub_appid: 823500};
+apiFor.done = {steamstub: false, bind: false};
+tileRecord('FAKE79100', {key: 'steam:883710', dir: leftover, exe: 'game.exe', method: 'refw', source: 'steam', steamstub: true, files: []});
+tileRecord('FAKE79101', {key: 'steam:418370', dir: re7, exe: 'game.exe', method: 'refw', source: 'steam', steamstub: true, files: [{path: 'dinput8.dll'}]});
+tileRecord('FAKE79102', {key: 'steam:823500', dir: folder, exe: 'game.exe', method: 'openvr', source: 'folder', steamstub: true, files: []});
+tileRecord('FAKE79103', {key: 'steam:1', dir: done1, exe: 'game.exe', method: 'openvr', source: 'folder', stub_check: STUB_CHECK, files: []});
+let changedTiles = await recheckSteamStubs();
+let t0 = readTile('FAKE79100'), t1 = readTile('FAKE79101'), t2 = readTile('FAKE79102');
+expect('start-up check: a .bind leftover is no longer called wrapped', !t0.steamstub && t0.bind_section === true && t0.stub_check === STUB_CHECK && t0.tile === 'FAKE79100');
+expect('start-up check: a Steam download that is wrapped is unwrapped, its original kept for Remove', t1.unwrapped === true && !t1.steamstub
+  && t1.files.some(file => file.path === 'game.exe' && file.original) && t1.files.some(file => file.path === 'dinput8.dll'));
+expect('start-up check: the game folder\'s own record follows', JSON.parse(readFileSync(join(re7, 'ghostvr.json'), 'utf8')).unwrapped === true);
+expect('start-up check: a folder copy, signed out, stays wrapped and keeps no level', t2.steamstub === true && t2.stub_check === undefined && /not signed in/.test(t2.wrapped_why));
+expect('start-up check: a game checked at this level is not read again', !asked2.some(line => line.endsWith(' done')) && !changedTiles.includes('FAKE79103'));
+globalThis.__gvSignedIn = true;
+globalThis.__gvOwned = new Set([823500]);
+asked2.length = 0;
+changedTiles = await recheckSteamStubs();
+t2 = readTile('FAKE79102');
+expect('start-up check after a sign-in: the owned folder copy is unwrapped; settled ones are not read again',
+  t2.unwrapped === true && !t2.steamstub && changedTiles.join() === 'FAKE79102' && !asked2.some(line => / (leftover|re7dl|done)$/.test(line)));
+globalThis.__gvSignedIn = false;
+globalThis.__gvOwned = null;
 globalThis.__gvTool = null;
 
 rmSync(temp, {recursive: true, force: true});
