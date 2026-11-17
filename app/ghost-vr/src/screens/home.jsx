@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
 // Home: the focused game up top (its art, its VR type, whether it works, what it needs), then the
-// shelves: what's on this console, what you played, favourites, what works now, then one shelf per
+// shelves: what's on this console, what you played, favourites, what the community tested, then one shelf per
 // VR type. A shelf shows its best games and ends with a box that opens the whole list.
 import {memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {View, Text, FocusScope, ScrollView, VirtualList} from '@ps5-react/core';
@@ -119,7 +119,7 @@ function buildRows() {
   add('console', 'On this console', installed, {color: '#4cc38a', more: more('console', installed)});
   add('recent', 'Played recently', recent.map(gameByKey).filter(Boolean));
   add('favourites', 'Favourites', favs, {color: '#f5b82e', more: more('favourites', favs)});
-  add('works', 'Works now', works, {color: '#4cc38a', more: more('works', works)});
+  add('works', 'Community tested', works, {color: '#4cc38a', more: more('works', works)});
   for (const type of TYPE_ORDER) {
     const games = gamesOfType(type);
     add(type, TYPES[type].section, games, {color: TYPES[type].color, more: games.length > SHELF_MAX ? type : null});

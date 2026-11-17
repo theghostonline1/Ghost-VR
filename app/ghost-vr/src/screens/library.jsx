@@ -29,7 +29,7 @@ const LISTS = [
   {key: 'console', label: 'On this console', color: '#4cc38a'},
   {key: 'all', label: 'All games'},
   {key: 'favourites', label: 'Favourites', color: '#f5b82e'},
-  {key: 'works', label: 'Works now', color: '#4cc38a'},
+  {key: 'works', label: 'Community tested', color: '#4cc38a'},
   ...TYPE_ORDER.map(type => ({key: type, label: TYPES[type].section, color: TYPES[type].color})),
 ];
 

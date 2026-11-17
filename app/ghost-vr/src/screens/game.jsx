@@ -297,7 +297,7 @@ function PlayGuide({game, color, how, where}) {
   );
 }
 
-/** The warning before It works: one press puts the game in everyone's Works now, so it has to be true. */
+/** The warning before It works: one press puts the game in everyone's Community tested list, so it has to be true. */
 function WorksDialog({game, color, onClose}) {
   const [sending, setSending] = useState(false);
   const confirm = useCallback(async () => {
@@ -315,7 +315,7 @@ function WorksDialog({game, color, onClose}) {
   return (
     <Dialog focusKey="works-dialog" title="Does it really work?" color={color} onClose={onClose}>
       <Text className="font-inter text-[16px] leading-[24px] text-soft">
-        {`This puts ${game.n} in Works now for everyone who uses Ghost VR, and other players will get it expecting it to play.`}
+        {`This puts ${game.n} in Community tested for everyone who uses Ghost VR, and other players will get it expecting it to play.`}
       </Text>
       <Text className="font-inter text-[16px] leading-[24px] text-soft">
         Only confirm if it plays properly in the headset: picture, tracking and controls, from start to playing.

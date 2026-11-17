@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
 // Players' word that a game works. One press of It works on a game's page, after a warning, puts the
-// game in Works now for everyone: the press is trusted, so the warning says what it does. The list
+// game in Community tested for everyone: the press is trusted, so the warning says what it does. The list
 // lives on theghostonline.dev (tools/works_server.py); a copy stays here so it shows offline. Each
 // console sends a random id made once, so it counts once per game; nothing else goes with it.
 import {FileSystem, Http} from '@ps5-react/core';
