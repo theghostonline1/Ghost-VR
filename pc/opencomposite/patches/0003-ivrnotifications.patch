@@ -1,0 +1,149 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 8a8f239..e3b918d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -340,6 +340,7 @@ add_library(OCCore STATIC
+ 	OpenOVR/Reimpl/BaseMailbox.cpp
+ 	OpenOVR/Reimpl/BaseControlPanel.cpp
+ 	OpenOVR/Reimpl/BaseHeadsetView.cpp
++	OpenOVR/Reimpl/BaseNotifications.cpp
+ 	OpenOVR/Reimpl/CVRApplications.cpp
+ 	OpenOVR/Reimpl/CVRChaperone.cpp
+ 	OpenOVR/Reimpl/CVRChaperoneSetup.cpp
+@@ -357,6 +358,7 @@ add_library(OCCore STATIC
+ 	OpenOVR/Reimpl/CVRMailbox.cpp
+ 	OpenOVR/Reimpl/CVRControlPanel.cpp
+ 	OpenOVR/Reimpl/CVRHeadsetView.cpp
++	OpenOVR/Reimpl/CVRNotifications.cpp
+ 	${GENERATED_DIR}/stubs.gen.cpp
+ 
+ 	# Exclude from the PCH requirement
+@@ -398,6 +400,7 @@ add_library(OCCore STATIC
+ 	OpenOVR/Reimpl/BaseMailbox.h
+ 	OpenOVR/Reimpl/BaseControlPanel.h
+ 	OpenOVR/Reimpl/BaseHeadsetView.h
++	OpenOVR/Reimpl/BaseNotifications.h
+ 	OpenOVR/Reimpl/Interfaces.h
+ 	${GENERATED_DIR}/static_bases.gen.h
+ 	OpenOVR/resources.h
+diff --git a/OpenOVR/Reimpl/BaseNotifications.cpp b/OpenOVR/Reimpl/BaseNotifications.cpp
+new file mode 100644
+index 0000000..3812605
+--- /dev/null
++++ b/OpenOVR/Reimpl/BaseNotifications.cpp
+@@ -0,0 +1,23 @@
++#include "stdafx.h"
++#define BASE_IMPL
++#include "BaseNotifications.h"
++
++#include <atomic>
++
++vr::EVRNotificationError BaseNotifications::CreateNotification(vr::VROverlayHandle_t ulOverlayHandle, uint64_t ulUserValue,
++    OOVR_EVRNotificationType type, const char* pchText, OOVR_EVRNotificationStyle style,
++    const OOVR_NotificationBitmap_t* pImage, OOVR_VRNotificationId* pNotificationId)
++{
++	static std::atomic<uint32_t> next{ 1 };
++	uint32_t id = next++;
++	if (pNotificationId)
++		*pNotificationId = id;
++	OOVR_LOGF("Notification %u (overlay %llu, type %d, style %d), not shown: %s", id,
++	    (unsigned long long)ulOverlayHandle, (int)type, (int)style, pchText ? pchText : "(no text)");
++	return vr::VRNotificationError_OK;
++}
++
++vr::EVRNotificationError BaseNotifications::RemoveNotification(OOVR_VRNotificationId notificationId)
++{
++	return vr::VRNotificationError_OK;
++}
+diff --git a/OpenOVR/Reimpl/BaseNotifications.h b/OpenOVR/Reimpl/BaseNotifications.h
+new file mode 100644
+index 0000000..d627cac
+--- /dev/null
++++ b/OpenOVR/Reimpl/BaseNotifications.h
+@@ -0,0 +1,42 @@
++#pragma once
++
++#include "../BaseCommon.h"
++#include <cstdint>
++
++// IVRNotifications: SteamVR's dashboard notifications. There is no dashboard here, so a notification is accepted
++// and logged and nothing is shown. Games that ask for the interface and get nothing back stop with a message box
++// naming it (Batman: Arkham VR, /gvr reports 230, 308 and 347: "IVRNotifications_002").
++
++typedef uint32_t OOVR_VRNotificationId;
++
++enum OOVR_EVRNotificationType {
++	OOVR_EVRNotificationType_Transient = 0,
++	OOVR_EVRNotificationType_Persistent = 1,
++	OOVR_EVRNotificationType_Transient_SystemWithUserValue = 2,
++};
++
++enum OOVR_EVRNotificationStyle {
++	OOVR_EVRNotificationStyle_None = 0,
++	OOVR_EVRNotificationStyle_Application = 100,
++	OOVR_EVRNotificationStyle_Contact_Disabled = 200,
++	OOVR_EVRNotificationStyle_Contact_Enabled = 201,
++	OOVR_EVRNotificationStyle_Contact_Active = 202,
++};
++
++struct OOVR_NotificationBitmap_t {
++	void* m_pImageData;
++	int32_t m_nWidth;
++	int32_t m_nHeight;
++	int32_t m_nBytesPerPixel;
++};
++
++class BaseNotifications {
++public:
++	/** Create a notification and enqueue it to be shown to the user. */
++	vr::EVRNotificationError CreateNotification(vr::VROverlayHandle_t ulOverlayHandle, uint64_t ulUserValue,
++	    OOVR_EVRNotificationType type, const char* pchText, OOVR_EVRNotificationStyle style,
++	    const OOVR_NotificationBitmap_t* pImage, OOVR_VRNotificationId* pNotificationId);
++
++	/** Destroy a notification, hiding it first if it currently shown to the user. */
++	vr::EVRNotificationError RemoveNotification(OOVR_VRNotificationId notificationId);
++};
+diff --git a/OpenOVR/Reimpl/CVRNotifications.cpp b/OpenOVR/Reimpl/CVRNotifications.cpp
+new file mode 100644
+index 0000000..ec62aa5
+--- /dev/null
++++ b/OpenOVR/Reimpl/CVRNotifications.cpp
+@@ -0,0 +1,5 @@
++#include "stdafx.h"
++#define GENFILE
++#include "BaseCommon.h"
++
++GEN_INTERFACE("Notifications", "002")
+diff --git a/OpenVRHeaders/patches/IVRNotifications_002.ipatch b/OpenVRHeaders/patches/IVRNotifications_002.ipatch
+new file mode 100644
+index 0000000..0e6a13a
+--- /dev/null
++++ b/OpenVRHeaders/patches/IVRNotifications_002.ipatch
+@@ -0,0 +1,3 @@
++# The parser takes the /* out */ comment for part of the type (Ghost VR: IVRNotifications for Batman: Arkham VR)
++edit 85 1 1
++	virtual EVRNotificationError CreateNotification( VROverlayHandle_t ulOverlayHandle, uint64_t ulUserValue, EVRNotificationType type, const char *pchText, EVRNotificationStyle style, const NotificationBitmap_t *pImage, VRNotificationId *pNotificationId ) = 0;
+diff --git a/scripts/split_headers.py b/scripts/split_headers.py
+index 195376f..ca056f2 100644
+--- a/scripts/split_headers.py
++++ b/scripts/split_headers.py
+@@ -66,6 +66,7 @@ interface_exceptions = [
+ patches = {
+     "driver_IVRServerDriverHost_005",
+     "driver_itrackeddevicedriverprovider",
++    "IVRNotifications_002",
+ }
+ 
+ #####################################################
+diff --git a/scripts/stubs.py b/scripts/stubs.py
+index 3c7ad1f..4dc0a0c 100644
+--- a/scripts/stubs.py
++++ b/scripts/stubs.py
+@@ -67,6 +67,7 @@ interfaces_list = [
+     "Mailbox",
+     "ControlPanel",
+     "HeadsetView",
++    "Notifications",
+ 
+     # Driver interfaces
+     #"ServerDriverHost",

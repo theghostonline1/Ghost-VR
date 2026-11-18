@@ -247,6 +247,14 @@ const iniValue = (ini, key) => new RegExp(`^${key} = (.+)$`, 'm').exec(ini || ''
 const parentOf = path => path.slice(0, Math.max(path.lastIndexOf('/'), 0)) || path;
 const stemOf = path => path.split('/').pop().replace(/\.exe$/i, '');
 
+/** The Unity version a serialized file or bundle was built with, from its header (16 MB and smaller), or ''. */
+function unityVersionIn(path, size) {
+  if (!(size > 0) || size > 16 * 1024 * 1024) return '';
+  let head = '';
+  try { head = String(FileSystem.readFile(path) || '').slice(0, 512); } catch { return ''; }
+  return /(\d{4}\.\d+\.\d+[abfpx]\d+)/.exec(head)?.[1] || '';
+}
+
 /** Names and sizes of the files in a folder and one level below, so a missing or extra DLL shows. */
 function listing(dir, depth = 1, prefix = '', out = []) {
   for (const entry of list(dir)) {
@@ -318,6 +326,12 @@ function pcLogs(entry) {
     const vr = refwVrLines(`${exeDir}/re2_framework_log.txt`);
     if (vr) logs['reframework-vr.txt'] = vr;
     add('bepinex.log', `${exeDir}/BepInEx/LogOutput.log`);
+    // R.E.A.L. VR's own log beside the program (FINAL FANTASY VII REBIRTH 339 died inside its dxgi.dll with only
+    // Wine's fault line to read; Dark Souls III 179 the same)
+    if (iniValue(entry, 'method') === 'realvr') {
+      add('realvr.log', `${exeDir}/RealVR64.log`, 64 * 1024);
+      if (!logs['realvr.log']) add('realvr.log', `${exeDir}/RealVR.log`, 64 * 1024);
+    }
     // Ghost VR's record sits in the game's folder, which an RE Engine tile's dir can be a level below (entry.js programHome)
     const record = [dir, parentOf(dir), parentOf(parentOf(dir))].find(at => at && tail(`${at}/ghostvr.json`, 16) != null);
     if (record) add('install.json', `${record}/ghostvr.json`, 64 * 1024);
@@ -334,12 +348,20 @@ function pcLogs(entry) {
         const text = sub.isDirectory && headAndTail(`${data}/UnitySubsystems/${sub.name}/UnitySubsystemsManifest.json`, 4096);
         if (text) unity.push(`--- UnitySubsystems/${sub.name}/UnitySubsystemsManifest.json`, text);
       }
+      // The data files beside it with the Unity version each was built with: Beat Saber 303, 304 and 346 ended on
+      // "Unknown error occurred while loading .../globalgamemanagers ... corrupted, or built with mismatching
+      // editor" on two copies, and nothing showed which (the files' sizes and versions against UnityPlayer.dll's).
+      for (const file of list(data).filter(entry => !entry.isDirectory).slice(0, 40)) {
+        const built = /^(globalgamemanagers|data\.unity3d|mainData|level0|unity default resources)$/i.test(file.name) ? unityVersionIn(`${data}/${file.name}`, file.size) : '';
+        unity.push(`data: ${file.name} ${file.size ?? ''}${built ? ` (Unity ${built})` : ''}`);
+      }
       if (unity.length) logs['unity.txt'] = unity.join('\n');
     }
   }
   if (user) {
     add('uevr.log', exe ? `${user}/AppData/Roaming/UnrealVRMod/${stemOf(exe)}/log.txt` : null);
-    if (dir) add('uevr_loader.log', `${exeDir}/uevr_loader.log`, 64 * 1024);
+    // only a UEVR game's: a native game's folder can keep the loader's log from an older install (Subside 357)
+    if (dir && iniValue(entry, 'method') === 'uevr') add('uevr_loader.log', `${exeDir}/uevr_loader.log`, 64 * 1024);
     add('opencomposite.log', `${user}/AppData/Local/OpenComposite/logs/opencomposite.log`);
     if (!logs['opencomposite.log']) add('opencomposite.log', `${exeDir}/opencomposite.log`);
     add('unreal.log', newestIn(`${user}/AppData/Local`, 'Saved/Logs', /\.log$/i));
@@ -427,10 +449,11 @@ export const LOG_ABOUT = {
   'eboot.txt': 'The game’s version, and its eboot.bin’s size and checksum.',
   'opencomposite.log': 'OpenComposite’s log (OpenVR games).',
   'ps5xr.ini': 'The VR runtime’s settings file.',
+  'realvr.log': 'R.E.A.L. VR’s log (games played with R.E.A.L. VR).',
   'reframework.log': 'REFramework’s log (RE Engine games).',
   'reframework-vr.txt': 'REFramework’s VR and error lines from its whole log (RE Engine games).',
   'uevr.log': 'UEVR’s log (Unreal games).',
-  'unity.txt': 'A Unity game’s plugin files and the VR systems it lists (Unity games).',
+  'unity.txt': 'A Unity game’s plugin files, the VR systems it lists and its data files’ Unity versions (Unity games).',
   'unreal.log': 'The game’s own Unreal log.',
   'unreal-crash.txt': 'Unreal’s record of the game’s last crash: the error and where it happened.',
 };

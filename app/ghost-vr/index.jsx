@@ -23,7 +23,7 @@ import {appEvents, showToast} from './src/app/events.js';
 import {getJobs, subscribeJobs} from './src/data/jobs.js';
 import {getState, prefs, setPref} from './src/data/state.js';
 import {restoreSteam, steamState, subscribeSteam} from './src/data/steam.js';
-import {recheckSteamStubs} from './src/data/install.js';
+import {recheckReframeworkBuilds, recheckSteamStubs} from './src/data/install.js';
 import {watchWorks} from './src/data/works.js';
 import {installedGames, refreshInstalled} from './src/data/console.js';
 import {BetaScreen} from './src/screens/beta.jsx';
@@ -98,6 +98,7 @@ function useStubChecks() {
       if (getJobs().some(job => job.state === 'running' || job.state === 'queued')) { timer = setTimeout(run, 15000); return; }
       running = true;
       try { if ((await recheckSteamStubs()).length) refreshInstalled(); } catch { /* the next start looks again */ }
+      try { if ((await recheckReframeworkBuilds()).length) refreshInstalled(); } catch { /* the next start looks again */ }
       running = false;
     };
     timer = setTimeout(run, 8000);

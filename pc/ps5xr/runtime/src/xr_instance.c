@@ -832,6 +832,7 @@ static struct {
     bool watch;         /* frames stopping now counts against this size (until the launch ends) */
     uint64_t frames, frames_at, at_us;
     bool watching;
+    bool told_off;      /* the headset-off stop below is logged once per stop */
     bool stop;          /* probe_watch returns: the instance is going, and PS5XR may be unloaded */
     pthread_t thread;
 } probe = {PTHREAD_MUTEX_INITIALIZER};
@@ -1067,6 +1068,16 @@ static void *probe_watch(void *arg)
         if (probe.watch && probe.frames != probe.frames_at) {
             probe.frames_at = probe.frames;
             probe.at_us = now;
+            probe.told_off = false;
+        } else if (probe.watch && probe.at_us && now - probe.at_us >= (probe.frames ? 20000000u : 60000000u) &&
+                   !psvr2_worn() && !probe.told_off) {
+            /* The same stop with the headset off counts against nothing (the player may just have put it
+             * down), but where the app was still goes in the log: RE2 343 and RE3 344 handed one frame, then
+             * nothing for 25 and 70 s, with "worn 0" all along, and the log never said where they stopped. */
+            probe.told_off = true;
+            XRLOG("render: \"%s\" stopped rendering at %ux%u (frame %lu, headset off: not counted against this size)",
+                  probe.app, probe.w, probe.h, (unsigned long)probe.frames);
+            probe_calls_line(now);
         } else if (probe.watch && probe.at_us && now - probe.at_us >= (probe.frames ? 20000000u : 60000000u) &&
                    psvr2_worn()) {
             /* At any point of the launch: a size that rendered at the menu can still run out of

@@ -125,6 +125,23 @@ int main()
 	snprintf(buf, sizeof(buf), "'%s' err %d", model, (int)perr);
 	check(perr == vr::TrackedProp_Success, "GetStringTrackedDeviceProperty after struct returns", buf);
 
+	// Batman: Arkham VR asks for IVRNotifications_002 and stops on a message box naming it when the answer is null
+	// (/gvr reports 230, 308, 347). OpenComposite had no IVRNotifications: it accepts and logs one now.
+	{
+		vr::EVRInitError nerr = vr::VRInitError_None;
+		auto* notes = (vr::IVRNotifications*)vr::VR_GetGenericInterface(vr::IVRNotifications_Version, &nerr);
+		snprintf(buf, sizeof(buf), "%s -> %p, error %d", vr::IVRNotifications_Version, (void*)notes, (int)nerr);
+		check(notes && nerr == vr::VRInitError_None, "VR_GetGenericInterface(IVRNotifications_002)", buf);
+		if (notes) {
+			vr::VRNotificationId id = 0;
+			vr::EVRNotificationError ne = notes->CreateNotification(1, 0, vr::EVRNotificationType_Transient, "Ghost VR test",
+			    vr::EVRNotificationStyle_Application, nullptr, &id);
+			snprintf(buf, sizeof(buf), "error %d, id %u", (int)ne, (unsigned)id);
+			check(ne == vr::VRNotificationError_OK && id != 0, "IVRNotifications_002::CreateNotification", buf);
+			check(notes->RemoveNotification(id) == vr::VRNotificationError_OK, "IVRNotifications_002::RemoveNotification");
+		}
+	}
+
 #ifdef GVR_SDK_215
 	// New in 2.12 / 2.15
 	vr::DistortionCoordinate_t in[2] = { { 0.5f, 0.5f }, { 0.25f, 0.75f } }, out[2];
@@ -419,6 +436,11 @@ int main()
 
 	if (ov && oh != vr::k_ulOverlayHandleInvalid)
 		ov->DestroyOverlay(oh);
+#ifdef GVR_SDK_215
+	// A game that stops sending frames (Katana X 356, Takagi-san 352/353): OpenComposite says where it was (run.sh
+	// looks for the line in its log)
+	Sleep(17000);
+#endif
 	vr::VR_Shutdown();
 	check(true, "VR_Shutdown returned");
 

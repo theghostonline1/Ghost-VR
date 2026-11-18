@@ -148,6 +148,22 @@ int sceKernelGetModuleList(int32_t *handles, size_t num, size_t *actual);
 typedef struct { uint64_t size; char text[0x1c]; uint32_t version; } sw_version_t;
 int sceKernelGetSystemSwVersion(sw_version_t *version);
 
+/* The system's notification, so a player in the headset sees why PS VR2 didn't start instead of a
+ * black screen (ivmreg's idea, HLA-PSVR2 pull request 12). Each start-up step fails once at most
+ * (H.failed, H.output_failed), so this doesn't repeat; the output's own steps say it once per run. */
+typedef struct { char reserved[45]; char message[3075]; } psvr2_notify_t;
+int sceKernelSendNotificationRequest(int, psvr2_notify_t *, size_t, int);
+static void psvr2_tell(const char *step, int rc, const char *advice)
+{
+    static psvr2_notify_t request;
+    memset(&request, 0, sizeof request);
+    snprintf(request.message, sizeof request.message, "PS VR2 didn't start (%s 0x%08x). %s", step, (unsigned)rc, advice);
+    XRLOG("psvr2: told the player: %s", request.message);
+    (void)sceKernelSendNotificationRequest(0, &request, sizeof request, 0);
+}
+#define TELL_HEADSET "Check the headset is connected and turned on, then start the game again."
+#define TELL_REPORT "Start the game again, and if it keeps happening send a report from its page in Ghost VR."
+
 static int load_sysmodule(uint32_t id, const char *name)
 {
     int rc = sceSysmoduleLoadModule(id);
@@ -1123,8 +1139,8 @@ void psvr2_haptic(int side, float amplitude, float seconds)
 }
 
 /* -- adaptive triggers ----------------------------------------------------------- */
-/* libScePad's trigger effect for the Sense controllers (13.60: export 0xa730, other firmware
- * from the exports file):
+/* libScePad's trigger effect for the Sense controllers (13.60: export 0xa730, 12.40: 0x84c0,
+ * other firmware from the exports file):
  * the two controllers' handles and the effects, laid out as the DualSense's
  * scePadSetTriggerEffect takes them (PSVR2Toolkit's ScePadTriggerEffectCommand).
  * It is looked up in the loaded libScePad; without it there are no trigger
@@ -1154,12 +1170,17 @@ static int bind_trigger_effects(void)
     size_t n = 0;
     if (sceKernelGetModuleList(handles, 256, &n) != 0)
         return -1;
-    /* By name, or else at its 13.60 offset once a string of 13.60's libScePad
-     * is where it should be (its code is execute-only: never read it), or else
-     * from gv-tool's exports file on other firmware. */
-    static const export_anchor_t anchor = {0x1f650, "scePadCtrlpSyncInit Error : cannot open [%08x]"};
+    /* By name, or else at its 13.60 or 12.40 offset once a string of that firmware's
+     * libScePad is where it should be (its code is execute-only: never read it), or
+     * else from gv-tool's exports file on other firmware. 12.40's offset and anchor are
+     * milpugeda's (HLA-PSVR2 pull request 5): its read-only data holds only three
+     * strings, and "/dev/ctrlp_sync" at 0x1b630 is unique there. */
+    static const struct { export_anchor_t anchor; uint32_t offset; } known[] = {
+        {{0x1f650, "scePadCtrlpSyncInit Error : cannot open [%08x]"}, 0xa730}, /* 13.60 */
+        {{0x1b630, "/dev/ctrlp_sync"}, 0x84c0},                                /* 12.40 */
+    };
     int found = 0, rc = -1;
-    uintptr_t base = 0;
+    uintptr_t base = 0, bound_at = 0;
     for (size_t i = 0; i < n && !found; i++) {
         module_info_t mi;
         memset(&mi, 0, sizeof mi);
@@ -1171,7 +1192,10 @@ static int bind_trigger_effects(void)
         if (rc || !set_vr_trigger_effects) {
             set_vr_trigger_effects = NULL;
             base = module_base(handles[i], "libScePad.sprx", &mi);
-            uintptr_t off = base && anchor_matches(&mi, base, &anchor) ? 0xa730 : 0;
+            uintptr_t off = 0;
+            for (size_t k = 0; base && !off && k < COUNT(known); k++)
+                if (anchor_matches(&mi, base, &known[k].anchor) && in_code(&mi, base + known[k].offset))
+                    off = known[k].offset;
             if (base && !off) {
                 off = exports_file_offset("libScePad.sprx", "scePadVrControllerSetTriggerEffects");
                 if (off && !in_code(&mi, base + off))
@@ -1179,10 +1203,12 @@ static int bind_trigger_effects(void)
             }
             if (off)
                 set_vr_trigger_effects = (void *)(base + off);
+            bound_at = off;
         }
     }
-    XRLOG("psvr2: Sense trigger effects %s (libScePad %s, dlsym 0x%08x, base %p)",
-          set_vr_trigger_effects ? "available" : "not found", found ? "loaded" : "missing", rc, (void *)base);
+    XRLOG("psvr2: Sense trigger effects %s (libScePad %s, dlsym 0x%08x, base %p, offset 0x%lx)",
+          set_vr_trigger_effects ? "available" : "not found", found ? "loaded" : "missing", rc, (void *)base,
+          (unsigned long)bound_at);
     return set_vr_trigger_effects ? 0 : -1;
 }
 
@@ -1353,19 +1379,25 @@ static int psvr2_init_impl(void)
 
     int h = load_sysmodule(SYSMODULE_HMD2, "libSceHmd2");
     if (h < 0 || resolve_module(h, "libSceHmd2.sprx", kHmd2Slots, COUNT(kHmd2Slots),
-                                klibSceHmd2Tables, COUNT(klibSceHmd2Tables)))
+                                klibSceHmd2Tables, COUNT(klibSceHmd2Tables))) {
+        psvr2_tell(h < 0 ? "libSceHmd2" : "libSceHmd2 functions", h < 0 ? h : 0, TELL_REPORT);
         return -1;
+    }
     h = load_sysmodule(SYSMODULE_VRTRACKER2, "libSceVrTracker2");
     if (h < 0 || resolve_module(h, "libSceVrTracker2.sprx", kVrTracker2Slots,
                                 COUNT(kVrTracker2Slots), klibSceVrTracker2Tables,
-                                COUNT(klibSceVrTracker2Tables)))
+                                COUNT(klibSceVrTracker2Tables))) {
+        psvr2_tell(h < 0 ? "libSceVrTracker2" : "libSceVrTracker2 functions", h < 0 ? h : 0, TELL_REPORT);
         return -1;
+    }
 
     uint8_t init[16] = {0};
     int rc = sceHmd2Initialize(init);
     XRLOG("psvr2: sceHmd2Initialize -> 0x%08x", rc);
-    if (rc != 0)
+    if (rc != 0) {
+        psvr2_tell("sceHmd2Initialize", rc, TELL_HEADSET);
         return -1;
+    }
     dump_identity();
     float fov[16];
     memset(fov, 0, sizeof fov);
@@ -1373,8 +1405,10 @@ static int psvr2_init_impl(void)
     memcpy(H.fov, fov, sizeof H.fov);
     XRLOG("psvr2: FOV rc 0x%08x out %.4f in %.4f top %.4f bottom %.4f", rc, (double)fov[0],
           (double)fov[1], (double)fov[2], (double)fov[3]);
-    if (rc != 0 || H.fov[0] <= 0.0f || H.fov[2] <= 0.0f)
+    if (rc != 0 || H.fov[0] <= 0.0f || H.fov[2] <= 0.0f) {
+        psvr2_tell("sceHmd2GetFieldOfView", rc, TELL_HEADSET);
         return -1;
+    }
     H.hmd = sceHmd2Open(H.user, 0, 0, NULL);
     H.info.panel_w = 2000;
     H.info.panel_h = 2040;
@@ -1383,8 +1417,10 @@ static int psvr2_init_impl(void)
     read_device_info();
     XRLOG("psvr2: sceHmd2Open -> 0x%08x; status %d worn %d ipd %.3f", H.hmd, H.info.status,
           H.info.worn, (double)H.info.ipd);
-    if (H.hmd < 0)
+    if (H.hmd < 0) {
+        psvr2_tell("sceHmd2Open", H.hmd, TELL_HEADSET);
         return -1;
+    }
     H.opened = 1;
     H.failed = 0;
 output:
@@ -1415,8 +1451,10 @@ output:
     rc = sceVrTracker2Initialize(ip);
     int rc2 = rc == 0 ? sceVrTracker2RegisterDevice(0, H.hmd) : -1;
     XRLOG("psvr2: tracker init 0x%08x register 0x%08x", rc, rc2);
-    if (rc != 0 || rc2 != 0)
+    if (rc != 0 || rc2 != 0) {
+        psvr2_tell(rc ? "sceVrTracker2Initialize" : "sceVrTracker2RegisterDevice", rc ? rc : rc2, TELL_HEADSET);
         return -1;
+    }
 
     SizeAlign wb = sceHmd2ReprojectionQueryBufferSizeAlign();
     SizeAlign db = sceHmd2ReprojectionQueryDisplayBufferSizeAlign();
@@ -1440,8 +1478,10 @@ output:
      * 10-31), though one RE7 run had it on and looked right, so a clean run doesn't clear it. */
     rc = sceHmd2ReprojectionInitialize(rp, NULL);
     XRLOG("psvr2: sceHmd2ReprojectionInitialize -> 0x%08x", rc);
-    if (rc != 0)
+    if (rc != 0) {
+        psvr2_tell("sceHmd2ReprojectionInitialize", rc, TELL_REPORT);
         return -1;
+    }
     H.loaded = 1;
     H.output_failed = 0;
     pthread_mutex_lock(&pad_lock);
@@ -1943,8 +1983,11 @@ int psvr2_output_start(uint32_t eye_w, uint32_t eye_h, void *const *buffers, int
     int rc = sceHmd2ReprojectionEnableVrMode(vr);
     H.vh = sceVideoOutOpen(0xff, 32, 0, NULL);
     XRLOG("psvr2: EnableVrMode(0x%lx) -> 0x%08x, VR port 0x%08x", (unsigned long)vr, rc, H.vh);
+    static int told_output;
     if (H.vh < 0) {
         sceHmd2ReprojectionDisableVrMode();
+        if (!told_output++)
+            psvr2_tell("sceVideoOutOpen", H.vh, TELL_HEADSET);
         return -1;
     }
     const uint32_t tw = 2 * eye_w, th = eye_h;
@@ -1969,6 +2012,8 @@ int psvr2_output_start(uint32_t eye_w, uint32_t eye_h, void *const *buffers, int
         sceVideoOutClose(H.vh);
         H.vh = -1;
         sceHmd2ReprojectionDisableVrMode();
+        if (!told_output++)
+            psvr2_tell("sceVideoOutRegisterBuffers2", rc, TELL_REPORT);
         return -1;
     }
     H.mode = PSVR2_MODE_90;

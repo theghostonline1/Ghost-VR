@@ -30,6 +30,7 @@ export const REAL_VR_HOME = `${DATA_DIR}/mods/realvr`;
 
 const pause = () => new Promise(resolve => { setTimeout(resolve, 0); });
 const dirOf = path => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
+const baseOf = path => path.slice(path.lastIndexOf('/') + 1);
 const join = (...parts) => parts.filter(Boolean).join('/');
 export const folderFor = game => game.k.replace(/\W+/g, '-');
 const list = path => { try { return FileSystem.readDir(path) || []; } catch { return []; } };
@@ -218,7 +219,39 @@ async function putOpenComposite(job, game, root, scan, placed) {
   clear(stage);
 }
 
-async function putReframework(job, root, home, update, report, placed) {
+const REFW_STABLE = 'praydog/REFramework';
+
+const REFW_LEGACY_MARK = 'reframework/.ghostvr-legacy';
+
+/** What REFramework's log beside the program says: the game's type database and whether the build failed on it. */
+export function reframeworkTdb(own) {
+  for (const name of ['re2_framework_log.txt', 're2_framework_log.prev.txt']) {
+    let text = '';
+    try { text = FileSystem.exists(`${own}/${name}`) ? FileSystem.readFile(`${own}/${name}`).slice(0, 64 * 1024) : ''; } catch { text = ''; }
+    const version = /\[VM::update_pointers\] TDB Version: (\d+)/.exec(text)?.[1];
+    if (version) return {tdb: Number(version), failed: /\[VM::update_pointers\] Unable to find invoke table\./.test(text)};
+  }
+  return {tdb: null, failed: false};
+}
+
+/** The stable release's build for this game's type database, or null. Only for a copy the current build failed
+ * on (or one already moved to that build): an older copy that runs on the nightly is left alone, and nothing
+ * asks GitHub at each start for games that work. */
+async function legacyReframework(own, exe) {
+  const {tdb, failed} = reframeworkTdb(own);
+  const game = /^(re\d)\.exe$/i.exec(baseOf(exe || ''))?.[1]?.toUpperCase();
+  if (!tdb || !game) return null;
+  const asset = `${game}_TDB${tdb}.zip`;
+  let kept = '';
+  try { kept = FileSystem.exists(`${own}/${REFW_LEGACY_MARK}`) ? FileSystem.readFile(`${own}/${REFW_LEGACY_MARK}`).trim() : ''; } catch { kept = ''; }
+  if (!failed && kept !== asset) return null;
+  let release;
+  try { release = await latestRelease(REFW_STABLE); } catch { return null; }
+  if (!release.assets?.some(item => item.name.toLowerCase() === asset.toLowerCase())) return null;
+  return {release, asset};
+}
+
+async function putReframework(job, root, home, update, report, placed, exe) {
   // Everything goes beside the program: REFramework loads from the exe's folder and Windows finds
   // DLLs there first. A folder install whose exe is a level down ("RESIDENT EVIL 2 DX12/re2.exe")
   // had them all at the folder's top: "Library MFReadWrite.dll ... not found" (report 115).
@@ -235,9 +268,28 @@ async function putReframework(job, root, home, update, report, placed) {
   place(root, `${settings}/MFReadWrite.dll`, at('MFReadWrite.dll'), placed);
   clear(settings);
   if (!update && FileSystem.exists(`${own}/dinput8.dll`) && FileSystem.exists(`${own}/reframework`)) return null;
+  const stage = `${root}/.ghostvr-stage`;
+  // An older build of the game (RE7 before its ray-tracing update, RE2/RE3 from 2019-2020) has an older type
+  // database than the nightly's universal build reads: report 341, RE7 with "TDB Version: 49", "Unable to find
+  // invoke table", then a crash in dinput8.dll. REFramework's stable release has a build per such database,
+  // named <GAME>_TDB<version>.zip; REFramework's own log says which version the game has.
+  const legacy = await legacyReframework(own, exe);
+  if (legacy) {
+    await unzip(job, await fetchAsset(job, legacy.release, legacy.asset, REFW_STABLE, report), stage);
+    place(root, `${stage}/dinput8.dll`, at('dinput8.dll'), placed);
+    place(root, `${stage}/reframework_revision.txt`, at('reframework_revision.txt'), placed);
+    place(root, `${stage}/openxr_loader.dll`, at('openxr_loader.dll'), placed);
+    FileSystem.mkdir(`${own}/reframework`, {recursive: true});
+    mergeTree(root, `${stage}/reframework`, at('reframework'), placed);
+    FileSystem.writeFile(`${own}/${REFW_LEGACY_MARK}`, `${legacy.asset}\n`);
+    placed.push({path: at(REFW_LEGACY_MARK), original: false});
+    if (FileSystem.exists(`${own}/openvr_api.dll`)) FileSystem.rename(`${own}/openvr_api.dll`, `${own}/openvr_api.dll${ORIGINAL}`);
+    clear(stage);
+    return `${legacy.release.tag_name} ${legacy.asset}`;
+  }
+  if (FileSystem.exists(`${own}/${REFW_LEGACY_MARK}`)) FileSystem.remove(`${own}/${REFW_LEGACY_MARK}`);
   const repo = 'praydog/REFramework-nightly';
   const release = await latestRelease(repo);
-  const stage = `${root}/.ghostvr-stage`;
   const core = await fetchAsset(job, release, 'REFramework.zip', repo, report);
   await unzip(job, core, stage);
   place(root, `${stage}/dinput8.dll`, at('dinput8.dll'), placed);
@@ -482,7 +534,7 @@ async function putVr(job, game, root, found, report) {
   let version = null;
   let exe = null;
   if (found.method === 'openvr') await putOpenComposite(job, game, root, found.scan, placed);
-  else if (found.method === 'refw') version = await putReframework(job, root, dirOf(found.exe), update, report, placed);
+  else if (found.method === 'refw') version = await putReframework(job, root, dirOf(found.exe), update, report, placed, found.exe);
   else if (found.method === 'uevr') version = await putUevr(job, game, root, found, update, report, placed);
   else if (found.method === 'realvr') exe = await putRealVr(job, game, root, found, update, placed);
   else if (found.method === 'mod') version = await putMod(job, game, root, found, update, report, placed);
@@ -737,6 +789,45 @@ export async function recheckSteamStubs() {
     changed.push(entry.name);
   }
   return [...new Set(changed)];
+}
+
+/** RE Engine games whose REFramework build doesn't match the type database its log names: an older copy of
+ * the game gets the stable release's <GAME>_TDB<n>.zip, and one back on the current database the nightly
+ * again (report 341). Only a copy REFramework failed on moves over. Runs with the Steam DRM check, a little after
+ * start; returns the games it changed. */
+export async function recheckReframeworkBuilds() {
+  const changed = [];
+  for (const entry of list(GAMES)) {
+    const home = `${GAMES}/${entry.name}`;
+    let record;
+    try { record = JSON.parse(FileSystem.readFile(`${home}/game.json`)); } catch { continue; }
+    if (record?.method !== 'refw' || !record.dir || !record.exe) continue;
+    const own = `${record.dir}/${dirOf(record.exe)}`.replace(/\/$/, '');
+    const {tdb} = reframeworkTdb(own);
+    const game = /^(re\d)\.exe$/i.exec(baseOf(record.exe))?.[1]?.toUpperCase();
+    if (!tdb || !game) continue;
+    const onLegacy = /_TDB\d+\.zip$/i.test(record.version || '');
+    const wanted = `${game}_TDB${tdb}.zip`;
+    if (onLegacy && (record.version || '').toLowerCase().endsWith(wanted.toLowerCase())) continue;
+    const legacy = await legacyReframework(own, record.exe);
+    if (!legacy && !onLegacy) continue; // the nightly reads this database already
+    const placed = [...(record.files || [])];
+    let version;
+    try {
+      version = await putReframework({}, record.dir, dirOf(record.exe), true, () => {}, placed, record.exe);
+    } catch (error) {
+      note(`refw check ${record.key}: TDB ${tdb}, ${legacy ? legacy.asset : 'nightly'} not placed: ${error?.message || error}`);
+      continue;
+    }
+    const files = [...new Map(placed.map(file => [file.path, file])).values()];
+    const next = {...record, files, version};
+    const {tile, ...rest} = next;
+    FileSystem.writeFile(`${home}/game.json`, `${JSON.stringify(next)}\n`, {sync: true});
+    if (FileSystem.exists(`${record.dir}/${GAME_FILE}`)) FileSystem.writeFile(`${record.dir}/${GAME_FILE}`, `${JSON.stringify({...rest, tile}, null, 2)}\n`, {sync: true});
+    note(`refw check ${record.key}: REFramework read TDB ${tdb}: ${record.version || '?'} -> ${version}`);
+    changed.push(entry.name);
+  }
+  return changed;
 }
 
 /** The biggest of a folder's programs whose import table names openvr_api.dll (gv-tool api), or null. */

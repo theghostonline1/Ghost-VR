@@ -76,6 +76,14 @@ fi
 if [ ! -f refs/OpenComposite/OpenVRHeaders/openvr-2.15.6.h ]; then
     git -C refs/OpenComposite apply --whitespace=nowarn "$PWD/opencomposite/patches/0002-openvr-2.15.patch"
 fi
+# 0003: IVRNotifications_002 (Batman: Arkham VR stops on a box naming it, /gvr 230 308 347)
+if [ ! -f refs/OpenComposite/OpenOVR/Reimpl/CVRNotifications.cpp ]; then
+    git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0003-ivrnotifications.patch"
+fi
+# 0004: when frames stop, where the app was in WaitGetPoses/Submit/PostPresentHandoff (/gvr 331 348 352 353 356)
+if ! grep -q probe_watch_start refs/OpenComposite/OpenOVR/Reimpl/BaseCompositor.cpp; then
+    git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0004-frame-stop-probe.patch"
+fi
 
 # The Wine runtime of Playden's kit 0.12 (prospero-win f729534, github.com/leolobato/prospero-win):
 # v0.2.0's plus the memory fixes a game this size needs (patches 0603 and 0982). Its lib/ and share/ only.

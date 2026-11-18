@@ -837,8 +837,25 @@ int vr2_head_pose(u64 time, float pos[3], float quat[4]) {
   /* no further ahead than Horizon Call of the Mountain asks: now + 24 ms (research/03 sec. 9) */
   u64 limit = now_us() + 24000;
   *(u64 *)(gp + 0x10) = time > limit ? limit : time;
-  if (vr2_tracker_result(gp, res, sizeof res) != 0)
+  /* FGO VR (report 355): 48573 tracker reads with the headset worn, no "head tracking live" in 2 minutes,
+   * and nothing said why: the game got the fixed pose and could only look ahead. After 5 s without it,
+   * once: how many answers failed (and the last code), how many stood still, and the last pose. */
+  static u64 asked_from;
+  static u32 asks, fails, still, told;
+  static int last_rc;
+  if (!asked_from)
+    asked_from = now_us();
+  asks++;
+  int rc = vr2_tracker_result(gp, res, sizeof res);
+  if (rc != 0) {
+    fails++, last_rc = rc;
+    if (!told && now_us() - asked_from > 5000000) {
+      told = 1;
+      LOG("vr2: head tracking not live after 5 s: %u of %u answers failed (last 0x%x), %u stood still", fails, asks,
+          (u32)last_rc, still);
+    }
     return 0;
+  }
   /* Right after registration the tracker answers with fixed default poses, not the head; a
    * tracked head changes on every sample: wait for 8 changing samples in a row. */
   static float prev[7];
@@ -852,8 +869,16 @@ int vr2_head_pose(u64 time, float pos[3], float quat[4]) {
       d += (now[i] - prev[i]) * (now[i] - prev[i]);
     memcpy(prev, now, sizeof prev);
     changes = d > 1e-12f ? changes + 1 : 0;
-    if (changes < 8)
+    still += d <= 1e-12f;
+    if (changes < 8) {
+      if (!told && now_us() - asked_from > 5000000) {
+        told = 1;
+        LOG("vr2: head tracking not live after 5 s: %u of %u answers failed (last 0x%x), %u stood still; last pose "
+            "%f %f %f q %f %f %f %f", fails, asks, (u32)last_rc, still, now[0], now[1], now[2], now[3], now[4],
+            now[5], now[6]);
+      }
       return 0;
+    }
     live = 1;
     g_tracking_live = 1;
     LOG("vr2: head tracking live");

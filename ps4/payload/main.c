@@ -1050,11 +1050,18 @@ static void repatch(pid_t pid, int rescan) {
       for (int h = 0; hk[h].nid; h++)
         if (strcmp(g_slots[k].nid, (const char *)G2M(hk[h].nid)) == 0) {
           uint64_t cur = 0;
-          if (!*(uint64_t *)G2M(hk[h].orig) &&
-              kernel_proc_copyout(pid, g_slots[k].slot, &cur, 8) == 0 && cur) {
+          kernel_proc_copyout(pid, g_slots[k].slot, &cur, 8);
+          if (!*(uint64_t *)G2M(hk[h].orig) && cur) {
             kernel_proc_copyin(pid, &cur, hk[h].orig, 8);
             *(uint64_t *)G2M(hk[h].orig) = cur;
           }
+          /* Each slot of a module loaded since, with what it held and the original the hook calls: Virry
+           * Safari (329) loaded its own libSceAvPlayerORBIS.prx, 10 slots were hooked, and 2.6 s later its
+           * player thread called address 0 with nothing to say which import that was. */
+          static int told;
+          if (told++ < 48)
+            say("rescan: slot 0x%lx %s held 0x%lx, original 0x%lx", (unsigned long)g_slots[k].slot,
+                (const char *)G2M(hk[h].nid), (unsigned long)cur, (unsigned long)*(uint64_t *)G2M(hk[h].orig));
           note_patched(g_slots[k].slot, (uint32_t)h);
           added++;
           break;

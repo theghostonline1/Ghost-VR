@@ -49,6 +49,25 @@ awk '/^void sense_vibrate\(/,/^}/' $a/sense.c > "$out/sense_new.inc"
 git show 2379bb1:ps4/agent/sense.c | awk '/^void sense_vibrate\(/,/^}/' > "$out/sense_old.inc"
 cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_sense_rumble" \
     tests/ps4/test_sense_rumble.c && "$out/test_sense_rumble" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# PS5XR's Sense trigger effect lookup (psvr2.c) against stand-in libScePads: 12.40 by milpugeda's offset
+# (HLA-PSVR2 pull request 5), 13.60 by its own, other firmware by gv-tool's exports file; the code
+# before took nothing on 12.40 without the exports file
+pad_bind_src() {
+    { sed -n '/^static uintptr_t module_base(/,/^}/p; /^static int anchor_matches(/,/^}/p; /^static int in_code(/,/^}/p' "$1"
+      awk '/^static uintptr_t exports_file_offset\(/,/^}/' "$1"
+      awk '/^\/\* libScePad.s trigger effect for the Sense controllers/{f=1} f{print} f&&/^}/&&b{exit} /^static int bind_trigger_effects/{b=1}' "$1"; }
+}
+pad_bind_src pc/ps5xr/runtime/src/psvr2.c > "$out/pad_bind_src.inc"
+printf 'fw 1100\nlibScePad.sprx scePadVrControllerSetTriggerEffects 9a10\n' > "$out/pad_bind_exports.txt"
+cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-function -fsanitize=address,undefined -I"$out" -o "$out/test_pad_bind" \
+    tests/pc/test_pad_bind.c && PAD_BIND_EXPORTS="$out/pad_bind_exports.txt" "$out/test_pad_bind" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# PS5XR's PS VR2 start-up (psvr2.c, built for the Mac) on a simulated console failing at each step: the
+# player is told once, with the step and its code (ivmreg's idea, HLA-PSVR2 pull request 12)
+rt=pc/ps5xr/runtime/src
+sed -n '/^#define HMD2_FUNCS/,/sceVrTracker2Finalize/p' $rt/psvr2.c > "$out/psvr2_funcs.inc"
+cc -std=gnu11 -O1 -g -w -fsanitize=address -DPS5XR_HOSTED=1 -I$rt -Icore -I"$out" -Ipc/ps5xr/third_party/openxr/include \
+    -o "$out/test_psvr2_tell" tests/pc/test_psvr2_tell.c $rt/psvr2.c $rt/xr_log.c core/*.c 2>&1 | grep -v 'ld: warning' || true
+"$out/test_psvr2_tell" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # TGOVR's Aim (aim.c) on a console whose special port has a racing wheel: the game gets the wheel's
 # port while it is in, the Aim from the Sense controllers when the port is empty (0.9.20 hid wheels)
 sed -n '/^#define PAD_PORT_SPECIAL/,$p' $a/aim.c > "$out/aim_src.inc"

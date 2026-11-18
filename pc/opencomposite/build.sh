@@ -8,7 +8,7 @@
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd -- "$here/.." && pwd)
-src=$root/refs/OpenComposite
+src=${OC_SRC:-$root/refs/OpenComposite}
 build=${OC_BUILD:-$here/out/build}
 mkdir -p "$build" "$here/out"
 

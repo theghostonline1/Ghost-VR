@@ -104,6 +104,14 @@ for sdk in ${OC_TEST_SDKS:-2.15.6 2.5.1 1.0.10}; do
         fi
         # oovr_abort_raw_va writes "Abort!"; a soft abort only logs and carries on
         if grep -q "oovr_abort_raw_va" "$run/opencomposite.log"; then echo "CHECK FAIL OpenComposite aborted"; fail=1; fi
+        # The 2.15.6 client stops sending frames for 17 s at its end
+        if [ "$sdk" = 2.15.6 ]; then
+            if grep -q "Frames stopped: where the app was: WaitGetPoses [0-9]* calls, last returned .*; Submit [0-9]* calls, last returned" "$run/opencomposite.log"; then
+                echo "CHECK ok   frames that stop: OpenComposite says where the app was"
+            else
+                echo "CHECK FAIL frames stopped for 17 s and OpenComposite's log doesn't say where the app was"; fail=1
+            fi
+        fi
     else
         echo "CHECK FAIL no OpenComposite log"; fail=1
     fi

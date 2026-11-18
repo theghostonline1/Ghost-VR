@@ -122,7 +122,6 @@ PS VR2. The game thinks it's talking to a PS VR.
 TGOVR places you where the headset is when VR starts. It re-seats you on its own when the headset's
 tracking jumps, for example when it first finds the room.
 
-
 ### Astro Bot's DualSense
 
 In **ASTRO BOT Rescue Mission** the controller you see in the game can be a DualSense. Open Astro Bot's
@@ -130,6 +129,7 @@ page in Ghost VR and press **DualSense**. The first time, it downloads the DualS
 the next start the intro, the hub, the levels, the calibration screen and the tutorial videos show it,
 and its buttons, sticks and touchpad move with yours. The button is lit while it's on. Press it again to
 get the DualShock 4 back.
+
 
 ## PC VR games
 
@@ -211,6 +211,8 @@ install the game.
 | **REFramework** | Resident Evil 2, 3, 7, Village and other RE Engine games | Puts REFramework in, starts RE2 and RE3 in first person, and sets the picture settings the headset needs |
 
 > **Picture settings for RE Engine games.** REFramework games get TAA on and film grain, chromatic aberration and depth of field off. In the lenses, those flat-screen camera effects read as noise and blur.
+
+> **Older copies of RE7, RE2 and RE3.** REFramework has a separate build for older versions of these games, like RE7 from before its ray tracing update. If an older copy closes on its first start because REFramework can't read it, open Ghost VR again and give it a few seconds: it reads which version REFramework found and swaps in the right build. Then press Play.
 
 Flat2VR packs and other VR mods are in the list too. Ghost VR installs some of those mods itself, and the
 game's page says so. For the rest, add the game with the mod already in its folder.
@@ -484,6 +486,7 @@ Settings has its sections down the left. Move onto one and its options show on t
 | "TGOVR came too late" | Close the game and start it again with TGOVR already running |
 | A PC game's first start stays black, then a message says it ran out of graphics memory | Close it and start it again. Ghost VR learns a size that fits for that game |
 | A PC game closes right away and its page says Steam's DRM | That copy needs the Steam client, which can't run beside the game. A copy from your own Steam account through the app works |
+| A notice says PS VR2 didn't start, with a code | Check the headset is connected and turned on, then start the game again. If the notice says to, send a report from the game's page |
 | A tile you just added isn't on Home | Close Ghost VR. The console installs tiles when no app is open |
 | A game with Easy Anti-Cheat | It's marked in the list and never started. Its anti-cheat can't run here |
 | No sound from a PC game on the TV | Turn on **Settings > PC GAMES > Game sound on the TV too** |

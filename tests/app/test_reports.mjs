@@ -119,6 +119,13 @@ const synth = collectLogs({k: 'steam:885000', t: 'openvr'}).logs?.['session.log'
 expect('PC: a reused tile sends this game\'s run, not the game it had before (107)', synth.includes('synth riders') && !synth.includes('beat saber'));
 const synthUnity = collectLogs({k: 'steam:885000', t: 'openvr'}).logs?.['Player.log'] || '';
 expect('PC: Unity\'s log from the folder app.info names, not the tile\'s earlier game', synthUnity.includes('synth unity'));
+// Beat Saber 303/304/346: Unity couldn't load globalgamemanagers; unity.txt now lists the data files with the
+// Unity version in each one's header.
+put('data/homebrew/Synth Riders/SynthRiders_Data/globalgamemanagers', `\u0000\u0000\u0000\u0016\u0000\u0000\u0000\u0000 2021.3.16f1\u0000 rest`);
+put('data/homebrew/Synth Riders/SynthRiders_Data/resources.assets', 'big');
+const synthData = collectLogs({k: 'steam:885000', t: 'openvr'}).logs?.['unity.txt'] || '';
+expect('PC: unity.txt names the data files and the Unity version globalgamemanagers was built with',
+  synthData.includes('data: globalgamemanagers') && synthData.includes('(Unity 2021.3.16f1)') && /data: resources\.assets 3$/m.test(synthData));
 rmSync(join(root, 'data/homebrew/Synth Riders/SynthRiders_Data/app.info'));
 const synthScan = collectLogs({k: 'steam:885000', t: 'openvr'}).logs?.['Player.log'] || '';
 expect('PC: without app.info, only a Unity log of this game\'s folder', synthScan.includes('synth unity'));
@@ -132,6 +139,14 @@ put('mnt/ext1/moss/Moss/Saved/Crashes/UE4CC-Windows-1/CrashContext.runtime-xml',
 globalThis.__gvInstalled['steam:846470'] = {tile: 'FAKE79006'};
 const mossPc = collectLogs({k: 'steam:846470', t: 'openxr'}).logs || {};
 expect('PC: Unreal\'s log and crash record next to Binaries/ (238)', mossPc['unreal.log']?.includes('D3D12Util') && mossPc['unreal-crash.txt']?.includes('Assertion failed'));
+// A native game's folder keeping UEVR's loader log from an older install (Subside 357) doesn't send it;
+// a R.E.A.L. VR game sends R.E.A.L. VR's own log (FINAL FANTASY VII REBIRTH 339).
+put('mnt/ext1/moss/Moss/Binaries/Win64/uevr_loader.log', 'an old install');
+put('mnt/ext1/moss/Moss/Binaries/Win64/RealVR64.log', 'realvr hooked dxgi');
+const mossAgain = collectLogs({k: 'steam:846470', t: 'openxr'}).logs || {};
+expect('PC: no stale UEVR loader log for a game that isn\'t UEVR\'s (357)', !mossAgain['uevr_loader.log'] && !mossAgain['realvr.log']);
+put('data/ghostvr/games/FAKE79006/entry.ini', '[game]\nprofile = fake79006\ndir = /mnt/ext1/moss\nexe = Moss/Binaries/Win64/Moss-Win64-Shipping.exe\nmethod = realvr\n');
+expect('PC: R.E.A.L. VR\'s own log for a R.E.A.L. VR game (339)', collectLogs({k: 'steam:846470', t: 'realvr'}).logs?.['realvr.log'] === 'realvr hooked dxgi');
 const moss = collectLogs({k: 'ps4:CUSA09760', t: 'psvr'}).logs;
 expect('PS4: last game is this one, after TGOVR\'s firmware and build', moss?.['agent.log']?.startsWith('tgovr: firmware 13.60\ntgovr: resident')
   && moss['agent.log'].includes('PS VR game: Moss') && !moss['agent.log'].includes('ASTRO'));

@@ -33,6 +33,9 @@ const ZIPS = {
   'mfreadwrite.zip': {'MFReadWrite.dll': 'mf'},
   'REFramework.zip': {'dinput8.dll': 'refw', 'reframework_revision.txt': 'rev'},
   'VR.zip': {'openxr_loader.dll': 'loader', 'reframework/autorun/re2_vr.lua': 'lua'},
+  // REFramework v1.5.9.1's build for RE7 before its ray-tracing update: one zip, VR in it (report 341)
+  'RE7_TDB49.zip': {'dinput8.dll': 'refw49', 'reframework_revision.txt': 'rev49', 'openxr_loader.dll': 'loader49',
+    'openvr_api.dll': 'valve', 'reframework/autorun/utility/RE7.lua': 'lua49'},
 };
 const asked = [];
 globalThis.__gvData = join(temp, 'data');
@@ -95,7 +98,7 @@ writeFileSync(join(stubs, 'install.mjs'), text(join(source, 'install.js'))
   .replace("'./mods.js'", `'${url('mods.mjs')}'`)
   .replace("'./detect.js'", `'${pathToFileURL(join(source, 'detect.js')).href}'`)
   .replace("'./realvr.js'", `'${pathToFileURL(join(source, 'realvr.js')).href}'`));
-const {runInstall, restoreFolder, recheckSteamStubs, STUB_CHECK} = await import(url('install.mjs'));
+const {runInstall, restoreFolder, recheckSteamStubs, recheckReframeworkBuilds, STUB_CHECK} = await import(url('install.mjs'));
 
 
 const install = async (dir, exe, source_ = 'folder', ids = {}) => {
@@ -219,6 +222,52 @@ expect('start-up: OpenComposite\'s own file beside an OpenVR game stays', exists
 globalThis.__gvSignedIn = false;
 globalThis.__gvOwned = null;
 globalThis.__gvTool = null;
+
+// Report 341: RE7 before its ray-tracing update. REFramework's log says "TDB Version: 49" and the nightly's
+// universal build crashes; the stable release's RE7_TDB49.zip goes in instead, at install and at start.
+const tdbLog = (version, failed = true) => `[2026-11-17 22:45:51.409] [REFramework] [info] [VM::update_pointers] TDB Version: ${version}\n${
+  failed ? '[2026-11-17 22:45:51.573] [REFramework] [info] [VM::update_pointers] Unable to find invoke table.\n' : ''}`;
+let old;
+({path: old} = await install('re7-old', 're7.exe'));
+expect('a first install with no REFramework log yet: the nightly', text(join(old, 'dinput8.dll')) === 'refw');
+writeFileSync(join(old, 're2_framework_log.txt'), tdbLog(49));
+({record} = await install('re7-old', 're7.exe', 'vr'));
+expect('Reinstall VR after a run that logged TDB 49: the stable RE7_TDB49 build', text(join(old, 'dinput8.dll')) === 'refw49'
+  && text(join(old, 'openxr_loader.dll')) === 'loader49' && existsSync(join(old, 'reframework/autorun/utility/RE7.lua'))
+  && /^REFramework-latest RE7_TDB49\.zip$/.test(record.version) && !asked.some(u => u.includes('REFramework-nightly')));
+expect('its Valve openvr_api.dll stays out (REFramework would try OpenVR)', !existsSync(join(old, 'openvr_api.dll')));
+// At start, with no Reinstall VR press: a nightly record whose log says 49 is moved over; one on 70 stays;
+// a TDB49 record whose game was updated (log says 70) goes back to the nightly.
+const rf = name => { const dir = join(temp, 'rf', name); put(dir, {'re7.exe': 'exe', 'dinput8.dll': 'refw', 'reframework_revision.txt': 'rev'}); return dir; };
+const rf49 = rf('rf49'), rf70 = rf('rf70'), rfBack = rf('rfback');
+writeFileSync(join(rf49, 're2_framework_log.txt'), tdbLog(49));
+writeFileSync(join(rf70, 're2_framework_log.txt'), tdbLog(70, false));
+writeFileSync(join(rfBack, 're2_framework_log.txt'), tdbLog(70, false));
+// An older copy the nightly runs fine: left alone, and GitHub isn't asked
+const rfFine = rf('rffine');
+writeFileSync(join(rfFine, 're2_framework_log.txt'), tdbLog(49, false));
+const refwFiles = [{path: 'dinput8.dll', original: false}, {path: 'reframework_revision.txt', original: false}];
+tileRecord('FAKE79113', {key: 'steam:418370', dir: rfFine, exe: 're7.exe', method: 'refw', source: 'folder', version: 'nightly-01441-49c21b2', files: refwFiles});
+tileRecord('FAKE79110', {key: 'steam:418370', dir: rf49, exe: 're7.exe', method: 'refw', source: 'folder', version: 'nightly-01441-49c21b2', files: refwFiles});
+tileRecord('FAKE79111', {key: 'steam:418370', dir: rf70, exe: 're7.exe', method: 'refw', source: 'folder', version: 'nightly-01441-49c21b2', files: refwFiles});
+tileRecord('FAKE79112', {key: 'steam:418370', dir: rfBack, exe: 're7.exe', method: 'refw', source: 'folder', version: 'v1.5.9.1 RE7_TDB49.zip', files: refwFiles});
+asked.length = 0;
+changedTiles = await recheckReframeworkBuilds();
+const r49 = readTile('FAKE79110');
+expect('start-up: an older copy the nightly runs is left alone', text(join(rfFine, 'dinput8.dll')) === 'refw' && !changedTiles.includes('FAKE79113'));
+expect('start-up: a nightly record whose log says TDB 49 gets RE7_TDB49', text(join(rf49, 'dinput8.dll')) === 'refw49' && /RE7_TDB49\.zip$/.test(r49.version)
+  && changedTiles.includes('FAKE79110') && r49.tile === 'FAKE79110');
+expect('start-up: its file list has each file once', new Set(r49.files.map(file => file.path)).size === r49.files.length
+  && r49.files.some(file => file.path === 'openxr_loader.dll'));
+expect('start-up: a game on the current database keeps the nightly', text(join(rf70, 'dinput8.dll')) === 'refw' && !changedTiles.includes('FAKE79111'));
+expect('start-up: a TDB49 record whose game now says 70 goes back to the nightly', text(join(rfBack, 'dinput8.dll')) === 'refw'
+  && /^REFramework-nightly-latest$/.test(readTile('FAKE79112').version) && changedTiles.includes('FAKE79112'));
+writeFileSync(join(rf49, 're2_framework_log.txt'), tdbLog(49, false)); // the TDB49 build runs: no failure line now
+asked.length = 0;
+changedTiles = await recheckReframeworkBuilds();
+expect('start-up: nothing changes the second time, and games that work ask GitHub nothing', !changedTiles.length && !asked.length);
+({record} = await install('re7-old', 're7.exe', 'vr'));
+expect('Reinstall VR of a copy on the TDB49 build keeps that build', text(join(old, 'dinput8.dll')) === 'refw49' && /RE7_TDB49\.zip$/.test(record.version));
 
 rmSync(temp, {recursive: true, force: true});
 console.log(failed ? `test_refw: ${failed} FAILED` : 'test_refw: all ok');

@@ -1,0 +1,120 @@
+diff --git a/OpenOVR/Reimpl/BaseCompositor.cpp b/OpenOVR/Reimpl/BaseCompositor.cpp
+index 0d229e6..2d27357 100644
+--- a/OpenOVR/Reimpl/BaseCompositor.cpp
++++ b/OpenOVR/Reimpl/BaseCompositor.cpp
+@@ -27,6 +27,90 @@ using glm::vec4;
+ #ifdef SUPPORT_VK
+ #include "../../DrvOpenXR/pub/DrvOpenXR.h"
+ #include "../../DrvOpenXR/XrBackend.h"
++
++#include <atomic>
++#include <chrono>
++#include <thread>
++
++// Ghost VR: where the app is when its frames stop. PS5XR's own stop line shows every OpenXR call returned
++// 20 s before (Katana X 356; Takagi-san 352/353, Gal*Gun 2 331/348, I Expect You To Die 240 stop after
++// 1-4 frames the same way), so the app is stuck above OpenXR: in its own code, in Direct3D, or in ours.
++// These three calls are counted and timed; 15 s with neither WaitGetPoses nor Submit entered logs, once
++// per stop, how many there were and whether one is still running.
++namespace {
++struct CallProbe {
++	std::atomic<uint64_t> calls{ 0 }, in_ms{ 0 }, out_ms{ 0 };
++	std::atomic<int> inside{ 0 };
++};
++CallProbe probe_wait, probe_submit, probe_handoff;
++std::atomic<bool> probe_started{ false };
++
++uint64_t probe_now_ms()
++{
++	using namespace std::chrono;
++	return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count() + 1;
++}
++
++struct ProbeScope {
++	CallProbe& p;
++	explicit ProbeScope(CallProbe& probe)
++	    : p(probe)
++	{
++		p.calls++;
++		p.in_ms = probe_now_ms();
++		p.inside = 1;
++	}
++	~ProbeScope()
++	{
++		p.out_ms = probe_now_ms();
++		p.inside = 0;
++	}
++};
++
++std::string probe_text(const char* name, const CallProbe& p, uint64_t now)
++{
++	char buf[160];
++	if (p.inside)
++		snprintf(buf, sizeof(buf), "%s %llu calls, inside one for %.1f s", name, (unsigned long long)p.calls.load(),
++		    (now - p.in_ms.load()) / 1000.0);
++	else if (p.calls)
++		snprintf(buf, sizeof(buf), "%s %llu calls, last returned %.1f s ago", name, (unsigned long long)p.calls.load(),
++		    (now - p.out_ms.load()) / 1000.0);
++	else
++		snprintf(buf, sizeof(buf), "%s never", name);
++	return buf;
++}
++
++void probe_watch_start()
++{
++	if (probe_started.exchange(true))
++		return;
++	// The thread runs our code until the process ends: keep the DLL loaded even if the app frees it
++	HMODULE self = nullptr;
++	GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
++	    (LPCSTR)&probe_watch_start, &self);
++	std::thread([] {
++		uint64_t seen = 0;
++		bool told = false;
++		for (;;) {
++			std::this_thread::sleep_for(std::chrono::seconds(1));
++			uint64_t entered = probe_wait.calls + probe_submit.calls;
++			if (entered != seen) {
++				seen = entered;
++				told = false;
++				continue;
++			}
++			uint64_t now = probe_now_ms();
++			uint64_t last = std::max(probe_wait.in_ms.load(), probe_submit.in_ms.load());
++			if (told || !last || now - last < 15000)
++				continue;
++			told = true;
++			OOVR_LOGF("Frames stopped: where the app was: %s; %s; %s", probe_text("WaitGetPoses", probe_wait, now).c_str(),
++			    probe_text("Submit", probe_submit, now).c_str(), probe_text("PostPresentHandoff", probe_handoff, now).c_str());
++		}
++	}).detach();
++}
++} // namespace
+ #endif
+ 
+ #include "BaseClientCore.h"
+@@ -70,6 +154,8 @@ ETrackingUniverseOrigin BaseCompositor::GetTrackingSpace()
+ ovr_enum_t BaseCompositor::WaitGetPoses(TrackedDevicePose_t* renderPoseArray, uint32_t renderPoseArrayCount,
+     TrackedDevicePose_t* gamePoseArray, uint32_t gamePoseArrayCount)
+ {
++	probe_watch_start();
++	ProbeScope probe(probe_wait);
+ 
+ 	// Assume this method isn't being called between frames, b/c it really shouldn't be.
+ 	leftEyeSubmitted = false;
+@@ -247,6 +333,7 @@ std::unique_ptr<Compositor> BaseCompositor::CreateCompositorAPI(const vr::Textur
+ 
+ ovr_enum_t BaseCompositor::Submit(EVREye eye, const Texture_t* texture, const VRTextureBounds_t* bounds, EVRSubmitFlags submitFlags)
+ {
++	ProbeScope probe(probe_submit);
+ 	if (BaseClientCore::appType == vr::VRApplication_Background) {
+ 		OOVR_ABORT("Error - application with type VRApplication_Background should not be submitting!");
+ 	}
+@@ -311,6 +398,7 @@ void BaseCompositor::ClearLastSubmittedFrame()
+ 
+ void BaseCompositor::PostPresentHandoff()
+ {
++	ProbeScope probe(probe_handoff);
+ 	// It appears (from the documentation) that SteamVR will, even after all frames are submitted, not begin
+ 	//  compositing the submitted textures until WaitGetPoses is called. Thus is you want to do some rendering
+ 	//  or game logic or whatever, it will delay the compositor. Calling this tells SteamVR that no further changes
