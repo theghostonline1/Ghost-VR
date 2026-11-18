@@ -369,6 +369,17 @@ void WRAP_INSTALL(JSContext *ctx) {
   mkdir("/data/ghostvr", 0777);
   mkdir("/data/ghostvr/steam", 0777);
   gv_steam::configure("/data/ghostvr/steam", ca, tried);
+  // Steam online (G3): the kit's steam-host.exe, which steam.client.unpack copies beside Valve's client. /app0 is only
+  // a logical path here, as for the CA file: an unresolved one read as "This Ghost VR has no Steam host" on the
+  // console (11-17), the game then started offline.
+  {
+    char host_exe[512] = {};
+    char sandbox[256];
+    snprintf(sandbox, sizeof sandbox, "/mnt/sandbox/%s_000/app0/data/kit/steam-host.exe", GV_TITLE_ID);
+    if (!(host::resolve_path("/app0/data/kit/steam-host.exe", host_exe, sizeof host_exe) && readable(host_exe)))
+      snprintf(host_exe, sizeof host_exe, "%s", readable(sandbox) ? sandbox : "");
+    if (host_exe[0]) gv_steam::configure_online("", "", host_exe);
+  }
   if (ca[0]) gv_showcase::configure(ca);
   JSValue ghost = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, ghost, "start", JS_NewCFunction(ctx, js_start, "start", 1));

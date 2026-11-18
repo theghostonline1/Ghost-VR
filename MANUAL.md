@@ -164,6 +164,34 @@ Games from your own Steam account start without the Steam client: Ghost VR puts 
 place, and knows the launch options Steam would use for over 1,100 VR games (like the `-vr` some need
 to start in VR). Your saves stay yours.
 
+### Steam online (experimental)
+
+A Steam game can also run with Valve's own Steam client next to it, signed in as you, the way it runs on
+a PC. The game then gets what only real Steam gives it: leaderboards, achievements, friends, online play and
+the Steam login tickets some games need. It's experimental and off until you turn it on:
+
+1. Over FTP, make the file `/data/ghostvr/features.txt` with one line in it: `online-steam`. Start Ghost VR
+   again.
+2. Sign in to Steam in Ghost VR (Settings, **Sign in to Steam**).
+3. On the game's page press **Steam: offline** so it says **Steam: online**, then **Play**. A game that has
+   never been started starts offline the first time (that run makes its Windows folder), so press Play again.
+
+The first time, Ghost VR downloads Valve's Steam client from Valve (about 65 MB). Ghost VR never ships
+Valve's files.
+
+Good to know:
+
+- While the game runs, your Steam sign-in sits in that game's own folder, so anything running inside the game
+  (a mod, say) could read it. That's why it's set per game.
+- Don't use it for games whose Steam page says Valve Anti-Cheat (VAC). A VAC ban is for that game.
+- A game signs in only when you start it from Ghost VR. **Steam online: sign in from Home too** in Settings
+  signs it in from the PS5 Home screen as well. Settings also has **Steam online: say who's signed in** and
+  **Steam online: appear offline**.
+- Signing out of Steam in Ghost VR takes your sign-in out of every game.
+- Easy Anti-Cheat games still don't run, Steam or not.
+
+The Steam host that runs Valve's client next to the game is Playden's (leolobato), the same one Playden uses.
+
 ### Viveport games
 
 A Viveport game runs like any other PC game: copy its folder over and use **Add from a folder**.

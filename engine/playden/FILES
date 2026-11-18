@@ -109,3 +109,16 @@ fixtures/steam/auth
 fixtures/steam/appinfo
 fixtures/steam/manifest
 src/platform/ps5/file_shims.c
+src/runtime/range_fetch.h
+src/runtime/online_session.cpp
+src/runtime/online_session.h
+src/runtime/steam_client_install.cpp
+src/runtime/steam_client_install.h
+src/runtime/steam_host.h
+src/update/zip_extract.cpp
+src/update/zip_extract.h
+src/update/file_ops.cpp
+src/update/file_ops.h
+third_party/miniz/miniz.c
+third_party/miniz/miniz.h
+third_party/miniz/LICENSE

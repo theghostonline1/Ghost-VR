@@ -1,0 +1,159 @@
+diff --git a/native/pw_helper_child.c b/native/pw_helper_child.c
+index 530badf..14abe97 100644
+--- a/native/pw_helper_child.c
++++ b/native/pw_helper_child.c
+@@ -249,9 +249,17 @@ __attribute__((visibility("default"))) void _start(void *parameters, void *teard
+     /* The grant leaves this process on UID 0, as it does the title (native/pw_data_mount.c): return to the app
+      * user, the real UID first while still root. Wine refuses a prefix its real UID doesn't own, and the title's
+      * socket belongs to the app user. */
++#ifndef PW_VR_TITLE
+     if ((getuid() != app_uid && setreuid(app_uid, (uid_t)-1) != 0) ||
+         (geteuid() != app_uid && seteuid(app_uid) != 0) || getuid() != app_uid || geteuid() != app_uid)
+         leave(errno ? errno : EACCES, "cannot return to the app user");
++#else
++    /* Ghost VR (G3): a PS VR2 tile's title stays root after its grant (0001, pw_data_mount.c), so its
++     * prefixes and the socket it binds (0600) are root's. The second process stays root with it: as the
++     * app user it could neither connect (console 11-17: "the child did not connect") nor open the
++     * root-owned prefix. */
++    (void)app_uid;
++#endif
+ 
+     if (!terminated(mailbox->socket_path, sizeof(mailbox->socket_path)) ||
+         !terminated(mailbox->runtime_dir, sizeof(mailbox->runtime_dir)) ||
+@@ -270,6 +278,10 @@ __attribute__((visibility("default"))) void _start(void *parameters, void *teard
+         FILE *out = freopen(mailbox->log_path, "a", stdout);
+         if (err) setvbuf(err, NULL, _IONBF, 0);
+         if (out) setvbuf(out, NULL, _IONBF, 0);
++#ifdef PW_VR_TITLE
++        /* Wine's messages, no session: readable by the app's problem reports (Ghost VR reports.js). */
++        (void)chmod(mailbox->log_path, 0644);
++#endif
+         log_fd = open(mailbox->log_path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+     }
+     say_number("helper pid", getpid());
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 09d2be6..fae474d 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1477,6 +1477,9 @@ static struct {
+     char settings[TILE_SETTINGS_MAX][256];
+     unsigned setting_count;
+     char addon_dir[128], addon_mark[256], addon_name[64], addon_kit[64];
++    /* Steam online (G3): [game] steam = online, and the [helper] that starts Ghost VR's Steam host beside the game
++     * (the app writes both, app/ghost-vr/src/data/entry.js withSteamOnline). */
++    char steam[16], helper_program[PW_GAME_HELPER_PATH_CAPACITY], helper_ready[PW_GAME_HELPER_PATH_CAPACITY], helper_wait[8];
+ } entry;
+ static char tile_kit[PATH_MAX];          /* the entry's runtime folder */
+ static char tile_addon_kit[PATH_MAX];    /* its add-on's: rules, mod, files, game, game-defaults */
+@@ -1492,6 +1495,10 @@ static void entry_value(const char *section, const char *key, const char *value)
+         ENTRY_KEY("args", entry.args) ENTRY_KEY("winedebug", entry.winedebug)
+         ENTRY_KEY("steam_appid", entry.steam_appid) ENTRY_KEY("steam_dir", entry.steam_dir)
+         ENTRY_KEY("dlc_prefix", entry.dlc_prefix) ENTRY_KEY("graphics", entry.graphics)
++        ENTRY_KEY("steam", entry.steam)
++    } else if (!strcmp(section, "helper")) {
++        ENTRY_KEY("program", entry.helper_program) ENTRY_KEY("ready", entry.helper_ready)
++        ENTRY_KEY("wait", entry.helper_wait)
+     } else if (!strcmp(section, "addon")) {
+         ENTRY_KEY("dir", entry.addon_dir) ENTRY_KEY("mark", entry.addon_mark)
+         ENTRY_KEY("name", entry.addon_name) ENTRY_KEY("kit", entry.addon_kit)
+@@ -1907,6 +1914,9 @@ static int tile_addon_setup(const char *dir)
+     return status;
+ }
+ 
++/* Steam online (G3, research/13-steam-host-g3.md): Valve's own client beside the game instead of gbe_fork. */
++static int tile_steam_is_online(void) { return !strcmp(entry.steam, "online"); }
++
+ /* The profile for the folder found. Returns 1 written, 0 already so, -1 failed. */
+ static int tile_write_profile(const char *path, const char *dir)
+ {
+@@ -1936,6 +1946,13 @@ static int tile_write_profile(const char *path, const char *dir)
+         used += (size_t)snprintf(out + used, sizeof(out) - used, "env = %s\n", entry.env[i]);
+     if (entry.winedebug[0])
+         used += (size_t)snprintf(out + used, sizeof(out) - used, "winedebug = %s\n", entry.winedebug);
++    /* Steam online: the title starts the Steam host from Wine's main thread and holds the game until it writes the
++     * ready file or the wait ends (prospero-win's [helper], patches 1011-1015). */
++    if (tile_steam_is_online() && entry.helper_program[0])
++        used += (size_t)snprintf(out + used, sizeof(out) - used, "\n[helper]\nprogram = %s\n%s%s%s%s%s%s",
++                                 entry.helper_program, entry.helper_ready[0] ? "ready = " : "", entry.helper_ready,
++                                 entry.helper_ready[0] ? "\n" : "", entry.helper_wait[0] ? "wait = " : "",
++                                 entry.helper_wait, entry.helper_wait[0] ? "\n" : "");
+     if ((f = fopen(path, "r"))) {
+         length = fread(old, 1, sizeof(old) - 1, f);
+         fclose(f);
+@@ -2101,6 +2118,40 @@ static int tile_has_saves(const char *dir, int depth)
+ 
+ /* *state: 1 swapped now, 2 already the emulator, 0 the game's own kept (it
+  * has saved), -1 no emulator in the app. Returns -1 when a file failed. */
++/* Steam online: the game keeps its own Steam API (Valve's client runs beside it), so an emulator this tile swapped in
++ * earlier goes back to the game's own DLL (steam_api64.dll.orig), and steam_appid.txt goes beside the library and in
++ * the folder the game starts in when there is none, so the library finds its app and doesn't ask Steam to start the
++ * game again (Playden's runtime/steamworks). *state: 3 the game's own put back now, 4 already its own, -2 the
++ * emulator is there without the game's own to put back. Returns -1 when a file failed. */
++static int tile_steam_online(const char *dir, int *state)
++{
++    char api[PATH_MAX], dll[PATH_MAX], orig[PATH_MAX], path[PATH_MAX], text[32];
++    struct stat ours, theirs;
++    int status = 0;
++
++    snprintf(api, sizeof(api), "%s%s%s", dir, entry.steam_dir[0] ? "/" : "", entry.steam_dir);
++    snprintf(dll, sizeof(dll), "%s/steam_api64.dll", api);
++    snprintf(orig, sizeof(orig), "%s.orig", dll);
++    snprintf(path, sizeof(path), "%s/pcvr/steam/steam_api64.dll", tile_kit);
++    const int emulator = stat(path, &ours) == 0 && stat(dll, &theirs) == 0 && theirs.st_size == ours.st_size;
++    *state = 4;
++    if (emulator) {
++        if (stat(orig, &theirs) != 0) {
++            *state = -2;
++        } else if (rename(orig, dll) != 0) {
++            return tile_failed(dll);
++        } else {
++            *state = 3;
++        }
++    }
++    snprintf(text, sizeof(text), "%s\n", entry.steam_appid);
++    snprintf(path, sizeof(path), "%s/steam_appid.txt", api);
++    if (tile_write_text(path, text, 1) < 0) status = -1;
++    snprintf(path, sizeof(path), "%s/steam_appid.txt", dir);
++    if (strcmp(api, dir) && tile_write_text(path, text, 1) < 0) status = -1;
++    return status;
++}
++
+ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsigned *dlc)
+ {
+     char src[PATH_MAX], dll[PATH_MAX], path[PATH_MAX], text[4096];
+@@ -2274,8 +2325,13 @@ static void tile_setup(void)
+         unsigned dlc = 0;
+         int state;
+ 
+-        if (tile_steam_api(dir, dst, &state, &dlc) != 0) status = -1;
+-        PS5LOG_LOG("PW_WINE64 tile steam: state=%d dlc=%u", state, dlc);
++        if (tile_steam_is_online()) {
++            if (tile_steam_online(dir, &state) != 0) status = -1;
++            PS5LOG_LOG("PW_WINE64 tile steam: online state=%d helper=%s", state, entry.helper_program[0] ? "yes" : "no");
++        } else {
++            if (tile_steam_api(dir, dst, &state, &dlc) != 0) status = -1;
++            PS5LOG_LOG("PW_WINE64 tile steam: state=%d dlc=%u", state, dlc);
++        }
+     }
+     PS5LOG_LOG("PW_WINE64 tile setup: game=%s copied=%u settings=%d prefix_copied=%u profile=%d status=%d", dir,
+                copied, settings, prefix_copied, wrote, status);
+@@ -3766,11 +3822,18 @@ int main(int argc, char **argv)
+         if (game->has_helper) {
+             void (*set_hook)(void (*)(void)) = (void (*)(void (*)(void)))(uintptr_t)
+                 pw_prx_lookup(start.descriptor, "__wine_ps5_set_server_connected_hook");
+-            const int granted = !strncmp(ntdll_dir, sandbox_app0, strlen(sandbox_app0));
++            int granted = !strncmp(ntdll_dir, sandbox_app0, strlen(sandbox_app0));
+ 
+             helper_state.wine_dlopen = (void *(*)(const char *, int))(uintptr_t)pw_prx_lookup(start.descriptor, "dlopen");
+             snprintf(helper_state.server_module, sizeof(helper_state.server_module), "%s/wineserver.so", ntdll_dir);
+             snprintf(helper_state.grant_helper, sizeof(helper_state.grant_helper), "%s/lapy.elf", sandbox_app0);
++#ifdef PW_VR_SHELL
++            /* Ghost VR (G3): a tile loads Wine from the shared runtime in /data, not from its app0, so the
++             * check above says no; the second process still needs the /data grant (the runtime, the
++             * prefix, the server socket) and the tile's own lapy.elf (FAKE79 title rule) gives it, as it
++             * gave the title. Without it the child never connected (console 11-17: errno=2). */
++            if (!granted && access(helper_state.grant_helper, R_OK) == 0) granted = 1;
++#endif
+             snprintf(helper_state.log_path, sizeof(helper_state.log_path), "%s/helper-wine.log", library_root);
+             if (game->helper_ready[0])
+                 snprintf(helper_state.ready_path, sizeof(helper_state.ready_path), "%s/drive_c/%s", prefix,

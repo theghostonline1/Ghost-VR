@@ -13,7 +13,9 @@ https://github.com/half144/ps5-react
 | Component | Where | License |
 | --- | --- | --- |
 | PS5 React runtime and QuickJS | the title's `eboot.bin`; its own notices are in the title's `notices/` | GPL-3.0-or-later with the PS5 React attribution term; MIT |
-| Playden's Steam client (sign-in, app info, depot download), from [leolobato/playden-ps5](https://github.com/leolobato/playden-ps5) commit 99e7d17, ported | `engine/playden/` | GPL-3.0-or-later; `content_language.*` and `title_allow_list.h` MIT |
+| Playden's Steam client (sign-in, app info, depot download), from [leolobato/playden-ps5](https://github.com/leolobato/playden-ps5) commit 99e7d17, ported; its Steam online handoff, Valve client install and zip reader from commit ff49202 | `engine/playden/` | GPL-3.0-or-later; `content_language.*` and `title_allow_list.h` MIT |
+| Playden's Steam host (`steam.exe`), from [leolobato/playden-ps5](https://github.com/leolobato/playden-ps5) commit ff49202 `tools/steam-host`, with its files in the game's bottle under `C:\ghostvr` | `engine/steam-host/`, shipped as `data/kit/steam-host.exe` | GPL-3.0-or-later |
+| miniz 3.0.2 (Rich Geldreich, RAD Game Tools, Valve Software) | `engine/playden/third_party/miniz/` | MIT |
 | QR Code generator library, Copyright (c) Project Nayuki | `engine/playden/` | MIT |
 | LZMA SDK 24.09 (Igor Pavlov) | `engine/playden/` | public domain |
 | zstd 1.5.6 headers (Meta Platforms) | `engine/playden/` | BSD-3-Clause |
@@ -21,6 +23,8 @@ https://github.com/half144/ps5-react
 | jxrlib, the JPEG XR codec (Copyright © Microsoft Corp.) | `engine/third_party/jxrlib/` | BSD-2-Clause |
 | Mozilla's CA certificate list (2026-09-25) | `data/kit/cacert.pem` | MPL-2.0 (notice in the file) |
 | Noto Emoji, Noto Sans Symbols 2, Inter | the title's `fonts/` | SIL Open Font License 1.1 |
+
+Steam online downloads Valve's Steam client from Valve on the player's console (client-update.akamai.steamstatic.com). Ghost VR doesn't ship any of Valve's files.
 
 ## TGOVR (`tgovr.elf`)
 
@@ -40,9 +44,9 @@ console from its own firmware the first time TGOVR runs.
 
 | Component | License |
 | --- | --- |
-| [prospero-win](https://github.com/mpereiraesaa/prospero-win) by mpereiraesaa, as Playden's fork [leolobato/prospero-win](https://github.com/leolobato/prospero-win) commit 5bd69cc (on v0.3.0): the tile's `eboot.bin`, rebuilt from that source with `pc/vrtitle/patches/0001-prospero-win-vr-title.patch` | GPL-3.0 |
+| [prospero-win](https://github.com/mpereiraesaa/prospero-win) by mpereiraesaa, as Playden's fork [leolobato/prospero-win](https://github.com/leolobato/prospero-win) commit d9c00be: the tile's `eboot.bin` and `bdj.elf` (the second process for Steam online), rebuilt from that source with `pc/vrtitle/patches/0001-prospero-win-vr-title.patch` and `0003-steam-online.patch` | GPL-3.0 |
 | [PS5-Lapy-JB-Daemon](https://github.com/mpereiraesaa/PS5-Lapy-JB-Daemon) (Copyright (c) 2026 Arksama, Team PHU), as in Playden's `third_party` (commit 66ab4f1), built for the `FAKE79` title rule | MIT |
-| prospero-win's `libc.prx` from Playden's runtime kit 0.21 | as in that kit |
+| prospero-win's `libc.prx` from Playden's runtime kit 0.28 | as in that kit |
 
 ## The PC runtime (`runtime-kit021-*.zip`; `runtime-pw020-*.zip` and `runtime-kit012-*.zip` on v0.9.0-beta)
 

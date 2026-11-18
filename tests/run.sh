@@ -191,6 +191,7 @@ node --no-warnings tests/app/test_detect.mjs || fail=1
 node --no-warnings tests/app/test_tiles.mjs || fail=1
 node --no-warnings tests/app/test_picture.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_entry.mjs || fail=1
+node --no-warnings tests/app/test_steamonline.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_reports.mjs || fail=1
 node --no-warnings tests/app/test_tgovr.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_titlemods.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1

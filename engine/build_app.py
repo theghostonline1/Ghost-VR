@@ -54,7 +54,7 @@ def steam_objects(flags, env, logs):
     names = (PLAYDEN / 'FILES').read_text().split()
     sources = [PLAYDEN / name for name in names if name.startswith('src/') and name.endswith('.cpp')]
     sources += [PLAYDEN / 'src/platform/ps5/file_shims.c', PLAYDEN / 'third_party/lzma-sdk/LzmaDec.c',
-                PLAYDEN / 'third_party/qrcodegen/qrcodegen.c',
+                PLAYDEN / 'third_party/qrcodegen/qrcodegen.c', PLAYDEN / 'third_party/miniz/miniz.c',
                 ENGINE / 'playden_compat/password_crypto.cpp', ENGINE / 'gv_steam.cpp',
                 ENGINE / 'gv_showcase.cpp']
     headers = [path for root in (PLAYDEN, ENGINE / 'playden_compat') for path in root.rglob('*.h')]
@@ -64,7 +64,7 @@ def steam_objects(flags, env, logs):
     includes = ['-w', '-ffunction-sections', '-fdata-sections', '-DPLAYDEN_PLATFORM_PS5=1', '-DZSTD_DISABLE_ASM=1', '-I', str(ENGINE), '-I', str(PLAYDEN / 'src'),
                 '-I', str(ENGINE / 'playden_compat'), '-I', str(PLAYDEN / 'third_party/lzma-sdk'),
                 '-I', str(PLAYDEN / 'third_party/zstd'), '-I', str(PLAYDEN / 'third_party/stb'),
-                '-I', str(PLAYDEN / 'third_party/qrcodegen')]
+                '-I', str(PLAYDEN / 'third_party/qrcodegen'), '-I', str(PLAYDEN / 'third_party/miniz')]
 
     def build(source):
         out = OBJECTS / f'{source.relative_to(ENGINE).as_posix().replace("/", "_")}.o'

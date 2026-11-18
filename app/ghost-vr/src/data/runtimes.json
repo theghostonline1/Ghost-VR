@@ -51,5 +51,8 @@
     "url": "https://theghostonline.dev/theghostonline/Ghost-VR/releases/download/v0.9.14-beta/venture-0201-gv4-1.zip"
    }
   ]
- }
+ },
+ "helper": [
+  "kit028"
+ ]
 }

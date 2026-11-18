@@ -32,6 +32,7 @@ import {ALWAYS_SENT, INSTALL_PROBLEM, LOG_ABOUT, PROBLEMS, REPORTS_PAGE, collect
 import {showToast} from '../app/events.js';
 import {CLIENT_NAME, ensurePin, setStreams, streams} from '../data/remote.js';
 import {nextPictureSize, pictureLabel, pictureScale, pictureSize} from '../data/picture.js';
+import {entryTextOf, isOnline, onlineBlocker, onlineFeature, setOnline} from '../data/steamonline.js';
 import {placeCaptureHelper} from '../data/tiles.js';
 import {factsOf} from './home.jsx';
 import {ShowcasePanel} from './showcase.jsx';
@@ -399,9 +400,9 @@ export function GameScreen({params, hide, covered}) {
   const [sure, setSure] = useState(false);
   const play = useCallback(async () => {
     try {
-      await launch(game);
+      const online = await launch(game);
       playLaunch(launchSound);
-      showToast(`Starting ${game.n}`);
+      showToast(online || `Starting ${game.n}`, online ? {error: true} : undefined);
     } catch (error) {
       showToast(error.message, {error: true});
     }
@@ -484,6 +485,28 @@ export function GameScreen({params, hide, covered}) {
           const next = nextPictureSize(info.tile);
           setStreamTick(tick => tick + 1);
           showToast(next ? `${game.n} renders ${pictureSize(next)} per eye from its next start` : `Ghost VR picks ${game.n}’s picture size again from its next start`);
+        } catch (error) {
+          showToast(error.message, {error: true});
+        }
+      }} />);
+  }
+  // Steam online (G3, data/steamonline.js): Valve's own Steam client beside the game instead of the offline emulator.
+  // Offered only with features.txt's online-steam line, for a PC game whose copy names its Steam app.
+  if (info?.tile && !job && pc && game.t !== 'quest' && onlineFeature()) {
+    const online = streamTick >= 0 && isOnline(game);
+    buttons.push(<Button key="steam-online" focusKey="act-steam-online" icon="globe" label={online ? 'Steam: online' : 'Steam: offline'}
+      onPress={() => {
+        try {
+          if (online) {
+            setOnline(game, false);
+            showToast(`${game.n} uses Steam offline again from its next start`);
+          } else {
+            const why = onlineBlocker(game, info, entryTextOf(info.tile));
+            if (why) throw new Error(why);
+            setOnline(game, true);
+            showToast(`${game.n} starts with Steam online (experimental): your Steam session is in the game\u2019s own folder while it runs`);
+          }
+          setStreamTick(tick => tick + 1);
         } catch (error) {
           showToast(error.message, {error: true});
         }
@@ -581,6 +604,7 @@ export function GameScreen({params, hide, covered}) {
             {info?.steamstub ? <Text numberOfLines={3} className="font-mid text-[15px] text-warn">{info.source === 'steam'
               ? 'This copy is wrapped in Steam’s DRM, which needs the Steam client running, so it closes as it starts. Ghost VR couldn’t unwrap it: press Report a problem so the log comes to us.'
               : 'This copy is wrapped in Steam’s DRM, which needs the Steam client running, so it closes as it starts. Sign in to Steam in Ghost VR with the account that owns the game, and Ghost VR unwraps your copy.'}</Text> : null}
+            {info?.steamstub && onlineFeature() && !isOnline(game) ? <Text numberOfLines={2} className="font-mid text-[15px] text-soft">Or set Steam: online (experimental): Valve’s own Steam client then runs beside the game, as on a PC.</Text> : null}
             {info?.unwrapped ? <Text numberOfLines={2} className="font-mid text-[15px] text-soft">Ghost VR unwrapped Steam’s DRM on your own copy so it runs without the Steam client.</Text> : null}
             {game.x?.length ? <Text numberOfLines={2} className="font-mid text-[15px] text-soft">
               {`VR mod: ${game.x.map(([name, author]) => (author ? `${name} by ${author}` : name)).join(', ')}`}

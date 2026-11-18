@@ -9,22 +9,27 @@ import {ON_CONSOLE, installInfo} from './console.js';
 import {DATA_DIR, markPlayed, note} from './state.js';
 import {tool} from './engine.js';
 import {SFPC_TITLE, installStreamFromPc} from './tiles.js';
+import {prepareOnline} from './steamonline.js';
 
 const APP_TITLE = 'PPSA99480';
 
-/** Resolves when the console accepted the launch; rejects with a message to show. */
-export async function launch(game) {
+/** Resolves when the console accepted the launch (with a note to show, or ''); rejects with a message to show.
+ * A game set to Steam online gets Valve's client and its session first (steamonline.js prepareOnline). */
+export async function launch(game, progress = () => {}) {
   const info = installInfo(game);
   if (!info) throw new Error(`${game.n} isn’t on this console`);
   if (ON_CONSOLE) {
     if (info.kind === 'ps4') throw new Error('Start PS4 games from Home, with TGOVR running');
     const title = info.kind === 'ps5' ? info.id : info.tile;
     if (!title) throw new Error(`${game.n} has no Home tile yet`);
+    const online = info.kind === 'pc' ? await prepareOnline(game, progress) : '';
     markPlayed(game.k);
+    if (online) note(`launch ${title}: ${online}`);
     await tool('launch', {title, wait: APP_TITLE}, {onReady: () => BackHandler.exitApp()});
-    return;
+    return online;
   }
   markPlayed(game.k);
+  return info.kind === 'pc' ? prepareOnline(game, progress) : '';
 }
 
 /** TGOVR's state for the game page: 'running', 'stopped' or 'unknown' (no engine). */

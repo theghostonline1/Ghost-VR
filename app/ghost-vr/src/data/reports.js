@@ -344,6 +344,11 @@ function pcLogs(entry) {
     if (!logs['opencomposite.log']) add('opencomposite.log', `${exeDir}/opencomposite.log`);
     add('unreal.log', newestIn(`${user}/AppData/Local`, 'Saved/Logs', /\.log$/i));
   }
+  // Steam online (G3, steamonline.js): Ghost VR's steam.exe logs each step in the game's bottle (handoff read, client
+  // checked, sign-in, ownership, ready; never a token, account or SteamID) and the title keeps the second process's
+  // Wine messages in its library root, one file for every game, so that one only goes with a game set to online.
+  if (profile) add('steam-host.log', `${PREFIXES}/${profile}/drive_c/ghostvr/steam-host.log`, 64 * 1024);
+  if (iniValue(entry, 'steam') === 'online') add('helper-wine.log', '/data/prospero-win/helper-wine.log');
   // Unreal by its project name (the folder above Binaries/): no report has ever carried unreal.log through the
   // folder search above, and Moss VR (report 238) ended on an empty "Fatal error!" box with nothing else to read.
   // A shipped game writes Saved/ under the user's AppData/Local/<Project> or, run from its own folder, next to

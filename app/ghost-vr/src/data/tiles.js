@@ -13,7 +13,7 @@ import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';
 import {coverOf, loadHero} from '../art.js';
 import {typeOf} from '../theme.js';
 import {DATA_DIR, note, prefs} from './state.js';
-import {makeEntry, entryIni, paramJson, gameData, programHome, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,
+import {makeEntry, entryIni, paramJson, withSteamOnline, gameData, programHome, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,
   DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV} from './entry.js';
 import {tool} from './engine.js';
 import {gameBySteam, gameByKey} from '../catalog/index.js';
@@ -21,6 +21,7 @@ import {UEVR_PROFILE, withTopSettings} from './uevr.js';
 import {STREAM_ENV, streams, streamingGames} from './remote.js';
 import {pictureScale, withPictureScale} from './picture.js';
 import RELEASE from './runtimes.json';
+import {isOnline, sweepOnline} from './steamonline.js';
 
 const ON_CONSOLE = Platform.OS === 'ps5';
 export const HOMEBREW = ON_CONSOLE ? '/data/homebrew' : `${DATA_DIR}/homebrew`;
@@ -104,7 +105,7 @@ async function freeTitle() {
   throw new Error('Every Ghost VR tile number is in use');
 }
 
-const gameTitles = () => names(GAMES).filter(name => /^FAKE79\d{3}$/.test(name));
+export const gameTitles = () => names(GAMES).filter(name => /^FAKE79\d{3}$/.test(name));
 
 // --- publish -------------------------------------------------------------------------------------
 
@@ -697,7 +698,8 @@ export async function applyRuntimeFix() {
     note(`backgrounds: ${error?.message || error}`);
   }
   for (const [what, step] of [['profiles.lst', () => listTilesInIndex()], ['winedebug', () => refreshWinedebug()], ['dxvk', () => refreshDxvk()],
-    ['overrides', () => refreshOverrides()], ['sound', () => refreshSound()], ['launch', () => refreshLaunchArgs()], ['settings', () => refreshSettings()], ['program home', () => refreshProgramHome()]]) {
+    ['overrides', () => refreshOverrides()], ['sound', () => refreshSound()], ['launch', () => refreshLaunchArgs()], ['settings', () => refreshSettings()], ['program home', () => refreshProgramHome()],
+    ['steam online', () => sweepOnline(gameTitles())]]) {
     try {
       step();
     } catch (error) {
@@ -834,7 +836,8 @@ async function buildTile(game, record, title, progress) {
   // Stream to headset (remote.js) and the picture size (picture.js) are the player's: a tile made again keeps them.
   const streaming = streams(title);
   const scale = pictureScale(title);
-  const entry = makeEntry(game, {...record, tile: title}, RUNTIMES);
+  // Steam online (steamonline.js) is the player's too: a tile made again keeps it.
+  const entry = withSteamOnline(makeEntry(game, {...record, tile: title}, RUNTIMES), isOnline(game));
   if ((prefs.tvSound || streaming) && !entry.env.includes(TV_SOUND)) entry.env = [...entry.env, TV_SOUND];
   // First in [env]: the shell keeps at most 12 lines and drops the rest.
   if (streaming && !entry.env.includes(STREAM_ENV)) entry.env = [STREAM_ENV, ...entry.env];

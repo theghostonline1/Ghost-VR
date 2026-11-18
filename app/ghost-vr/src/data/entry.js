@@ -59,6 +59,24 @@ const COMMON_ENV = ['MESA_VK_WSI_HEADLESS_SWAPCHAIN=true', DXVK_ENV];
 // (a 384 GiB guest arena below 1 TiB, the Quest session 11-08).
 export const RUNTIME = {refw: 'pw020', quest: 'kit012', default: RELEASE.current || 'kit012'};
 
+// G3, Steam online (research/13-steam-host-g3.md): Valve's own Steam client, signed in as the player, runs beside the
+// game in a second process of the game's title on the same Wine server, as Playden's Steam features = Online
+// (experimental). The title starts Ghost VR's steam.exe (engine/steam-host, Playden's host) from the profile's
+// [helper] section and holds the game until it writes the ready file (signed in and the game owned) or 60 s pass.
+// Only runtimes whose Wine and shell can run a second process (prospero-win 1011-1015 and the shell's bdj.elf, Playden's
+// kit capability helper-process) take it: runtimes.json `helper`. Everything else stays on gbe_fork, offline.
+export const STEAM_HOST = {program: 'Z:\\data\\ghostvr\\steam-client\\client\\steam.exe', ready: 'ghostvr/steam-host.ready', wait: 60};
+export const HELPER_RUNTIMES = Array.isArray(RELEASE.helper) ? RELEASE.helper : [];
+export const runsHelper = runtime => HELPER_RUNTIMES.includes(runtime);
+
+/** The entry with Steam online on or off: `steam = online` (the shell puts the game's own steam_api back in place of
+ * gbe_fork and writes steam_appid.txt) and the [helper] that starts the Steam host. Off is the entry as made. A runtime
+ * that can't run a helper never gets it. */
+export function withSteamOnline(entry, on) {
+  const online = Boolean(on && entry.steam_appid && entry.method !== 'quest' && runsHelper(entry.runtime));
+  return {...entry, steam: online ? 'online' : '', helper: online ? STEAM_HOST : null};
+}
+
 // Quest games run in Venture (github.com/Villagers654/Venture, GPL-3.0), patched for the console
 // (quest/: its guest arena, the jitmap shim, the APK's Java converted in the game's JVM), shared by
 // every Quest tile the way Wine is: <data>/runtime/<VENTURE>, from runtimes.json like the PC runtime.
@@ -126,6 +144,30 @@ export function makeEntry(game, found, runtimes = '/data/ghostvr/runtime') {
   return entry;
 }
 
+/** An existing tile's entry.ini with Steam online on or off, the rest of its text left as it is (other refreshes
+ * changed lines since it was made): the `steam` line and the [helper] section. */
+export function steamOnlineIni(text, on) {
+  const lines = String(text || '').replace(/\n+$/, '').split('\n');
+  const out = [];
+  let section = '';
+  for (const line of lines) {
+    const head = /^\[([^\]]*)\]/.exec(line);
+    if (head) section = head[1];
+    if (section === 'helper') continue;
+    if (section === 'game' && /^steam[ \t]*=/.test(line)) continue;
+    out.push(line);
+  }
+  while (out.length && out[out.length - 1] === '') out.pop();
+  const value = key => new RegExp(`^${key}[ \\t]*=[ \\t]*(.*)$`, 'm').exec(text || '')?.[1]?.trim() || '';
+  const entry = withSteamOnline({steam_appid: value('steam_appid'), method: value('method'), runtime: value('runtime')}, on);
+  if (entry.steam) {
+    const at = out.findIndex(line => /^dlc_prefix[ \t]*=/.test(line));
+    out.splice(at >= 0 ? at + 1 : out.length, 0, `steam = ${entry.steam}`);
+    out.push('', '[helper]', ...['program', 'ready', 'wait'].map(key => `${key} = ${entry.helper[key]}`));
+  }
+  return `${out.join('\n')}\n`;
+}
+
 const clean = value => String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
 
 /** The ini text; the shell's reader takes one "key = value" per line, in sections. */
@@ -135,11 +177,16 @@ export function entryIni(entry) {
     'graphics', 'winedebug', 'steam_appid', 'steam_dir', 'dlc_prefix']) {
     lines.push(`${key} = ${clean(entry[key])}`);
   }
+  if (entry.steam) lines.push(`steam = ${clean(entry.steam)}`);
   lines.push('', '[env]', ...entry.env.map(clean));
   lines.push('', '[settings]', ...entry.settings.map(clean));
   if (entry.addon) {
     lines.push('', '[addon]');
     for (const key of ['dir', 'mark', 'name', 'kit']) lines.push(`${key} = ${clean(entry.addon[key])}`);
+  }
+  if (entry.helper) {
+    lines.push('', '[helper]');
+    for (const key of ['program', 'ready', 'wait']) lines.push(`${key} = ${clean(entry.helper[key])}`);
   }
   return `${lines.join('\n')}\n`;
 }

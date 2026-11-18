@@ -15,7 +15,8 @@ import {Hints} from '../../ui.jsx';
 import {GAMES, BUILT} from '../catalog/index.js';
 import {addCustomGame, getState, setPref, subscribe} from '../data/state.js';
 import {askText} from './keyboard.jsx';
-import {osdOn, refreshSound, setOsd} from '../data/tiles.js';
+import {gameTitles, osdOn, refreshSound, setOsd} from '../data/tiles.js';
+import {clearAllSignIns, onlineFeature} from '../data/steamonline.js';
 import {handsOn, setHands, setTgovrAutoload, tgovrAutoload} from '../data/tgovr.js';
 import {chooseDrive, drives, preferredDrive} from '../data/drives.js';
 import {signOutSteam, steamState, subscribeSteam} from '../data/steam.js';
@@ -190,11 +191,33 @@ export function SettingsScreen({hide, covered}) {
     pc: [
       steam.signedIn ? (
         <Row key="steam" width={W} icon="person" label={`Steam: signed in as ${steam.account}`} detail="Press to sign out of Steam on this console"
-          focusKey="set-steam" onPress={() => { signOutSteam(); showToast('Signed out of Steam'); }} />
+          focusKey="set-steam" onPress={() => {
+            signOutSteam();
+            // Steam online (G3): a sign-out also takes the account out of every game's bottle and Valve's client folder.
+            if (onlineFeature()) clearAllSignIns(gameTitles());
+            showToast('Signed out of Steam');
+          }} />
       ) : (
         <Row key="steam" width={W} icon="person" label="Sign in to Steam" detail="With the Steam app on your phone" focusKey="set-steam"
           onPress={() => nav.push('add', {mode: 'steam'})} />
       ),
+      // Steam online (G3, features.txt online-steam): Playden's three choices for Valve's client beside a game.
+      ...(onlineFeature() ? [
+        <Row key="steam-keep" width={W} icon="home" label="Steam online: sign in from Home too"
+          detail="Off: a game set to Steam online signs in when you start it here. On: also from the PS5 Home screen, and your Steam session stays in that game's folder"
+          on={!!prefs.steamKeep} focusKey="set-steam-keep" onPress={() => {
+            const on = !prefs.steamKeep;
+            setPref('steamKeep', on);
+            if (!on) clearAllSignIns(gameTitles());
+            showToast(on ? 'From the next Play, Steam online games sign in from Home too' : 'Steam online games sign in only when started here');
+          }} />,
+        <Row key="steam-notice" width={W} icon="person" label="Steam online: say who's signed in"
+          detail="When a game set to Steam online starts: Online on Steam as your name" on={prefs.steamNotice !== false}
+          focusKey="set-steam-notice" onPress={() => setPref('steamNotice', prefs.steamNotice === false)} />,
+        <Row key="steam-invisible" width={W} icon="globe" label="Steam online: appear offline"
+          detail="Friends see you offline while you play a game set to Steam online" on={!!prefs.steamInvisible}
+          focusKey="set-steam-invisible" onPress={() => setPref('steamInvisible', !prefs.steamInvisible)} />,
+      ] : []),
       <Row key="tvsound" width={W} icon="audio" label="Game sound on the TV too" detail="Off: only in the headset (or the controller with nothing plugged in)" on={!!prefs.tvSound}
         focusKey="set-tvsound" onPress={() => {
           const on = !prefs.tvSound;

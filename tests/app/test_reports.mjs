@@ -200,6 +200,18 @@ expect('it keeps the run\'s start and end, and the other logs whole', sent.logs[
   sent.logs['agent.log'].endsWith(longRun.slice(-40)) && sent.logs['note.txt'] === 'no voice' && sent.logs['context.txt'] === 'app 0.9.10');
 expect('a small report goes as it is', reportBody({key: 'x'}, {'a.log': 'hello'}) === JSON.stringify({key: 'x', logs: {'a.log': 'hello'}}));
 
+// Steam online (G3): the host's own log from the game's bottle, and the second process's Wine log only for a game set
+// to online (the title keeps one for every game in its library root).
+put('data/prospero-win/prefixes/fake79005/drive_c/ghostvr/steam-host.log', 'start: ghostvr-steam-host pid=40\nlogon: signed in\nready: ok');
+put('data/prospero-win/helper-wine.log', 'helper: wine started headless');
+const offline = collectLogs({k: 'steam:5', t: 'openvr'}).logs || {};
+expect('Steam online: the host\'s log from the bottle', offline['steam-host.log']?.includes('ready: ok'));
+expect('Steam online: no shared helper Wine log for a game not set to online', !('helper-wine.log' in offline));
+put('data/ghostvr/games/FAKE79005/entry.ini', '[game]\nprofile = fake79005\ndir = /data/pcvr/Five\nexe = five.exe\nsteam = online\n');
+const online = collectLogs({k: 'steam:5', t: 'openvr'}).logs || {};
+expect('Steam online: the helper\'s Wine log goes with a game set to online', online['helper-wine.log']?.includes('wine started headless'));
+expect('Steam online: nothing from another bottle', !('steam-host.log' in (collectLogs({k: 'steam:450390', t: 'openvr'}).logs || {})));
+
 rmSync(temp, {recursive: true, force: true});
 console.log(failed ? `reports: ${failed} failed` : 'reports: all passed');
 process.exit(failed ? 1 : 0);

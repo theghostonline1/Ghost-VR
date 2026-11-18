@@ -58,6 +58,11 @@ done < pc/winebus/replaces.txt
 ( cd "$fix" && zip -qr9X "$OLDPWD/$kit/runtime-fix.zip" win ntdll capture winebus )
 rm -rf "$fix"
 [[ -f engine/out/gv-tool.elf ]] && cp engine/out/gv-tool.elf "$kit/"
+# G3: Ghost VR's Steam host (engine/steam-host, Playden's with C:\ghostvr paths), copied beside Valve's client by the
+# app (gv_steam.cpp steam.client.unpack). Reproducible: its hash is pinned in engine/playden/src/runtime/steam_host.h.
+host_sha=$(sh engine/steam-host/build.sh)
+grep -q "\"$host_sha\"" engine/playden/src/runtime/steam_host.h || { echo "steam-host.exe $host_sha is not steam_host.h's" >&2; exit 1; }
+cp engine/out/steam-host/steam.exe "$kit/steam-host.exe"
 # Mozilla's CA list, the date and hash Playden pins, for Steam's TLS (gv_steam.cpp).
 ca=$kit/cacert.pem
 ca_hash=a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505

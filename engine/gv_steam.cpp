@@ -13,6 +13,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <ctime>
 #include <memory>
 #include <mutex>
@@ -35,6 +36,10 @@
 #include "steam/local_session_repository.h"
 #include "steam/service.h"
 #include "steam/session_vault.h"
+#include "runtime/artifact_hash.h"
+#include "runtime/online_session.h"
+#include "runtime/steam_client_install.h"
+#include "runtime/steam_host.h"
 
 namespace gv_steam {
 namespace {
@@ -43,6 +48,10 @@ namespace steam = playden::steam;
 
 std::string root_dir = "/data/ghostvr/steam";
 std::string ca_file = "/app0/data/kit/cacert.pem";
+// G3 (research/13): the games' bottles, Valve's client folder and Ghost VR's steam.exe in the kit.
+std::string prefixes_dir = "/data/prospero-win/prefixes";
+std::string client_dir = playden::runtime::kSteamClientFolder;
+std::string host_exe = "/app0/data/kit/steam-host.exe";
 
 // steam.log: the steps and Steam's result codes. Never a token, an account or the QR link.
 std::mutex log_guard;
@@ -61,7 +70,8 @@ void log(const std::string &line) {
   std::fclose(file);
 }
 
-std::string quoted(const std::string &in) {
+// Named so std::quoted (ADL through <filesystem>) never takes its place.
+std::string json_text(const std::string &in) {
   std::string out = "\"";
   for (const unsigned char ch : in) {
     if (ch == '"' || ch == '\\') { out += '\\'; out += static_cast<char>(ch); }
@@ -71,7 +81,7 @@ std::string quoted(const std::string &in) {
   return out + "\"";
 }
 
-std::string error_reply(const std::string &text) { return "{\"error\":" + quoted(text) + "}"; }
+std::string error_reply(const std::string &text) { return "{\"error\":" + json_text(text) + "}"; }
 
 const char *auth_text(steam::AuthError error) {
   switch (error) {
@@ -243,7 +253,7 @@ void pump() {
 
 std::string status_reply() {
   return std::string("{\"signedIn\":") + (signed_in ? "true" : "false") + ",\"account\":" +
-         (account.empty() ? "null" : quoted(account)) + ",\"restoring\":" + (restoring ? "true" : "false") +
+         (account.empty() ? "null" : json_text(account)) + ",\"restoring\":" + (restoring ? "true" : "false") +
          ",\"offline\":" + (offline ? "true" : "false") + "}";
 }
 
@@ -281,7 +291,7 @@ std::string qr_poll() {
   pump();
   if (qr_finished) {
     qr_finished = false;
-    return "{\"done\":true,\"account\":" + quoted(account) + "}";
+    return "{\"done\":true,\"account\":" + json_text(account) + "}";
   }
   if (!qr_error.empty()) return error_reply(qr_error);
   if (qr_modules.empty()) return "{\"done\":false}";
@@ -450,8 +460,8 @@ bool write_launch(const playden::StoredSession &session, std::string *error) {
   FILE *file = std::fopen((install.path + "/" + kLaunchFile).c_str(), "w");
   if (!file) { *error = "Couldn't write the game's launch details."; return false; }
   // "type" also tells the app this file was written with the VR entry in mind (0.9.4).
-  std::fprintf(file, "{\"exe\":%s,\"args\":%s,\"cwd\":%s,\"type\":%s}\n", quoted(*exe).c_str(),
-               quoted(launch.arguments).c_str(), quoted(cwd.value_or("")).c_str(), quoted(launch.type).c_str());
+  std::fprintf(file, "{\"exe\":%s,\"args\":%s,\"cwd\":%s,\"type\":%s}\n", json_text(*exe).c_str(),
+               json_text(launch.arguments).c_str(), json_text(cwd.value_or("")).c_str(), json_text(launch.type).c_str());
   std::fclose(file);
   ::chmod((install.path + "/" + kLaunchFile).c_str(), 0666);
   return true;
@@ -593,11 +603,278 @@ std::string install_poll() {
     if (!install.error.empty()) return error_reply(install.error);
     return "{\"done\":true}";
   }
-  return "{\"done\":false,\"step\":" + quoted(install.step) + ",\"bytes\":" + std::to_string(install.bytes) +
+  return "{\"done\":false,\"step\":" + json_text(install.step) + ",\"bytes\":" + std::to_string(install.bytes) +
          ",\"total\":" + std::to_string(install.total) + "}";
 }
 
+// ---- G3: Valve's Steam client beside a game (research/13-steam-host-g3.md) ----
+// Ghost VR's own record of the client it installed: version and steamclient64.dll's SHA-256, in <root>, not in the
+// client folder (that one is open to everyone). The host loads the DLL only with this hash (the handoff carries it).
+std::string client_record_path() { return root_dir + "/steam-client.txt"; }
+
+bool safe_profile(const std::string &name) {
+  if (name.empty() || name.size() > 64) return false;
+  for (char c : name)
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
+  return true;
+}
+
+bool hex64(const std::string &text) {
+  if (text.size() != 64) return false;
+  for (char c : text)
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+  return true;
+}
+
+// "<version> <sha256>\n"; false when there is none or it is malformed.
+bool read_client_record(std::string *version, std::string *sha256) {
+  FILE *file = std::fopen(client_record_path().c_str(), "r");
+  if (!file) return false;
+  char line[160] = {};
+  const bool got = std::fgets(line, sizeof line, file) != nullptr;
+  std::fclose(file);
+  if (!got) return false;
+  std::string text(line);
+  while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+  const auto space = text.find(' ');
+  if (space == std::string::npos || space == 0) return false;
+  *version = text.substr(0, space);
+  *sha256 = text.substr(space + 1);
+  for (char c : *version)
+    if (c < '0' || c > '9') return false;
+  return hex64(*sha256);
+}
+
+bool write_client_record(const std::string &version, const std::string &sha256) {
+  const auto path = client_record_path();
+  const auto temporary = path + ".tmp";
+  const int fd = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+  if (fd < 0) return false;
+  const std::string text = version + " " + sha256 + "\n";
+  const bool wrote = ::write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size()) && ::fchmod(fd, 0600) == 0;
+  ::close(fd);
+  return wrote && ::rename(temporary.c_str(), path.c_str()) == 0;
+}
+
+std::string uint_field(const steam::json::Value *parsed, const char *name, std::uint64_t *out) {
+  const auto *field = parsed ? parsed->Find(name) : nullptr;
+  const auto value = field ? field->AsUint64() : std::nullopt;
+  if (!value) return std::string(name) + " is missing";
+  *out = *value;
+  return "";
+}
+
+bool bool_field(const steam::json::Value *parsed, const char *name) {
+  const auto *field = parsed ? parsed->Find(name) : nullptr;
+  return field && field->is_bool() && field->boolean();
+}
+
+std::string text_field(const steam::json::Value *parsed, const char *name) {
+  const auto *field = parsed ? parsed->Find(name) : nullptr;
+  return field && field->is_string() ? field->text() : std::string();
+}
+
+// steam.client.manifest {text}: Valve's steam_client_win64 manifest (fetched by the app) -> the package to download.
+std::string client_manifest(const std::string &args) {
+  const auto parsed = steam::json::Parse(args);
+  const auto manifest = playden::runtime::ParseSteamClientManifest(text_field(parsed ? &*parsed : nullptr, "text"));
+  if (!manifest) return error_reply("Valve's Steam client list couldn't be read.");
+  return "{\"version\":" + json_text(manifest->version) + ",\"file\":" + json_text(manifest->package.file) +
+         ",\"sha256\":" + json_text(manifest->package.sha256) + ",\"bytes\":" + std::to_string(manifest->package.bytes) +
+         ",\"url\":" + json_text(std::string(playden::runtime::kSteamClientCdn) + manifest->package.file) +
+         ",\"downloads\":" + json_text(std::filesystem::path(client_dir).parent_path().string() + "/downloads") + "}";
+}
+
+// steam.client.state: the version in the client folder with this kit's steam.exe (null when none is whole) and
+// Ghost VR's own record (what the handoff names).
+std::string client_state() {
+  const auto installed = playden::runtime::SteamClientInstalled(client_dir);
+  std::string version, sha256;
+  const bool recorded = read_client_record(&version, &sha256);
+  const auto host_hash = playden::runtime::HashArtifactFile(host_exe);
+  const bool hosted = host_hash.value_or("") == playden::runtime::kSteamHostSha256;
+  if (!hosted)
+    log("client state: steam-host.exe " + host_exe + (host_hash ? " is " + host_hash->substr(0, 16) + ", not the pinned host" : " unreadable"));
+  return "{\"installed\":" + (installed ? json_text(*installed) : std::string("null")) +
+         ",\"recorded\":" + (recorded ? json_text(version) : std::string("null")) +
+         ",\"ready\":" + (installed && recorded && *installed == version ? "true" : "false") +
+         ",\"host\":" + (hosted ? "true" : "false") + ",\"folder\":" + json_text(client_dir) + "}";
+}
+
+struct ClientUnpack {
+  bool running = false, done = false;
+  playden::runtime::SteamClientManifest manifest;
+  playden::runtime::SteamClientInstallResult result;
+} unpack;
+
+void *unpack_worker(void *) {
+  playden::runtime::SteamClientManifest manifest;
+  {
+    std::lock_guard<std::mutex> lock(guard);
+    manifest = unpack.manifest;
+  }
+  // No fetch: the app's downloader put the package in <client>/../downloads, SHA-256 checked; Playden's installer
+  // checks it again, unpacks it beside the folder, leaves out Valve's crash reporter and renames it into place.
+  auto result = playden::runtime::InstallSteamClient(client_dir, host_exe, {}, manifest);
+  if (result.result == "installed" && !write_client_record(result.version, result.client_dll_sha256)) {
+    result.result = "failed";
+    result.detail = "couldn't keep the client's record";
+  }
+  if (result.result == "already") {
+    std::string version, sha256;
+    if (!read_client_record(&version, &sha256) || version != result.version) {
+      // A whole folder without our record (another Ghost VR, a restore): put it in again so the record is ours.
+      result = playden::runtime::InstallSteamClient(client_dir, host_exe, {}, manifest, true);
+      if (result.result == "installed" && !write_client_record(result.version, result.client_dll_sha256)) {
+        result.result = "failed";
+        result.detail = "couldn't keep the client's record";
+      }
+    }
+  }
+  log("client unpack version=" + manifest.version + " result=" + result.result + " files=" + std::to_string(result.files) +
+      (result.detail.empty() ? "" : " detail=" + result.detail));
+  std::lock_guard<std::mutex> lock(guard);
+  unpack.result = result;
+  unpack.running = false;
+  unpack.done = true;
+  return nullptr;
+}
+
+// steam.client.unpack.start {version, file, sha256, bytes}
+std::string client_unpack_start(const std::string &args) {
+  const auto parsed = steam::json::Parse(args);
+  const auto *root = parsed ? &*parsed : nullptr;
+  playden::runtime::SteamClientManifest manifest;
+  manifest.version = text_field(root, "version");
+  manifest.package.file = text_field(root, "file");
+  manifest.package.sha256 = text_field(root, "sha256");
+  std::uint64_t bytes = 0;
+  if (!uint_field(root, "bytes", &bytes).empty() || manifest.version.empty() || !hex64(manifest.package.sha256) ||
+      manifest.package.file.empty() || manifest.package.file.find_first_of("/\\") != std::string::npos ||
+      manifest.package.file.find("..") != std::string::npos)
+    return error_reply("That isn't Valve's Steam client package.");
+  manifest.package.bytes = bytes;
+  std::lock_guard<std::mutex> lock(guard);
+  if (unpack.running) return error_reply("Valve's Steam client is already being put in place.");
+  unpack = ClientUnpack{};
+  unpack.manifest = manifest;
+  unpack.running = true;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, 2 * 1024 * 1024);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  pthread_t thread;
+  const int started = pthread_create(&thread, &attr, unpack_worker, nullptr);
+  pthread_attr_destroy(&attr);
+  if (started != 0) {
+    unpack.running = false;
+    return error_reply("No thread for the Steam client.");
+  }
+  return "{}";
+}
+
+std::string client_unpack_poll() {
+  std::lock_guard<std::mutex> lock(guard);
+  if (!unpack.done) return "{\"done\":false}";
+  if (unpack.result.result == "failed") return error_reply("Valve's Steam client couldn't be put in place: " + unpack.result.detail);
+  return "{\"done\":true,\"version\":" + json_text(unpack.result.version) + ",\"files\":" +
+         std::to_string(unpack.result.files) + "}";
+}
+
+// steam.online.write {profile, appid, keep, notice, invisible, adaptersOff, verbose}: the signed-in account's session
+// for the Steam host, into the game's bottle (<prefixes>/<profile>/drive_c/ghostvr/online-session.txt, 0600). Its token
+// never reaches JavaScript, a log or the game's folder.
+std::string online_write(const std::string &args) {
+  const auto parsed = steam::json::Parse(args);
+  const auto *root = parsed ? &*parsed : nullptr;
+  const auto profile = text_field(root, "profile");
+  std::uint64_t app = 0;
+  if (!safe_profile(profile) || !uint_field(root, "appid", &app).empty() || !app || app > 0xffffffffu)
+    return error_reply("That game can't use Steam online.");
+  std::string version, sha256;
+  if (!read_client_record(&version, &sha256) || playden::runtime::SteamClientInstalled(client_dir) != version)
+    return error_reply("Valve's Steam client isn't on the console yet.");
+  auto loaded = get().install_sessions.Load();
+  // The stored session's copy of the token is wiped on every way out, as Playden's handoff does.
+  struct Wipe {
+    decltype(loaded) &held;
+    ~Wipe() {
+      if (held.ok() && held.value()) {
+        steam::ZeroizeSecret(held.value()->refresh_token);
+        steam::ZeroizeSecret(held.value()->access_token);
+      }
+    }
+  } wipe{loaded};
+  if (!loaded.ok() || !loaded.value() || loaded.value()->refresh_token.empty() || !loaded.value()->steam_id)
+    return error_reply("Sign in to Steam first.");
+  const auto prefix = std::filesystem::path(prefixes_dir) / profile;
+  struct stat drive {};
+  if (::stat((prefix / "drive_c").c_str(), &drive) != 0 || !S_ISDIR(drive.st_mode))
+    return error_reply("Start the game once first: its Windows folder isn't made yet.");
+  playden::runtime::OnlineSession session;
+  session.app_id = static_cast<std::uint32_t>(app);
+  session.steam_id = loaded.value()->steam_id;
+  session.account_name = loaded.value()->account_name;
+  session.refresh_token = loaded.value()->refresh_token;
+  session.cell_id = loaded.value()->cell_id.value_or(0);
+  // As Playden fills it (homebrew/ps5.cpp): the host doesn't use these, Valve's client has its own; a login ID that
+  // isn't the app's own, so neither CM logon replaces the other.
+  const auto device = steam::MakeDeviceIdentity(steam::LoadOrCreateDeviceSeed(get().storage));
+  session.machine_name = device.machine_name;
+  session.machine_id = device.machine_id;
+  session.login_id = playden::runtime::BridgeLoginId(device.login_id);
+  session.keep = bool_field(root, "keep");
+  // Not kept for the Home screen: the sign-in Valve's client saved at an earlier start goes first (its token in the
+  // bottle, its account list in the client folder), as Playden does for "At each Play": the host then signs in only
+  // with this handoff, and nothing that can sign the account in stays behind once the game ends but the client's own
+  // copy from this run (removed at the app's next start, steamonline.js sweepOnline).
+  bool saved_removed = false;
+  if (!session.keep) {
+    (void)playden::runtime::RemoveSteamClientBottleSignIn(prefix, &saved_removed);
+    (void)playden::runtime::RemoveSteamClientSignIn(client_dir);
+  }
+  session.client_sha256 = sha256;
+  session.invisible = bool_field(root, "invisible");
+  session.adapters_off = bool_field(root, "adaptersOff");
+  session.notice = bool_field(root, "notice");
+  const bool wrote = playden::runtime::WriteOnlineSession(prefix, session);
+  std::fill(session.refresh_token.begin(), session.refresh_token.end(), '\0');
+  const bool notify = playden::runtime::SetHostNotify(prefix, bool_field(root, "verbose"));
+  log("online write profile=" + profile + " app=" + std::to_string(app) + " keep=" + (session.keep ? "1" : "0") +
+      " client=" + version + " result=" + (wrote ? "ok" : "failed") + (notify ? "" : " notify=failed") +
+      (saved_removed ? " saved=removed" : ""));
+  if (!wrote) return error_reply("Couldn't hand Steam's sign-in to the game.");
+  return "{\"written\":true,\"client\":" + json_text(version) + "}";
+}
+
+// steam.online.clear {profile}: the handoff, the one-launch file and the token Valve's client saved in the bottle.
+std::string online_clear(const std::string &args) {
+  const auto parsed = steam::json::Parse(args);
+  const auto profile = text_field(parsed ? &*parsed : nullptr, "profile");
+  if (!safe_profile(profile)) return error_reply("That game can't use Steam online.");
+  const auto prefix = std::filesystem::path(prefixes_dir) / profile;
+  bool removed = false;
+  const bool clean = playden::runtime::RemoveOnlineSignIn(prefix, &removed);
+  (void)playden::runtime::SetHostNotify(prefix, false);
+  if (removed || !clean) log("online clear profile=" + profile + " removed=" + (removed ? "1" : "0") + (clean ? "" : " left=1"));
+  return std::string("{\"removed\":") + (removed ? "true" : "false") + ",\"clean\":" + (clean ? "true" : "false") + "}";
+}
+
+// steam.client.signout: the account list Valve's client keeps in its folder (config.vdf, loginusers.vdf), shared by every
+// game; at a Steam sign-out and whenever no game keeps its sign-in for the Home screen.
+std::string client_signout() {
+  const bool clean = playden::runtime::RemoveSteamClientSignIn(client_dir);
+  if (!clean) log("client signout left=1");
+  return std::string("{\"clean\":") + (clean ? "true" : "false") + "}";
+}
+
 }  // namespace
+
+void configure_online(const std::string &prefixes, const std::string &client_folder, const std::string &host) {
+  if (!prefixes.empty()) prefixes_dir = prefixes;
+  if (!client_folder.empty()) client_dir = client_folder;
+  if (!host.empty()) host_exe = host;
+}
 
 void configure(const std::string &root, const std::string &ca_bundle, const std::string &note) {
   root_dir = root;
@@ -616,6 +893,13 @@ std::string call(const std::string &name, const std::string &args) {
   if (name == "steam.install.stop") { install.cancel = true; return "{}"; }
   if (name == "steam.owned.start") return owned_start();
   if (name == "steam.owned.poll") return owned_poll();
+  if (name == "steam.client.manifest") return client_manifest(args);
+  if (name == "steam.client.state") return client_state();
+  if (name == "steam.client.unpack.start") return client_unpack_start(args);
+  if (name == "steam.client.unpack.poll") return client_unpack_poll();
+  if (name == "steam.online.write") return online_write(args);
+  if (name == "steam.online.clear") return online_clear(args);
+  if (name == "steam.client.signout") return client_signout();
   return error_reply("Unknown call " + name);
 }
 

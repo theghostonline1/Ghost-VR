@@ -30,6 +30,8 @@ else
     git -C "$base" worktree add --quiet --detach "$root" "$rev"
     trap 'git -C "$base" worktree remove --force "$root"' EXIT
     git -C "$root" apply "$here/patches/0001-prospero-win-vr-title.patch"
+    # Steam online (G3): steam = online and the [helper] from entry.ini (needs prospero-win's [helper], 1011-1015).
+    [[ ! -f $root/native/pw_helper_child.c ]] || git -C "$root" apply "$here/patches/0003-steam-online.patch"
 fi
 foundation=$pcvr/refs/boilerplate-9c0b994
 export PS5_PAYLOAD_SDK=$pcvr/refs/sdk/ps5-payload-sdk
@@ -102,6 +104,23 @@ done
     --stub "$build/import-stubs/libSceAgc.so" --stub "$build/import-stubs/libSceAgcDriver.so" \
     --companion-sdk 0x08050001 --file-name eboot.elf
 "$tool" self --sign --in "$build/eboot.elf" --out "$out/eboot.bin" --magic 0x1D3D154F
+# The local process of a profile's [helper] (prospero-win native/pw_helper_child.c), as the revision's own
+# build_native.sh makes it: the title starts it as bdj.elf, for which the system skips its module preload, so it has
+# its own _start and links libkernel, the system C library and the module loader only (it loads libSceNet itself).
+if [[ -f $root/native/pw_helper_child.c ]]; then
+    child_objects=()
+    for source in native/pw_helper_child.c src/pw_wine_start.c wine/ps5/pw_wine_prx.c; do
+        object="$build/child_${source//\//_}.o"
+        "${cc[@]}" -std=c11 "${common[@]}" -fno-stack-protector -c "$root/$source" -o "$object"
+        child_objects+=("$object")
+    done
+    "$sdk/bin/prospero-lld" -T "$layout" --eh-frame-hdr -e _start -o "$build/bdj-pie.elf" "${child_objects[@]}" \
+        --as-needed "$sdk/target/lib/libkernel.so" "$sdk/target/lib/libSceLibcInternal.so" "$sdk/target/lib/libSceSysmodule.so"
+    "$tool" link --in "$build/bdj-pie.elf" --out "$build/bdj.elf" --stub-dir "$sdk/target/lib" --module-sdk 0x02000009 \
+        --companion-sdk 0x08050001 --file-name bdj.elf
+    "$tool" self --sign --in "$build/bdj.elf" --out "$out/bdj.elf" --magic 0x1D3D154F
+    shasum -a 256 "$out/bdj.elf"
+fi
 /opt/homebrew/opt/llvm@18/bin/llvm-readelf --dyn-syms "$build/llvm-pie.elf" |
     awk '$7 == "UND" { print $8 }' | sort -u > "$build/PW_DYNAMIC_IMPORTS.txt"
 ! grep -qx strcasestr "$build/PW_DYNAMIC_IMPORTS.txt" || { echo "strcasestr is banned" >&2; exit 2; }

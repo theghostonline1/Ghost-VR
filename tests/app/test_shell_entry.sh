@@ -13,6 +13,8 @@ tree=$work/pw
 git -C "$base" worktree add --quiet --detach "$tree" "$rev"
 trap 'git -C "$base" worktree remove --force "$tree"; rm -rf "$work"' EXIT
 git -C "$tree" apply "$repo/pc/vrtitle/patches/0001-prospero-win-vr-title.patch"
+# Steam online (G3) on a revision with prospero-win's [helper], as build_title.sh applies it
+[[ ! -f $tree/native/pw_helper_child.c ]] || git -C "$tree" apply "$repo/pc/vrtitle/patches/0003-steam-online.patch"
 
 # The block, from its opening #ifdef (the one before "One shell eboot serves every game's Home tile")
 # to the #endif before the helper exchange.
@@ -136,6 +138,70 @@ mv "$game/steam_api64.dll.orig" "$game/steam_api64.dll"
 "$work/harness" FAKE79000 "$work/none" > "$work/re7c.log"
 expect 'saved game keeps its DLL'      "grep -q ownsteamdll $game/steam_api64.dll"
 expect 'state 0 logged'                grep -q 'tile steam: state=0' "$work/re7c.log"
+
+# Steam online (G3, patch 0003): the game keeps its own Steam API (an earlier offline start swapped gbe_fork in), the
+# library and the game's folder get steam_appid.txt, and the profile's [helper] names the Steam host for the title.
+if grep -q tile_steam_online "$tree/native/wine64_main.c"; then
+    on="$root/pcvr/Portal 2"
+    mkdir -p "$on/bin/win64" "$root/games/FAKE79009"
+    printf 'exe' > "$on/portal2.exe"
+    printf 'GOLDBERG' > "$on/bin/win64/steam_api64.dll"
+    printf 'realsteam' > "$on/bin/win64/steam_api64.dll.orig"
+    online_entry() {
+        cat <<INI
+[game]
+id = FAKE79009
+profile = fake79009
+name = Portal 2
+dir = $on
+exe = portal2.exe
+launcher =
+method = openvr
+runtime = pw020
+overrides = d3d8,d3d9,d3d10core,d3d11,d3d12,d3d12core,dxgi=n;vulkan-1=b
+args =
+graphics =
+winedebug = err+all,+loaddll,+dialog,+msgbox
+steam_appid = 620
+steam_dir = bin/win64
+dlc_prefix =
+$1
+[env]
+MESA_VK_WSI_HEADLESS_SWAPCHAIN=true
+
+[settings]
+$2
+INI
+    }
+    online_entry 'steam = online' $'\n[helper]\nprogram = Z:\\data\\ghostvr\\steam-client\\client\\steam.exe\nready = ghostvr/steam-host.ready\nwait = 60' \
+        > "$root/games/FAKE79009/entry.ini"
+    "$work/harness" FAKE79009 "$work/none" > "$work/online.log"
+    pf=$p/profiles/fake79009.profile
+    expect 'online: setup finished'           grep -q 'setup done' "$work/online.log"
+    expect "online: the game's own DLL back"  "grep -q realsteam '$on/bin/win64/steam_api64.dll' && test ! -e '$on/bin/win64/steam_api64.dll.orig'"
+    expect 'online: no emulator settings'     test ! -e "$on/bin/win64/steam_settings"
+    expect 'online: app id beside the library' grep -q '^620$' "$on/bin/win64/steam_appid.txt"
+    expect 'online: app id where it starts'   grep -q '^620$' "$on/steam_appid.txt"
+    expect 'online: [helper] in the profile'  "grep -q '^\[helper\]$' '$pf' && grep -qF 'program = Z:\data\ghostvr\steam-client\client\steam.exe' '$pf' && grep -q '^ready = ghostvr/steam-host.ready$' '$pf' && grep -q '^wait = 60$' '$pf'"
+    expect 'online: prospero-win takes it'    "$work/check" "$pf"
+    expect 'online: state 3 logged'           grep -q 'tile steam: online state=3 helper=yes' "$work/online.log"
+    echo 480 > "$on/steam_appid.txt"
+    "$work/harness" FAKE79009 "$work/none" > "$work/online2.log"
+    expect 'online again: nothing changes'    "grep -q 'online state=4' '$work/online2.log' && grep -q 'profile=0' '$work/online2.log'"
+    expect "online: a player's appid file stays" grep -q '^480$' "$on/steam_appid.txt"
+    # Back to offline (the app took steam = online and [helper] out): gbe_fork again, no [helper].
+    online_entry '' '' > "$root/games/FAKE79009/entry.ini"
+    "$work/harness" FAKE79009 "$work/none" > "$work/offline.log"
+    expect 'offline again: emulator back'     "grep -q GOLDBERG '$on/bin/win64/steam_api64.dll' && grep -q realsteam '$on/bin/win64/steam_api64.dll.orig'"
+    expect 'offline again: no [helper]'       "! grep -q 'helper' '$pf'"
+    expect 'offline again: prospero-win takes it' "$work/check" "$pf"
+    # The emulator with no game DLL to put back: said in the log, the game still starts.
+    rm "$on/bin/win64/steam_api64.dll.orig"
+    online_entry 'steam = online' $'\n[helper]\nprogram = Z:\\data\\ghostvr\\steam-client\\client\\steam.exe' > "$root/games/FAKE79009/entry.ini"
+    "$work/harness" FAKE79009 "$work/none" > "$work/online3.log"
+    expect 'online, no own DLL: state -2'     "grep -q 'online state=-2' '$work/online3.log' && grep -q 'setup done' '$work/online3.log'"
+    expect 'online, no ready line: still taken' "$work/check" "$pf"
+fi
 
 # A UEVR game's profile goes from beside its program into the prefix, once per file.
 ue="$root/pcvr/Racer Game"
