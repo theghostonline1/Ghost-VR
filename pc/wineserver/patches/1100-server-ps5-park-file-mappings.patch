@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: theghostonline <noreply@theghostonline.dev>
+Subject: [PATCH] server: Park the descriptors of file mappings on PS5.
+
+A section keeps a dup() of its file's descriptor, and a dup keeps the open
+file, of which a PS5 title has about 249. Patch 0993 parks the files but not
+those: Unity's Mono maps every assembly and keeps the section, so Koikatsu with
+BepInEx filled the title with 188 of them and every later open failed with
+EMFILE (Ghost VR report 354). A mapping's pages don't need the descriptor, only
+a new view does, and that opens the file again by name like any parked file.
+The EMFILE log counted these as "other": a mapping's fd has no user object, so
+it now goes by the access bit.
+
+---
+diff --git a/server/fd.c b/server/fd.c
+index ec2148b..2bb34b4 100644
+--- a/server/fd.c
++++ b/server/fd.c
+@@ -2232,7 +2232,7 @@ static void ps5_log_file_slots( const char *name )
+                         open_fds++;
+                         if (fd->ps5_pinned) pinned++;
+                         else if (fd->ps5_live) live++;
+-                        else if (fd->user && fd->user->ops->type == &mapping_type) section++;
++                        else if (fd->access & FILE_MAPPING_ACCESS) section++;
+                         else if (fd->access & (FILE_WRITE_DATA | FILE_APPEND_DATA)) writable++;
+                         else if (fd->completion || !list_empty( &fd->locks ) || async_queued( &fd->read_q ) ||
+                                  async_queued( &fd->write_q ) || async_queued( &fd->wait_q ) ||
+@@ -2524,6 +2524,29 @@ int ps5_is_image_view_fd_released( struct fd *fd )
+            fd->access == (FILE_MAPPING_ACCESS | FILE_MAPPING_IMAGE);
+ }
+ 
++/* A file mapping holds a dup() of its file's descriptor, and a dup keeps the
++ * open file, which is what a title has about 249 of. Unity's Mono maps every
++ * assembly and keeps the section open, so a game with many mods ran out with
++ * nothing left to park (Koikatsu: 188 of 232 descriptors). What is mapped stays
++ * mapped without a descriptor: only a new view needs one, and that opens the
++ * file again by its name, like any parked file. The client gets it for one
++ * call, so it holds no copy either. */
++void ps5_track_mapping_fd( struct fd *fd, struct fd *orig )
++{
++#ifdef PS5_PARK_FILES
++    unsigned int limit = ps5_live_files_limit();
++
++    if (!limit || !orig->ps5_file || orig->ps5_dir || fd->ps5_file || !fd->inode || !fd->closed ||
++        !fd->unix_name || fd->closed->disp_flags)
++        return;
++    fd->ps5_file = 1;
++    fd->ps5_park_flags = orig->ps5_park_flags;
++    fd->cacheable = 0;
++    ps5_add_live_file( fd );
++    ps5_trim_live_files( limit, fd, 0 );
++#endif
++}
++
+ /* find an existing fd object that can be reused for a mapping */
+ struct fd *get_fd_object_for_mapping( struct fd *fd, unsigned int access, unsigned int sharing )
+ {
+@@ -2532,7 +2555,11 @@ struct fd *get_fd_object_for_mapping( struct fd *fd, unsigned int access, unsign
+     if (!fd->inode) return NULL;
+ 
+     LIST_FOR_EACH_ENTRY( fd_ptr, &fd->inode->open, struct fd, inode_entry )
++#ifdef PS5_PARK_FILES
++        if ((fd_ptr->unix_fd != -1 || fd_ptr->ps5_parked) && fd_ptr->access == access && fd_ptr->sharing == sharing)
++#else
+         if (fd_ptr->unix_fd != -1 && fd_ptr->access == access && fd_ptr->sharing == sharing)
++#endif
+             return (struct fd *)grab_object( fd_ptr );
+ 
+     return NULL;
+diff --git a/server/file.h b/server/file.h
+index 910121d..f2eb258 100644
+--- a/server/file.h
++++ b/server/file.h
+@@ -88,6 +88,7 @@ extern struct fd *create_anonymous_fd( const struct fd_ops *fd_user_ops,
+                                        int unix_fd, struct object *user, unsigned int options );
+ extern struct fd *dup_fd_object( struct fd *orig, unsigned int access, unsigned int sharing,
+                                  unsigned int options );
++extern void ps5_track_mapping_fd( struct fd *fd, struct fd *orig );
+ extern struct fd *get_fd_object_for_mapping( struct fd *fd, unsigned int access, unsigned int sharing );
+ extern int ps5_image_view_fd_release_enabled(void);
+ extern int ps5_release_image_view_fd( struct fd *fd, unsigned int view_refs );
+diff --git a/server/mapping.c b/server/mapping.c
+index c0d815b..0f1dd29 100644
+--- a/server/mapping.c
++++ b/server/mapping.c
+@@ -1164,7 +1164,11 @@ static bool mapping_init( struct object *obj, const void *init_data )
+         if (!(mapping->fd = get_fd_object_for_mapping( data->fd, mapping_access, sharing )))
+         {
+             mapping->fd = dup_fd_object( data->fd, mapping_access, sharing, FILE_SYNCHRONOUS_IO_NONALERT );
+-            if (mapping->fd) set_fd_user( mapping->fd, &mapping_fd_ops, NULL );
++            if (mapping->fd)
++            {
++                set_fd_user( mapping->fd, &mapping_fd_ops, NULL );
++                ps5_track_mapping_fd( mapping->fd, data->fd );
++            }
+         }
+         if (!mapping->fd) return false;
+ 

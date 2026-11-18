@@ -1,0 +1,4 @@
+# The wineps5.prx builds pc/wine-kit/build.sh replaces, by size (tiles.js unixFixFor). Add each build of ours that ships.
+# Every runtime Ghost VR has shipped carries the same wineps5.prx (sha256 79c0590de3694196...: kit012, pw020, kit020,
+# kit021, kit028), and the rebuilt file without our patch is that file byte for byte, so the microphone goes over all of them.
+43987 prospero-win wineps5 (kit012, pw020, kit020, kit021, kit028)

@@ -116,6 +116,9 @@ extern struct agent_header tgovr_hdr; /* core.c */
 #define PROFILE_MOVE_IMU_RX 0x20000
 #define PROFILE_MOVE_IMU_RY 0x40000
 #define PROFILE_MOVE_IMU_RZ 0x80000
+/* The Move's pose turned up by the hand angle (vr.c): the Sense controller's pose points 32 degrees below the hand
+ * holding it (PS5XR's grip_pitch, measured in Half-Life: Alyx). Beat Saber's sabers pointed down (report 338). */
+#define PROFILE_MOVE_HAND_ANGLE 0x100000
 u32 vr_profile(void);
 
 struct size_align {

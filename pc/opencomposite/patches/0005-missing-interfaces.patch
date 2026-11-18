@@ -1,0 +1,63 @@
+diff --git a/OCOVR/openvr_api.cpp b/OCOVR/openvr_api.cpp
+index a90ce7b..5822ec1 100644
+--- a/OCOVR/openvr_api.cpp
++++ b/OCOVR/openvr_api.cpp
+@@ -49,6 +49,27 @@ using correct_layout_unique = std::unique_ptr<CVRCorrectLayout, std::function<vo
+ 
+ static std::map<std::string, correct_layout_unique> interfaces;
+ 
++// IVRIPCResourceManagerClient: nine methods and a destructor in the published versions; spare slots cover later ones.
++namespace {
++class IpcResourceManager {
++#define OC_IPC_SLOT(n) \
++	virtual bool slot##n() { return false; }
++#define OC_IPC_SLOTS(a) OC_IPC_SLOT(a##0) OC_IPC_SLOT(a##1) OC_IPC_SLOT(a##2) OC_IPC_SLOT(a##3) OC_IPC_SLOT(a##4) \
++	OC_IPC_SLOT(a##5) OC_IPC_SLOT(a##6) OC_IPC_SLOT(a##7) OC_IPC_SLOT(a##8) OC_IPC_SLOT(a##9)
++	OC_IPC_SLOTS(0)
++	OC_IPC_SLOTS(1)
++	OC_IPC_SLOTS(2)
++	OC_IPC_SLOTS(3)
++#undef OC_IPC_SLOTS
++#undef OC_IPC_SLOT
++};
++}
++static void* ipc_resource_manager()
++{
++	static IpcResourceManager manager;
++	return &manager;
++}
++
+ VR_INTERFACE void* VR_CALLTYPE VR_GetGenericInterface(const char* interfaceVersion, EVRInitError* error)
+ {
+ 	if (!running) {
+@@ -106,6 +127,14 @@ VR_INTERFACE void* VR_CALLTYPE VR_GetGenericInterface(const char* interfaceVersi
+ 		return nullptr;
+ 	}
+ 
++	// Half-Life: Alyx (Steam's current build, /gvr 336) asks for IVRIPCResourceManagerClient_004, newer than any
++	// published OpenVR header. The interface shares Vulkan images and dmabufs with SteamVR's compositor, which isn't
++	// here: every call answers false ("not done"), as the header allows, whichever version is asked for.
++	if (!strncmp("IVRIPCResourceManagerClient_", interfaceVersion, strlen("IVRIPCResourceManagerClient_"))) {
++		OOVR_LOGF("%s: no shared resources here, every call answers false", interfaceVersion);
++		return ipc_resource_manager();
++	}
++
+ 	bool valid_apptypes_success;
+ 	uint64_t valid_apptypes = GetInterfaceFlagsByName(interfaceVersion, "APPTYPE", &valid_apptypes_success);
+ 
+@@ -130,9 +159,12 @@ VR_INTERFACE void* VR_CALLTYPE VR_GetGenericInterface(const char* interfaceVersi
+ 		return impl;
+ 	}
+ 
+-	OOVR_LOG(interfaceVersion);
+-	OOVR_MESSAGE(interfaceVersion, "Missing interface");
+-	ERR("unknown/unsupported interface " + string(interfaceVersion));
++	// What SteamVR answers for a version it doesn't have. A message box here stopped the game for good (Batman 230,
++	// HL:A 336); with this the game decides, and the log still names the interface.
++	OOVR_LOGF("Missing interface: %s (answered InterfaceNotFound)", interfaceVersion);
++	if (error)
++		*error = VRInitError_Init_InterfaceNotFound;
++	return nullptr;
+ #undef INTERFACE
+ }
+ 

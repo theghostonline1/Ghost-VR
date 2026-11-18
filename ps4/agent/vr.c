@@ -768,11 +768,18 @@ void vr_move_pose(int side, u64 time, struct tracked *out) {
     return;
   }
   float off[3], p[3], q[4];
-  qrot(s.rot, k_move_sphere, off);
+  memcpy(q, s.rot, sizeof q);
+  if (vr_profile() & PROFILE_MOVE_HAND_ANGLE) {
+    /* half of 32 degrees about the controller's own x: its -z comes up to where the hand points */
+    static const float up[4] = {0.27563736f, 0.0f, 0.0f, 0.96126170f};
+    float turned[4];
+    qmul(q, up, turned);
+    memcpy(q, turned, sizeof q);
+  }
+  qnorm(q);
+  qrot(q, k_move_sphere, off);
   for (int i = 0; i < 3; i++)
     p[i] = s.pos[i] + off[i];
-  memcpy(q, s.rot, sizeof q);
-  qnorm(q);
   vr_tracker_to_game(p, q, &out->pose);
   float mv[3], ma[3];
   hand_motion(side ? 1 : 0, s.vel, p, mv, ma);

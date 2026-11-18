@@ -142,6 +142,35 @@ int main()
 		}
 	}
 
+	// Steam's current Half-Life: Alyx asks for IVRIPCResourceManagerClient_004, past every published header, and stopped
+	// on a box naming it (/gvr 336). It gets an object whose calls all answer false.
+	{
+		struct Ipc {
+			virtual bool call0(uint32_t, uint32_t, uint32_t, bool, bool, bool, uint32_t, uint64_t*) = 0;
+			virtual bool call1(uint32_t, uint32_t, uint64_t*) = 0;
+			virtual bool call2(bool, uint64_t*) = 0;
+			virtual bool call3(uint64_t, uint64_t*) = 0;
+			virtual bool call4(uint64_t) = 0;
+			virtual bool call5(uint32_t*, uint32_t*) = 0;
+		};
+		vr::EVRInitError ierr = vr::VRInitError_Driver_Failed;
+		auto* ipc = (Ipc*)vr::VR_GetGenericInterface("IVRIPCResourceManagerClient_004", &ierr);
+		snprintf(buf, sizeof(buf), "-> %p, error %d", (void*)ipc, (int)ierr);
+		check(ipc && ierr == vr::VRInitError_None, "VR_GetGenericInterface(IVRIPCResourceManagerClient_004)", buf);
+		if (ipc) {
+			uint64_t handle = 7;
+			uint32_t count = 3;
+			bool any = ipc->call0(37, 16, 16, true, false, false, 0, &handle) || ipc->call1(64, 0, &handle) ||
+			    ipc->call2(false, &handle) || ipc->call3(1, &handle) || ipc->call4(1) || ipc->call5(&count, nullptr);
+			check(!any, "IVRIPCResourceManagerClient_004 calls answer false");
+		}
+		// Nothing has this one: the answer SteamVR gives, not a box that ends the game
+		ierr = vr::VRInitError_None;
+		void* none = vr::VR_GetGenericInterface("IVRGhostVrNoSuchThing_001", &ierr);
+		snprintf(buf, sizeof(buf), "-> %p, error %d", none, (int)ierr);
+		check(!none && ierr == vr::VRInitError_Init_InterfaceNotFound, "an unknown interface answers InterfaceNotFound", buf);
+	}
+
 #ifdef GVR_SDK_215
 	// New in 2.12 / 2.15
 	vr::DistortionCoordinate_t in[2] = { { 0.5f, 0.5f }, { 0.25f, 0.75f } }, out[2];

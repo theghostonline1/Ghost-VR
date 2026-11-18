@@ -47,15 +47,18 @@ for runtime in kit012 pw020; do
   mv "$tmp/ntdll.prx" "$fix/ntdll/$size/"
   rm -rf "$tmp"
 done
-# winebus with the PS5's special controllers (pc/winebus/build_unix.sh: wheels, flight sticks), made
-# from kit021's Wine: only over the builds pc/winebus/replaces.txt lists by size (tiles.js unixFixFor).
-[[ -f pc/winebus/out/winebus.prx ]] || { echo "no pc/winebus/out/winebus.prx: run pc/winebus/build_unix.sh pc/winebus/out" >&2; exit 1; }
-while read -r size _; do
-  [[ $size =~ ^[0-9]+$ ]] || continue
-  mkdir -p "$fix/winebus/$size"
-  cp pc/winebus/out/winebus.prx "$fix/winebus/$size/"
-done < pc/winebus/replaces.txt
-( cd "$fix" && zip -qr9X "$OLDPWD/$kit/runtime-fix.zip" win ntdll capture winebus )
+# Wine's Unix modules we change, laid only over the builds each one's replaces.txt lists by size (tiles.js
+# unixFixFor): winebus with the PS5's special controllers (pc/winebus/build_unix.sh), wineserver that lets go
+# of mapped files and wineps5 with the microphone (pc/wine-kit/build.sh, on Linux).
+for module in winebus wineserver wineps5; do
+  [[ -f pc/$module/out/$module.prx ]] || { echo "no pc/$module/out/$module.prx" >&2; exit 1; }
+  while read -r size _; do
+    [[ $size =~ ^[0-9]+$ ]] || continue
+    mkdir -p "$fix/$module/$size"
+    cp "pc/$module/out/$module.prx" "$fix/$module/$size/"
+  done < "pc/$module/replaces.txt"
+done
+( cd "$fix" && zip -qr9X "$OLDPWD/$kit/runtime-fix.zip" win ntdll capture winebus wineserver wineps5 )
 rm -rf "$fix"
 [[ -f engine/out/gv-tool.elf ]] && cp engine/out/gv-tool.elf "$kit/"
 # G3: Ghost VR's Steam host (engine/steam-host, Playden's with C:\ghostvr paths), copied beside Valve's client by the

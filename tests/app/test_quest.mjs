@@ -56,7 +56,7 @@ const url = name => pathToFileURL(join(stubs, name)).href;
 writeFileSync(join(stubs, 'core.mjs'), `export const FileSystem = globalThis.__gvFs, Archives = globalThis.__gvArchives,
   Downloads = globalThis.__gvDownloads, Http = globalThis.__gvHttp, Platform = {OS: 'test'};`);
 writeFileSync(join(stubs, 'state.mjs'), 'export const DATA_DIR = globalThis.__gvData, note = text => globalThis.__gvNotes.push(text);');
-writeFileSync(join(stubs, 'tiles.mjs'), "export const publishTile = async () => 'FAKE79010', removeTile = async () => {};");
+writeFileSync(join(stubs, 'tiles.mjs'), "export const unityVrArg = () => '', publishTile = async () => 'FAKE79010', removeTile = async () => {};");
 writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = (verb, args) => globalThis.__gvTool(verb, args);');
 writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false}), ownsApp = () => true, verifiedOwned = async () => globalThis.__gvOwned ?? null;');
 const data = text(join(source, 'gamedata.json'));

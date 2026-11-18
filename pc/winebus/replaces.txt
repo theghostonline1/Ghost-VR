@@ -1,0 +1,4 @@
+# The winebus.prx builds pc/winebus's replaces, by size (the app lays it over a runtime's file of one of
+# these sizes, tiles.js unixFixFor). Add each build of ours that ships, so the next one replaces it too.
+44963 kit021 (prospero-win 5bd69cc + Playden kit 0.21, runtime parts on v0.9.16-beta); kit028 (d9c00be, kit 0.28, v1.0.5) ships the same file byte for byte
+55971 Ghost VR 0.9.21 (special controllers)

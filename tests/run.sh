@@ -39,6 +39,11 @@ cc -arch x86_64 -std=gnu11 -O1 -g -w -fno-omit-frame-pointer -fsanitize=address,
 sed -n '/^static volatile u32 g_reset_owed/,/^\/\* ---- the controller ---- \*\//p' $a/vr.c | sed '$d' > "$out/reset_src.inc"
 cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_reset_event" \
     tests/ps4/test_reset_event.c && "$out/test_reset_event" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# The hand angle on a Move's pose (Beat Saber 338): vr.c's own quaternion code and constant
+{ sed -n '/^static void qmul/,/^static void qconj/p' $a/vr.c | sed '$d'; sed -n '/^static void qnorm/,/^}/p' $a/vr.c
+  sed -n '/^static void qrot/,/^}/p' $a/vr.c; grep -m1 'static const float up\[4\]' $a/vr.c; } > "$out/move_angle_src.inc"
+cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_move_angle" tests/ps4/test_move_angle.c -lm && \
+    "$out/test_move_angle" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # TGOVR's sysmodule hooks: a module the game unloads and loads again gets the re-patch (Unity's setup dialog)
 sed -n '/^static u8 g_mod_in/,/^\/\* A game PRX loaded later/p' $a/system.c | sed '$d' > "$out/sysmodule_src.inc"
 cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -I"$out" -Icore -o "$out/test_sysmodule" \

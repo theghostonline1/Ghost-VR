@@ -355,6 +355,9 @@ function pcLogs(entry) {
         const built = /^(globalgamemanagers|data\.unity3d|mainData|level0|unity default resources)$/i.test(file.name) ? unityVersionIn(`${data}/${file.name}`, file.size) : '';
         unity.push(`data: ${file.name} ${file.size ?? ''}${built ? ` (Unity ${built})` : ''}`);
       }
+      // How the game starts Unity's own VR (vr-enabled, vr-device-list): Paper Beast 332 never turned it on.
+      const boot = headAndTail(`${data}/boot.config`, 4096);
+      if (boot) unity.push('--- boot.config', boot);
       if (unity.length) logs['unity.txt'] = unity.join('\n');
     }
   }

@@ -51,7 +51,7 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {pictureScale, withPictureScale} from './picture.js';", 'const pictureScale = () => null, withPictureScale = x => x;')
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {runtimes: {kit020: [], pw020: []}};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, refreshProgramHome, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, placeCaptureHelper, CAPTURE_DIR} = await import(join(temp, 'tiles.mjs'));
+const {UNIX_FIXES, registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, refreshProgramHome, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, placeCaptureHelper, CAPTURE_DIR} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -142,6 +142,32 @@ expect('Steam launch arguments: an empty args line gets them', refreshLaunchArgs
 expect('another program or the tile\'s own arguments: left alone', files.get('/data/ghostvr/games/FAKE79001/entry.ini').includes('args = \n') &&
   files.get('/data/ghostvr/games/FAKE79002/entry.ini').includes('args = -mine'));
 expect('and only once', refreshLaunchArgs(['FAKE79000'], id => STEAM[id]).length === 0);
+// Paper Beast 332: `XR Enabled=False`, openvr_api.dll never loaded. Unity's VR switch where boot.config doesn't start it.
+const unityGame = (title, boot, plugin = 'Plugins/x86_64/openvr_api.dll', args = '-store steam', method = 'openvr') => {
+  const dir = `/mnt/ext1/${title}`;
+  files.set(`/data/ghostvr/games/${title}/entry.ini`, `[game]\ndir = ${dir}\nexe = Game.exe\nmethod = ${method}\nargs = ${args}\n`);
+  if (boot !== null) files.set(`${dir}/Game_Data/boot.config`, boot);
+  if (plugin) files.set(`${dir}/Game_Data/${plugin}`, 'x');
+};
+unityGame('FAKE79100', 'gfx-enable-gfx-jobs=1\nvr-enabled=0\n');
+unityGame('FAKE79101', 'vr-enabled=1\nvr-device-list=None,OpenVR,Oculus\n', 'Plugins/openvr_api.dll', '');
+unityGame('FAKE79102', 'vr-enabled=1\nvr-device-list=OpenVR,Oculus\n');
+unityGame('FAKE79103', 'vr-enabled=0\n', null);
+unityGame('FAKE79104', null);
+unityGame('FAKE79105', 'vr-enabled=0\n', 'Plugins/x86_64/openvr_api.dll', '-vrmode openvr');
+unityGame('FAKE79106', 'vr-enabled=0\n', 'Plugins/x86_64/openvr_api.dll', '', 'openxr');
+const unityTitles = ['FAKE79100', 'FAKE79101', 'FAKE79102', 'FAKE79103', 'FAKE79104', 'FAKE79105', 'FAKE79106'];
+const switched = refreshLaunchArgs(unityTitles, () => null);
+expect('Unity VR switch: VR off in boot.config, or another device first, and OpenVR\'s plugin there',
+  switched.join() === 'FAKE79100 (-store steam -vrmode OpenVR),FAKE79101 (-vrmode OpenVR)');
+expect('Unity VR switch: added to the arguments already there',
+  files.get('/data/ghostvr/games/FAKE79100/entry.ini').includes('args = -store steam -vrmode OpenVR\n') &&
+  files.get('/data/ghostvr/games/FAKE79101/entry.ini').includes('args = -vrmode OpenVR\n'));
+expect('Unity VR switch: OpenVR first, no plugin, no boot.config, already there or not OpenVR: left alone',
+  ['FAKE79102', 'FAKE79103', 'FAKE79104'].every(t => files.get(`/data/ghostvr/games/${t}/entry.ini`).includes('args = -store steam\n')) &&
+  files.get('/data/ghostvr/games/FAKE79105/entry.ini').includes('args = -vrmode openvr\n') &&
+  files.get('/data/ghostvr/games/FAKE79106/entry.ini').includes('args = \n'));
+expect('Unity VR switch: only once', refreshLaunchArgs(unityTitles, () => null).length === 0);
 // 0.9.10: the shell loads Wine from its runtime's folder, so a tile on the kit's shell drops its copy;
 // a tile on an older shell, or whose runtime has no Wine, keeps it.
 for (const t of ['FAKE79000', 'FAKE79001', 'FAKE79002']) dirs.set(`/data/homebrew/${t}/win`, []);
@@ -254,6 +280,15 @@ files.set('/data/ghostvr/runtime/kit021/win/wine/lib/wine/x86_64-unix/winebus.pr
 files.set('/data/ghostvr/runtime/kit012/win/wine/lib/wine/x86_64-unix/winebus.prx', 'kit012-bus');
 expect('winebus: kit021\'s size gets the special controllers', unixFixFor(stage, '/data/ghostvr/runtime/kit021', 'winebus') === `${stage}/winebus/5`);
 expect('winebus: another runtime\'s keeps its own', unixFixFor(stage, '/data/ghostvr/runtime/kit012', 'winebus') === null);
+// Koikatsu 354 and the microphone (330): both modules go over the kit they were built from, only that one
+files.set('/data/ghostvr/runtime/kit028/win/wine/lib/wine/x86_64-unix/wineserver.prx', 'x'.repeat(9));
+files.set('/data/ghostvr/runtime/kit028/win/wine/lib/wine/x86_64-unix/wineps5.prx', 'x'.repeat(4));
+files.set(`${stage}/wineserver/9/wineserver.prx`, 'parks mappings');
+files.set(`${stage}/wineps5/4/wineps5.prx`, 'microphone');
+expect('the fix lays wineserver and wineps5 too', UNIX_FIXES.includes('wineserver') && UNIX_FIXES.includes('wineps5'));
+expect('wineserver: the kit it was built from gets it', unixFixFor(stage, '/data/ghostvr/runtime/kit028', 'wineserver') === `${stage}/wineserver/9`);
+expect('wineps5: the kit it was built from gets it', unixFixFor(stage, '/data/ghostvr/runtime/kit028', 'wineps5') === `${stage}/wineps5/4`);
+expect('wineserver: a runtime without that build keeps its own', unixFixFor(stage, '/data/ghostvr/runtime/kit012', 'wineserver') === null);
 expect('winebus: a runtime without one, nothing', unixFixFor(stage, '/data/ghostvr/runtime/pw020', 'winebus') === null);
 // The resolution view's switch: /data/ghostvr/osd, which PS5XR and TGOVR look for.
 expect('resolution view on: the flag file', setOsd(true) === true && files.has('/data/ghostvr/osd') && osdOn());

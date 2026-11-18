@@ -248,6 +248,13 @@ s32 h_sceVrTrackerGetResult(const struct vrt_get_result_param *param, struct vrt
                   "pos %f %f %f status %u",
             type, handle, param->result_type, param->prediction_time, param->orientation_type,
             param->usage_type, dev.pose.pos[0], dev.pose.pos[1], dev.pose.pos[2], r->status);
+  if (type != VRT_DEVICE_HMD) {
+    /* what a controller game is told, which the headset's first lines above never show (Beat Saber 338) */
+    static u32 hands;
+    LOG_FIRST(hands, 6, "vrt: controller result (type %u handle 0x%x, orient %u, usage %u) pos %f %f %f q %f %f %f %f",
+              type, handle, param->orientation_type, param->usage_type, dev.pose.pos[0], dev.pose.pos[1],
+              dev.pose.pos[2], dev.pose.rot[0], dev.pose.rot[1], dev.pose.rot[2], dev.pose.rot[3]);
+  }
   return 0;
 }
 

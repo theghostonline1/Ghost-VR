@@ -1,0 +1,590 @@
+Microphone for PC games (Ghost VR, /gvr 330): wine/wineps5 gets a capture endpoint, the console's microphone through
+libSceAudioIn (16 kHz 16-bit mono, 256 samples a call, as a title uses it), opened while a stream records and closed after.
+The libraries are looked up by name when a game first records; without one the device stays and gives silence.
+Applied to prospero-win d9c00be's tree by pc/wine-kit/build.sh. Tested by tests/wineps5/run.sh.
+
+--- a/wine/wineps5/unix.c
++++ b/wine/wineps5/unix.c
+@@ -5,7 +5,8 @@
+  *
+  * mmdevapi loads it by name like any Wine audio driver: HKCU\Software\Wine\
+  * Drivers\Audio = "ps5" (the in-process server's default on the PS5, patch
+- * 0120). There is one render endpoint and no capture. Each stream keeps
++ * 0120). There is one render endpoint and one capture endpoint, the
++ * console's microphone (see "The microphone" below). Each stream keeps
+  * mmdevapi's ring of frames in the format its client chose; one Unix
+  * thread mixes every started stream into a grain of the console's format
+  * (src/pw_audio_mix.h) and hands it to the title's audio sink
+@@ -27,6 +28,7 @@
+ #include <string.h>
+ #include <dlfcn.h>
+ #include <pthread.h>
++#include <stdio.h>
+ 
+ #include "ntstatus.h"
+ #include "winternl.h"
+@@ -51,6 +53,8 @@
+     UINT flags;
+     HANDLE event;
+     BOOL playing;
++    BOOL capture, overrun;      /* a microphone stream; frames were lost since the last packet */
++    UINT64 mic_phase;           /* 32.32: how far between the last two microphone samples */
+ 
+     UINT64 written_frames, last_pos_frames;
+     UINT32 period_frames, bufsize_frames, tmp_buffer_frames;
+@@ -69,6 +73,8 @@
+ static const REFERENCE_TIME min_period = 50000;
+ static const char device_name[] = "ps5";
+ static const WCHAR endpoint_name[] = {'P','S','5',0};
++static const char mic_device_name[] = "ps5mic";
++static const WCHAR mic_endpoint_name[] = {'P','S','5',' ','M','i','c','r','o','p','h','o','n','e',0};
+ 
+ static ULONG_PTR zero_bits = 0;
+ 
+@@ -77,6 +83,10 @@
+ static pthread_cond_t started = PTHREAD_COND_INITIALIZER;
+ static struct ps5_stream *streams;
+ static HANDLE mixer_thread;
++/* The microphone's streams, kept apart so the mixer never sees them. */
++static pthread_cond_t mic_started = PTHREAD_COND_INITIALIZER;
++static struct ps5_stream *mic_streams;
++static HANDLE mic_thread;
+ 
+ static int (*audio_available)(void);
+ static int (*audio_output)(const int16_t *frames);
+@@ -153,18 +163,24 @@
+ 
+ static BOOL is_device(const char *device, EDataFlow flow)
+ {
+-    return flow == eRender && device && !strcmp(device, device_name);
++    if (!device) return FALSE;
++    if (flow == eCapture) return !strcmp(device, mic_device_name);
++    return flow == eRender && !strcmp(device, device_name);
+ }
+ 
+ static NTSTATUS ps5_get_endpoint_ids(void *args)
+ {
+     struct get_endpoint_ids_params *params = args;
+-    unsigned int num = params->flow == eRender ? 1 : 0;
++    unsigned int num = params->flow == eRender || params->flow == eCapture ? 1 : 0;
++    const WCHAR *name = params->flow == eCapture ? mic_endpoint_name : endpoint_name;
++    const char *device = params->flow == eCapture ? mic_device_name : device_name;
++    unsigned int name_size = params->flow == eCapture ? sizeof(mic_endpoint_name) : sizeof(endpoint_name);
++    unsigned int device_size = params->flow == eCapture ? sizeof(mic_device_name) : sizeof(device_name);
+     unsigned int offset, needed;
+ 
+     offset = needed = num * sizeof(*params->endpoints);
+     if (num)
+-        needed += sizeof(endpoint_name) + ((sizeof(device_name) + 1) & ~1);
++        needed += name_size + ((device_size + 1) & ~1);
+ 
+     params->num = num;
+     params->default_idx = 0;
+@@ -177,10 +193,10 @@
+     if (num)
+     {
+         params->endpoints[0].name = offset;
+-        memcpy((char *)params->endpoints + offset, endpoint_name, sizeof(endpoint_name));
+-        offset += sizeof(endpoint_name);
++        memcpy((char *)params->endpoints + offset, name, name_size);
++        offset += name_size;
+         params->endpoints[0].device = offset;
+-        memcpy((char *)params->endpoints + offset, device_name, sizeof(device_name));
++        memcpy((char *)params->endpoints + offset, device, device_size);
+     }
+     params->result = S_OK;
+     return STATUS_SUCCESS;
+@@ -292,6 +308,7 @@
+     stream->period = params->period;
+     stream->period_frames = muldiv(params->fmt->nSamplesPerSec, params->period, 10000000);
+     stream->period_output_frames = muldiv(PW_WINE_AUDIO_RATE, params->period, 10000000);
++    stream->capture = params->flow == eCapture;
+     if (stream->period_frames == 0 || stream->period_output_frames == 0)
+     {
+         params->result = E_INVALIDARG;
+@@ -319,8 +336,16 @@
+     stream->flags = params->flags;
+ 
+     pthread_mutex_lock(&lock);
+-    stream->next = streams;
+-    streams = stream;
++    if (stream->capture)
++    {
++        stream->next = mic_streams;
++        mic_streams = stream;
++    }
++    else
++    {
++        stream->next = streams;
++        streams = stream;
++    }
+     pthread_mutex_unlock(&lock);
+ 
+ exit:
+@@ -342,7 +367,7 @@
+ 
+     /* the mixer only touches streams under the lock */
+     pthread_mutex_lock(&lock);
+-    for (link = &streams; *link; link = &(*link)->next)
++    for (link = stream->capture ? &mic_streams : &streams; *link; link = &(*link)->next)
+         if (*link == stream)
+         {
+             *link = stream->next;
+@@ -399,14 +424,332 @@
+             NtDelayExecution(FALSE, &delay);
+         }
+         pthread_mutex_lock(&lock);
++    }
++}
++
++/* The microphone
++ *
++ * Whatever the console records from (the PS VR2 headset's microphone, the
++ * DualSense's, a headset), through libSceAudioIn as a title uses it: 16 kHz
++ * 16-bit mono, 256 samples at a time. It is opened when a game starts
++ * capturing and closed when no stream is capturing, so nothing is recorded
++ * otherwise. The libraries are looked up by name when first needed: a console
++ * where one is missing keeps its sound and gets silence from this device, and
++ * every game that never records is untouched. */
++enum { MIC_RATE = 16000, MIC_GRAIN = 256, MIC_SYSMODULE = 0x0002, MIC_SYSMODULE_INTERNAL = 0x80000002 };
++
++typedef struct
++{
++    UINT64 size;
++    char name[256];
++    struct { UINT64 addr; UINT32 size; INT32 prot; } seg[4];
++    UINT32 nseg;
++    BYTE fingerprint[20];
++} sce_module_info;
++
++extern int sceKernelGetModuleList(int *handles, size_t count, size_t *actual);
++extern int sceKernelGetModuleInfo(int handle, sce_module_info *info);
++extern int sceKernelDlsym(int handle, const char *name, void **address);
++
++static int (*mic_init)(void);
++static int (*mic_open)(int user, unsigned type, unsigned index, unsigned grain, unsigned rate, unsigned param);
++static int (*mic_input)(int handle, void *samples);
++static int (*mic_close)(int handle);
++static int mic_user = -1;
++
++static int loaded_module(const char *file)
++{
++    int handles[256];
++    size_t count = 0, i;
++
++    if (sceKernelGetModuleList(handles, 256, &count)) return -1;
++    for (i = 0; i < count && i < 256; i++)
++    {
++        sce_module_info info;
++        memset(&info, 0, sizeof(info));
++        info.size = sizeof(info);
++        if (!sceKernelGetModuleInfo(handles[i], &info) && !strcmp(info.name, file)) return handles[i];
++    }
++    return -1;
++}
++
++static void *module_function(int module, const char *name)
++{
++    void *address = NULL;
++    return module >= 0 && !sceKernelDlsym(module, name, &address) ? address : NULL;
++}
++
++/* Non-zero once libSceAudioIn and a user to record for are known. */
++static int mic_load(void)
++{
++    static int tried;
++    int system, users, audio;
++    int (*load)(unsigned), (*load_internal)(unsigned), (*user_init)(const void *);
++    int (*foreground)(int *), (*initial)(int *);
++
++    if (mic_input && mic_user != -1) return 1;
++    if (tried) return 0;
++    tried = 1;
++    system = loaded_module("libSceSysmodule.sprx");
++    users = loaded_module("libSceUserService.sprx");
++    load = module_function(system, "sceSysmoduleLoadModule");
++    load_internal = module_function(system, "sceSysmoduleLoadModuleInternal");
++    user_init = module_function(users, "sceUserServiceInitialize");
++    foreground = module_function(users, "sceUserServiceGetForegroundUser");
++    initial = module_function(users, "sceUserServiceGetInitialUser");
++    if ((audio = loaded_module("libSceAudioIn.sprx")) < 0)
++    {
++        int result = load ? load(MIC_SYSMODULE) : -1;
++        if ((audio = loaded_module("libSceAudioIn.sprx")) < 0 && load_internal)
++        {
++            result = load_internal(MIC_SYSMODULE_INTERNAL);
++            audio = loaded_module("libSceAudioIn.sprx");
++        }
++        if (audio < 0)
++        {
++            ERR("microphone: libSceAudioIn did not load (0x%x)\n", result);
++            return 0;
++        }
+     }
++    mic_init = module_function(audio, "sceAudioInInit");
++    mic_open = module_function(audio, "sceAudioInOpen");
++    mic_input = module_function(audio, "sceAudioInInput");
++    mic_close = module_function(audio, "sceAudioInClose");
++    if (!mic_open || !mic_input || !mic_close)
++    {
++        ERR("microphone: libSceAudioIn lacks open %p, input %p or close %p\n", mic_open, mic_input, mic_close);
++        mic_input = NULL;
++        return 0;
++    }
++    if (user_init) user_init(NULL);
++    if ((!foreground || foreground(&mic_user) || mic_user == -1) && (!initial || initial(&mic_user)))
++        mic_user = -1;
++    if (mic_user == -1)
++    {
++        ERR("microphone: no signed-in user\n");
++        mic_input = NULL;
++        return 0;
++    }
++    if (mic_init) mic_init();
++    return 1;
+ }
+ 
++static void put_sample(BYTE *frame, const PwAudioMixFormat *format, int sample)
++{
++    unsigned int bytes = format->bits / 8, channel;
++
++    for (channel = 0; channel < format->channels; channel++, frame += bytes)
++    {
++        if (format->encoding == PW_AUDIO_MIX_FLOAT)
++        {
++            float value = sample / 32768.0f;
++            memcpy(frame, &value, sizeof(value));
++        }
++        else if (bytes == 1) *frame = (sample >> 8) + 128;
++        else
++        {
++            /* little-endian, the sample in the top bytes */
++            memset(frame, 0, bytes);
++            frame[bytes - 1] = sample >> 8;
++            frame[bytes - 2] = sample;
++        }
++    }
++}
++
++/* The grain into one started stream's ring, at the stream's rate; when the
++ * game reads too slowly the oldest frames go and it is told (the next packet
++ * is marked as a discontinuity). Called with the lock held. */
++static void mic_feed(struct ps5_stream *stream, const INT16 *grain, int previous)
++{
++    const UINT64 step = ((UINT64)MIC_RATE << 32) / stream->mix.format.rate;
++    const UINT32 align = stream->fmt->nBlockAlign;
++    int i;
++
++    for (i = 0; i < MIC_GRAIN; i++)
++    {
++        int sample = grain[i];
++        while (stream->mic_phase < ((UINT64)1 << 32))
++        {
++            INT64 fraction = stream->mic_phase >> 16;   /* 16 bits are enough for 16-bit samples */
++            int value = previous + ((sample - previous) * fraction >> 16);
++
++            stream->mic_phase += step;
++            if (stream->mix.held == stream->bufsize_frames)
++            {
++                stream->overrun = TRUE;
++                if (stream->getbuf_last) continue;      /* the game holds the oldest: the new frame goes */
++                stream->mix.offset = (stream->mix.offset + 1) % stream->bufsize_frames;
++                stream->mix.held--;
++                stream->written_frames++;
++            }
++            put_sample(stream->local_buffer + (stream->mix.offset + stream->mix.held) % stream->bufsize_frames * align,
++                       &stream->mix.format, value);
++            stream->mix.held++;
++        }
++        stream->mic_phase -= (UINT64)1 << 32;
++        previous = sample;
++    }
++    if (stream->event && stream->mix.held >= stream->period_frames)
++        NtSetEvent(stream->event, NULL);
++}
++
++/* One thread records for every stream; it holds the device only while a
++ * stream is started, and without one it still keeps the streams' time, with
++ * silence, so a game waiting for packets goes on. */
++static void mic_loop(void *args)
++{
++    static INT16 grain[MIC_GRAIN];
++    struct ps5_stream *stream;
++    int handle = -1, last = 0, failures = 0;
++    BOOL recording;
++
++    pthread_mutex_lock(&lock);
++    for (;;)
++    {
++        recording = FALSE;
++        for (stream = mic_streams; stream; stream = stream->next)
++            recording |= stream->playing;
++        if (!recording)
++        {
++            if (handle >= 0)
++            {
++                int closing = handle;
++                handle = -1;
++                pthread_mutex_unlock(&lock);
++                mic_close(closing);
++                MESSAGE("ps5audio: microphone closed\n");
++                pthread_mutex_lock(&lock);
++                continue;
++            }
++            last = 0;
++            failures = 0;
++            pthread_cond_wait(&mic_started, &lock);
++            continue;
++        }
++        pthread_mutex_unlock(&lock);
++
++        if (handle < 0 && failures < 3 && mic_load())
++        {
++            handle = mic_open(mic_user, 1, 0, MIC_GRAIN, MIC_RATE, 0);
++            if (handle < 0)
++            {
++                ERR("microphone: sceAudioInOpen for user 0x%x gave 0x%x\n", mic_user, handle);
++                failures++;
++            }
++            else MESSAGE("ps5audio: microphone open (user 0x%x, handle 0x%x)\n", mic_user, handle);
++        }
++        if (handle >= 0)
++        {
++            int result = mic_input(handle, grain);
++            if (result < 0)
++            {
++                ERR("microphone: sceAudioInInput gave 0x%x\n", result);
++                mic_close(handle);
++                handle = -1;
++                failures++;
++            }
++        }
++        if (handle < 0)
++        {
++            LARGE_INTEGER delay;
++            memset(grain, 0, sizeof(grain));
++            delay.QuadPart = -(LONGLONG)MIC_GRAIN * 10000000 / MIC_RATE;
++            NtDelayExecution(FALSE, &delay);
++        }
++
++        pthread_mutex_lock(&lock);
++        for (stream = mic_streams; stream; stream = stream->next)
++        {
++            if (stream->playing) mic_feed(stream, grain, last);
++        }
++        last = grain[MIC_GRAIN - 1];
++    }
++}
++
++static NTSTATUS ps5_get_capture_buffer(void *args)
++{
++    struct get_capture_buffer_params *params = args;
++    struct ps5_stream *stream = handle_get_stream(params->stream);
++    UINT32 frames, align;
++    SIZE_T size;
++
++    pthread_mutex_lock(&lock);
++    align = stream->fmt->nBlockAlign;
++    frames = stream->period_frames;
++    if (stream->getbuf_last)
++        return unlock_result(&params->result, AUDCLNT_E_OUT_OF_ORDER);
++    if (stream->mix.held < frames)
++    {
++        *params->frames = 0;
++        return unlock_result(&params->result, AUDCLNT_S_BUFFER_EMPTY);
++    }
++    if (stream->mix.offset + frames > stream->bufsize_frames)
++    {
++        UINT32 first = stream->bufsize_frames - stream->mix.offset;
++
++        if (stream->tmp_buffer_frames < frames)
++        {
++            if (stream->tmp_buffer)
++            {
++                size = 0;
++                NtFreeVirtualMemory(GetCurrentProcess(), (void **)&stream->tmp_buffer, &size, MEM_RELEASE);
++                stream->tmp_buffer = NULL;
++            }
++            stream->tmp_buffer_frames = 0;
++            size = frames * align;
++            if (NtAllocateVirtualMemory(GetCurrentProcess(), (void **)&stream->tmp_buffer, zero_bits,
++                                        &size, MEM_COMMIT, PAGE_READWRITE))
++                return unlock_result(&params->result, E_OUTOFMEMORY);
++            stream->tmp_buffer_frames = frames;
++        }
++        memcpy(stream->tmp_buffer, stream->local_buffer + stream->mix.offset * align, first * align);
++        memcpy(stream->tmp_buffer + first * align, stream->local_buffer, (frames - first) * align);
++        *params->data = stream->tmp_buffer;
++    }
++    else *params->data = stream->local_buffer + stream->mix.offset * align;
++
++    stream->getbuf_last = frames;
++    *params->frames = frames;
++    *params->flags = stream->overrun ? AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY : 0;
++    stream->overrun = FALSE;
++    if (params->devpos) *params->devpos = stream->written_frames;
++    if (params->qpcpos)
++    {
++        LARGE_INTEGER stamp, freq;
++        NtQueryPerformanceCounter(&stamp, &freq);
++        *params->qpcpos = (stamp.QuadPart * (INT64)10000000) / freq.QuadPart;
++    }
++    return unlock_result(&params->result, S_OK);
++}
++
++static NTSTATUS ps5_release_capture_buffer(void *args)
++{
++    struct release_capture_buffer_params *params = args;
++    struct ps5_stream *stream = handle_get_stream(params->stream);
++
++    pthread_mutex_lock(&lock);
++    if (!params->done)
++    {
++        stream->getbuf_last = 0;
++        return unlock_result(&params->result, S_OK);
++    }
++    if (!stream->getbuf_last)
++        return unlock_result(&params->result, AUDCLNT_E_OUT_OF_ORDER);
++    if (stream->getbuf_last != (INT32)params->done)
++        return unlock_result(&params->result, AUDCLNT_E_INVALID_SIZE);
++    stream->written_frames += params->done;
++    stream->mix.held -= params->done;
++    stream->mix.offset = (stream->mix.offset + params->done) % stream->bufsize_frames;
++    stream->getbuf_last = 0;
++    return unlock_result(&params->result, S_OK);
++}
++
+ static NTSTATUS ps5_start(void *args)
+ {
+     struct start_params *params = args;
+     struct ps5_stream *stream = handle_get_stream(params->stream);
+     static const WCHAR name[] = {'p','s','5','_','a','u','d','i','o','_','m','i','x','e','r',0};
++    static const WCHAR mic_name[] = {'p','s','5','_','m','i','c','r','o','p','h','o','n','e',0};
+ 
+     pthread_mutex_lock(&lock);
+ 
+@@ -416,6 +759,19 @@
+     if (stream->playing)
+         return unlock_result(&params->result, AUDCLNT_E_NOT_STOPPED);
+ 
++    if (stream->capture)
++    {
++        if (!mic_thread && create_unix_thread(&mic_thread, mic_name, mic_loop, NULL))
++        {
++            mic_thread = NULL;
++            return unlock_result(&params->result, E_OUTOFMEMORY);
++        }
++        stream->playing = TRUE;
++        stream->since_event = 0;
++        pthread_cond_signal(&mic_started);
++        return unlock_result(&params->result, S_OK);
++    }
++
+     if (!mixer_thread && create_unix_thread(&mixer_thread, name, mixer_loop, NULL))
+     {
+         mixer_thread = NULL;
+@@ -459,6 +815,8 @@
+     stream->written_frames = 0;
+     stream->last_pos_frames = 0;
+     stream->since_event = 0;
++    stream->overrun = FALSE;
++    stream->mic_phase = 0;
+     pw_audio_mix_stream_reset(&stream->mix);
+ 
+     return unlock_result(&params->result, S_OK);
+@@ -597,22 +955,23 @@
+ {
+     struct get_mix_format_params *params = args;
+     WAVEFORMATEXTENSIBLE *fmt = params->fmt;
++    BOOL capture = params->flow == eCapture;
+ 
+     if (!is_device(params->device, params->flow))
+     {
+-        params->result = params->flow == eRender ? AUDCLNT_E_DEVICE_INVALIDATED : E_UNEXPECTED;
++        params->result = params->flow == eRender || capture ? AUDCLNT_E_DEVICE_INVALIDATED : E_UNEXPECTED;
+         return STATUS_SUCCESS;
+     }
+ 
+     fmt->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+-    fmt->Format.nChannels = 2;
++    fmt->Format.nChannels = capture ? 1 : 2;
+     fmt->Format.nSamplesPerSec = PW_WINE_AUDIO_RATE;
+     fmt->Format.wBitsPerSample = 32;
+     fmt->Format.nBlockAlign = fmt->Format.nChannels * fmt->Format.wBitsPerSample / 8;
+     fmt->Format.nAvgBytesPerSec = fmt->Format.nSamplesPerSec * fmt->Format.nBlockAlign;
+     fmt->Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+     fmt->Samples.wValidBitsPerSample = fmt->Format.wBitsPerSample;
+-    fmt->dwChannelMask = KSAUDIO_SPEAKER_STEREO;
++    fmt->dwChannelMask = capture ? KSAUDIO_SPEAKER_MONO : KSAUDIO_SPEAKER_STEREO;
+     fmt->SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+ 
+     params->result = S_OK;
+@@ -712,7 +1071,9 @@
+ 
+     pthread_mutex_lock(&lock);
+ 
+-    *pos = stream->written_frames - stream->mix.held;
++    /* a microphone's position is what it has recorded, read or not */
++    *pos = stream->capture ? stream->written_frames + stream->mix.held
++                           : stream->written_frames - stream->mix.held;
+     if (*pos < stream->last_pos_frames)
+         *pos = stream->last_pos_frames;
+     stream->last_pos_frames = *pos;
+@@ -866,8 +1227,8 @@
+     ps5_reset,
+     ps5_get_render_buffer,
+     ps5_release_render_buffer,
+-    ps5_not_implemented,
+-    ps5_not_implemented,
++    ps5_get_capture_buffer,
++    ps5_release_capture_buffer,
+     ps5_is_format_supported,
+     ps5_not_implemented,
+     ps5_get_mix_format,
+@@ -996,7 +1357,35 @@
+         .stream = params32->stream,
+     };
+     ps5_release_stream(&params);
++    params32->result = params.result;
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS ps5_wow64_get_capture_buffer(void *args)
++{
++    struct
++    {
++        stream_handle stream;
++        HRESULT result;
++        PTR32 data;
++        PTR32 frames;
++        PTR32 flags;
++        PTR32 devpos;
++        PTR32 qpcpos;
++    } *params32 = args;
++    BYTE *data = NULL;
++    struct get_capture_buffer_params params =
++    {
++        .stream = params32->stream,
++        .data = &data,
++        .frames = ULongToPtr(params32->frames),
++        .flags = ULongToPtr(params32->flags),
++        .devpos = ULongToPtr(params32->devpos),
++        .qpcpos = ULongToPtr(params32->qpcpos)
++    };
++    ps5_get_capture_buffer(&params);
+     params32->result = params.result;
++    *(unsigned int *)ULongToPtr(params32->data) = PtrToUlong(data);
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -1338,8 +1727,8 @@
+     ps5_reset,
+     ps5_wow64_get_render_buffer,
+     ps5_release_render_buffer,
+-    ps5_not_implemented,
+-    ps5_not_implemented,
++    ps5_wow64_get_capture_buffer,
++    ps5_release_capture_buffer,
+     ps5_wow64_is_format_supported,
+     ps5_not_implemented,
+     ps5_wow64_get_mix_format,

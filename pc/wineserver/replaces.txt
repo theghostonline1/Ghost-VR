@@ -1,0 +1,4 @@
+# The wineserver.prx builds pc/wine-kit/build.sh replaces, by size (tiles.js unixFixFor). Add each build of ours that ships.
+# Each kit has its own server (kit012 775563, pw020 777819, kit020 780635, kit021 781819): only kit028 gets ours, built
+# from kit028's source (rebuilt without our patch it is kit028's file byte for byte).
+784635 kit028 (prospero-win d9c00be, Playden kit 0.28, runtime parts on v1.0.5)

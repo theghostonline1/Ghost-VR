@@ -1,0 +1,717 @@
+From: theghostonline
+Subject: [PATCH] winebus: Show the PS5's special controllers as HID wheels and sticks.
+
+Racing wheels, flight sticks and libScePad's other device classes sit on
+the special port (type 2), which the title never opens: a wheel reached a
+game as nothing but its PS button (DiRT Rally 2.0, report 249). The PS5
+bus now opens each signed-in user's special port through libScePad (found
+by name among the loaded modules) and makes a HID joystick for each
+connected controller: a wheel in an Automobile Simulation Device
+collection (DirectInput: DI8DEVTYPE_DRIVING, steering X, accelerator Y,
+brake Rz, clutch and handbrake on the sliders, gears as buttons), a flight
+stick in a Flight Simulation Device collection, and any other class as a
+plain joystick. Every step is logged ("winebus: special ...").
+---
+diff --git a/dlls/winebus.sys/bus_ps5.c b/dlls/winebus.sys/bus_ps5.c
+index cf342b5..2dd1b04 100644
+--- a/dlls/winebus.sys/bus_ps5.c
++++ b/dlls/winebus.sys/bus_ps5.c
+@@ -240,6 +240,7 @@ struct ps5_device
+     struct title_pad_extra last_extra;
+     UINT64 last_report_ns;
+     BYTE report[DS4_INPUT_REPORT_SIZE];
++    UINT32 special;       /* 1 + its special port (special_ports), 0 for the title's pads */
+ };
+ 
+ static struct ps5_device *ps5_pad;
+@@ -725,6 +726,674 @@ failed:
+     return NULL;
+ }
+ 
++/* Special controllers: racing wheels, flight sticks and libScePad's other
++ * device classes. libScePad keeps them on their own port (type 2,
++ * SCE_PAD_PORT_TYPE_SPECIAL; 13.60's scePadOpen takes 0, 2, 3, 4 and 16),
++ * reads them as ScePadData like a pad, and scePadDeviceClassParseData turns
++ * the data's 12 device bytes into the class's values. The title opens only
++ * standard pads (pw_pad_ps5.c), so a wheel reached a game as nothing but its
++ * PS button (DiRT Rally 2.0, report 249). This bus opens each signed-in
++ * user's special port itself and makes a HID joystick for each controller
++ * while it is connected:
++ * - a wheel (class 6): Simulation Steering, Accelerator and Brake in an
++ *   Automobile Simulation Device collection, which DirectInput makes a
++ *   DI8DEVTYPE_DRIVING device with the steering on X, the accelerator on Y
++ *   and the brake on Rz, as Logitech's wheels have them on Windows; the
++ *   clutch on the first slider and the handbrake on the second; gears 1..8
++ *   as buttons after the pad's;
++ * - a flight stick (class 8): X and Y, the throttle on Z, the twist on Rz,
++ *   the toe brakes on Rx and Ry, the rudder pedals on the first slider and
++ *   the antenna knob on the second, in a Flight Simulation Device
++ *   collection (DI8DEVTYPE_FLIGHT);
++ * - any other class: a joystick with the sticks, the analog triggers and
++ *   the class data's first two bytes (a guitar's whammy bar and tilt).
++ * Each has every button bit libScePad reports, the d-pad as a hat, and no
++ * force feedback (libScePad has no wheel effect call to give it to).
++ *
++ * libScePad and libSceUserService are found by name among the loaded
++ * modules (sceKernelGetModuleList), as PS5XR finds them, so a console where
++ * they are missing only loses these devices. The log says what each port
++ * gave (WINE lines "winebus: special ..."), and every 10 s while a
++ * controller is connected, the ranges its values moved through: that is
++ * what a report from a player with a wheel needs. */
++
++/* ScePadData as libScePad fills it (PwPadPs5Data in the title). */
++struct sce_pad_data
++{
++    UINT32 buttons;
++    BYTE lx, ly, rx, ry, l2, r2;
++    UINT16 reserved0;
++    float quaternion[4], acceleration[3], angular_velocity[3];
++    BYTE touch[24];
++    INT32 connected;
++    UINT64 timestamp;
++    BYTE extension[16];
++    BYTE connected_count, reserved1[2];
++    BYTE unique_length, unique[12];
++};
++C_ASSERT(sizeof(struct sce_pad_data) == 120);
++C_ASSERT(FIELD_OFFSET(struct sce_pad_data, connected) == 76);
++C_ASSERT(FIELD_OFFSET(struct sce_pad_data, unique_length) == 0x6b);
++
++/* ScePadControllerInformation: 13.60 writes the connection type at 0xa, the
++ * connection at 0xc and the class at 0x10. */
++struct sce_pad_info
++{
++    float pixel_density;
++    UINT16 resolution_x, resolution_y;
++    BYTE deadzone_left, deadzone_right;
++    BYTE connection_type, connected_count;
++    BYTE connected, reserved0[3];
++    INT32 device_class;
++    BYTE reserved1[8];
++};
++C_ASSERT(sizeof(struct sce_pad_info) == 28);
++C_ASSERT(FIELD_OFFSET(struct sce_pad_info, device_class) == 0x10);
++
++/* ScePadDeviceClassExtendedInformation: 13.60 writes a wheel's capability at
++ * 8 and its largest angle at 0xa (180 when the wheel does not say). */
++struct sce_pad_ext_info
++{
++    INT32 device_class;
++    BYTE reserved0[4];
++    BYTE capability, reserved1;
++    UINT16 max_wheel_angle;
++    BYTE reserved2[8];
++};
++C_ASSERT(sizeof(struct sce_pad_ext_info) == 20);
++
++/* ScePadDeviceClassData: 13.60 parses a wheel's bytes 0x6c.. into the angle
++ * at 8, the wheel at 0xc, the pedals at 0xe 0x10 0x12, the handbrake at 0x14
++ * and the gear at 0x16; a flight stick's into x and y at 8 and 0xa and the
++ * eight bytes after. */
++struct sce_pad_class_data
++{
++    INT32 device_class;
++    BYTE valid, reserved0[3];
++    union
++    {
++        struct { float angle; UINT16 wheel, accelerator, brake, clutch, handbrake; BYTE gear, reserved; } wheel;
++        struct { UINT16 x, y; BYTE twist, throttle, trigger, rudder, brake_left, brake_right, antenna, range, reserved[4]; } flight;
++        BYTE bytes[16];
++    } u;
++};
++C_ASSERT(sizeof(struct sce_pad_class_data) == 24);
++C_ASSERT(FIELD_OFFSET(struct sce_pad_class_data, u.wheel.wheel) == 0xc);
++C_ASSERT(FIELD_OFFSET(struct sce_pad_class_data, u.wheel.gear) == 0x16);
++C_ASSERT(FIELD_OFFSET(struct sce_pad_class_data, u.flight.twist) == 0xc);
++
++#define PAD_PORT_SPECIAL 2
++#define PAD_CLASS_WHEEL 6
++#define PAD_CLASS_FLIGHT 8
++#define PAD_BUTTON_INTERCEPTED 0x80000000u
++
++/* libkernel's module calls, as PS5XR declares them (SceKernelModuleInfo, 352 bytes). */
++struct kernel_module_info
++{
++    UINT64 size;
++    char name[256];
++    struct { UINT64 addr; UINT32 size; INT32 prot; } segments[4];
++    UINT32 segment_count;
++    BYTE fingerprint[20];
++};
++C_ASSERT(sizeof(struct kernel_module_info) == 352);
++extern int sceKernelGetModuleList(INT32 *handles, size_t count, size_t *actual);
++extern int sceKernelGetModuleInfo(INT32 handle, struct kernel_module_info *info);
++extern int sceKernelDlsym(INT32 handle, const char *name, void **address);
++
++static int (*pad_open)(INT32 user, INT32 type, INT32 index, const void *param);
++static int (*pad_close)(INT32 handle);
++static int (*pad_read_state)(INT32 handle, struct sce_pad_data *data);
++static int (*pad_info)(INT32 handle, struct sce_pad_info *info);
++static int (*pad_ext_info)(INT32 handle, struct sce_pad_ext_info *info);
++static int (*pad_parse)(INT32 handle, const struct sce_pad_data *data, struct sce_pad_class_data *out);
++static int (*login_users)(INT32 users[4]);
++
++#define SPECIAL_PORTS 4
++/* how often the ports' connections are read, how often a signed-in user's
++ * port that did not open is tried again, how often the log sums one up */
++#ifndef SPECIAL_SUMMARY_NS
++#define SPECIAL_SCAN_NS (500ull * 1000 * 1000)
++#define SPECIAL_OPEN_NS (5000ull * 1000 * 1000)
++#define SPECIAL_SUMMARY_NS (10000ull * 1000 * 1000)
++#endif
++
++/* Buttons in the HID device's order: the face buttons, shoulders and the
++ * rest as a DualShock 4 numbers them in DirectInput, then every other bit
++ * libScePad may set for a special controller (a wheel's extra buttons). The
++ * d-pad (0x10 up, 0x20 right, 0x40 down, 0x80 left) is the hat. */
++static const UINT32 special_buttons[] =
++{
++    0x8000,     /* square */
++    0x4000,     /* cross */
++    0x2000,     /* circle */
++    0x1000,     /* triangle */
++    0x0400,     /* L1 */
++    0x0800,     /* R1 */
++    0x0100,     /* L2 */
++    0x0200,     /* R2 */
++    0x0001,     /* (share on a PS4 pad's bit 0) */
++    0x0008,     /* options */
++    0x0002,     /* L3 */
++    0x0004,     /* R3 */
++    0x00010000, /* PS */
++    0x00100000, /* touchpad */
++    0x00020000, 0x00040000, 0x00080000, 0x00200000, 0x00400000, 0x00800000,
++    0x01000000, 0x02000000, 0x04000000, 0x08000000, 0x10000000, 0x20000000, 0x40000000,
++};
++#define SPECIAL_GEARS 8
++
++static struct special_port
++{
++    INT32 user;        /* -1: no user */
++    INT32 handle;      /* -1: not open */
++    int open_rc;
++    UINT64 open_ns;    /* when to try opening again */
++    enum ps5_slot_state state;
++    struct ps5_device *device;
++    INT32 device_class;
++    struct sce_pad_ext_info ext;
++    BYTE last_report[64];
++    UINT32 last_report_len;
++    /* what the last 10 s carried, for the log */
++    UINT32 samples, parse_errors, buttons_seen;
++    int parse_rc;
++    UINT16 lo[8], hi[8];
++    UINT32 gears[8];   /* a bit for each gear value seen */
++    UINT64 summary_ns;
++    UINT32 summaries;
++    BOOL logged_first;
++} special_ports[SPECIAL_PORTS];
++static BOOL special_found;
++static UINT64 special_scan_ns;
++
++extern const char *sceKernelGetFsSandboxRandomWord(void);
++extern int sceKernelLoadStartModule(const char *path, size_t argc, const void *argv, UINT32 flags, void *opt, int *res);
++
++/* What the module list said, for the log: its result, how many modules, and the names that matched. */
++static int special_list_rc = 1;
++static size_t special_list_count;
++static char special_list_names[160];
++
++/* A loaded module's handle by its file name ("libScePad.sprx"; a name without ".sprx" matches too), else
++ * PS5XR's way, which the console has shown to work (psvr2.c load_sysmodule: handles 0xd3, 0xde in a
++ * title): sceKernelLoadStartModule on the sandbox's own path, which hands back a loaded module's handle.
++ * A negative result is that call's error. */
++static INT32 find_module(const char *file)
++{
++    INT32 handles[512];
++    size_t count = 0, i, stem = strlen(file) - (strlen(file) > 5 && !strcmp(file + strlen(file) - 5, ".sprx") ? 5 : 0);
++    INT32 found = -1;
++    char path[160];
++    int res = 0;
++    special_list_rc = sceKernelGetModuleList(handles, ARRAY_SIZE(handles), &count);
++    special_list_count = count;
++    for (i = 0; !special_list_rc && i < count && i < ARRAY_SIZE(handles); i++)
++    {
++        struct kernel_module_info info;
++        memset(&info, 0, sizeof(info));
++        info.size = sizeof(info);
++        if (sceKernelGetModuleInfo(handles[i], &info)) continue;
++        if (!strcmp(info.name, file) || (!strncmp(info.name, file, stem) && !info.name[stem]))
++        {
++            size_t at = strlen(special_list_names);
++            snprintf(special_list_names + at, sizeof(special_list_names) - at, "%s%s=%#x", at ? " " : "",
++                     info.name, handles[i]);
++            found = handles[i];
++            break;
++        }
++    }
++    if (found >= 0) return found;
++    snprintf(path, sizeof(path), "/%s/common/lib/%s", sceKernelGetFsSandboxRandomWord(), file);
++    return sceKernelLoadStartModule(path, 0, NULL, 0, NULL, &res);
++}
++
++static void *module_export(INT32 module, const char *name)
++{
++    void *address = NULL;
++    if (module < 0 || sceKernelDlsym(module, name, &address)) return NULL;
++    return address;
++}
++
++static const char *special_class_name(INT32 device_class)
++{
++    static const char *names[] = {"standard pad", "guitar", "drum kit", "DJ turntable", "dance mat",
++                                  "navigation controller", "racing wheel", "arcade stick", "flight stick", "gun"};
++    return device_class >= 0 && device_class < ARRAY_SIZE(names) ? names[device_class] : "unknown class";
++}
++
++static NTSTATUS special_device_start(struct unix_device *iface)
++{
++    struct ps5_device *impl = impl_from_unix_device(iface);
++    pthread_mutex_lock(&ps5_cs);
++    impl->started = TRUE;
++    ps5_notice_later();
++    pthread_mutex_unlock(&ps5_cs);
++    return STATUS_SUCCESS;
++}
++
++static void special_device_stop(struct unix_device *iface)
++{
++    struct ps5_device *impl = impl_from_unix_device(iface);
++    struct special_port *port = &special_ports[impl->special - 1];
++    pthread_mutex_lock(&ps5_cs);
++    impl->started = FALSE;
++    if (port->device == impl)
++    {
++        port->device = NULL;
++        port->state = PS5_SLOT_ABSENT;
++        port->last_report_len = 0;
++    }
++    ps5_notice_later();
++    pthread_mutex_unlock(&ps5_cs);
++}
++
++static NTSTATUS special_device_haptics_start(struct unix_device *iface, UINT duration_ms,
++                                             USHORT rumble_intensity, USHORT buzz_intensity,
++                                             USHORT left_intensity, USHORT right_intensity)
++{
++    return STATUS_NOT_SUPPORTED;
++}
++
++static NTSTATUS special_device_haptics_stop(struct unix_device *iface)
++{
++    return STATUS_NOT_SUPPORTED;
++}
++
++static const struct hid_device_vtbl special_device_vtbl =
++{
++    ps5_device_destroy,
++    special_device_start,
++    special_device_stop,
++    special_device_haptics_start,
++    special_device_haptics_stop,
++    ps5_device_physical_device_control,
++    ps5_device_physical_device_set_gain,
++    ps5_device_physical_effect_control,
++    ps5_device_physical_effect_update,
++};
++
++static BOOL special_add_buttons(struct unix_device *iface, UINT extra)
++{
++    if (!hid_device_add_hatswitch(iface, 1)) return FALSE;
++    return hid_device_add_buttons(iface, HID_USAGE_PAGE_BUTTON, 1, ARRAY_SIZE(special_buttons) + extra);
++}
++
++static struct ps5_device *special_device_create(UINT32 index, INT32 device_class)
++{
++    static const USAGE_AND_PAGE joystick = {.UsagePage = HID_USAGE_PAGE_GENERIC, .Usage = HID_USAGE_GENERIC_JOYSTICK};
++    static const USAGE_AND_PAGE automobile = {.UsagePage = HID_USAGE_PAGE_SIMULATION,
++                                              .Usage = HID_USAGE_SIMULATION_AUTOMOBILE_SIMULATION_DEVICE};
++    static const USAGE_AND_PAGE flight = {.UsagePage = HID_USAGE_PAGE_SIMULATION,
++                                          .Usage = HID_USAGE_SIMULATION_FLIGHT_SIMULATION_DEVICE};
++    static const USAGE steering[] = {HID_USAGE_SIMULATION_STEERING};
++    static const USAGE pedals[] = {HID_USAGE_SIMULATION_ACCELERATOR, HID_USAGE_SIMULATION_BRAKE};
++    static const USAGE sliders[] = {HID_USAGE_GENERIC_SLIDER, HID_USAGE_GENERIC_DIAL};
++    static const USAGE stick[] = {HID_USAGE_GENERIC_X, HID_USAGE_GENERIC_Y};
++    static const USAGE flight_axes[] = {HID_USAGE_GENERIC_Z, HID_USAGE_GENERIC_RZ, HID_USAGE_GENERIC_RX, HID_USAGE_GENERIC_RY};
++    static const USAGE sticks[] = {HID_USAGE_GENERIC_X, HID_USAGE_GENERIC_Y, HID_USAGE_GENERIC_RX, HID_USAGE_GENERIC_RY};
++    static const USAGE triggers[] = {HID_USAGE_GENERIC_Z, HID_USAGE_GENERIC_RZ};
++    struct device_desc desc =
++    {
++        .vid = 0x845e,
++        .version = 0x0100,
++        .input = -1,
++        .bus_id = -1,
++        .bus_type = BUS_TYPE_USB,
++        .manufacturer = {'P','l','a','y','S','t','a','t','i','o','n',0},
++        .serialnumber = {'S','P','E','C','I','A','L','0',(WCHAR)('0' + index),0},
++    };
++    struct unix_device *iface;
++    struct ps5_device *impl;
++    const char *product;
++    BOOL ok;
++    UINT i;
++
++    if (!(impl = hid_device_create(&special_device_vtbl, sizeof(struct ps5_device)))) return NULL;
++    iface = &impl->unix_device;
++    impl->special = index + 1;
++    switch (device_class)
++    {
++    case PAD_CLASS_WHEEL:
++        desc.pid = 0x0010;
++        product = "PS5 Racing Wheel";
++        ok = hid_device_begin_report_descriptor(iface, &joystick) &&
++             hid_device_begin_input_report(iface, &automobile) &&
++             hid_device_add_axes(iface, 1, HID_USAGE_PAGE_SIMULATION, steering, FALSE, 0, 65535) &&
++             hid_device_add_axes(iface, 2, HID_USAGE_PAGE_SIMULATION, pedals, FALSE, 0, 65535) &&
++             hid_device_add_axes(iface, 2, HID_USAGE_PAGE_GENERIC, sliders, FALSE, 0, 65535) &&
++             special_add_buttons(iface, SPECIAL_GEARS);
++        break;
++    case PAD_CLASS_FLIGHT:
++        desc.pid = 0x0011;
++        product = "PS5 Flight Stick";
++        ok = hid_device_begin_report_descriptor(iface, &joystick) &&
++             hid_device_begin_input_report(iface, &flight) &&
++             hid_device_add_axes(iface, 2, HID_USAGE_PAGE_GENERIC, stick, FALSE, 0, 65535) &&
++             hid_device_add_axes(iface, 4, HID_USAGE_PAGE_GENERIC, flight_axes, FALSE, 0, 255) &&
++             hid_device_add_axes(iface, 2, HID_USAGE_PAGE_GENERIC, sliders, FALSE, 0, 255) &&
++             special_add_buttons(iface, 0);
++        break;
++    default:
++        desc.pid = 0x0012;
++        product = "PS5 Special Controller";
++        ok = hid_device_begin_report_descriptor(iface, &joystick) &&
++             hid_device_begin_input_report(iface, &joystick) &&
++             hid_device_add_axes(iface, 4, HID_USAGE_PAGE_GENERIC, sticks, FALSE, 0, 255) &&
++             hid_device_add_axes(iface, 2, HID_USAGE_PAGE_GENERIC, triggers, FALSE, 0, 255) &&
++             hid_device_add_axes(iface, 2, HID_USAGE_PAGE_GENERIC, sliders, FALSE, 0, 255) &&
++             special_add_buttons(iface, 0);
++        break;
++    }
++    if (!ok || !hid_device_end_input_report(iface) || !hid_device_end_report_descriptor(iface))
++    {
++        free(iface->hid_report_descriptor.data);
++        free(impl);
++        return NULL;
++    }
++    for (i = 0; product[i] && i < ARRAY_SIZE(desc.product) - 1; i++) desc.product[i] = product[i];
++    desc.product[i] = 0;
++    bus_event_queue_device_created(&event_queue, iface, &desc);
++    return impl;
++}
++
++/* Fills the device's report from a sample; the hat and buttons are neutral
++ * while the system has the controller (its menu is up). */
++static void special_set_report(struct unix_device *iface, INT32 device_class, const struct sce_pad_data *data,
++                               const struct sce_pad_class_data *parsed)
++{
++    UINT32 buttons = data->buttons & PAD_BUTTON_INTERCEPTED ? 0 : data->buttons;
++    UINT i, axis = 0, first_extra = ARRAY_SIZE(special_buttons);
++
++    switch (device_class)
++    {
++    case PAD_CLASS_WHEEL:
++        hid_device_set_abs_axis(iface, axis++, parsed->u.wheel.wheel);
++        hid_device_set_abs_axis(iface, axis++, parsed->u.wheel.accelerator);
++        hid_device_set_abs_axis(iface, axis++, parsed->u.wheel.brake);
++        hid_device_set_abs_axis(iface, axis++, parsed->u.wheel.clutch);
++        hid_device_set_abs_axis(iface, axis++, parsed->u.wheel.handbrake);
++        for (i = 0; i < SPECIAL_GEARS; i++)
++            hid_device_set_button(iface, first_extra + i, parsed->u.wheel.gear == i + 1);
++        break;
++    case PAD_CLASS_FLIGHT:
++        hid_device_set_abs_axis(iface, axis++, parsed->u.flight.x);
++        hid_device_set_abs_axis(iface, axis++, parsed->u.flight.y);
++        hid_device_set_abs_axis(iface, axis++, parsed->u.flight.throttle);
++        hid_device_set_abs_axis(iface, axis++, parsed->u.flight.twist);
++        hid_device_set_abs_axis(iface, axis++, parsed->u.flight.brake_left);
++        hid_device_set_abs_axis(iface, axis++, parsed->u.flight.brake_right);
++        hid_device_set_abs_axis(iface, axis++, parsed->u.flight.rudder);
++        hid_device_set_abs_axis(iface, axis++, parsed->u.flight.antenna);
++        break;
++    default:
++        hid_device_set_abs_axis(iface, axis++, data->lx);
++        hid_device_set_abs_axis(iface, axis++, data->ly);
++        hid_device_set_abs_axis(iface, axis++, data->rx);
++        hid_device_set_abs_axis(iface, axis++, data->ry);
++        hid_device_set_abs_axis(iface, axis++, data->l2);
++        hid_device_set_abs_axis(iface, axis++, data->r2);
++        hid_device_set_abs_axis(iface, axis++, parsed->valid ? parsed->u.bytes[0] : 0);
++        hid_device_set_abs_axis(iface, axis++, parsed->valid ? parsed->u.bytes[1] : 0);
++        break;
++    }
++    hid_device_set_hatswitch_x(iface, 0, (buttons & 0x20 ? 1 : 0) - (buttons & 0x80 ? 1 : 0));
++    hid_device_set_hatswitch_y(iface, 0, (buttons & 0x40 ? 1 : 0) - (buttons & 0x10 ? 1 : 0));
++    for (i = 0; i < ARRAY_SIZE(special_buttons); i++)
++        hid_device_set_button(iface, i, !!(buttons & special_buttons[i]));
++}
++
++/* The values a class carries, for the log's ranges. */
++static UINT special_values(INT32 device_class, const struct sce_pad_data *data,
++                           const struct sce_pad_class_data *parsed, UINT16 values[8])
++{
++    switch (device_class)
++    {
++    case PAD_CLASS_WHEEL:
++        values[0] = parsed->u.wheel.wheel;
++        values[1] = parsed->u.wheel.accelerator;
++        values[2] = parsed->u.wheel.brake;
++        values[3] = parsed->u.wheel.clutch;
++        values[4] = parsed->u.wheel.handbrake;
++        return 5;
++    case PAD_CLASS_FLIGHT:
++        values[0] = parsed->u.flight.x;
++        values[1] = parsed->u.flight.y;
++        values[2] = parsed->u.flight.twist;
++        values[3] = parsed->u.flight.throttle;
++        values[4] = parsed->u.flight.trigger;
++        values[5] = parsed->u.flight.rudder;
++        values[6] = parsed->u.flight.brake_left | parsed->u.flight.brake_right << 8;
++        values[7] = parsed->u.flight.antenna | parsed->u.flight.range << 8;
++        return 8;
++    default:
++        values[0] = data->lx | data->ly << 8;
++        values[1] = data->rx | data->ry << 8;
++        values[2] = data->l2;
++        values[3] = data->r2;
++        values[4] = parsed->u.bytes[0] | parsed->u.bytes[1] << 8;
++        values[5] = parsed->u.bytes[2] | parsed->u.bytes[3] << 8;
++        return 6;
++    }
++}
++
++static void special_log_sample(UINT32 index, const char *what, const struct sce_pad_data *data, int parse_rc,
++                               const struct sce_pad_class_data *parsed)
++{
++    char unique[3 * 12 + 1], cls[3 * 24 + 1];
++    UINT i;
++    for (i = 0; i < 12; i++) snprintf(unique + 3 * i, 4, " %02x", data->unique[i]);
++    for (i = 0; i < 24; i++) snprintf(cls + 3 * i, 4, " %02x", ((const BYTE *)parsed)[i]);
++    MESSAGE("winebus: special %u %s: buttons %#x sticks %u,%u %u,%u triggers %u %u connected %d, device data %u bytes:%s;"
++            " parsed -> %#x:%s\n", index, what, data->buttons, data->lx, data->ly, data->rx, data->ry, data->l2, data->r2,
++            data->connected, data->unique_length, unique, parse_rc, cls);
++}
++
++static void special_summary(UINT32 index, struct special_port *port, UINT64 now)
++{
++    static const char *wheel[] = {"wheel", "accelerator", "brake", "clutch", "handbrake"};
++    static const char *flight[] = {"x", "y", "twist", "throttle", "trigger", "rudder", "toe brakes", "knobs"};
++    static const char *other[] = {"left stick", "right stick", "L2", "R2", "class bytes 0-1", "class bytes 2-3"};
++    const char **names = port->device_class == PAD_CLASS_WHEEL ? wheel :
++                         port->device_class == PAD_CLASS_FLIGHT ? flight : other;
++    UINT count = port->device_class == PAD_CLASS_WHEEL ? 5 : port->device_class == PAD_CLASS_FLIGHT ? 8 : 6;
++    char text[512], gears[96];
++    int at = 0, g = 0;
++    UINT i;
++    BOOL moved = port->buttons_seen != 0;
++    for (i = 0; i < count; i++) if (port->lo[i] != port->hi[i]) moved = TRUE;
++    if (!moved && port->summaries >= 3) goto reset;
++    port->summaries++;
++    for (i = 0; i < count && at < sizeof(text); i++)
++        at += snprintf(text + at, sizeof(text) - at, "%s %#x-%#x, ", names[i], port->lo[i], port->hi[i]);
++    gears[0] = 0;
++    for (i = 0; i < 256 && g < sizeof(gears) - 5; i++)
++        if (port->gears[i / 32] & (1u << (i % 32))) g += snprintf(gears + g, sizeof(gears) - g, " %u", i);
++    MESSAGE("winebus: special %u (%s) in %u s: %u samples, %sbuttons seen %#x%s%s, parse errors %u (last %#x)\n",
++            index, special_class_name(port->device_class), (UINT)(SPECIAL_SUMMARY_NS / 1000000000), port->samples, text, port->buttons_seen,
++            port->device_class == PAD_CLASS_WHEEL ? ", gears" : "", port->device_class == PAD_CLASS_WHEEL ? gears : "",
++            port->parse_errors, port->parse_rc);
++reset:
++    port->samples = port->parse_errors = port->buttons_seen = 0;
++    memset(port->gears, 0, sizeof(port->gears));
++    port->summary_ns = now + SPECIAL_SUMMARY_NS;
++}
++
++/* Finds libScePad's calls and opens each signed-in user's special port.
++ * Called with ps5_cs. */
++static void special_init(void)
++{
++    INT32 pad = find_module("libScePad.sprx"), users = find_module("libSceUserService.sprx");
++    UINT i;
++    pad_open = module_export(pad, "scePadOpen");
++    pad_close = module_export(pad, "scePadClose");
++    pad_read_state = module_export(pad, "scePadReadState");
++    pad_info = module_export(pad, "scePadGetControllerInformation");
++    pad_ext_info = module_export(pad, "scePadDeviceClassGetExtendedInformation");
++    pad_parse = module_export(pad, "scePadDeviceClassParseData");
++    login_users = module_export(users, "sceUserServiceGetLoginUserIdList");
++    special_found = pad_open && pad_close && pad_read_state && pad_info && pad_ext_info && pad_parse && login_users;
++    MESSAGE("winebus: special controllers %s (libScePad %#x: open %p state %p info %p class info %p parse %p;"
++            " libSceUserService %#x: users %p; module list -> %#x, %u modules, by name: %s)\n",
++            special_found ? "looked for" : "not available", pad, pad_open, pad_read_state, pad_info, pad_ext_info,
++            pad_parse, users, login_users, special_list_rc, (UINT)special_list_count,
++            special_list_names[0] ? special_list_names : "none");
++    for (i = 0; i < SPECIAL_PORTS; i++)
++    {
++        special_ports[i].user = -1;
++        special_ports[i].handle = -1;
++    }
++}
++
++/* Opens the ports of users who signed in, and makes or removes each port's
++ * device as its controller comes or goes. Called with ps5_cs. */
++static void special_scan(UINT64 now)
++{
++    INT32 users[SPECIAL_PORTS];
++    UINT i;
++    int rc;
++
++    for (i = 0; i < SPECIAL_PORTS; i++) users[i] = -1;
++    if ((rc = login_users(users)) < 0) return;
++    for (i = 0; i < SPECIAL_PORTS; i++)
++    {
++        struct special_port *port = &special_ports[i];
++        struct sce_pad_info info;
++        BOOL connected;
++
++        /* A port follows the user in its place in the sign-in list; one whose
++         * controller is still there keeps its user until it goes. */
++        if (users[i] != port->user && port->state == PS5_SLOT_ABSENT)
++        {
++            if (port->handle >= 0) pad_close(port->handle);
++            port->user = users[i];
++            port->handle = -1;
++            port->open_rc = 0;
++            port->open_ns = 0;
++        }
++        if (port->user < 0) continue;
++        if (port->handle < 0)
++        {
++            if (now < port->open_ns) continue;
++            port->handle = pad_open(port->user, PAD_PORT_SPECIAL, 0, NULL);
++            if (port->handle < 0)
++            {
++                if (port->open_rc != port->handle)
++                    MESSAGE("winebus: special %u: user %#x's special port -> %#x\n", i, port->user, port->handle);
++                port->open_rc = port->handle;
++                port->handle = -1;
++                port->open_ns = now + SPECIAL_OPEN_NS;
++                continue;
++            }
++            port->open_rc = 0;
++            MESSAGE("winebus: special %u: user %#x's special port open, handle %#x\n", i, port->user, port->handle);
++        }
++        memset(&info, 0, sizeof(info));
++        rc = pad_info(port->handle, &info);
++        connected = rc >= 0 && info.connected;
++        if (connected && port->state == PS5_SLOT_ABSENT)
++        {
++            memset(&port->ext, 0, sizeof(port->ext));
++            port->ext.device_class = -1;
++            rc = pad_ext_info(port->handle, &port->ext);
++            port->device_class = rc >= 0 && port->ext.device_class >= 0 ? port->ext.device_class : info.device_class;
++            MESSAGE("winebus: special %u: %s connected (class %d, extended %d capability %#x angle %u -> %#x;"
++                    " connection type %u)\n", i, special_class_name(port->device_class), info.device_class,
++                    port->ext.device_class, port->ext.capability, port->ext.max_wheel_angle, rc, info.connection_type);
++        }
++        switch (ps5_slot_step(&port->state, connected))
++        {
++        case PS5_SLOT_CREATE:
++            if (!(port->device = special_device_create(i, port->device_class)))
++            {
++                WARN("no device for special controller %u\n", i);
++                port->state = PS5_SLOT_ABSENT;
++                break;
++            }
++            port->last_report_len = 0;
++            port->logged_first = FALSE;
++            port->summaries = 0;
++            port->samples = port->parse_errors = port->buttons_seen = 0;
++            memset(port->gears, 0, sizeof(port->gears));
++            port->summary_ns = now + SPECIAL_SUMMARY_NS;
++            break;
++        case PS5_SLOT_REMOVE:
++            MESSAGE("winebus: special %u: %s disconnected\n", i, special_class_name(port->device_class));
++            if (!bus_event_queue_device_removed(&event_queue, &port->device->unix_device))
++                port->state = PS5_SLOT_PRESENT;
++            break;
++        case PS5_SLOT_NONE:
++            break;
++        }
++    }
++}
++
++/* Reads each connected special controller and sends its report when it
++ * changed. Called with ps5_cs. */
++static void special_poll(void)
++{
++    UINT64 now;
++    UINT i, j;
++
++    if (!special_found) return;
++    now = monotonic_ns();
++    if (now >= special_scan_ns)
++    {
++        special_scan(now);
++        special_scan_ns = now + SPECIAL_SCAN_NS;
++    }
++    for (i = 0; i < SPECIAL_PORTS; i++)
++    {
++        struct special_port *port = &special_ports[i];
++        struct ps5_device *impl = port->device;
++        struct sce_pad_data data;
++        struct sce_pad_class_data parsed;
++        struct unix_device *iface;
++        UINT16 values[8];
++        UINT count;
++        int rc;
++
++        if (port->state != PS5_SLOT_PRESENT || !impl || !impl->started) continue;
++        memset(&data, 0, sizeof(data));
++        if (pad_read_state(port->handle, &data) < 0 || !data.connected) continue;
++        memset(&parsed, 0, sizeof(parsed));
++        rc = pad_parse(port->handle, &data, &parsed);
++        if (rc < 0 || !parsed.valid)
++        {
++            port->parse_errors++;
++            port->parse_rc = rc;
++        }
++        if (!port->logged_first)
++        {
++            special_log_sample(i, "first sample", &data, rc, &parsed);
++            port->logged_first = TRUE;
++        }
++        else if (rc < 0 && port->parse_errors == 1) special_log_sample(i, "parse failed", &data, rc, &parsed);
++        count = special_values(port->device_class, &data, &parsed, values);
++        for (j = 0; j < count; j++)
++        {
++            if (!port->samples || values[j] < port->lo[j]) port->lo[j] = values[j];
++            if (!port->samples || values[j] > port->hi[j]) port->hi[j] = values[j];
++        }
++        port->samples++;
++        port->buttons_seen |= data.buttons;
++        if (port->device_class == PAD_CLASS_WHEEL)
++            port->gears[parsed.u.wheel.gear / 32] |= 1u << (parsed.u.wheel.gear % 32);
++        if (now >= port->summary_ns) special_summary(i, port, now);
++
++        iface = &impl->unix_device;
++        special_set_report(iface, port->device_class, &data, &parsed);
++        if (port->last_report_len == iface->hid_device_state.report_len &&
++            !memcmp(port->last_report, iface->hid_device_state.report_buf, port->last_report_len))
++            continue;
++        port->last_report_len = iface->hid_device_state.report_len < sizeof(port->last_report)
++                               ? iface->hid_device_state.report_len : sizeof(port->last_report);
++        memcpy(port->last_report, iface->hid_device_state.report_buf, port->last_report_len);
++        bus_event_queue_input_report(&event_queue, iface, iface->hid_device_state.report_buf,
++                                     iface->hid_device_state.report_len);
++    }
++}
++
+ /* Reads the controllers and makes or removes the other users' devices. Called
+  * with ps5_cs. */
+ static void ps5_poll(void)
+@@ -769,6 +1438,7 @@ static void ps5_poll(void)
+         }
+     }
+ 
++    special_poll();
+     if (title_pad_notify && ps5_notice_first && monotonic_ns() >= ps5_notice_first)
+     {
+         title_pad_notify();
+@@ -804,6 +1474,7 @@ NTSTATUS ps5_bus_init(void *args)
+         pthread_mutex_unlock(&ps5_cs);
+         return STATUS_NO_MEMORY;
+     }
++    special_init();
+     pthread_mutex_unlock(&ps5_cs);
+     return STATUS_SUCCESS;
+ }

@@ -17,7 +17,7 @@ import {REAL_VR_DLL, matchRealVr, realVrRules, realVrSection} from './realvr.js'
 import {gameData} from './entry.js';
 import {UEVR_BUILD, UEVR_PROFILE, isUevrProfile, profileUrl, uevrPack, withTopSettings} from './uevr.js';
 import {isArchive, keeps, modRecipe, pickAsset, recipeExe, takes} from './mods.js';
-import {publishTile, removeTile} from './tiles.js';
+import {publishTile, removeTile, unityVrArg} from './tiles.js';
 import {tool} from './engine.js';
 import {downloadApp, steamState, verifiedOwned} from './steam.js';
 
@@ -942,7 +942,8 @@ export async function runInstall(job, game, report) {
   const unwrapped = found.method !== 'quest' ? await unwrapSteamStub(job, game, root, exe, placed, before) : null;
   const record = {key: game.k, name: game.n, exe, picked_exe: picked || undefined, method: found.method, source: before?.source || job.source, dir: root,
     steam_dir: chooseSteamDir(found.scan, exe),
-    args: [recipe?.args, launch?.args, unrealVr(found.method, exe, launch?.args || '') && '-vr'].filter(Boolean).join(' '),
+    args: [recipe?.args, launch?.args, unrealVr(found.method, exe, launch?.args || '') && '-vr',
+      unityVrArg(root, exe, found.method, [recipe?.args, launch?.args].filter(Boolean).join(' '))].filter(Boolean).join(' '),
     overrides: recipe?.overrides || undefined,
     ...await programOf(root, exe),
     eac: found.scan.eac || undefined,

@@ -201,7 +201,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '1.0.8-1';
+const FIX = '1.0.9-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 // The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
 // a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
@@ -293,9 +293,13 @@ export function ntdllFor(stage, folder) {
   return unixFixFor(stage, folder, 'ntdll');
 }
 
+/** The Wine Unix modules the fix can replace: ntdll's thread table fix, winebus with the special controllers
+ * (pc/winebus), wineserver that lets go of mapped files (pc/wineserver, Koikatsu 354), wineps5 with the
+ * microphone (pc/wineps5, Waltz of the Wizard 330). */
+export const UNIX_FIXES = ['ntdll', 'winebus', 'wineserver', 'wineps5'];
+
 /** A Wine Unix module the fix carries only for the builds it was made for (stage/<name>/<size>/<name>.prx,
- * by the size of the one the runtime has): ntdll's thread table fix, and winebus with the special
- * controllers (pc/winebus, made from kit021's Wine; the other runtimes keep theirs). */
+ * by the size of the one the runtime has); other runtimes keep theirs. */
 export function unixFixFor(stage, folder, name) {
   const size = FileSystem.stat(`${folder}/${NTDLL}/${name}.prx`)?.size;
   return size && FileSystem.exists(`${stage}/${name}/${size}/${name}.prx`) ? `${stage}/${name}/${size}` : null;
@@ -425,9 +429,25 @@ export function setOsd(on) {
   return osdOn();
 }
 
+/** Unity's own VR, for a game that doesn't start in it: boot.config has VR off or a first device other than
+ * OpenVR, and it carries OpenVR's plugin. On a PC the game then turns VR on through something a PS5 hasn't got:
+ * Paper Beast (332, also 80 and 282) logged `XR Enabled=False`, `OculusVRSystem::IsAvailable=True`, never loaded
+ * openvr_api.dll and sat on its loading screen with the sound playing. -vrmode OpenVR is Unity's own switch. */
+export function unityVrArg(dir, exe, method, args = '') {
+  if (method !== 'openvr' || !exe || /(^|\s)-vrmode(\s|$)/i.test(args)) return '';
+  const data = `${dir}/${exe.replace(/\.exe$/i, '')}_Data`;
+  const boot = textOf(`${data}/boot.config`);
+  if (!boot) return '';
+  if (!['Plugins/openvr_api.dll', 'Plugins/x86_64/openvr_api.dll'].some(file => FileSystem.exists(`${data}/${file}`))) return '';
+  const on = /^vr-enabled=1\s*$/m.test(boot);
+  const first = /^vr-device-list=([^,\r\n]*)/m.exec(boot)?.[1]?.trim().toLowerCase();
+  return on && first === 'openvr' ? '' : '-vrmode OpenVR';
+}
+
 /** Steam's VR entry arguments (the catalog's `l`) on a tile made without them: before 0.9.10 a folder of
  * the player's own got none without a Steam sign-in (Paper Beast, report 80, needs -store steam). Only a
- * tile with an empty args line that starts the same program. */
+ * tile with an empty args line that starts the same program. Then Unity's VR switch for a game that
+ * needs it (unityVrArg), added to whatever the line holds. */
 export function refreshLaunchArgs(titles = gameTitles(), lookup = gameBySteam) {
   const done = [];
   const base = path => (path || '').split('/').pop().toLowerCase();
@@ -445,6 +465,17 @@ export function refreshLaunchArgs(titles = gameTitles(), lookup = gameBySteam) {
     }
   }
   if (done.length) note(`Steam launch arguments: ${done.join(', ')}`);
+  for (const title of titles) {
+    const path = `${GAMES}/${title}/entry.ini`;
+    const text = textOf(path);
+    const field = name => new RegExp(`^${name}[ \\t]*=[ \\t]*(.*)$`, 'm').exec(text)?.[1]?.trim() || '';
+    const extra = unityVrArg(field('dir'), field('exe'), field('method'), field('args'));
+    if (!extra) continue;
+    const args = [field('args'), extra].filter(Boolean).join(' ');
+    FileSystem.writeFile(path, text.replace(/^args[ \t]*=.*$/m, `args = ${args}`), {sync: true});
+    note(`Unity VR switch: ${title} (${args})`);
+    done.push(`${title} (${args})`);
+  }
   return done;
 }
 
@@ -719,7 +750,7 @@ export async function applyRuntimeFix() {
       const stage = await staged(FIX_ZIP, 'runtime-fix');
       for (const folder of runtimes) {
         // read before anything is copied
-        const modules = ['ntdll', 'winebus'].map(name => [name, unixFixFor(stage, folder, name)]).filter(([, from]) => from);
+        const modules = UNIX_FIXES.map(name => [name, unixFixFor(stage, folder, name)]).filter(([, from]) => from);
         await tool('copy', {from: `${stage}/win`, to: `${folder}/win`});
         for (const [, from] of modules) await tool('copy', {from, to: `${folder}/${NTDLL}`});
         FileSystem.writeFile(`${folder}/win/${FIX_MARK}`, FIX, {sync: true});

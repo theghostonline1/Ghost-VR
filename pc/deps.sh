@@ -84,6 +84,11 @@ fi
 if ! grep -q probe_watch_start refs/OpenComposite/OpenOVR/Reimpl/BaseCompositor.cpp; then
     git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0004-frame-stop-probe.patch"
 fi
+# 0005: IVRIPCResourceManagerClient (Steam's current Half-Life: Alyx stops on a box naming _004, /gvr 336); an interface
+# nobody has answers InterfaceNotFound as SteamVR does, instead of a box that ends the game
+if ! grep -q ipc_resource_manager refs/OpenComposite/OCOVR/openvr_api.cpp; then
+    git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0005-missing-interfaces.patch"
+fi
 
 # The Wine runtime of Playden's kit 0.12 (prospero-win f729534, github.com/leolobato/prospero-win):
 # v0.2.0's plus the memory fixes a game this size needs (patches 0603 and 0982). Its lib/ and share/ only.

@@ -53,7 +53,8 @@ const real = byId(tgovrProfiles());
 expect('Squadrons: every region gets the memory flag', ['CUSA15080', 'CUSA15089', 'CUSA20093'].every(id => real[id] === '40'));
 expect('Astro Bot: every region gets its flags', ['CUSA12431', 'CUSA12392', 'CUSA13610', 'CUSA14802', 'CUSA12307', 'CUSA11436', 'CUSA12308']
   .every(id => real[id] === '7'));
-expect('no other game gets flags', Object.keys(real).length === 10);
+expect('Beat Saber: every region gets the Sense hand angle (report 338)', ['CUSA12878', 'CUSA14143', 'CUSA32319'].every(id => real[id] === '100000'));
+expect('no other game gets flags', Object.keys(real).length === 13);
 const odd = byId(tgovrProfiles([{k: 'ps4:A', t: 'psvr', i: {ps4: ['CUSA00001']}}, {k: 'ps4:B', t: 'psvr', i: {ps4: ['CUSA00002']}},
   {k: 'steam:1', t: 'openvr', i: {steam: 1}}], key => ({'ps4:A': {tgovr: '4; rm'}, 'ps4:B': {tgovr: 'FF'}, 'steam:1': {tgovr: '1'}})[key] || {}));
 expect('a value that isn\'t hex is dropped, hex is lower case, PC games never', JSON.stringify(odd) === '{"CUSA00002":"ff"}');
@@ -61,7 +62,7 @@ expect('a value that isn\'t hex is dropped, hex is lower case, PC games never', 
 const root = join(temp, 'console');
 writeTgovrProfiles(root);
 const us = join(root, PROFILES, 'CUSA15080');
-expect('written under /data/tgovr/profiles', readFileSync(us, 'utf8') === '40\n' && globalThis.__gvNotes.length === 10);
+expect('written under /data/tgovr/profiles', readFileSync(us, 'utf8') === '40\n' && globalThis.__gvNotes.length === 13);
 utimesSync(us, 1000, 1000);
 writeFileSync(join(root, PROFILES, 'CUSA12431'), '1\n');
 globalThis.__gvNotes = [];
