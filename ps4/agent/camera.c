@@ -420,9 +420,10 @@ static void fill_frame(struct cam_frame_data *fd, u64 n) {
     memcpy((u8 *)fd + hdr, (u8 *)&f + hdr, size - hdr);
 }
 
-/* each reading thread gets each frame once: read mode bit 0 waits for the next frame, and a
- * thread that already has the newest one waits for the next too (Dreams' camera thread reads in
- * mode 0 in a loop with no sleep of its own, so a camera at its frame rate paces it) */
+/* each reading thread gets each frame once: read mode bit 0 waits for the next frame, and in read
+ * mode 0 a thread that already has the newest one waits for the next too (Dreams' camera thread
+ * reads in mode 0 in a loop with no sleep of its own, so a camera at its frame rate paces it). Other
+ * modes get the newest frame at once (DiRT Rally, below). */
 static int reader_slot(void) {
   void *self = scePthreadSelf();
   for (int i = 0; i < 8; i++)
@@ -444,7 +445,14 @@ s32 h_sceCameraGetFrameData(s32 handle, struct cam_frame_data *fd) {
     return CAM_ERR_NOT_START;
   u64 n = (now_us() - g_cam.t0) / g_cam.period;
   int slot = reader_slot();
-  if ((fd->read_mode & 1) || (slot >= 0 && g_cam.reader[slot].frame == n + 1))
+  /* The "a thread that already has the newest frame waits for the next" pacing is for read mode 0
+   * only (Dreams). DiRT Rally reads in mode 0x10 once per game frame from its tracker thread, right
+   * after clearing its frame buffer; its watcher (eboot 0xce1190) reads status[0] of that same buffer
+   * in the same frame, and when it sees 0 for 1 s it restarts the headset setup and recalibrates
+   * (reason 3 at 0xce1940): the wait kept the buffer at 0 whenever it looked, so the recalibration
+   * message came back every 8-15 s. Without bit 0 the camera answers at once with the newest frame,
+   * as PS4's does. */
+  if ((fd->read_mode & 1) || (fd->read_mode == 0 && slot >= 0 && g_cam.reader[slot].frame == n + 1))
     n++;
   u64 at = g_cam.t0 + n * g_cam.period, t = now_us();
   if (at > t)

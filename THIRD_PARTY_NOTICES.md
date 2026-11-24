@@ -36,6 +36,8 @@ Steam online downloads Valve's Steam client from Valve on the player's console (
 | PS4 VR structure layouts after [shadPS4](https://github.com/shadps4-emu/shadPS4)'s HLE (hmd, vr_tracker, camera, move, pad) | `ps4/agent/psvr1.h` | GPL-2.0-or-later |
 | `rdna2gcn_tables.h`, opcode numbers from LLVM's `llvm-mc` encodings | `ps4/payload/` | Apache-2.0 WITH LLVM-exception |
 | EASU (the optional upscaler), a port of `FsrEasuF` from [AMD FidelityFX Super Resolution 1.0](https://github.com/GPUOpen-Effects/FidelityFX-FSR), Copyright (c) 2021 Advanced Micro Devices, Inc. | `ps4/gpu/compose.c` | MIT |
+| Sharpen, after [AMD FidelityFX Contrast Adaptive Sharpening](https://github.com/GPUOpen-Effects/FidelityFX-CAS), Copyright (c) 2020 Advanced Micro Devices, Inc. | `ps4/gpu/filter.c` | MIT |
+| Smooth edges, after FXAA 3.11 by Timothy Lottes, Copyright (c) 2010-2011 NVIDIA Corporation | `ps4/gpu/filter.c` | its own permissive notice (as is, no warranty) |
 
 No Sony software is included. The PS VR2 libraries and the reprojection shader are built on your
 console from its own firmware the first time TGOVR runs.

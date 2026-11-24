@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 theghostonline
+// A PS4 game's own settings for TGOVR, from its page: /data/tgovr/titles/<TITLEID>/<name>, read by TGOVR each
+// time it gets into the game (payload main.c filter_settings, astrobot.c).
+//  - Every PS VR game: Sharpen (sharpen.txt, CAS 0-1) and Smooth edges (fxaa.txt, FXAA 0-1, 2 its high-quality
+//    form), the eye pictures' filter from AstroBotVR2 (pull request 19, mtp). Off unless set.
+//  - ASTRO BOT Rescue Mission 1.00 (CUSA12392): AstroBotVR2's extras (pull requests 19 and 24), extras.txt the
+//    switch (off unless set) and its options under AstroBotVR2's own file names and defaults. A file that isn't
+//    there is the default, so going back to the default removes it.
+import {FileSystem} from '@ps5-react/core';
+import {ON_CONSOLE} from './console.js';
+import {note} from './state.js';
+
+export const TITLES = '/data/tgovr/titles';
+export const ASTRO_ID = 'CUSA12392';
+
+/** Each setting: its file, the words on its button, and its values (null: the default, no file). */
+export const SHARPEN = {file: 'sharpen.txt', label: 'Sharpen', values: [null, '0.25', '0.5', '0.75', '1'],
+  words: {null: 'off', '0.25': '25%', '0.5': '50%', '0.75': '75%', '1': '100%'}};
+export const SMOOTH = {file: 'fxaa.txt', label: 'Smooth edges', values: [null, '0.5', '1', '2'],
+  words: {null: 'off', '0.5': 'light', '1': 'full', '2': 'high quality'}};
+export const ASTRO_EXTRAS = {file: 'extras.txt', label: 'Astro Bot extras', values: [null, 'on'], words: {null: 'off', on: 'on'}};
+export const ASTRO_OPTIONS = [
+  {file: 'resolution.txt', label: 'Eyes', values: [null, '2000', '1728', 'off'],
+    words: {null: '2400x2560', '2000': '2000x2136', '1728': '1728x1840', off: 'the game\'s 1440x1536'}},
+  {file: 'triggerpad.txt', label: 'Triggers on the touchpad', values: [null, '0'], words: {null: 'on', '0': 'off'}},
+  {file: 'triggers.txt', label: 'Adaptive triggers', values: [null, '0'], words: {null: 'on', '0': 'off'}},
+  {file: 'headbuzz.txt', label: 'Headset vibration', values: [null, 'off'], words: {null: 'on', off: 'off'}},
+  {file: 'aniso.txt', label: 'Texture filtering', values: [null, '4', '8', '16'],
+    words: {null: 'the game\'s', '4': '4x anisotropic', '8': '8x anisotropic', '16': '16x anisotropic'}},
+  {file: 'lod.txt', label: 'Detail distance', values: [null, '1.5', '2'], words: {null: 'the game\'s', '1.5': '1.5x', '2': '2x'}},
+  {file: 'shadows.txt', label: 'Shadows', values: [null, '3072', '4096'], words: {null: 'the game\'s', '3072': 'sharper', '4096': 'sharpest'}},
+];
+
+const pathOf = (id, file, root) => `${root}${TITLES}/${id}/${file}`;
+// The desktop preview has no console: its settings live here, so the page's buttons can be checked there.
+const preview = new Map();
+
+/** The value a setting has for a game (null: the default), as its file says. */
+export function titleSetting(id, setting, root = ON_CONSOLE ? '' : null) {
+  if (!id) return null;
+  if (root === null) return preview.get(`${id}/${setting.file}`) ?? null;
+  const path = pathOf(id, setting.file, root);
+  try {
+    if (!FileSystem.exists(path)) return null;
+    const text = String(FileSystem.readFile(path) || '').trim().toLowerCase();
+    return setting.values.find(v => v !== null && v.toLowerCase() === text) ?? null;
+  } catch { return null; }
+}
+
+/** Sets a value (null: the default, the file removed). Back: the value it now has. */
+export function setTitleSetting(id, setting, value, root = ON_CONSOLE ? '' : null) {
+  if (!id) return null;
+  if (root === null) {
+    if (value === null) preview.delete(`${id}/${setting.file}`);
+    else preview.set(`${id}/${setting.file}`, value);
+    return titleSetting(id, setting, root);
+  }
+  const dir = `${root}${TITLES}/${id}`;
+  const path = `${dir}/${setting.file}`;
+  if (value === null) {
+    if (FileSystem.exists(path)) FileSystem.remove(path);
+  } else {
+    FileSystem.mkdir(dir, {recursive: true});
+    FileSystem.writeFile(path, `${value}\n`, {sync: true});
+  }
+  note(`title setting: ${id} ${setting.file} ${value ?? 'default'}`);
+  return titleSetting(id, setting, root);
+}
+
+/** The next value along (after the last, the default again). Back: the value it now has. */
+export function nextTitleSetting(id, setting, root = ON_CONSOLE ? '' : null) {
+  const now = titleSetting(id, setting, root);
+  const at = setting.values.indexOf(now);
+  return setTitleSetting(id, setting, setting.values[(at + 1) % setting.values.length], root);
+}
+
+/** A button's words: "Sharpen: 50%". */
+export const settingLabel = (setting, value) => `${setting.label}: ${setting.words[value === null ? 'null' : value]}`;

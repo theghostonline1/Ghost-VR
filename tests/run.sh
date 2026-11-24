@@ -120,6 +120,18 @@ sed -n '/^#define HMD2_FUNCS/,/sceVrTracker2Finalize/p' $rt/psvr2.c > "$out/psvr
 cc -std=gnu11 -O1 -g -w -fsanitize=address -DPS5XR_HOSTED=1 -I$rt -Icore -I"$out" -Ipc/ps5xr/third_party/openxr/include \
     -o "$out/test_psvr2_tell" tests/pc/test_psvr2_tell.c $rt/psvr2.c $rt/xr_log.c core/*.c 2>&1 | grep -v 'ld: warning' || true
 "$out/test_psvr2_tell" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# PS5XR's hand tracking binding against every libSceVrHand build in GVR_FW_DUMPS (real bytes mapped as the
+# loader would, tests/pc/hand_sim.c): a table matches, the exports are the build's own, the model import is
+# taken over only when it points into VrTracker2, the work memory covers what Initialize checks (80 MB on 9.x)
+cc -std=gnu11 -O1 -g -w -fsanitize=address -DPS5XR_HOSTED=1 -I$rt -Icore -I"$out" -Ipc/ps5xr/third_party/openxr/include \
+    -o "$out/test_hand_builds" tests/pc/test_hand_builds.c tests/pc/hand_sim.c $rt/xr_log.c core/*.c 2>&1 | grep -v 'ld: warning' || true
+hand_builds=()
+IFS=: read -ra fw_dirs <<< "${GVR_FW_DUMPS:-}"
+for d in "${fw_dirs[@]}"; do
+    [ -d "$d" ] || continue
+    while IFS= read -r f; do hand_builds+=("$f"); done < <(find "$d" -maxdepth 2 -name 'libSceVrHand*.sprx' -size +1000k)
+done
+"$out/test_hand_builds" ${hand_builds[@]+"${hand_builds[@]}"} | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # TGOVR's web request log (netlog.c): every call passed on unchanged, host + path + status said, no query string
 sed -n '/^#define NET_N/,$p' $a/netlog.c > "$out/netlog_src.inc"
 cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_netlog" \
@@ -168,6 +180,30 @@ cc -arch x86_64 -std=gnu11 -O1 -g -w -I"$out" -o "$out/test_agent_stack" tests/p
   awk '/^s32 h_sceCameraGetCalibrationData\(/,/^}/' $a/camera.c; } > "$out/camera_src.inc"
 cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -I"$out" -Icore -o "$out/test_camera" \
     tests/ps4/test_camera.c -lm && "$out/test_camera" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# its frame pacing on a simulated clock: DiRT Rally's once-a-frame mode 0x10 reader is never held
+# (yamahadx7's patch, 11-16), Dreams' mode 0 loop still gets each frame once
+{ awk '/^static void fill_frame\(/,/^}/' $a/camera.c
+  awk '/^static int reader_slot\(/,/^}/' $a/camera.c
+  awk '/^s32 h_sceCameraGetFrameData\(/,/^}/' $a/camera.c; } > "$out/camera_pace.inc"
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -I"$out" -Icore -o "$out/test_camera_pace" \
+    tests/ps4/test_camera_pace.c -lm && "$out/test_camera_pace" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# The eye pictures' filter for every PS VR game (filter.c, AstroBotVR2 pull request 19): the shader on test
+# pictures, and filter_frame on TGOVR's frames (off by default, a shared texture once, 2D left alone)
+cc -O2 -w -o "$out/test_filter_gpu" tests/ps4/test_filter_gpu.c ps4/gpu/filter.c -lm && \
+    (cd "$out" && ./test_filter_gpu | tail -1); [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -Icore -o "$out/test_filter_frame" \
+    tests/ps4/test_filter_frame.c -lm && "$out/test_filter_frame" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# Astro Bot 1.00's title module (AstroBotVR2's changes): every place against the real game's memory image
+# (GVR_ASTRO_EBOOT, astrovr/research/game/eboot_mem_128m.bin) with the built agent's symbols; its anisotropic
+# filtering on x86-64; its DualSense triggers and swipes on a simulated controller
+astro_eboot=${GVR_ASTRO_EBOOT:-$HOME/Developer/NuvioPS5/astrovr/research/game/eboot_mem_128m.bin}
+cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -DOUT_DIR="\"$out/astro_out\"" -o "$out/test_astro_patch" \
+    tests/ps4/test_astro_patch.c && "$out/test_astro_patch" "$astro_eboot" $a/build/agent.elf | tail -1
+[ "${PIPESTATUS[0]}" = 0 ] || fail=1
+cc -arch x86_64 -O2 -w -I$a -o "$out/test_astro_aniso" tests/ps4/test_astro_aniso.c && \
+    "$out/test_astro_aniso" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -Icore -o "$out/test_astro_pads" \
+    tests/ps4/test_astro_pads.c -lm && "$out/test_astro_pads" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # TGOVR's compositor (ps4/gpu/compose.c, the GPU code) and warp through Hmd2's tables, simulated:
 # geometry always; picture quality with GVR_COMPOSE_REFS=<3840x2160 ppm>[:...] (research/06 5a)
 cc -std=gnu11 -O2 -Wall -Wno-unused-function -I$a -o "$out/test_compose" tests/ps4/test_compose.c -lm &&
@@ -303,6 +339,7 @@ python3 tests/app/test_catalog.py || fail=1
 node --no-warnings tests/app/test_detect.mjs || fail=1
 node --no-warnings tests/app/test_tiles.mjs || fail=1
 node --no-warnings tests/app/test_picture.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+node --no-warnings tests/app/test_titlesettings.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_entry.mjs || fail=1
 node --no-warnings tests/app/test_steamonline.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_reports.mjs || fail=1

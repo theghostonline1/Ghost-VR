@@ -24,6 +24,7 @@ import {launch} from '../data/launch.js';
 import {isFavourite, note, prefs, setPref, subscribe, toggleFavourite, isSwapped, toggleSwapped, sentReports, rememberReport, forgetReport} from '../data/state.js';
 import {handsOn, setHands, writeGameProfiles} from '../data/tgovr.js';
 import {modSetFor, modState, setMods} from '../data/titlemods.js';
+import {ASTRO_EXTRAS, ASTRO_ID, ASTRO_OPTIONS, SHARPEN, SMOOTH, nextTitleSetting, settingLabel, titleSetting} from '../data/titlesettings.js';
 import {steamState, subscribeSteam} from '../data/steam.js';
 import {metaState, subscribeMeta} from '../data/meta.js';
 import {sendWorks, sentWorks, subscribeWorks} from '../data/works.js';
@@ -401,6 +402,40 @@ function StreamDialog({game, color, onClose}) {
   );
 }
 
+/** ASTRO BOT Rescue Mission 1.00's extras from AstroBotVR2 (data/titlesettings.js, TGOVR's payload astrobot.c). */
+function AstroExtrasDialog({id, color, onClose}) {
+  const [tick, setTick] = useState(0);
+  const value = setting => (tick >= 0 ? titleSetting(id, setting) : null);
+  const on = value(ASTRO_EXTRAS) === 'on';
+  const step = setting => {
+    try { nextTitleSetting(id, setting); } catch (error) { showToast(error.message, {error: true}); }
+    setTick(t => t + 1);
+  };
+  return (
+    <Dialog focusKey="astro-dialog" title="Astro Bot extras" color={color} onClose={onClose} width={780}>
+      <Text className="font-inter text-[16px] leading-[24px] text-soft" style={{width: px(724)}}>
+        {'From AstroBotVR2 by mtp: sharper eyes, adaptive triggers that follow the gadget in hand, the triggers '
+          + 'working the touchpad, the headset buzzing when something hits your head, water and fire in both eyes.'}
+      </Text>
+      <Text className="font-mid text-[14px] text-muted" style={{width: px(724)}}>
+        Only ASTRO BOT Rescue Mission 1.00 (CUSA12392). Changes count from its next start.
+      </Text>
+      <View className="flex-row flex-wrap gap-[12px]" style={{width: px(724)}}>
+        <Button focusKey="astro-on" primary={!on} color={color} icon="sliders" label={settingLabel(ASTRO_EXTRAS, on ? 'on' : null)}
+          lit={on ? color : null} autoFocus onPress={() => step(ASTRO_EXTRAS)} />
+        {on ? ASTRO_OPTIONS.map((option, i) => (
+          <Button key={option.file} focusKey={`astro-${i}`} icon="settings" label={settingLabel(option, value(option))}
+            onPress={() => step(option)} />
+        )) : null}
+      </View>
+      <View className="h-[4px]" />
+      <View className="flex-row gap-[12px]">
+        <Button focusKey="astro-close" icon="check" label="Done" onPress={onClose} />
+      </View>
+    </Dialog>
+  );
+}
+
 /** Where Get from Steam and Paste a link put the game, set in Settings > Downloads. */
 function DownloadsTo() {
   const drive = preferredDrive(drives());
@@ -432,6 +467,10 @@ export function GameScreen({params, hide, covered}) {
   const [streamHelp, setStreamHelp] = useState(false);
   const closeStreamHelp = useCallback(() => setStreamHelp(false), []);
   const [streamTick, setStreamTick] = useState(0);
+  // A PS4 game's own settings for TGOVR (data/titlesettings.js); the tick re-reads them after a press.
+  const [settingTick, setSettingTick] = useState(0);
+  const [astroOpen, setAstroOpen] = useState(false);
+  const closeAstro = useCallback(() => setAstroOpen(false), []);
   // A PS4 game's mod set (data/titlemods.js): its state, and whether it's downloading.
   const [modTick, setModTick] = useState(0);
   const [modBusy, setModBusy] = useState(false);
@@ -583,6 +622,25 @@ export function GameScreen({params, hide, covered}) {
         showToast(on ? 'Hand tracking on from the next PS VR game you start' : 'Hand tracking off');
       }} />);
   }
+  // The eye pictures' filter for every PS VR game (TGOVR filter.c, from AstroBotVR2): off unless set here.
+  if (info && !job && game.t === 'psvr' && info.id) {
+    for (const [setting, key] of [[SHARPEN, 'sharpen'], [SMOOTH, 'smooth']]) {
+      const value = settingTick >= 0 ? titleSetting(info.id, setting) : null;
+      buttons.push(<Button key={key} focusKey={`act-${key}`} icon="picture" label={settingLabel(setting, value)} lit={value ? type.color : null}
+        onPress={() => {
+          let now;
+          try { now = nextTitleSetting(info.id, setting); } catch (error) { showToast(error.message, {error: true}); return; }
+          setSettingTick(t => t + 1);
+          showToast(`${settingLabel(setting, now)} in ${game.n} from its next start`);
+        }} />);
+    }
+  }
+  // ASTRO BOT 1.00's extras (AstroBotVR2's, user 11-24: the game's own extras on its page).
+  if (info && !job && game.t === 'psvr' && info.id === ASTRO_ID) {
+    const on = settingTick >= 0 && titleSetting(info.id, ASTRO_EXTRAS) === 'on';
+    buttons.push(<Button key="astro" focusKey="act-astro" icon="sliders" label={settingLabel(ASTRO_EXTRAS, on ? 'on' : null)}
+      lit={on ? type.color : null} onPress={() => setAstroOpen(true)} />);
+  }
   for (const version of familyOf(game).filter(other => other !== game)) {
     buttons.push(<Button key={version.k} focusKey={`act-${version.k}`} icon={installInfo(version) ? 'ps5' : 'layers'}
       label={`${PLATFORM[version.t] || 'PC'} version`} onPress={() => nav.replace('game', {key: version.k, exact: true})} />);
@@ -702,6 +760,7 @@ export function GameScreen({params, hide, covered}) {
           onBroken={brokenConfirming} /> : null}
         {showcasing ? <ShowcasePanel game={game} onClose={closeShowcase} /> : null}
         {streamHelp ? <StreamDialog game={game} color={type.color} onClose={closeStreamHelp} /> : null}
+        {astroOpen ? <AstroExtrasDialog id={info?.id} color={type.color} onClose={() => { closeAstro(); setSettingTick(t => t + 1); }} /> : null}
         {reporting ? <ReportDialog game={game} failed={info ? null : failed} color={type.color} onClose={closeReporting} /> : null}
         {unreporting ? <UnreportDialog id={unreporting} color={type.color} onClose={closeUnreporting} /> : null}
       </View>

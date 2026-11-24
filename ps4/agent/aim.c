@@ -256,6 +256,7 @@ s32 h_scePadSetLightBar(s32 h, const void *colour) {
  * while TGOVR never got a Move rumble (no sceMoveSetVibration, no sense: vibration line), and a rumble on the
  * DualSense's handle went to the console unseen. */
 s32 h_scePadSetVibration(s32 h, const u8 *v) {
+  astro_pad_vibration(h, v); /* Astro Bot 1.00's extras: the right trigger shakes with it (astro_pads.c) */
   if (aim_handle(h) && real_on())
     h = g_real;
   else if (aim_handle(h)) {

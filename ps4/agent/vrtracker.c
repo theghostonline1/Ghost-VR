@@ -235,6 +235,7 @@ s32 h_sceVrTrackerGetResult(const struct vrt_get_result_param *param, struct vrt
     r->acc[k] = dev.acc[k];
   }
   if (type == VRT_DEVICE_HMD) {
+    astro_head_pose(dev.ang_vel, now); /* Astro Bot 1.00's extras: the headset's motor (astro_head.c) */
     write_pose(&r->hmd.device_pose, &dev.pose);
     write_pose(&r->hmd.head_pose, &dev.head);
     write_pose(&r->hmd.left_eye_pose, &dev.eye[0]);

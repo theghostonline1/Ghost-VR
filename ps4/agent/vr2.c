@@ -26,6 +26,7 @@ struct vo_buffer {
 };
 
 static int g_hmd = -1;
+int vr2_hmd_handle(void) { return g_hmd; }
 static int g_vh = -1;
 static volatile u32 g_half_rate;
 
@@ -182,7 +183,9 @@ static struct {
  * that takes all of it left none (Moss #147, Statik #138: "no direct memory for hand tracking (62 MB)",
  * the controller stayed at its place). With hand tracking on, the payload keeps this much more out of
  * the game's free-memory answers (payload HOLD_HANDS) and it is held here until VrHand starts. */
-#define HAND_HOLD 0x4000000ul
+/* VrHand's work memory and its 2 MB shader pool, rounded up: 64 MB for the 60 MB the 10.x-13.x builds take,
+ * 84 MB for the 80 MB 9.x's 7.6 MB build asks for (core/fw hand_work, written into the header) */
+#define HAND_HOLD (vr2_hand_work() + 0x400000ul)
 static volatile int g_hand_wanted;
 
 /* Some games have all their direct memory set aside, allocated but not yet mapped, before any of
@@ -760,6 +763,7 @@ static int vr_mode_on(void) {
   if (g_vh < 0)
     g_vh = sceVideoOutOpen(0xff, 32, 0, 0);
   LOG("vr2: VR mode on, %u Hz, VR port 0x%x", g_vr.refresh_hz, g_vh);
+  astro_vr_ready(); /* Astro Bot 1.00's extras: the motor and the triggers (astro.c) */
   return g_vh < 0 ? -1 : 0;
 }
 
@@ -1114,8 +1118,10 @@ static void watch_headset(u64 now) {
       settle_at = mounted == 0 && info[20] ? now + 2000000 : 0;
       mounted = info[20] != 0;
       g_vr.hmd_off = !mounted; /* the game pauses (system.c) */
+      astro_worn(mounted); /* Astro Bot 1.00's extras: the motor off with the headset (astro_head.c) */
     }
   }
+  astro_tick(now);
   /* PS VR2's attachment sensor: once the headset has been on for 2 s (strap done), the seat is
    * where the player is. */
   if (settle_at && now >= settle_at) {
@@ -1467,6 +1473,17 @@ static void game_loop(void) {
     if (tsharp_width(f.layer[0].tsharp[0]) < 64)
       continue; /* a 1x1 black "paused" picture: the headset keeps the last frame */
     wait_label(&f);
+    { /* the eye pictures' filter (sharpen, FXAA: the game's page; filter.c), the part of them drawn */
+      u32 vw = 0, vh = 0;
+      for (int e = 0; e < 2; e++) {
+        const struct hmd_eye_uv *uv = &f.layer[0].uv[e];
+        float u1 = uv->offset_x + uv->scale_x, v1 = uv->offset_y + uv->scale_y;
+        u32 w = (u32)(u1 * (float)tsharp_width(f.layer[0].tsharp[e]) + 0.999f);
+        u32 h = (u32)(v1 * (float)tsharp_height(f.layer[0].tsharp[e]) + 0.999f);
+        vw = w > vw ? w : vw, vh = h > vh ? h : vh;
+      }
+      filter_frame(&f, vw, vh);
+    }
     struct eye_window win[2];
     u32 tw[2], th[2];
     int dr = direct_ready();

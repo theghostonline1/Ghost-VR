@@ -1120,6 +1120,8 @@ s32 h_scePadRead(s32 handle, u8 *data, s32 num) {
   s32 n = CALL_ORIG(s32(*)(s32, u8 *, s32), scePadRead, handle, data, num);
   if (g_player < 0 && n > 0)
     g_player = handle;
+  if (handle == g_player)
+    n = astro_pad_read(handle, data, num, n); /* Astro Bot 1.00's extras: its triggers (astro_pads.c) */
   for (s32 i = 0; data && handle == g_player && i < n; i++) {
     sense_into_pad(data + (u64)i * 0x78);
     vr_pad_read(data + (u64)i * 0x78);
@@ -1138,6 +1140,7 @@ s32 h_scePadReadState(s32 handle, u8 *data) {
   if (g_player < 0 && rc == 0)
     g_player = handle;
   if (rc == 0 && data && handle == g_player) {
+    astro_pad_read(handle, data, 1, 1);
     sense_into_pad(data);
     vr_pad_read(data);
   }

@@ -90,6 +90,7 @@ static void *orig_scePadOpen = sim_open, *orig_scePadClose = sim_close, *orig_sc
             *orig_scePadSetVibration = sim_vib, *orig_scePadResetOrientation = sim_reset;
 #define CALL_ORIG(type, name, ...) (((type)orig_##name)(__VA_ARGS__))
 
+int astro_pad_vibration(s32 h, const u8 *v) { (void)h; (void)v; return 0; } /* astro.c: Astro Bot 1.00's only */
 #include "aim_src.inc"
 
 int main(void) {

@@ -30,6 +30,7 @@
 #include <sys/user.h>
 #include <sys/wait.h>
 #include <dirent.h>
+#include <strings.h>
 #include <time.h>
 #include <machine/reg.h>
 #include <errno.h>
@@ -93,11 +94,13 @@ struct a_header {
   uint32_t rumble;          /* the Sense rumble strength chosen: 1 + percent (core/rumble.h), 0 = full */
   uint32_t sisr;            /* the game's launch read in the kernel log: 1 its SISR start, 2 none said, 0 unread */
   uint64_t sisr_base;       /* the kernel's `SISR DMEM starts from` offset (kernel_sisr_say) */
+  uint32_t hand_work;       /* libSceVrHand's work memory for this firmware (core/fw hand_work), 0 = 60 MB */
 };
 _Static_assert(offsetof(struct a_header, ue4_value) == 120, "agent header");
 _Static_assert(offsetof(struct a_header, osd) == 152, "agent header");
 _Static_assert(offsetof(struct a_header, hands) == 160, "agent header");
 _Static_assert(offsetof(struct a_header, rumble) == 168, "agent header");
+_Static_assert(offsetof(struct a_header, hand_work) == 184, "agent header");
 _Static_assert(offsetof(struct a_header, mods) == 164, "agent header");
 _Static_assert(offsetof(struct a_header, sisr_base) == 176, "agent header");
 struct a_shared_head {
@@ -664,6 +667,38 @@ static long call_in_game4(pid_t pid, uint64_t fn, uint64_t a0, uint64_t a1, uint
 }
 
 /* ---- loading ---- */
+/* The eye pictures' filter for every PS VR game (agent filter.c, from AstroBotVR2 1.1.x by mtp): CAS
+ * sharpening and FXAA on the game's eye pictures before they go to the headset, each off unless the
+ * game's page in Ghost VR set it (OUT_DIR/titles/<TITLEID>/sharpen.txt 0 to 1, fxaa.txt 0 to 1, 2 its
+ * PC quality form). aniso/aniso_back: Astro Bot's anisotropic filtering (astrobot.c). */
+struct a_filter_cfg {
+  float sharp, fxaa;
+  uint32_t aniso, fxaa_q;
+  uint64_t aniso_back;
+};
+_Static_assert(sizeof(struct a_filter_cfg) == 24, "agent filter settings ABI");
+_Static_assert(offsetof(struct a_filter_cfg, aniso) == 8, "agent filter settings ABI");
+_Static_assert(offsetof(struct a_filter_cfg, fxaa_q) == 12, "agent filter settings ABI");
+_Static_assert(offsetof(struct a_filter_cfg, aniso_back) == 16, "agent filter settings ABI");
+static double title_setting(const char *tid, const char *name) {
+  char path[128], line[32] = {0};
+  snprintf(path, sizeof path, OUT_DIR "/titles/%s/%s", tid, name);
+  FILE *f = fopen(path, "r");
+  if (!f)
+    return 0;
+  if (!fgets(line, sizeof line, f))
+    line[0] = 0;
+  fclose(f);
+  const char *s = line;
+  if ((unsigned char)s[0] == 0xef && (unsigned char)s[1] == 0xbb && (unsigned char)s[2] == 0xbf)
+    s += 3; /* a byte order mark */
+  double v = strtod(s, NULL);
+  return v == v ? v : 0;
+}
+
+#include "astrobot.c" /* Astro Bot 1.00's title module (AstroBotVR2's changes) */
+
+static void filter_settings(const char *tid, uint64_t lo);
 static uint32_t profile_for(const char *tid);
 
 /* what engine_patch found in this game (research/06 5b) */
@@ -748,6 +783,7 @@ static int load_agent(pid_t pid) {
     struct stat st;
     hdr->osd = stat("/data/ghostvr/osd", &st) == 0;
     hdr->hands = stat(OUT_DIR "/hands", &st) == 0;
+    hdr->hand_work = g_fw->hand_work;
     hdr->mods = g_mods_mounted;
     hdr->render_pct = g_engine.render_pct;
     char text[16] = {0};
@@ -769,6 +805,8 @@ static int load_agent(pid_t pid) {
     hdr->ue4_value[i] = i < g_engine.ue4_n ? g_engine.ue4_value[i] : 0;
   memset(hdr->title_id, 0, sizeof hdr->title_id);
   memcpy(hdr->title_id, g_title, strlen(g_title) < 15 ? strlen(g_title) : 15);
+  filter_settings(g_title, lo);
+  astro_settings(pid, g_title, lo);
   if (hdr->gcn && g_gcn.magic == GCN_MAGIC) {
     uint32_t *dst = (uint32_t *)G2M(hdr->gcn);
     dst[0] = g_gcn.magic, dst[1] = g_gcn.dwords, dst[2] = g_gcn.rsrc1_vgprs,
@@ -2378,6 +2416,7 @@ static int inject(pid_t pid) {
       if (er == -3)
         return -1;
       if (er == 0) {
+        astro_patch(pid); /* Astro Bot 1.00's changes, the game still stopped at its entry point */
         pt_detach(pid, 0);
         say("agent in at the entry point");
         return 0;
@@ -2609,6 +2648,7 @@ int main(void) {
     int adopted = adopt_agent(pid) == 0;
     if (!adopted) {
       find_sandbox();
+      astro_before_mount(g_title); /* Astro Bot's scene copies into the overlay's folder first */
       mount_mods();
       mark_vr2_app(pid);
       int ir = inject(pid);
@@ -2644,4 +2684,18 @@ int main(void) {
     if (quit)
       return 0;
   }
+}
+
+static void filter_settings(const char *tid, uint64_t lo) {
+  uint64_t va = agent_sym("g_filter_cfg");
+  if (!va)
+    return;
+  struct a_filter_cfg *c = (struct a_filter_cfg *)(g_mirror + va - lo);
+  memset(c, 0, sizeof *c);
+  c->sharp = (float)clampd(title_setting(tid, "sharpen.txt"), 0, 1);
+  double fx = title_setting(tid, "fxaa.txt");
+  c->fxaa = (float)clampd(fx, 0, 1), c->fxaa_q = fx >= 2;
+  if (c->sharp > 0 || c->fxaa > 0)
+    say("pictures: sharpened %d%%, FXAA %d%% %s(the game's page: sharpen.txt, fxaa.txt)",
+        (int)(c->sharp * 100 + 0.5f), (int)(c->fxaa * 100 + 0.5f), c->fxaa_q ? "quality " : "");
 }

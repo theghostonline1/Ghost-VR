@@ -39,7 +39,7 @@
 /* 0: the game's credentials go back to its own once VrHand has started (the cameras are open) */
 #define HAND_KEEP_CAMERA 0
 
-#define HAND_WORK 0x3c00000u /* 60 MB, the library's minimum */
+#define HAND_WORK ((u32)vr2_hand_work()) /* the library's minimum: 60 MB, 80 MB for 9.x's build (core/fw) */
 #define HAND_RESULT 0xdb8
 #define HAND_PIPE 5  /* PS5VR's; VrHand's queue id is 0x20 + 8 * pipe + queue = 0x48 */
 #define HAND_QUEUE 0 /* (Hmd2 has 0x28; a stuck queue of VrHand's own leaves the headset alone) */
@@ -663,7 +663,7 @@ static int start(void) {
   vr2_hand_memory(); /* the hold kept out of the game's reach for this (vr2.c HAND_HOLD) */
   void *work = game_dalloc(HAND_WORK);
   g_pool = game_dalloc(POOL_SIZE);
-  LOG("hand: work memory %p, pool %p (the game's direct memory)", work, g_pool);
+  LOG("hand: work memory %p (%u MB), pool %p (the game's direct memory)", work, HAND_WORK >> 20, g_pool);
   if (!work || !g_pool) {
     LOG("hand: no direct memory for hand tracking (%u MB)", (HAND_WORK + POOL_SIZE) >> 20);
     return -1;

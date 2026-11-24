@@ -46,8 +46,8 @@ If a game is cracked, the crack may be why it doesn't work. A legit copy may wor
   ShadowMount+ (it installs the app and each PC game's Home tile)
 - PS VR2 and its Sense controllers, set up
 - Firmware: made on **13.60**. PS4 games are set up for 13.60, 13.42, 13.40, 13.20, 13.00, 12.70, 12.60,
-  12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 11.00, 10.60, 10.20, 10.01, 9.60, 9.05, 9.00, 8.40, 7.61, 7.40
-  and 5.50. Players run PC games on 9.00 and up.
+  12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 11.00, 10.60, 10.20, 10.01, 9.60, 9.40, 9.05, 9.00, 8.40, 7.61,
+  7.40, 7.20 and 5.50. Players run PC games on 9.00 and up.
 - For PC games, the game itself: from your Steam account, a folder on the console or a link
 
 ## Manual

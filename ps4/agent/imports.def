@@ -43,6 +43,8 @@ libScePad.sprx           scePadGetHandle
 libScePad.sprx           scePadVrControllerReadState
 libScePad.sprx           scePadSetVibrationMode
 libScePad.sprx           scePadSetVibration
+# Astro Bot 1.00's extras (astro_pads.c): the DualSense's adaptive triggers
+libScePad.sprx           scePadSetTriggerEffect
 # the Sense controllers' own setters: the two above refuse pad types 3/4 (0x80920003, libScePad sub_13e0)
 libScePad.sprx           scePadVrControllerSetVibrationMode=Wf6-PNCyY20
 libScePad.sprx           scePadVrControllerSetVibration=DGCwN1Lmmys
@@ -61,6 +63,8 @@ libSceHmd2.sprx          sceHmd2Initialize
 libSceHmd2.sprx          sceHmd2Open
 libSceHmd2.sprx          sceHmd2GetDeviceInformation
 libSceHmd2.sprx          sceHmd2GetFieldOfViewWithoutHandle
+# Astro Bot 1.00's extras (astro_head.c): the headset's motor
+libSceHmd2.sprx          sceHmd2SetVibration
 libSceHmd2.sprx          sceHmd2ReprojectionQueryBufferSizeAlign
 libSceHmd2.sprx          sceHmd2ReprojectionQueryDisplayBufferSizeAlign
 libSceHmd2.sprx          sceHmd2ReprojectionInitialize

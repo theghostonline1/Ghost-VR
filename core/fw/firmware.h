@@ -28,6 +28,8 @@ struct fw_profile {
   unsigned vo_flags[5]; /* 0: EnhancedAttribute sets no globals on this firmware */
   struct av_site av[2];
   int av_record; /* the AV service records the app as PS VR1 at launch: fix its record (main.c) */
+  unsigned hand_work; /* the work memory libSceVrHand asks for at least (0: 60 MB, the 10.x-13.x builds); the
+                       * 7.6 MB build of 9.x checks for 80 MB in sceVrHandInitialize (InitializeParam +0x28) */
 };
 
 static inline const struct fw_profile *fw_profile(unsigned version) {
@@ -52,6 +54,28 @@ static inline const struct fw_profile *fw_profile(unsigned version) {
       .av = {
         {0x40d959,2,{0x74,0x54},{0xeb,0x54}},
         {0x429744,5,{0x48,0x89,0xdf,0x4c,0x89},{0x45,0x31,0xe4,0xeb,0x1b}},
+      },
+      .av_record = 1,
+    },
+    {
+      /* From Vincenzo's dumps (TGOVR's firmware-7.20 folder, Discord 11-24). Every offset, the
+       * Hmd2 shader (byte for byte) and the code at both AV sites match 7.40 and 7.61; only the
+       * library builds differ. The dump has no libSceVrHand: no hand tracking. */
+      .version = 0x720, .name = "7.20",
+      .libs = {
+        {"libSceAgcDriver",140432,"0698e5a01fa974f39a9aa41e9aecb100f8a7bc68733bc1b34ab0316294f9fa64"},
+        {"libSceAgc",308376,"44279aad88241551fec83128a5830aa4d21d36bac9b117edb1548feb0c588df7"},
+        {"libSceHmd2",1794280,"8e9b1d5bfd8e282e7dfa5032d183c21d99e160023277c0bed82695d56d91a68a"},
+        {"libSceVrTracker2",1350876,"7cc69e8e66cf7ffd058ab576b3cfa9d49b0c37079c12f76936e5b860aba88b97"},
+        {"libSceVideoOut",242812,"c2f4d7fa5f2ba011f0f56bd087568407c8f2fec23e4f9d5cfa36eca3803a67c6"},
+      },
+      .hmd_sdk_plt = 0x10d8a0, .hmd_shader_va = 0x189000,
+      .hmd_sdk_orig = {0xff,0x25,0xb2,0x4c,0x07,0},
+      .shader_src_dwords = 3616, .shader_out_dwords = 3861,
+      .vo_layout = 0x35624, .vo_lookup = 0xf990, .vo_release = 0xf950,
+      .av = {
+        {0x415129,2,{0x74,0x26},{0xeb,0x26}},
+        {0x42c0c4,5,{0x48,0x89,0xdf,0x4c,0x89},{0x45,0x31,0xe4,0xeb,0x19}},
       },
       .av_record = 1,
     },
@@ -138,6 +162,8 @@ static inline const struct fw_profile *fw_profile(unsigned version) {
         {"libSceVrTracker2",1352844,"2e939520bcc8238408a6cbf8c49cf2a1134d3805c6aa2a66f2dbfd1f7463764c"},
         {"libSceVideoOut",244484,"155c462473dff342ee1aa8eabf1ea51017cda3133c30acc1f03cbf1970456ad2"},
       },
+      .hand = {"libSceVrHand",7637412,"959b2da77a06c6df555bbbbf5e13a11a687e86996c02d8b6d5525670f69747f6"},
+      .hand_work = 0x5000000,
       .hmd_sdk_plt = 0x118490, .hmd_shader_va = 0x194f00,
       .hmd_sdk_orig = {0xff,0x25,0xc2,0x60,0x07,0},
       .shader_src_dwords = 3526, .shader_out_dwords = 3878,
@@ -152,8 +178,8 @@ static inline const struct fw_profile *fw_profile(unsigned version) {
     {
       /* From ivmreg's dumps (Discord private support, 11-11, TGOVR's own dump mode). Every library has
        * 9.00's size and 9.00's code: the 27-28 bytes that differ per library are all outside the
-       * executable segments (build/version bytes). Its libSceVrHand is 9.60's 7.6 MB build, so no hand
-       * tracking. */
+       * executable segments (build/version bytes). Its libSceVrHand is the 7.6 MB build of 9.x: hand tracking
+       * with 80 MB of work memory (hand_work; see 9.60). */
       .version = 0x905, .name = "9.05",
       .libs = {
         {"libSceAgcDriver",141248,"650e9c585deb1d5bcba353a6d331e1d76bf5ee421d46b0d95d6e7e2ace9033ca"},
@@ -162,6 +188,36 @@ static inline const struct fw_profile *fw_profile(unsigned version) {
         {"libSceVrTracker2",1352844,"81ad818ae30b23fa417108e6d542294708410803bfc8618c80c4e6315d347261"},
         {"libSceVideoOut",244484,"eac4b62a226e1a82fc545571e019fcce66507d952cd54582d46cc5ba98f5162f"},
       },
+      .hand = {"libSceVrHand",7637412,"e65c87c2a45156d1af59c8113b70dfb5ad618ed173b8e94eca38273fa888cab4"},
+      .hand_work = 0x5000000,
+      .hmd_sdk_plt = 0x118490, .hmd_shader_va = 0x194f00,
+      .hmd_sdk_orig = {0xff,0x25,0xc2,0x60,0x07,0},
+      .shader_src_dwords = 3526, .shader_out_dwords = 3878,
+      .vo_layout = 0x358c4, .vo_lookup = 0x102b0, .vo_release = 0x10270,
+      .vo_flags = {0x30018,0x3001c,0x30078,0x30078,0x30078},
+      .av = {
+        {0x4167dd,2,{0x74,0x2e},{0xeb,0x2e}},
+        {0x430964,5,{0x4c,0x89,0xef,0x4c,0x89},{0x45,0x31,0xff,0xeb,0x16}},
+      },
+      .av_record = 1,
+    },
+    {
+      /* From salshaikh's dumps (Discord #ghost-vr, 11-22, TGOVR's own dump mode). Every VR library has
+       * 9.05's code byte for byte (the ~30 bytes that differ per library are outside the executable
+       * segments). The AV service is another build, but the code around both sites is 9.05's
+       * instruction for instruction (only rip-relative data addresses moved), at the same addresses,
+       * with the same original bytes. Its libSceVrHand is the 7.6 MB build of 9.x: hand tracking with 80
+       * MB of work memory (hand_work; see 9.60). */
+      .version = 0x940, .name = "9.40",
+      .libs = {
+        {"libSceAgcDriver",141248,"093611ed3aa5c60aaa95476916d19d603b22fb7d3165f018c26a026473022033"},
+        {"libSceAgc",366488,"d903c243c312ec851f345ffd2a40f7beafe4e97412c7dd92eaba094d3f5f290b"},
+        {"libSceHmd2",1891240,"45ade5005a28ef1f0b62967a022ab7399193ceb0538fea8af5dcf90ddf11ecbc"},
+        {"libSceVrTracker2",1352844,"426ef6203e61039cb435752bc5eac86a4b09be3504530fafecbfb03ba92fe075"},
+        {"libSceVideoOut",244484,"4752aed45b0371bda4aa4ad8e2ff78998c999fb7ff98c32b0f1840eb213b67ae"},
+      },
+      .hand = {"libSceVrHand",7637412,"c55930fb55b8b9173c0d1cea402973747ea9cde5dbb5d2ecd4c4910ca27069a4"},
+      .hand_work = 0x5000000,
       .hmd_sdk_plt = 0x118490, .hmd_shader_va = 0x194f00,
       .hmd_sdk_orig = {0xff,0x25,0xc2,0x60,0x07,0},
       .shader_src_dwords = 3526, .shader_out_dwords = 3878,
@@ -176,7 +232,11 @@ static inline const struct fw_profile *fw_profile(unsigned version) {
     {
       /* From marrinerwolverine's dumps. Every library has 9.00's size; every offset and both AV
        * sites match 9.00 byte for byte; only the library builds differ. Its libSceVrHand is
-       * another, much larger build, not looked at yet, so no hand tracking. */
+       * the 7.6 MB build of 9.x (9.00's from vnall, 9.05, 9.40 and 9.60 the same code): the same API as the
+       * 10.x-13.x builds (InitializeParam 0x40 bytes, GetResultParam 0x30, a result with the state at +0xc
+       * and 26 joints of 0x60 bytes from +0x10, Start ignores its argument as on 10.x/11.x) except that
+       * sceVrHandInitialize refuses less than 80 MB of work memory (+0x28 checked against 0x5000000), so
+       * hand_work. Its shaders come from the system's model files, as on 12.x+, not from the library. */
       .version = 0x960, .name = "9.60",
       .libs = {
         {"libSceAgcDriver",141248,"d452049f96dfb1a267e3ed4c5f6790dd386304efaf440e77240dfeb2cfe43bae"},
@@ -185,6 +245,8 @@ static inline const struct fw_profile *fw_profile(unsigned version) {
         {"libSceVrTracker2",1352844,"1c5448a9f319123dab31ab4ece6ad6a4002f2a7d34d98360e5d17373297d17bc"},
         {"libSceVideoOut",244484,"d2c69d7ea0cc9a3c819264c51a5c9e09118e83103b1deb5b45eb34db91ba888f"},
       },
+      .hand = {"libSceVrHand",7637412,"7dc32618309397ff9ef7c744218fd95c353f86185beb76b6369414b9465c8e5d"},
+      .hand_work = 0x5000000,
       .hmd_sdk_plt = 0x118490, .hmd_shader_va = 0x194f00,
       .hmd_sdk_orig = {0xff,0x25,0xc2,0x60,0x07,0},
       .shader_src_dwords = 3526, .shader_out_dwords = 3878,
@@ -274,7 +336,9 @@ static inline const struct fw_profile *fw_profile(unsigned version) {
       /* From Cosmo099's dumps (Discord private support, 11-11, TGOVR's own dump mode). Every library has
        * 11.40's size; derived from these files with astrovr/tools/fwprofile (sdkplt, shader, volayout,
        * voexport, checked first against 9.05/9.00): SDK stub, shader, VideoOut layout, lookup, release and
-       * flag globals are 11.40's; the AV sites are checked by tests/fw. No hand tracking (11.40 has none). */
+       * flag globals are 11.40's; the AV sites are checked by tests/fw. Its libSceVrHand (2.1 MB, the same build as 11.40's from
+       * impurfect) has the API of the 10.x and 12.x builds (InitializeParam 0x40 with 60 MB of work, a
+       * result of 26 joints of 0x60 from +0x10 with the state at +0xc): hand tracking on. */
       .version = 0x1100, .name = "11.00",
       .libs = {
         {"libSceAgcDriver",174016,"2e1d586a77d17133fc2bae0ca1701c7fdb333ef96381bdcb01f1a16e6265d5f8"},
@@ -283,6 +347,7 @@ static inline const struct fw_profile *fw_profile(unsigned version) {
         {"libSceVrTracker2",1378556,"11ca91b527d1dac9231eb8d2f0d787a1157610cc3bd587d85582b88d74ecd1ba"},
         {"libSceVideoOut",244964,"d7511aae0bb0cffd5a6ed31195d0baa411f200daeb6b3a03d2b5d9ba1554aae2"},
       },
+      .hand = {"libSceVrHand",2172340,"7351ac2efc7ac85bcf692ef7eef81545bf998749002c3231d827778b6ed1eefd"},
       .hmd_sdk_plt = 0x112e00, .hmd_shader_va = 0x190f00,
       .hmd_sdk_orig = {0xff,0x25,0xba,0x75,0x07,0},
       .shader_src_dwords = 3526, .shader_out_dwords = 3878,
@@ -305,6 +370,7 @@ static inline const struct fw_profile *fw_profile(unsigned version) {
         {"libSceVrTracker2",1378556,"4584bafd9a68d46024c9b0130be45ff3ba5d9c81a66bd3f36f9194bcc4334096"},
         {"libSceVideoOut",244964,"c6cb87eccbe0ed14ca9ef40870fe690036f9122ce395c4385bd86f496817397d"},
       },
+      .hand = {"libSceVrHand",2172340,"fdc5a173c497c851af3342e476339167a860d8b65ae5389a3e07fe9f82646319"},
       .hmd_sdk_plt = 0x112e00, .hmd_shader_va = 0x190f00,
       .hmd_sdk_orig = {0xff,0x25,0xba,0x75,0x07,0},
       .shader_src_dwords = 3526, .shader_out_dwords = 3878,

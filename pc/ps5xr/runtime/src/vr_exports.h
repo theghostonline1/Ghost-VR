@@ -305,9 +305,12 @@ static const export_sig_t klibSceVrTracker2Exports_550[] = {
 };
 static const export_anchor_t klibSceVrTracker2Anchor_550 = {0xf8361, "SCALEDPOTHOLE-THRESHOLD"};
 #define EXPORT_TABLE(fw, lib) {fw, k##lib##Exports_##fw, COUNT(k##lib##Exports_##fw), &k##lib##Anchor_##fw}
-/* libSceVrHand (hand tracking): offsets read on the firmwares it was verified on
- * (13.60: PS5VR 10-03; 12.40: AstroBotVR2 1.0.7). The API differs before 12.20;
- * no table elsewhere means hand tracking stays off there. */
+/* libSceVrHand (hand tracking), one table per build, read from the builds themselves
+ * (tests/fw/test_firmware.py rebuilds each from a dump and compares). 1360: 13.00, 13.20, 13.40,
+ * 13.42, 13.60 (PS5VR 10-03); 1240: 12.00, 12.02, 12.20, 12.40, 12.60, 12.70 (AstroBotVR2 1.0.7);
+ * 1100: 11.00, 11.40; 1000: 10.01, 10.20; 900: 9.00, 9.05, 9.40, 9.60 (its 7.6 MB build). The older
+ * builds take the same InitializeParam and give the same result (26 joints of 0x60 from +0x10);
+ * sceVrHandStart ignores its argument there, and 9.x's wants 80 MB of work (kHandBuilds, psvr2.c). */
 static const export_sig_t klibSceVrHandExports_1360[] = {
   {"sceVrHandInitialize", 0x197c0},
   {"sceVrHandFinalize", 0x1a540},
@@ -324,6 +327,30 @@ static const export_sig_t klibSceVrHandExports_1240[] = {
   {"sceVrHandGetResult", 0x1a6f0},
 };
 static const export_anchor_t klibSceVrHandAnchor_1240 = {0xb8600, "handPose_%02d"};
+static const export_sig_t klibSceVrHandExports_1100[] = {
+  {"sceVrHandInitialize", 0x17750},
+  {"sceVrHandFinalize", 0x18420},
+  {"sceVrHandStart", 0x18620},
+  {"sceVrHandStop", 0x18590},
+  {"sceVrHandGetResult", 0x186e0},
+};
+static const export_anchor_t klibSceVrHandAnchor_1100 = {0x172f86, "handPose_%02d"};
+static const export_sig_t klibSceVrHandExports_1000[] = {
+  {"sceVrHandInitialize", 0x180e0},
+  {"sceVrHandFinalize", 0x18e90},
+  {"sceVrHandStart", 0x190d0},
+  {"sceVrHandStop", 0x19040},
+  {"sceVrHandGetResult", 0x19190},
+};
+static const export_anchor_t klibSceVrHandAnchor_1000 = {0x184199, "handPose_00.bin"};
+static const export_sig_t klibSceVrHandExports_900[] = {
+  {"sceVrHandInitialize", 0x1ac80},
+  {"sceVrHandFinalize", 0x1b960},
+  {"sceVrHandStart", 0x1bba0},
+  {"sceVrHandStop", 0x1bb10},
+  {"sceVrHandGetResult", 0x1bc60},
+};
+static const export_anchor_t klibSceVrHandAnchor_900 = {0x183b30, "handPose_00.bin"};
 
 static const export_table_t klibSceHmd2Tables[] = {
     EXPORT_TABLE(1360, libSceHmd2),
@@ -348,4 +375,7 @@ static const export_table_t klibSceVrTracker2Tables[] = {
 static const export_table_t klibSceVrHandTables[] = {
     EXPORT_TABLE(1360, libSceVrHand),
     EXPORT_TABLE(1240, libSceVrHand),
+    EXPORT_TABLE(1100, libSceVrHand),
+    EXPORT_TABLE(1000, libSceVrHand),
+    EXPORT_TABLE(900, libSceVrHand),
 };

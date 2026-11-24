@@ -1648,6 +1648,7 @@ static slot_t kVrHandSlots[] = {
     {"sceVrHandGetResult", (void **)&sceVrHandGetResult},
 };
 static uintptr_t g_hand_base, g_tracker_base;
+static module_info_t g_tracker_mi;
 static int g_hand_fw;
 
 /* libSceVrHand asks the system tracker daemon for the hand models through a
@@ -1685,28 +1686,39 @@ static int gv_hand_model_read(int id, void *buf, size_t size, size_t *out)
     return too_big ? (int)0x8a740009 : 0;
 }
 
-/* The GOT slot in libSceVrHand that holds VrTracker2's model export, and the
- * export's offset, per firmware (PS5VR's). */
-static const struct { int fw; uint32_t got, fn; } kModelImport[] = {
-    {1360, 0xf4e68, 0x7f50},
-    {1240, 0xf4e68, 0x7f70},
+/* Per libSceVrHand build (its table in vr_exports.h): the GOT slot of its import of VrTracker2's
+ * model export (9R6W33Au4B4, read from the build's JMPREL) and the work memory its
+ * sceVrHandInitialize asks for at least. The slot is only taken when it holds an address inside
+ * VrTracker2's code, so it doesn't depend on which VrTracker2 build the firmware has (PS5VR's
+ * first version compared it with one export offset per firmware: 13.60's and 12.40's only). */
+static const struct { int fw; uint32_t got, work; } kHandBuilds[] = {
+    {1360, 0xf4e68, 60u << 20},
+    {1240, 0xf4e68, 60u << 20},
+    {1100, 0x1e71e0, 60u << 20},
+    {1000, 0x24ef98, 60u << 20},
+    {900, 0x246dc0, 80u << 20},
 };
+static size_t hand_build(void)
+{
+    size_t k = 0;
+    while (k < COUNT(kHandBuilds) && kHandBuilds[k].fw != g_hand_fw)
+        k++;
+    return k;
+}
 static int g_models_patched;
 
 static void gv_hand_patch_models(void)
 {
     if (g_models_patched || !g_hand_base || !g_tracker_base)
         return;
-    size_t k = 0;
-    while (k < COUNT(kModelImport) && kModelImport[k].fw != g_hand_fw)
-        k++;
-    if (k == COUNT(kModelImport)) {
-        XRLOG("psvr2: hand model import: no offsets for firmware %d, left alone", g_hand_fw);
+    const size_t k = hand_build();
+    if (k == COUNT(kHandBuilds)) {
+        XRLOG("psvr2: hand model import: no offsets for this libSceVrHand build (table %d), left alone", g_hand_fw);
         return;
     }
-    uint64_t *slot = (uint64_t *)(g_hand_base + kModelImport[k].got);
-    if (*slot != g_tracker_base + kModelImport[k].fn) {
-        XRLOG("psvr2: hand model import not as expected (%p), left alone", (void *)*slot);
+    uint64_t *slot = (uint64_t *)(g_hand_base + kHandBuilds[k].got);
+    if (!in_code(&g_tracker_mi, (uintptr_t)*slot)) {
+        XRLOG("psvr2: hand model import not as expected (%p, not in VrTracker2's code), left alone", (void *)*slot);
         return;
     }
     void *page = (void *)((uintptr_t)slot & ~(uintptr_t)0x3fff);
@@ -1746,15 +1758,18 @@ static int gv_hand_load(void)
         module_info_t ti;
         memset(&ti, 0, sizeof ti);
         ti.size = sizeof ti;
-        if (sceKernelGetModuleInfo(tracker, &ti) == 0)
+        if (sceKernelGetModuleInfo(tracker, &ti) == 0) {
             g_tracker_base = (uintptr_t)ti.seg[0].addr;
+            g_tracker_mi = ti;
+        }
     }
+    XRLOG("psvr2: libSceVrHand build: table %d", g_hand_fw);
     return sceVrHandInitialize && sceVrHandStart && sceVrHandGetResult ? 0 : -1;
 }
 
 int psvr2_hands_supported(void)
 {
-    /* The library is known only for 13.60 and 12.40; a load+resolve tells us. */
+    /* Known builds: vr_exports.h's VrHand tables (9.x to 13.x); a load+resolve tells us. */
     static int checked, ok;
     if (!checked) {
         checked = 1;
@@ -1784,8 +1799,11 @@ void psvr2_hands_enable(int on)
         return;
     }
     gv_hand_patch_models();
+    /* work memory: at least what this build's sceVrHandInitialize checks for (60 MB, 80 MB for 9.x's) */
+    const size_t hb = hand_build();
+    const uint32_t work = hb < COUNT(kHandBuilds) && kHandBuilds[hb].work > (64u << 20) ? kHandBuilds[hb].work : 64u << 20;
     if (!g_hand_work)
-        g_hand_work = direct_alloc(64u << 20, 0x10000); /* >= 60 MB work memory */
+        g_hand_work = direct_alloc(work, 0x10000);
     uint8_t p[0x40];
     memset(p, 0, sizeof p);
     *(uint32_t *)(p + 0x00) = sizeof p;
@@ -1794,7 +1812,7 @@ void psvr2_hands_enable(int on)
     *(uint32_t *)(p + 0x18) = 5;      /* compute pipe */
     *(uint32_t *)(p + 0x1c) = 0;      /* queue */
     *(void **)(p + 0x20) = g_hand_work;
-    *(uint32_t *)(p + 0x28) = 64u << 20;
+    *(uint32_t *)(p + 0x28) = work;
     *(uint32_t *)(p + 0x2c) = 0x10000;
     int rc = sceVrHandInitialize(p);
     XRLOG("psvr2: sceVrHandInitialize -> 0x%08x", rc);

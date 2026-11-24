@@ -25,6 +25,8 @@ int vr2_has_reserve(void);
 int vr2_half_rate(void);
 void vr2_hand_wanted(void); /* hand.c: keep the hand tracking hold past VR start */
 int vr2_hand_memory(void);  /* hand.c: free that hold for VrHand (1 if there was one) */
+/* the work memory VrHand takes on this firmware: the header's hand_work (core/fw), else 60 MB */
+static inline unsigned long vr2_hand_work(void) { return tgovr_hdr.hand_work ? tgovr_hdr.hand_work : 0x3c00000ul; }
 void vr2_notify(const char *msg);
 /* waits going on (waitprof.c): noted as each starts, listed when the game stops sending frames */
 #define WAIT_EQUEUE 100 /* sceKernelWaitEqueue, for waitprof_enter */
@@ -124,3 +126,32 @@ void hooks_log_audio(void);
 s32 hooks_register_buffers(s32 port, s32 start, void *const *addrs, s32 n, const void *attr);
 void hmd_distortion_flipped(s64 flip_arg);
 void defaults_report(void);
+
+/* filter.c: the eye pictures' filter for every game (sharpen.txt, fxaa.txt on the game's page), and the
+ * settings the injector writes (filter_settings); aniso/aniso_back: Astro Bot's (astro_aniso.c) */
+struct filter_cfg {
+  float sharp, fxaa; /* 0 off ... 1 */
+  u32 aniso;         /* MAX_ANISO_RATIO: 0 off, 1 2x, 2 4x, 3 8x, 4 16x */
+  u32 fxaa_q;        /* 1: FXAA's PC quality form (fxaa.txt 2) */
+  u64 aniso_back;    /* where aniso_entry goes on in the game's code */
+};
+extern struct filter_cfg g_filter_cfg;
+void filter_frame(const struct vr_frame *f, u32 vw, u32 vh);
+
+/* astro*.c: Astro Bot 1.00's title module (AstroBotVR2's changes, payload astrobot.c), on only when the
+ * injector found that build with the extras asked for on its page (g_astro.on) */
+struct astro_cfg {
+  u32 on;
+  u32 frame_pace; /* 1: a frame for every refresh (90 or 120 fps), 2: the game's 60 */
+  u32 refresh_hz; /* 90, or 0 for 120 */
+  u32 pads;       /* PADS_* (astrobot.c pad_options) */
+  u64 game_base;  /* the eboot's image base */
+};
+extern struct astro_cfg g_astro;
+int vr2_hmd_handle(void); /* Hmd2's handle (-1 before it opens) */
+s32 astro_pad_read(s32 handle, u8 *data, s32 num, s32 n); /* every read of the game's controller */
+int astro_pad_vibration(s32 handle, const u8 *p);         /* the game's rumble; 1: handled */
+void astro_head_pose(const float w[3], u64 now);          /* the head's spin, each pose */
+void astro_worn(int worn);                                /* the headset put on (1) or off */
+void astro_vr_ready(void);                                /* Hmd2 is up */
+void astro_tick(u64 now);                                 /* the VR thread's loop */

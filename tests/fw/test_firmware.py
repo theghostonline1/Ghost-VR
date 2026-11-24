@@ -35,6 +35,8 @@ def profiles():
         p['sdk_plt'] = int(re.search(r'\.hmd_sdk_plt = (0x[0-9a-f]+)', body).group(1), 16)
         p['shader_va'] = int(re.search(r'\.hmd_shader_va = (0x[0-9a-f]+)', body).group(1), 16)
         p['sdk_orig'] = bytes(int(x, 0) for x in re.search(r'\.hmd_sdk_orig = \{([^}]*)\}', body).group(1).split(','))
+        hw = re.search(r'\.hand_work = (0x[0-9a-f]+)', body)
+        p['hand_work'] = int(hw.group(1), 16) if hw else 0
         p['av'] = [(int(va, 16), int(n), bytes(int(x, 0) for x in orig.split(',')))
                    for va, n, orig in re.findall(r'\{(0x[0-9a-f]+),(\d+),\{([^}]*)\},\{[^}]*\}\}', body)]
         out.append(p)
@@ -51,6 +53,41 @@ def va_to_off(elf, va):
         if typ == 1 and vaddr <= va < vaddr + fsz:
             return off + va - vaddr
     return -1
+
+
+def vrhand_work_checked(elf):
+    """The work memory a libSceVrHand build's sceVrHandInitialize checks InitializeParam +0x28 against
+    (cmp dword [reg+0x28], imm32: 81 /7 disp8), found through its symbol table; 0 if not found."""
+    phoff, = struct.unpack_from('<Q', elf, 0x20)
+    phnum, = struct.unpack_from('<H', elf, 0x38)
+    phs = [struct.unpack_from('<IIQQQQQQ', elf, phoff + i * 56) for i in range(phnum)]
+
+    def at(x):  # a dynamic-table value: a VA inside a loaded segment, else a file offset
+        for t, _, off, va, _, fsz, _, _ in phs:
+            if t == 1 and va <= x < va + fsz:
+                return off + x - va
+        return x
+    dyn = {}
+    for t, _, off, _, _, fsz, _, _ in phs:
+        if t == 2:
+            for i in range(0, fsz, 16):
+                tag, val = struct.unpack_from('<qQ', elf, off + i)
+                if tag == 0:
+                    break
+                dyn.setdefault(tag, val)
+    suffix = bytes.fromhex('518D64A635DED8C1E6B039B1C3E55230')
+    want = base64.b64encode(hashlib.sha1(b'sceVrHandInitialize' + suffix).digest()[:8][::-1]).decode()[:11].replace('/', '-')
+    strs, syms = at(dyn[5]), at(dyn[6])
+    for i in range(1, 20000):
+        name, _, _, shndx, value, _ = struct.unpack_from('<IBBHQQ', elf, syms + i * 24)
+        if name >= dyn.get(10, 1 << 20):
+            break
+        if shndx and value and elf[strs + name:strs + name + 11].decode('latin1') == want:
+            code = elf[va_to_off(elf, value):va_to_off(elf, value) + 0x200]
+            for k in range(len(code) - 7):
+                if code[k] == 0x81 and 0x78 <= code[k + 1] <= 0x7f and code[k + 2] == 0x28:
+                    return struct.unpack_from('<I', code, k + 3)[0]
+    return 0
 
 
 def dumps():
@@ -81,6 +118,10 @@ def main():
         for lib, (f, d) in hits:
             size = next(int(s) for l, s, _ in p['libs'] if l == lib)
             check(len(d) == size, f'{p["name"]} {lib} size {len(d)}')
+            if lib == 'libSceVrHand':
+                need, give = vrhand_work_checked(d), p['hand_work'] or 0x3c00000
+                check(need and give >= need, f'{p["name"]} hand tracking work {give >> 20} MB for the '
+                      f'{need >> 20} MB its libSceVrHand checks for')
             if lib == 'libSceHmd2':
                 at = va_to_off(d, p['sdk_plt'])
                 check(at >= 0 and d[at:at + 6] == p['sdk_orig'], f'{p["name"]} Hmd2 SDK stub at {p["sdk_plt"]:#x}')

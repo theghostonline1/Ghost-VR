@@ -49,7 +49,7 @@ what was built to make it possible. Use the menu on the left, or the buttons at 
 Ghost VR is made on **13.60**. PS4 games are set up for every firmware below. Players run PC games on
 9.00 and up as well; on another firmware, send a report either way.
 
-13.60, 13.42, 13.40, 13.20, 13.00, 12.70, 12.60, 12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 11.00, 10.60, 10.20, 10.01, 9.60, 9.05, 9.00, 8.40, 7.61, 7.40, 5.50
+13.60, 13.42, 13.40, 13.20, 13.00, 12.70, 12.60, 12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 11.00, 10.60, 10.20, 10.01, 9.60, 9.40, 9.05, 9.00, 8.40, 7.61, 7.40, 7.20, 5.50
 
 > **Not sure what you have?.** Your firmware is in the PS5's **Settings > System > System Software**. The jailbreak tools you use will also tell you.
 
@@ -102,7 +102,7 @@ PS VR2. The game thinks it's talking to a PS VR.
 | **PS Move** | The two Sense controllers, as two Moves |
 | **Aim controller** | Both Sense controllers as one gun: hold the left one ahead of the right and it becomes the front grip, like on the real Aim |
 | **DualShock 4** | Your DualSense |
-| **DualShock 4 light bar tracking** | Hand tracking from the headset's cameras, once you turn on **Settings > PS VR games > Hand tracking**. Off, the controller stays at its place and only turns |
+| **DualShock 4 light bar tracking** | Hand tracking from the headset's cameras, once you turn it on: the game's page says when it's off and has a **Hand tracking** button (or **Settings > PS VR games > Hand tracking**). Off, the controller stays at its place and only turns, and it slowly drifts |
 
 ### Move buttons on a Sense controller
 
@@ -129,6 +129,26 @@ page in Ghost VR and press **DualSense**. The first time, it downloads the DualS
 the next start the intro, the hub, the levels, the calibration screen and the tutorial videos show it,
 and its buttons, sticks and touchpad move with yours. The button is lit while it's on. Press it again to
 get the DualShock 4 back.
+
+### Astro Bot extras
+
+mtp's AstroBotVR2 work for **ASTRO BOT Rescue Mission 1.00** (CUSA12392). Open Astro Bot's page and press
+**Astro Bot extras**, then turn them on. From the next start:
+
+- **Eyes:** each eye renders up to 2400x2560 and steps down in busy scenes. 2000x2136 and 1728x1840 give more
+  headroom; "the game's" is its own 1440x1536.
+- **Adaptive triggers** follow the gadget in your hand, and **Triggers on the touchpad** lets R2 press the
+  touchpad, L2 pull the catapult back and R1 swipe forward.
+- **Headset vibration** when something hits your head.
+- **Texture filtering**, **Detail distance** and **Shadows** are off until you pick them.
+
+Any other copy of Astro Bot runs the same as before. The game stays at 60 fps reprojected to 120 Hz.
+
+### Sharpen and Smooth edges
+
+Every PS VR game's page has **Sharpen** (25% to 100%) and **Smooth edges** (light, full, high quality). They
+work on the picture the game hands over, before it reaches the headset, and are off until you set them, game by
+game. They cost a little GPU time, so turn them back off if a game starts to stutter.
 
 
 ## PC VR games
@@ -479,6 +499,7 @@ Settings has its sections down the left. Move onto one and its options show on t
 | Setting | What it does |
 |---|---|
 | **Show the resolution** | Both eyes show the size the game draws each eye at, what goes to the headset, the frame rate and the refresh. PC games show it at once, PS4 games from their next start |
+| **Rumble in games** | How strong the Sense controllers rumble in games: 100%, 75%, 50%, 25% or off. Some PS4 games rumble harder than you'd like next to PS VR2 games, so turn it down here. PS4 games take it from their next start |
 
 ### Feel, downloads and about
 
@@ -495,6 +516,7 @@ Settings has its sections down the left. Move onto one and its options show on t
 |---|---|
 | A PS4 game runs flat on the TV | TGOVR isn't running. Load it (or turn on autoload and restart) and start the game again |
 | "TGOVR came too late" | Close the game and start it again with TGOVR already running |
+| "The TGOVR that's running isn't the one that came with this Ghost VR" | Restart the console so Payload Manager loads the new TGOVR. If you load it another way, use the tgovr.elf from the newest release |
 | A PC game's first start stays black, then a message says it ran out of graphics memory | Close it and start it again. Ghost VR learns a size that fits for that game |
 | A PC game closes right away and its page says Steam's DRM | That copy needs the Steam client, which can't run beside the game. A copy from your own Steam account through the app works |
 | A PC game can't hear you | Check your microphone isn't muted on the console (the mute button on PS VR2), then start the game again |
@@ -524,6 +546,13 @@ Nothing here helps? [Send a report](https://theghostonline.dev/manual/ghost-vr/r
 
 The public list at [theghostonline.dev/gvr](https://theghostonline.dev/gvr) shows what works and what
 needs fixing. When a release fixes a game, its reports there say so.
+
+### "Did it work?"
+
+When a release fixes a game, Ghost VR notices the next time you open it after playing that game, and the
+game's page asks **Did it work?** Press **It works** and the fix counts as working for everyone on the
+public list. **Still broken** opens **Report a problem**, so that run's log gets looked at.
+**Not now** asks again with the next release.
 
 
 ## Two tracks

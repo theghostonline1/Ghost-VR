@@ -94,6 +94,9 @@ struct agent_header {
    * kernel said where its SISR segment starts (sisr_base), 2 = it said nothing of one, 0 = not read */
   u32 sisr;
   u64 sisr_base;
+  /* written by the injector: the work memory libSceVrHand asks for on this firmware (core/fw hand_work: 80 MB for
+   * 9.x's 7.6 MB build), 0 = 60 MB */
+  u32 hand_work;
 };
 _Static_assert(__builtin_offsetof(struct agent_header, ue4_value) == 120, "agent header");
 _Static_assert(__builtin_offsetof(struct agent_header, osd) == 152, "agent header");
@@ -101,6 +104,7 @@ _Static_assert(__builtin_offsetof(struct agent_header, hands) == 160, "agent hea
 _Static_assert(__builtin_offsetof(struct agent_header, mods) == 164, "agent header");
 _Static_assert(__builtin_offsetof(struct agent_header, rumble) == 168, "agent header");
 _Static_assert(__builtin_offsetof(struct agent_header, sisr_base) == 176, "agent header");
+_Static_assert(__builtin_offsetof(struct agent_header, hand_work) == 184, "agent header");
 extern struct agent_header tgovr_hdr; /* core.c */
 
 /* per-title behaviour (payload/profiles.c) */

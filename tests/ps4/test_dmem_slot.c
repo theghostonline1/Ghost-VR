@@ -86,7 +86,8 @@ static void LOG(const char *fmt, ...) {
 #define PROFILE_NO_RESERVE 0x1
 #define PROFILE_TAKE_BACK 0x2
 static u32 vr_profile(void) { return 0; }
-static struct { int hands; u32 sisr; u64 sisr_base; } tgovr_hdr = {1};
+static struct { int hands; u32 sisr; u64 sisr_base; u32 hand_work; } tgovr_hdr = {1};
+static unsigned long vr2_hand_work(void) { return tgovr_hdr.hand_work ? tgovr_hdr.hand_work : 0x3c00000ul; }
 static u64 vr2_module_of(u64 from, const char **mod) { *mod = "eboot.bin"; return 0; }
 
 #ifdef OLD
@@ -106,6 +107,14 @@ int main(void) {
   setup();
   EXPECT("reserve at the extra segment's top, as 265 logged", g_res.hidden && g_res.phys == 0x4161c00000l);
   EXPECT("PS VR2 hold at 0x153c00000, hand hold at 0x14fc00000", g_res.keep == 0x153c00000l && g_res.hand_keep == 0x14fc00000l);
+#ifndef OLD
+  /* 9.x's libSceVrHand asks for 80 MB of work (core/fw hand_work): the hand hold grows to 84 MB below the PS VR2 one */
+  tgovr_hdr.hand_work = 0x5000000;
+  setup();
+  EXPECT("9.x: hand hold of 84 MB at 0x14e800000", g_res.keep == 0x153c00000l && g_res.hand_keep == 0x14e800000l);
+  tgovr_hdr.hand_work = 0;
+  setup();
+#endif
   s64 phys = 0;
   g_log[0] = 0;
   int rc = h_sceKernelAllocateDirectMemory(0x200000, 0x400000, 0x200000, 0x200000, 0, &phys);
