@@ -37,5 +37,23 @@
     "settings": [
       "re2_fw_config.txt VR_AlternateFrameRendering=true"
     ]
+  },
+  "ps4:CUSA13242": {
+    "tgovr": "8"
+  },
+  "ps4:CUSA28024": {
+    "tgovr": "8"
+  },
+  "ps4:CUSA23402": {
+    "tgovr": "200000"
+  },
+  "ps4:CUSA16705": {
+    "tgovr": "200000"
+  },
+  "ps4:CUSA06477": {
+    "tgovr": "200000"
+  },
+  "ps4:CUSA14576": {
+    "tgovr": "200000"
   }
 }

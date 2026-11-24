@@ -840,6 +840,18 @@ async function importsOpenVr(root, exes = []) {
   return null;
 }
 
+/** The program that carries OpenXR's loader itself: FlatOut 4 VR
+ * (report 415, OpenXR on Steam) ships no openxr_loader.dll. The built-in loader finds wineopenxr by the
+ * prefix's ActiveRuntime key as the DLL does, so nothing of ours goes beside it. */
+async function linksOpenXr(root, exes = []) {
+  for (const exe of [...exes].sort((a, b) => (b.size || 0) - (a.size || 0)).slice(0, 8)) {
+    let api = null;
+    try { api = await tool('api', {path: `${root}/${exe.path}`, xr: '1'}); } catch { api = null; }
+    if (api?.openxr_built_in === true) return exe.path;
+  }
+  return null;
+}
+
 /** 'opengl' for a program that only draws with OpenGL: it needs Mesa in its Wine prefix, and its frames
  * cross to PS5XR through OpenComposite's GL bridge. A program that imports Direct3D too stays on DXVK, and
  * so does a Unity player (its <name>_Data beside it): it imports OpenGL but loads Direct3D 11 itself. */
@@ -889,6 +901,15 @@ export async function runInstall(job, game, report) {
     if (named) {
       note(`install ${game.k}: ${named} imports openvr_api.dll and none is beside it: OpenComposite's goes there`);
       found = {...found, method: 'openvr', exe: named, scan: {...found.scan, openvr: [dirOf(named)]}};
+    }
+  }
+  // No openxr_loader.dll either, but a program carries OpenXR's loader (FlatOut 4 VR 415: listed here as OpenVR,
+  // OpenXR on Steam, no VR DLL in the folder): a native OpenXR game whose own loader finds wineopenxr.
+  if (!found.method && (game.t === 'openvr' || game.t === 'openxr')) {
+    const linked = await linksOpenXr(root, found.scan.exes);
+    if (linked) {
+      note(`install ${game.k}: ${linked} carries OpenXR's loader itself (no openxr_loader.dll): native OpenXR`);
+      found = {...found, method: 'openxr', exe: linked, scan: {...found.scan, openxr: [dirOf(linked)]}};
     }
   }
   if (!found.method && (game.t === 'openvr' || game.t === 'openxr'))

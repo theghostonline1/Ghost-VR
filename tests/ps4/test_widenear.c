@@ -42,6 +42,8 @@ int vr2_has_reserve(void) { return 1; }
 void *vr2_dalloc(size_t size, size_t align) { void *p = aligned_alloc(align, (size + align - 1) / align * align); memset(p, 0, size); return p; }
 void gen1_note_game_tsharp(const u32 *t) { (void)t; }
 int gen1_queue_ready(void) { return 1; }
+void gen1_log_last(const char *why) { (void)why; }
+volatile u32 g_frames_again_pct; /* vr2.c stats_line's, read by compose.c's filter step-down */
 static u8 *g_mem_for_label;
 static u32 g_submits;
 int gen1_submit_acb(const u32 *cb, u32 ndw) { (void)cb; (void)ndw; g_submits++; return 0; }

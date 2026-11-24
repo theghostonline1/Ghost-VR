@@ -437,6 +437,8 @@ static const XrExtensionProperties kExtensions[] = {
     /* frame times from GPU timestamps (xr_vulkan.c) */
     {XR_TYPE_EXTENSION_PROPERTIES, NULL, XR_META_PERFORMANCE_METRICS_EXTENSION_NAME,
      XR_META_performance_metrics_SPEC_VERSION},
+    /* ours: action sets attach again on a running session (xr_input.c) */
+    {XR_TYPE_EXTENSION_PROPERTIES, NULL, XR_PS5XR_REATTACH_ACTION_SETS_EXTENSION_NAME, 1},
 };
 
 static XrResult XRAPI_CALL x_EnumerateInstanceExtensionProperties(const char *layer, uint32_t cap,
@@ -498,6 +500,7 @@ static XrResult XRAPI_CALL x_CreateInstance(const XrInstanceCreateInfo *info, Xr
         if (!strcmp(e, XR_EXT_DEBUG_UTILS_EXTENSION_NAME)) inst->ext.debug_utils = true;
         if (!strcmp(e, XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME)) inst->ext.eye_gaze = true;
         if (!strcmp(e, XR_EXT_HAND_TRACKING_EXTENSION_NAME)) inst->ext.hand_tracking = true;
+        if (!strcmp(e, XR_PS5XR_REATTACH_ACTION_SETS_EXTENSION_NAME)) inst->ext.reattach_sets = true;
     }
     /* Core in OpenXR 1.1: an app can use LOCAL_FLOOR without enabling the extension (Unity does) */
     if (XR_VERSION_MINOR(info->applicationInfo.apiVersion) >= 1)
@@ -542,6 +545,11 @@ static XrResult XRAPI_CALL x_GetInstanceProperties(XrInstance instance, XrInstan
         return XR_ERROR_HANDLE_INVALID;
     props->runtimeVersion = PS5XR_RUNTIME_VERSION;
     snprintf(props->runtimeName, sizeof props->runtimeName, "%s", PS5XR_RUNTIME_NAME);
+    /* VR Kanojo 389 shows its own "SteamVR setting is required, open SteamVR to change to OpenXR" over a running
+     * session (no message box, no Player.log): a game that looks at the runtime's name says so here */
+    static int asked;
+    if (asked++ < 2)
+        XRLOG("instance: the app asked the runtime's name and version (\"%s\")", PS5XR_RUNTIME_NAME);
     return XR_SUCCESS;
 }
 
@@ -821,7 +829,18 @@ float warp_strength(void)
 typedef struct {
     float ok, fail, tried;
     int pending;
+    int mem; /* a failure came with the console's direct memory run out: sizes below 2000x2040 are tried too */
+    float speed; /* the largest size that keeps the game's GPU work near 15 ms a frame (0: no cap) */
 } probe_rec;
+
+/* Direct memory counts as run out when its largest free block is smaller than what DXVK and vkd3d-proton take at a
+ * time (their device memory chunks): the next allocation fails. Kayak 318/322/370, Titanic 324/372/373, HL:A 358,
+ * RE2 359/382: `DxvkMemoryAllocator: Memory allocation failed` / `vkd3d_allocate_device_memory`, the size learner
+ * already down to 2137x2180 and 2608x2660, and the console's direct memory 8.5-9.8 GB of 12 GB in use by the
+ * second session. */
+#define PROBE_MEM_LOW (256ull << 20)
+/* The smallest size a game that runs out of memory steps down to: 0.72 of 2000x2040 (1440x1469) */
+#define PROBE_MEM_FLOOR 0.72f
 
 static struct {
     pthread_mutex_t lock;
@@ -834,8 +853,10 @@ static struct {
     bool watching;
     bool told_off;      /* the headset-off stop below is logged once per stop */
     bool stop;          /* probe_watch returns: the instance is going, and PS5XR may be unloaded */
+    uint64_t mem_least; /* the smallest largest-free direct memory block seen this launch */
+    int mem_low_s;      /* seconds in a row it has been under PROBE_MEM_LOW */
     pthread_t thread;
-} probe = {PTHREAD_MUTEX_INITIALIZER};
+} probe = {.lock = PTHREAD_MUTEX_INITIALIZER, .mem_least = UINT64_MAX};
 
 static void probe_path(char *out, size_t n)
 {
@@ -854,7 +875,8 @@ static bool probe_read(const char *app, probe_rec *r)
     const size_t len = strlen(app);
     while (!found && fgets(line, sizeof line, f))
         found = !strncmp(line, app, len) && line[len] == '\t' &&
-                sscanf(line + len + 1, "%f\t%f\t%f\t%d", &r->ok, &r->fail, &r->tried, &r->pending) == 4;
+                sscanf(line + len + 1, "%f\t%f\t%f\t%d\t%d\t%f", &r->ok, &r->fail, &r->tried, &r->pending, &r->mem,
+                       &r->speed) >= 4;
     fclose(f);
     return found;
 }
@@ -884,7 +906,8 @@ static void probe_write(const char *app, const probe_rec *r)
     if (f) {
         if (keep_len)
             fwrite(keep, 1, keep_len, f);
-        fprintf(f, "%s\t%.4f\t%.4f\t%.4f\t%d\n", app, (double)r->ok, (double)r->fail, (double)r->tried, r->pending);
+        fprintf(f, "%s\t%.4f\t%.4f\t%.4f\t%d\t%d\t%.4f\n", app, (double)r->ok, (double)r->fail, (double)r->tried,
+                r->pending, r->mem, (double)r->speed);
         fclose(f);
     } else {
         XRLOG("render: can't write %s", path);
@@ -916,7 +939,7 @@ void render_size(const char *app, uint32_t *w, uint32_t *h)
     const float target = cfg_float("render_target", 1.7f);
     const float base = target > 1.0f ? 1.0f / target : 1.0f; /* 2000x2040 */
     const float fixed = cfg_float("render_scale", 0.0f);
-    probe_rec r = {0.0f, 2.0f, 0.0f, 0};
+    probe_rec r = {0.0f, 2.0f, 0.0f, 0, 0};
     const bool known = probe_read(app, &r);
     float f;
     const char *why;
@@ -930,7 +953,9 @@ void render_size(const char *app, uint32_t *w, uint32_t *h)
                 r.fail = r.tried;
             r.pending = 0;
         }
-        const float lo = r.ok > base ? r.ok : base, hi = r.fail;
+        /* 2000x2040 at least, unless the console's memory ran out at a size near it */
+        const float floor_f = r.mem ? base * PROBE_MEM_FLOOR : base;
+        const float lo = r.ok > floor_f ? r.ok : floor_f, hi = r.fail;
         if (r.pending == 1) {
             f = r.tried;
             why = "no verdict last launch, again";
@@ -943,6 +968,11 @@ void render_size(const char *app, uint32_t *w, uint32_t *h)
         } else {
             f = sqrtf(lo * hi);
             why = "trying between what rendered and what didn't";
+        }
+        /* A size the game renders but too slowly: the speed cap (render_learn_speed) */
+        if (r.speed > 0.0f && f > r.speed) {
+            f = r.speed;
+            why = "capped for speed: its GPU work at the larger size took too long";
         }
         open = f > r.ok + 1e-4f;
         if (open) {
@@ -961,6 +991,8 @@ void render_size(const char *app, uint32_t *w, uint32_t *h)
     probe.watch = fixed <= 0.0f;
     probe.frames = probe.frames_at = 0;
     probe.at_us = 0;
+    probe.mem_least = UINT64_MAX;
+    probe.mem_low_s = 0;
     pthread_mutex_unlock(&probe.lock);
     uint32_t ew, eh, okw = 0, okh = 0, fw = 0, fh = 0;
     eye_size_at(output_scale_for(app), &ew, &eh);
@@ -979,7 +1011,7 @@ void render_probe_frame(uint64_t frames)
     probe.frames = frames;
     if (probe.open && frames >= 300) {
         probe.open = false;
-        probe_rec r = {0.0f, 2.0f, 0.0f, 0};
+        probe_rec r = {0.0f, 2.0f, 0.0f, 0, 0};
         probe_read(probe.app, &r);
         if (probe.f > r.ok)
             r.ok = probe.f;
@@ -988,6 +1020,51 @@ void render_probe_frame(uint64_t frames)
         XRLOG("render: \"%s\" renders at %ux%u", probe.app, probe.w, probe.h);
     }
     pthread_mutex_unlock(&probe.lock);
+}
+
+/* A launch's frame costs (x_DestroySession, as output_learn): a game whose own GPU work takes most of a frame that
+ * runs below 54 fps renders smaller next time, sized so that work comes near 15 ms; one with room grows back, up to
+ * the target. Never below 2000x2040 for speed alone (memory can go lower). Moss II 384 33.5 fps with 24.9 ms of GPU
+ * work at 3400x3468, VR Kanojo 389 22 fps / 40 ms, Kayak 345 41 fps / 17.5 ms: the learner only asked whether a size
+ * renders. A frame held to 3 refreshes by GPU work that only just misses 2 counts too: THRASHER 386 ran 40 fps with
+ * 15.65 ms of its own and 1.62 ms of ours, 17.3 ms against 16.7 for 60 fps, and its 25 ms frames hid it from the 75%
+ * rule; its work then aims to fit 2 refreshes with ours beside it. refresh_ms 0: not known, that rule is off. */
+void render_learn_speed(const char *app, double app_gpu_ms, double comp_gpu_ms, double frame_ms, double refresh_ms)
+{
+    pthread_mutex_lock(&probe.lock);
+    const bool ours = probe.decided && probe.watch && !strcmp(probe.app, app);
+    const float f = probe.f;
+    const uint32_t w = probe.w, h = probe.h;
+    pthread_mutex_unlock(&probe.lock);
+    if (!ours || app_gpu_ms <= 0.0 || frame_ms <= 0.0)
+        return;
+    const float target = cfg_float("render_target", 1.7f);
+    const float base = target > 1.0f ? 1.0f / target : 1.0f;
+    probe_rec r = {0.0f, 2.0f, 0.0f, 0, 0, 0.0f};
+    probe_read(app, &r);
+    const double two = 2.0 * refresh_ms; /* 60 fps at 120 Hz */
+    const bool over_two = refresh_ms > 0.0 && app_gpu_ms + (comp_gpu_ms > 0.0 ? comp_gpu_ms : 0.0) > two;
+    const bool slow = frame_ms > 18.5 && (app_gpu_ms > 0.75 * frame_ms || over_two);
+    const bool room = r.speed > 0.0f && frame_ms < 13.0;
+    if (!slow && !room)
+        return;
+    double aim = 15.0;
+    if (refresh_ms > 0.0) {
+        const double fit = 0.85 * two - (comp_gpu_ms > 0.0 ? comp_gpu_ms : 0.0);
+        if (fit < aim)
+            aim = fit > 4.0 ? fit : 4.0;
+    }
+    float cap = f * sqrtf((float)(aim / app_gpu_ms));
+    if (cap < base)
+        cap = base;
+    if (room && cap < r.speed)
+        return; /* room, but the formula wouldn't grow it */
+    r.speed = cap >= 1.0f ? 0.0f : cap;
+    probe_write(app, &r);
+    uint32_t nw, nh;
+    probe_size(cap >= 1.0f ? 1.0f : cap, &nw, &nh);
+    XRLOG("render: \"%s\" ran at %.1f fps with %.1f ms of GPU work a frame (%.1f ours) at %ux%u: the next launch "
+          "renders at %ux%u", app, 1000.0 / frame_ms, app_gpu_ms, comp_gpu_ms, w, h, nw, nh);
 }
 
 /* The system's notification (as the tile shell's): the player is told what to do after a size failed. */
@@ -1027,8 +1104,10 @@ void render_probe_call(int which, int out, int rc)
 
 static void probe_calls_line(uint64_t now)
 {
-    static const char *const names[PROBE_CALL_N] = {"xrWaitFrame", "xrBeginFrame", "xrEndFrame", "xrPollEvent"};
-    char line[600];
+    static const char *const names[PROBE_CALL_N] = {"xrWaitFrame", "xrBeginFrame", "xrEndFrame", "xrPollEvent",
+                                                     "xrAcquireSwapchainImage", "xrWaitSwapchainImage",
+                                                     "xrReleaseSwapchainImage"};
+    char line[1000];
     size_t n = 0;
     for (int k = 0; k < PROBE_CALL_N && n < sizeof line; k++) {
         const uint64_t in = probe_calls[k].in_us, out = probe_calls[k].out_us;
@@ -1065,7 +1144,30 @@ static void *probe_watch(void *arg)
             continue;
         }
         const uint64_t now = psvr2_now_us();
-        if (probe.watch && probe.frames != probe.frames_at) {
+        const uint64_t largest = psvr2_direct_largest_free();
+        if (largest < probe.mem_least)
+            probe.mem_least = largest;
+        probe.mem_low_s = largest < PROBE_MEM_LOW ? probe.mem_low_s + 1 : 0;
+        /* two seconds in a row: a dip while a level loads that frees itself again doesn't cost the size */
+        if (probe.watch && psvr2_worn() && probe.mem_low_s >= 2) {
+            /* The console's direct memory ran out while the game renders at this size: count it against the
+             * size whether or not frames stop (Titanic 372/373 went on drawing a black picture) */
+            probe.watch = probe.open = false;
+            probe_rec r = {0.0f, 2.0f, 0.0f, 0, 0};
+            probe_read(probe.app, &r);
+            if (probe.f < r.fail)
+                r.fail = probe.f;
+            if (r.ok >= r.fail)
+                r.ok = 0.0f;
+            r.pending = 0;
+            r.mem = 1;
+            probe_write(probe.app, &r);
+            XRLOG("render: \"%s\" ran the console's direct memory out at %ux%u (largest free block %llu MB, frame %lu): "
+                  "the next launch tries smaller",
+                  probe.app, probe.w, probe.h, (unsigned long long)(largest >> 20), (unsigned long)probe.frames);
+            probe_tell("This game ran out of console memory. Close it and start it again: Ghost VR gives it a smaller "
+                       "picture size next time. Lower texture settings in the game's own options help too.");
+        } else if (probe.watch && probe.frames != probe.frames_at) {
             probe.frames_at = probe.frames;
             probe.at_us = now;
             probe.told_off = false;
@@ -1083,16 +1185,22 @@ static void *probe_watch(void *arg)
             /* At any point of the launch: a size that rendered at the menu can still run out of
              * memory later, when a level streams its textures in. */
             probe.watch = probe.open = false;
-            probe_rec r = {0.0f, 2.0f, 0.0f, 0};
+            probe_rec r = {0.0f, 2.0f, 0.0f, 0, 0};
             probe_read(probe.app, &r);
             if (probe.f < r.fail)
                 r.fail = probe.f;
             if (r.ok >= r.fail)
                 r.ok = 0.0f;
             r.pending = 0;
+            /* memory that ran out before the frames stopped lets the next sizes go below 2000x2040 */
+            const bool mem = probe.mem_least < PROBE_MEM_LOW;
+            r.mem |= mem;
             probe_write(probe.app, &r);
             XRLOG("render: \"%s\" stopped rendering at %ux%u (frame %lu, headset worn): the next launch tries smaller",
                   probe.app, probe.w, probe.h, (unsigned long)probe.frames);
+            if (probe.mem_least != UINT64_MAX)
+                XRLOG("render: direct memory's largest free block this launch went down to %llu MB%s",
+                      (unsigned long long)(probe.mem_least >> 20), mem ? " (ran out)" : "");
             probe_calls_line(now);
             /* RE2's first launch at the full size ran out of graphics memory and showed black (11-08): the
              * player otherwise waits on a black headset with no word of what to do. Only what was seen,

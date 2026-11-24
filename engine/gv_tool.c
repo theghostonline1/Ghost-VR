@@ -346,7 +346,7 @@ static int do_api(void) {
   const unsigned count = read_u16(head + pe + 6), optional = read_u16(head + pe + 20);
   const uint32_t table = pe + 24 + optional;
   const uint32_t imports = read_u32(head + pe + 24 + (read_u16(head + pe + 24) == 0x20b ? 112 : 96) + 8);
-  int opengl = 0, direct3d = 0, openvr = 0, bind = -1;
+  int opengl = 0, direct3d = 0, openvr = 0, openxr = 0, bind = -1;
   // Steam's DRM wrapper (SteamStub) adds a .bind section and points the entry point (or, in one form,
   // the first TLS callback) into it; that program needs the Steam client and ends at once without it.
   // A .bind section alone is not that: copies from Steam keep .bind with the entry point already the
@@ -398,13 +398,32 @@ static int do_api(void) {
       // OpenVR linked in: Fallout 4 VR's program imports openvr_api.dll, and a copy without the DLL beside it
       // (report 207) found no VR files; the install puts OpenComposite's there instead
       openvr |= !strcasecmp(name, "openvr_api.dll");
+      openxr |= !strcasecmp(name, "openxr_loader.dll");
       direct3d |= !strncasecmp(name, "d3d", 3) && strcasecmp(name, "d3dcompiler_47.dll") && strncasecmp(name, "d3dx", 4);
       direct3d |= !strcasecmp(name, "dxgi.dll");
     }
   }
+  // xr=1: OpenXR's loader built into the program (no openxr_loader.dll anywhere: FlatOut 4 VR 415, which Steam lists
+  // as OpenXR). Only the loader asks a runtime for xrNegotiateLoaderRuntimeInterface; a program that only calls
+  // OpenXR never names it. The loader finds wineopenxr by the prefix's ActiveRuntime key, as the DLL does.
+  int xr_built_in = 0;
+  if (arg("xr")[0] && !openxr) {
+    // the payload SDK's libc has no memmem
+    static const char want[] = "xrNegotiateLoaderRuntimeInterface";
+    static uint8_t chunk[1 << 20];
+    const size_t keep = sizeof want - 2;
+    off_t at = 0;
+    ssize_t n;
+    while (!xr_built_in && (n = pread(file, chunk, sizeof chunk, at)) > (ssize_t)keep) {
+      for (ssize_t i = 0; !xr_built_in && i + (ssize_t)sizeof want - 1 <= n; i++)
+        xr_built_in = chunk[i] == (uint8_t)want[0] && !memcmp(chunk + i, want, sizeof want - 1);
+      at += n - (ssize_t)keep;
+    }
+  }
   close(file);
-  say("ok {\"opengl\":%s,\"direct3d\":%s,\"openvr\":%s,\"steamstub\":%s,\"bind\":%s,\"stub\":\"%s\",\"stub_appid\":%u,\"stub_flags\":%u,\"machine\":%u}",
-      opengl ? "true" : "false", direct3d ? "true" : "false", openvr ? "true" : "false", steamstub ? "true" : "false", bind >= 0 ? "true" : "false",
+  say("ok {\"opengl\":%s,\"direct3d\":%s,\"openvr\":%s,\"openxr\":%s,\"openxr_built_in\":%s,\"steamstub\":%s,\"bind\":%s,\"stub\":\"%s\",\"stub_appid\":%u,\"stub_flags\":%u,\"machine\":%u}",
+      opengl ? "true" : "false", direct3d ? "true" : "false", openvr ? "true" : "false", openxr ? "true" : "false",
+      xr_built_in ? "true" : "false", steamstub ? "true" : "false", bind >= 0 ? "true" : "false",
       stub, stub_appid, stub_flags, read_u16(head + pe + 4));
   return 0;
 }

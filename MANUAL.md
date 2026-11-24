@@ -164,6 +164,17 @@ Games from your own Steam account start without the Steam client: Ghost VR puts 
 place, and knows the launch options Steam would use for over 1,100 VR games (like the `-vr` some need
 to start in VR). Your saves stay yours.
 
+### Microphone
+
+PC games get the console's microphone, the one built into PS VR2 or a headset you've plugged in, the way a PC
+gives them its own. It's only on while a game is listening, so games that talk to you by voice (spells, voice
+commands, voice chat) hear you, and nothing is recorded otherwise.
+
+### Unity games that don't start in VR
+
+Some Unity games only switch to VR when something on a PC tells them to. Ghost VR reads how the game is set up
+and starts it with Unity's own VR switch when it needs one, so it opens straight into the headset.
+
 ### Steam online (experimental)
 
 A Steam game can also run with Valve's own Steam client next to it, signed in as you, the way it runs on
@@ -486,6 +497,8 @@ Settings has its sections down the left. Move onto one and its options show on t
 | "TGOVR came too late" | Close the game and start it again with TGOVR already running |
 | A PC game's first start stays black, then a message says it ran out of graphics memory | Close it and start it again. Ghost VR learns a size that fits for that game |
 | A PC game closes right away and its page says Steam's DRM | That copy needs the Steam client, which can't run beside the game. A copy from your own Steam account through the app works |
+| A PC game can't hear you | Check your microphone isn't muted on the console (the mute button on PS VR2), then start the game again |
+| A heavily modded PC game goes white or says it has too many files open | Open Ghost VR once so it updates the runtime, then start the game again |
 | A notice says PS VR2 didn't start, with a code | Check the headset is connected and turned on, then start the game again. If the notice says to, send a report from the game's page |
 | A tile you just added isn't on Home | Close Ghost VR. The console installs tiles when no app is open |
 | A game with Easy Anti-Cheat | It's marked in the list and never started. Its anti-cheat can't run here |

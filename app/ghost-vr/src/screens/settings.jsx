@@ -15,7 +15,7 @@ import {Hints} from '../../ui.jsx';
 import {GAMES, BUILT} from '../catalog/index.js';
 import {addCustomGame, getState, setPref, subscribe} from '../data/state.js';
 import {askText} from './keyboard.jsx';
-import {gameTitles, osdOn, refreshSound, setOsd} from '../data/tiles.js';
+import {gameTitles, nextRumble, osdOn, refreshSound, rumbleStrength, setOsd, setRumbleStrength} from '../data/tiles.js';
 import {clearAllSignIns, onlineFeature} from '../data/steamonline.js';
 import {handsOn, setHands, setTgovrAutoload, tgovrAutoload} from '../data/tgovr.js';
 import {chooseDrive, drives, preferredDrive} from '../data/drives.js';
@@ -142,6 +142,7 @@ export function SettingsScreen({hide, covered}) {
   const [autoload, setAutoload] = useState(() => { try { return tgovrAutoload(); } catch { return {possible: false, on: false}; } });
   const [osd, setOsdState] = useState(() => { try { return osdOn(); } catch { return false; } });
   const [hands, setHandsState] = useState(() => { try { return handsOn(); } catch { return false; } });
+  const [rumble, setRumbleState] = useState(() => { try { return rumbleStrength(); } catch { return 100; } });
   const pick = useCallback(key => {
     setSection(key);
     const type = SECTIONS.find(item => item.key === key)?.type;
@@ -253,6 +254,14 @@ export function SettingsScreen({hide, covered}) {
           try { on = setOsd(!osd); } catch (error) { showToast(error.message, {error: true}); return; }
           setOsdState(on);
           showToast(on ? 'PC games show it at once, PS VR games from their next start' : 'Resolution view off');
+        }} />,
+      <Row key="rumble" width={W} icon="phone" label={`Rumble in games: ${rumble ? `${rumble}%` : 'off'}`}
+        detail="The Sense controllers’ rumble. 100% is the game’s own strength. Press to change"
+        focusKey="set-rumble" onPress={() => {
+          let pct;
+          try { pct = setRumbleStrength(nextRumble(rumble)); } catch (error) { showToast(error.message, {error: true}); return; }
+          setRumbleState(pct);
+          showToast(pct ? `Rumble at ${pct}% from the next game you start` : 'Rumble off from the next game you start');
         }} />,
     ],
     downloads: [

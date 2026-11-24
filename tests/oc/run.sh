@@ -59,7 +59,9 @@ WINEDEBUG=-all "$wine_root/bin/wine" reg add 'HKLM\Software\Khronos\OpenXR\1' /v
 # One game per SDK generation: 2.15.6 (Steam's Half-Life: Alyx), 2.5.1 (what 0.9.17 spoke up to: System_022,
 # Compositor_028, Input_010) and 1.0.10 (The Lab's era: System_017, Compositor_021, no IVRInput)
 fail=0
+[ "${OC_TEST_ONLY:-}" = unity ] && OC_TEST_SDKS=skip
 for sdk in ${OC_TEST_SDKS:-2.15.6 2.5.1 1.0.10}; do
+    [ "$sdk" = skip ] && continue
     case $sdk in
         2.15.6) defs="-DGVR_SDK_215 -DGVR_HAS_INPUT" ;;
         2.5.1) defs="-DGVR_HAS_INPUT" ;;
@@ -116,5 +118,49 @@ for sdk in ${OC_TEST_SDKS:-2.15.6 2.5.1 1.0.10}; do
         echo "CHECK FAIL no OpenComposite log"; fail=1
     fi
 done
-[ $fail = 0 ] && echo "OC TEST PASS (OpenVR 2.15.6, 2.5.1, 1.0.10)" || echo "OC TEST FAIL (files in $out)"
+# A Unity game with legacy input on two threads (unity_legacy_client.cpp), against a stub that reports the Touch
+# profile after the first sync as PS5XR does and holds the game's queue as wineopenxr does. On the console these
+# games' main thread restarted the session from GetControllerState while the render thread was in Submit, and the
+# restart never finished (/gvr 340 352 353 356 365 366 377 378 406: `Restarting session for inputs...`, no
+# `Session restart successful!`). Two ways, a few runs each:
+#   reattach  PS5XR's XR_PS5XR_reattach_action_sets (patch 0006): the inputs go on the running session, no restart
+#   restart   a runtime without it: OpenComposite's own restart, which must still finish
+run="$out/unity"
+rm -rf "$run"; mkdir -p "$run/inc"
+cp "$src/OpenVRHeaders/openvr-1.0.10.h" "$run/inc/openvr.h"
+$cxx -O1 -std=c++17 -static -Wall -o "$out/client-unity.exe" "$here/unity_legacy_client.cpp" -I"$run/inc" \
+    "$out/libopenvr_api.dll.a" -ld3d11
+for way in reattach restart; do
+    for n in $(seq 1 "${OC_UNITY_RUNS:-3}"); do
+        rm -f "$oclog"
+        set +e
+        GVR_STUB_REATTACH=$([ $way = reattach ] && echo 1 || echo 0) GVR_STUB_PROFILE=1 \
+            GVR_STUB_WINEOPENXR=${GVR_STUB_WINEOPENXR:-1} GVR_STUB_LOG="Z:$run/gvr_stub_openxr-$way-$n.log" \
+            WINEDEBUG=${WINEDEBUG:--all} WINEDLLOVERRIDES="d3d11,d3d10core=n,b" \
+            timeout 90 "$wine_root/bin/wine" client-unity.exe > "$run/client-$way-$n.txt" 2> "$run/wine-$way-$n.txt"
+        rc=$?
+        "$wine_root/bin/wineserver" -k 2> /dev/null
+        set -e
+        [ -f "$oclog" ] && cp "$oclog" "$run/opencomposite-$way-$n.log"
+        echo "== Unity legacy-input client, $way, run $n (exit $rc)"
+        grep -E "^CHECK|^CLIENT" "$run/client-$way-$n.txt" || { echo "no client output"; tail -20 "$run/wine-$way-$n.txt"; }
+        grep -q "^CLIENT PASS" "$run/client-$way-$n.txt" || fail=1
+        log="$run/opencomposite-$way-$n.log"
+        restarts=$(grep -c "Restarting session for inputs" "$log" 2>/dev/null || true)
+        done_=$(grep -c "Session restart successful" "$log" 2>/dev/null || true)
+        if [ $way = reattach ]; then
+            again=$(grep -c "again, on the running session" "$run/gvr_stub_openxr-$way-$n.log" 2>/dev/null || true)
+            if grep -q "Inputs attach to the running session" "$log" 2>/dev/null && [ "${restarts:-0}" = 0 ] && [ "${again:-0}" -ge 1 ]; then
+                echo "CHECK ok   the game's inputs went on the running session: no restart, attached again ($again)"
+            else
+                echo "CHECK FAIL reattach: ${restarts:-0} restart(s), ${again:-0} second attach(es)"; fail=1
+            fi
+        elif [ "${restarts:-0}" -ge 1 ] && [ "${restarts:-0}" = "${done_:-0}" ]; then
+            echo "CHECK ok   without the extension OpenComposite's input restart finished ($restarts of $restarts)"
+        else
+            echo "CHECK FAIL input restart: ${restarts:-0} started, ${done_:-0} finished"; fail=1
+        fi
+    done
+done
+[ $fail = 0 ] && echo "OC TEST PASS (OpenVR 2.15.6, 2.5.1, 1.0.10, Unity legacy input)" || echo "OC TEST FAIL (files in $out)"
 exit $fail

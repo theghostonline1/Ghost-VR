@@ -197,6 +197,11 @@ void psvr2_direct_memory(uint64_t *pool, uint64_t *allocated, uint64_t *largest_
     *pool = *allocated = *largest_free = 0;
 }
 
+uint64_t psvr2_direct_largest_free(void)
+{
+    return g_null.dmem_largest ? g_null.dmem_largest : UINT64_MAX;
+}
+
 /* Eye gaze and hand tracking (psvr2.h since 0.9.17's WiVRn work): the null headset has neither. */
 int psvr2_gaze(psvr2_pose *out)
 {

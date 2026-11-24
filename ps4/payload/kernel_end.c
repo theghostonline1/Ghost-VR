@@ -104,6 +104,72 @@ int kernel_end_lines(char *text, size_t size, long pid, const char *title, int m
   return said;
 }
 
+/* SISR: the extra 512 MB segment the kernel sets up for a PS4 game as it launches. TGOVR's reserve lives
+ * at its top, its start computed as 0x4000000000 + the game's size. WipEout 236 (8.40) and EVEREST 266
+ * (13.20) got 0x80020023 there with nothing in use, and the game paid for the reserve out of its own
+ * memory (WipEout: its 200 MB heap block then failed with 8 MB left). The kernel prints where the segment
+ * starts (`SISR DMEM starts from 0x4164000000 cnt 1`, after `new pid=0x41f`), so it is read, not computed. */
+int kernel_sisr_lines(char *text, size_t size, long pid, unsigned long long *base, int max,
+                      void (*emit)(const char *line, void *ctx), void *ctx) {
+  *base = 0;
+  size_t count = 1;
+  for (size_t i = 0; i < size; i++)
+    if (text[i] == '\n' || !text[i])
+      count++;
+  char **lines = malloc(count * sizeof *lines);
+  if (!lines)
+    return 0;
+  size_t n = 0;
+  lines[n++] = text;
+  for (size_t i = 0; i < size; i++) {
+    if (text[i] == '\r')
+      text[i] = ' ';
+    if (text[i] == '\n' || !text[i]) {
+      text[i] = 0;
+      if (i + 1 <= size)
+        lines[n++] = text + i + 1;
+    }
+  }
+  if (size && n && lines[n - 1] == text + size)
+    n--;
+  char key[40];
+  snprintf(key, sizeof key, "new pid=0x%lx", pid);
+  size_t klen = strlen(key), launch = n;
+  for (size_t i = n; i-- > 0;) {
+    const char *at = strstr(lines[i], key);
+    if (at && !strchr("0123456789abcdefABCDEF", at[klen] ? at[klen] : 'g')) {
+      launch = i;
+      break;
+    }
+  }
+  if (launch == n) {
+    free(lines);
+    return 0;
+  }
+  /* the launch's own lines: from a little before it ("enable SISR memory" comes first) to the next launch */
+  size_t from = launch > 150 ? launch - 150 : 0, to = n;
+  for (size_t i = launch + 1; i < n; i++)
+    if (strstr(lines[i], "new pid=0x")) {
+      to = i;
+      break;
+    }
+  int said = 0;
+  for (size_t i = from; i < to; i++) {
+    const char *l = lines[i];
+    if (!strstr(l, "SISR") && !strstr(l, "DMEM size"))
+      continue;
+    const char *at = strstr(l, "SISR DMEM starts from 0x");
+    if (at && i > launch)
+      *base = strtoull(at + 22, NULL, 16);
+    if (said < max) {
+      emit(trimmed(l), ctx);
+      said++;
+    }
+  }
+  free(lines);
+  return 1;
+}
+
 static void say_line(const char *line, void *ctx) {
   (void)ctx;
   say("kernel: %.480s", line);
@@ -129,4 +195,26 @@ int kernel_end_say(long pid, const char *title) {
   if (!said)
     say("kernel: nothing about pid %ld in the kernel log (no crash block, no exit() call, no App Crash)", pid);
   return said;
+}
+
+int kernel_sisr_say(long pid, unsigned long long *base) {
+  *base = 0;
+  size_t length = 0;
+  if (sysctlbyname("kern.msgbuf", NULL, &length, NULL, 0) != 0 || !length)
+    return -1;
+  char *text = malloc(length + 1);
+  if (!text)
+    return -1;
+  if (sysctlbyname("kern.msgbuf", text, &length, NULL, 0) != 0) {
+    free(text);
+    return -1;
+  }
+  text[length] = 0;
+  int found = kernel_sisr_lines(text, length, pid, base, 8, say_line, NULL);
+  free(text);
+  if (!found)
+    say("kernel: the game's launch (new pid=0x%lx) is no longer in the kernel log: SISR segment not read", pid);
+  else if (!*base)
+    say("kernel: no 'SISR DMEM starts from' line after the game's launch (pid 0x%lx)", pid);
+  return found;
 }

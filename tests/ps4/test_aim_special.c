@@ -29,6 +29,7 @@ static u64 now_us(void) { return g_now; }
 
 /* the Sense controllers */
 static int g_sense_on;
+static struct { u32 wants_sense; } g_vr; /* a game with Move or Aim controllers (sense_into_pad leaves it alone) */
 struct pose { float pos[3], rot[4]; };
 struct tracked { struct pose pose, head, eye[2]; float vel[3], ang_vel[3], acc[3]; u32 status, quality; };
 struct sense_state { u32 connected, tracked, intercepted, buttons, touch, trigger; float stick[2], pos[3], rot[4], vel[3], angvel[3], imu_acc[3], imu_gyro[3]; };
@@ -128,6 +129,22 @@ int main(void) {
   EXPECT("port refused: still the Aim", h == AIM_HANDLE && *(s32 *)(info + 0x10) == 9);
   EXPECT("port refused: the log has its code", strstr(g_log, "special port -> 0x80920001") != 0);
   h_scePadClose(h);
+  /* sense_into_pad: a DualShock 4 game (no Move, no Aim) gets the Sense controllers' presses too (Invasion! 213) */
+  {
+    g_sense_on = 1, g_aim_open = 0, g_vr.wants_sense = 0;
+    unsigned char pad[0x78] = {0};
+    pad[4] = pad[5] = pad[6] = pad[7] = 128;
+    *(u32 *)pad = 0x0008; /* the DualSense's own OPTIONS */
+    sense_into_pad(pad);
+    EXPECT("DS4 game: the right Sense's cross reaches the DualShock 4, its own press kept", *(u32 *)pad == (0x2000 | 0x0008));
+    g_vr.wants_sense = 1;
+    *(u32 *)pad = 0;
+    sense_into_pad(pad);
+    EXPECT("a game with Moves: the DualShock 4 left alone", *(u32 *)pad == 0);
+    g_vr.wants_sense = 0, g_sense_on = 0;
+    sense_into_pad(pad);
+    EXPECT("no Sense controller on: nothing added", *(u32 *)pad == 0);
+  }
   printf("%s\n", fails ? "FAILED" : "all passed");
   return fails != 0;
 }

@@ -73,6 +73,10 @@ static struct {
 static void lock(void) {}
 static void unlock(void) {}
 
+/* the strength the player chose (core/rumble.h; 0 = a header from before the setting) */
+#include "rumble.h"
+static struct { unsigned rumble; } tgovr_hdr;
+
 #define sense_vibrate sense_vibrate_old
 #include "sense_old.inc"
 #undef sense_vibrate
@@ -106,6 +110,25 @@ int main(void) {
   sense_vibrate(4, 1.5f, 0); /* side masked, amplitude clamped */
   EXPECT("side 4 = left, clamped to 255", motor[0] == 255);
   EXPECT("mode set once per controller", g_s.vib_mode[0] == 1 && g_s.vib_mode[1] == 1);
+
+  /* report 405: Move motor 216 "a lil too strong" next to the PS VR2 version: the player's own strength */
+  reset();
+  tgovr_hdr.rumble = rumble_hdr_value(rumble_pct_parse("50\n"));
+  sense_vibrate(1, 216 / 255.0f, 0);
+  EXPECT("rumble.txt 50: 216 reaches the Sense as 108", motor[1] == 108);
+  reset();
+  tgovr_hdr.rumble = rumble_hdr_value(rumble_pct_parse("0"));
+  sense_vibrate(1, 1, 0);
+  EXPECT("rumble.txt 0: off", motor[1] == 0);
+  reset();
+  tgovr_hdr.rumble = rumble_hdr_value(rumble_pct_parse("junk"));
+  sense_vibrate(1, 216 / 255.0f, 0);
+  EXPECT("rumble.txt without a number: the game's own 216", motor[1] == 216);
+  reset();
+  tgovr_hdr.rumble = 0;
+  sense_vibrate(1, 216 / 255.0f, 0);
+  EXPECT("a header from before the setting: the game's own 216", motor[1] == 216);
+  EXPECT("parse clamps and reads digits", rumble_pct_parse(" 75") == 75 && rumble_pct_parse("250") == 100 && rumble_pct_parse("") == 100);
 
   reset();
   scePadVrControllerSetVibration = 0; /* a firmware where the import didn't resolve */

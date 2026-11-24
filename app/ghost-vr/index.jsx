@@ -25,14 +25,15 @@ import {getState, prefs, setPref} from './src/data/state.js';
 import {restoreSteam, steamState, subscribeSteam} from './src/data/steam.js';
 import {recheckReframeworkBuilds, recheckSteamStubs} from './src/data/install.js';
 import {watchWorks} from './src/data/works.js';
-import {installedGames, refreshInstalled} from './src/data/console.js';
+import {installedGames, installInfo, refreshInstalled} from './src/data/console.js';
+import {gameToConfirm} from './src/data/confirm.js';
 import {BetaScreen} from './src/screens/beta.jsx';
 import {StreamScreen} from './src/screens/stream.jsx';
 import {VERSION} from './src/version.js';
 import {refreshFixes} from './src/data/fixes.js';
 import {saveCrashes} from './src/data/reports.js';
-import {writeTgovrProfiles, applyAutoloadDefault} from './src/data/tgovr.js';
-import {applyRuntimeFix} from './src/data/tiles.js';
+import {writeTgovrProfiles, applyAutoloadDefault, settleSwapDefaults, tgovrStale, TGOVR_STALE} from './src/data/tgovr.js';
+import {applyRuntimeFix, refreshAddon} from './src/data/tiles.js';
 import {updateInBackground} from './src/data/update.js';
 
 const SCREENS = {
@@ -50,6 +51,46 @@ function WelcomeNotice() {
     if (getState().prefs.welcomeSeen === VERSION) return;
     setPref('welcomeSeen', VERSION);
     nav.push('beta');
+  }, [nav]);
+  return null;
+}
+
+// The TGOVR that's running isn't this app's (data/tgovr.js tgovrStale): said once for each TGOVR start it sees
+function TgovrCheck() {
+  const said = useRef(false);
+  useEffect(() => {
+    if (said.current) return;
+    said.current = true;
+    const id = setTimeout(() => {
+      try {
+        const {running, wanted, stale} = tgovrStale();
+        if (!stale) return;
+        const seen = `${running}/${wanted}`;
+        if (getState().prefs.tgovrStaleSeen === seen) return;
+        setPref('tgovrStaleSeen', seen);
+        showToast(TGOVR_STALE, {error: true});
+      } catch { /* the next start looks again */ }
+    }, 3000);
+    return () => clearTimeout(id);
+  }, []);
+  return null;
+}
+
+// A game that got a fix and was played since the app last started: its page asks "did it work?" (data/confirm.js)
+function FixCheck() {
+  const nav = useNav();
+  const looked = useRef(false);
+  useEffect(() => {
+    if (looked.current) return;
+    looked.current = true;
+    const id = setTimeout(async () => {
+      try {
+        const installed = installedGames().map(game => ({key: game.k, tile: installInfo(game)?.tile}));
+        const due = await gameToConfirm(installed);
+        if (due) nav.push('game', {key: due.key, confirm: due.since});
+      } catch { /* the next start looks again */ }
+    }, 4000);
+    return () => clearTimeout(id);
   }, [nav]);
   return null;
 }
@@ -98,7 +139,8 @@ function useStubChecks() {
       if (getJobs().some(job => job.state === 'running' || job.state === 'queued')) { timer = setTimeout(run, 15000); return; }
       running = true;
       try { if ((await recheckSteamStubs()).length) refreshInstalled(); } catch { /* the next start looks again */ }
-      try { if ((await recheckReframeworkBuilds()).length) refreshInstalled(); } catch { /* the next start looks again */ }
+      // A copy moved to REFramework's TDB49 build loses RE7 VR Reloaded before its next run, not at the app's next start (364).
+      try { const moved = await recheckReframeworkBuilds(); if (moved.length) { refreshAddon(moved); refreshInstalled(); } } catch { /* the next start looks again */ }
       running = false;
     };
     timer = setTimeout(run, 8000);
@@ -111,7 +153,7 @@ function Shell() {
   const [toast, showToast] = useToast();
   useFeedback();
   useStubChecks();
-  useEffect(() => { saveCrashes().then(applyRuntimeFix); refreshInstalled(); restoreSteam(); watchWorks(); writeTgovrProfiles(); try { applyAutoloadDefault(); } catch {} refreshFixes().then(() => writeTgovrProfiles()); }, []);
+  useEffect(() => { saveCrashes().then(applyRuntimeFix); refreshInstalled(); restoreSteam(); watchWorks(); try { settleSwapDefaults(); } catch {} writeTgovrProfiles(); try { applyAutoloadDefault(); } catch {} refreshFixes().then(() => writeTgovrProfiles()); }, []);
   // The app updates itself out of the way, a little after start (data/update.js).
   useEffect(() => { const id = setTimeout(updateInBackground, 6000); return () => clearTimeout(id); }, []);
   useEffect(() => appEvents.on('toast', ({message, error}) => showToast(message, {error})), [showToast]);
@@ -124,6 +166,8 @@ function Shell() {
         <Shortcuts />
         <JobWatch />
         <WelcomeNotice />
+        <FixCheck />
+        <TgovrCheck />
       </Navigator>
       <Toast toast={toast} />
     </View>

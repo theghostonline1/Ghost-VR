@@ -14,7 +14,7 @@ use PS5 React's curl and OpenSSL, since one eboot can hold one of each.
 
   build_app.py    -> ps5-react/dist/PPSA99480 (needs engine/build_tool.sh and engine/build_kit.sh first)
 """
-import concurrent.futures
+import subprocess, concurrent.futures
 import fcntl
 import os
 import sys
@@ -105,6 +105,8 @@ build_ps5.run = run
 
 
 def main():
+    # the TGOVR build this app ships with, so it can tell when another one is running (tools/tgovr_build.py)
+    subprocess.run([sys.executable, '-I', str(ENGINE.parent / 'tools/tgovr_build.py')], check=True)
     (REACT / '.build').mkdir(exist_ok=True)
     with open(REACT / '.build/build.lock', 'w') as lock:
         print('Waiting for the build lock', flush=True)

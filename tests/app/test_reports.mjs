@@ -38,8 +38,8 @@ const code = readFileSync(join(source, 'reports.js'), 'utf8')
   .replace("'./works.js'", `'${url('works.mjs')}'`)
   .replace("'./engine.js'", `'${url('engine.mjs')}'`)
   .replace("'./state.js'", `'${url('state.mjs')}'`);
-writeFileSync(join(stubs, 'reports.mjs'), code);
-const {collectLogs, ebootInfo, explainRun, reportBody, BODY_MAX} = await import(url('reports.mjs'));
+writeFileSync(join(stubs, 'reports.mjs'), code.replace("import {tgovrLine} from './tgovr.js';", "const tgovrLine = () => 'tgovr: build dfd53f3d, this app\\'s dfd53f3d';"));
+const {collectLogs, ebootInfo, explainRun, reportBody, BODY_MAX, lastRunEnd} = await import(url('reports.mjs'));
 
 const line = (seq, t, text) => `REC seq=${seq} t=${t} ${text}`;
 // session-3: The Lab's run at t=200 over the start of an older ELDEN RING run at t=100.
@@ -126,7 +126,16 @@ put('data/homebrew/Synth Riders/SynthRiders_Data/resources.assets', 'big');
 const synthData = collectLogs({k: 'steam:885000', t: 'openvr'}).logs?.['unity.txt'] || '';
 expect('PC: unity.txt names the data files and the Unity version globalgamemanagers was built with',
   synthData.includes('data: globalgamemanagers') && synthData.includes('(Unity 2021.3.16f1)') && /data: resources\.assets 3$/m.test(synthData));
+// VR Kanojo 389 sent no Player.log: app.info named a folder with none. The scan finds this game's log anyway.
+put('data/homebrew/Synth Riders/SynthRiders_Data/app.info', 'Kluge Interactive\nSynth Riders VR');
+const synthMoved = collectLogs({k: 'steam:885000', t: 'openvr'}).logs?.['Player.log'] || '';
+expect('PC: app.info names a folder with no log: this game\'s log from the scan (389)', synthMoved.includes('synth unity'));
 rmSync(join(root, 'data/homebrew/Synth Riders/SynthRiders_Data/app.info'));
+// Koikatsu 379 (Unity 5.6): the log is <exe>_Data/output_log.txt beside the program
+put('data/homebrew/Synth Riders/SynthRiders_Data/output_log.txt', 'Initialize engine version: 5.6.2p4 old unity log');
+const synthOld = collectLogs({k: 'steam:885000', t: 'openvr'}).logs?.['Player.log'] || '';
+expect('PC: an old Unity game\'s output_log.txt beside the program (379)', synthOld.includes('old unity log'));
+rmSync(join(root, 'data/homebrew/Synth Riders/SynthRiders_Data/output_log.txt'));
 const synthScan = collectLogs({k: 'steam:885000', t: 'openvr'}).logs?.['Player.log'] || '';
 expect('PC: without app.info, only a Unity log of this game\'s folder', synthScan.includes('synth unity'));
 // Moss VR (report 238): Unreal run from its own folder writes Saved/ next to Binaries/, and its crash folder
@@ -139,6 +148,30 @@ put('mnt/ext1/moss/Moss/Saved/Crashes/UE4CC-Windows-1/CrashContext.runtime-xml',
 globalThis.__gvInstalled['steam:846470'] = {tile: 'FAKE79006'};
 const mossPc = collectLogs({k: 'steam:846470', t: 'openxr'}).logs || {};
 expect('PC: Unreal\'s log and crash record next to Binaries/ (238)', mossPc['unreal.log']?.includes('D3D12Util') && mossPc['unreal-crash.txt']?.includes('Assertion failed'));
+// The Marvellous Machine 395: TMMSteam/Binaries/Win64/TheMarvellousMachine-Win64-Shipping.exe logs as
+// TheMarvellousMachine.log; its report had only an empty crash record. Then the crash folder's copy of the log.
+put('data/ghostvr/games/FAKE79007/entry.ini', '[game]\nprofile = fake79007\ndir = /mnt/ext1/tmm\nexe = TMMSteam/Binaries/Win64/TheMarvellousMachine-Win64-Shipping.exe\n');
+put('data/prospero-win/logs/session-7.log', line(5, 70, 'PW_WINE64 tile entry: /data/ghostvr/games/FAKE79007/entry.ini profile=fake79007 dir=/mnt/ext1/tmm exe=TMMSteam/Binaries/Win64/TheMarvellousMachine-Win64-Shipping.exe launcher=') + '\n' + line(6, 71, 'gvr: tmm'));
+put('mnt/ext1/tmm/TMMSteam/Binaries/Win64/TheMarvellousMachine-Win64-Shipping.exe', 'MZ');
+put('mnt/ext1/tmm/TMMSteam/Saved/Logs/TheMarvellousMachine.log', 'LogOutputDevice: Error: Ensure condition failed: tmm');
+put('mnt/ext1/tmm/TMMSteam/Saved/Crashes/UECC-Windows-1/CrashContext.runtime-xml', '<ErrorMessage></ErrorMessage>');
+globalThis.__gvInstalled['steam:1000510'] = {tile: 'FAKE79007'};
+const tmm = collectLogs({k: 'steam:1000510', t: 'openvr'}).logs || {};
+expect('PC: Unreal\'s log by the program\'s project name, not the folder\'s (395)', tmm['unreal.log']?.includes('Ensure condition failed: tmm'));
+rmSync(join(root, 'mnt/ext1/tmm/TMMSteam/Saved/Logs'), {recursive: true});
+put('mnt/ext1/tmm/TMMSteam/Saved/Crashes/UECC-Windows-1/TheMarvellousMachine.log', 'LogWindows: Error: crash copy tmm');
+const tmm2 = collectLogs({k: 'steam:1000510', t: 'openvr'}).logs || {};
+expect('PC: no Saved/Logs: the log copy in the crash folder (395)', tmm2['unreal.log']?.includes('crash copy tmm'));
+// How the tile's newest run ended (tiles.js refreshWinedebug traces exceptions after an unhandled one, DOOM VFR 408)
+expect('run end: no exit line yet, nothing said', lastRunEnd('FAKE79007') === null);
+put('data/prospero-win/logs/session-7.log', [line(5, 70, 'PW_WINE64 tile entry: /data/ghostvr/games/FAKE79007/entry.ini profile=fake79007 dir=/mnt/ext1/tmm exe=TMMSteam/Binaries/Win64/TheMarvellousMachine-Win64-Shipping.exe launcher='),
+  line(6, 75, 'WINE wine: Unhandled page fault on write access to 0000000000000000 at address 00000001414C8526 (thread 0088), no debugger, ending the process'),
+  line(7, 76, 'PW_WINE64 vr shutdown why=wine-exit loaded=1')].join('\n'));
+expect('run end: Wine ended it on an unhandled exception', lastRunEnd('FAKE79007') === 'unhandled');
+put('data/prospero-win/logs/session-7.log', [line(5, 70, 'PW_WINE64 tile entry: /data/ghostvr/games/FAKE79007/entry.ini profile=fake79007 dir=/mnt/ext1/tmm exe=TMMSteam/Binaries/Win64/TheMarvellousMachine-Win64-Shipping.exe launcher='),
+  line(7, 90, 'PW_WINE64 vr shutdown why=wine-exit loaded=1')].join('\n'));
+expect('run end: any other end is clean', lastRunEnd('FAKE79007') === 'clean');
+expect('run end: a tile with no run', lastRunEnd('FAKE79099') === null);
 // A native game's folder keeping UEVR's loader log from an older install (Subside 357) doesn't send it;
 // a R.E.A.L. VR game sends R.E.A.L. VR's own log (FINAL FANTASY VII REBIRTH 339).
 put('mnt/ext1/moss/Moss/Binaries/Win64/uevr_loader.log', 'an old install');
@@ -147,7 +180,18 @@ const mossAgain = collectLogs({k: 'steam:846470', t: 'openxr'}).logs || {};
 expect('PC: no stale UEVR loader log for a game that isn\'t UEVR\'s (357)', !mossAgain['uevr_loader.log'] && !mossAgain['realvr.log']);
 put('data/ghostvr/games/FAKE79006/entry.ini', '[game]\nprofile = fake79006\ndir = /mnt/ext1/moss\nexe = Moss/Binaries/Win64/Moss-Win64-Shipping.exe\nmethod = realvr\n');
 expect('PC: R.E.A.L. VR\'s own log for a R.E.A.L. VR game (339)', collectLogs({k: 'steam:846470', t: 'realvr'}).logs?.['realvr.log'] === 'realvr hooked dxgi');
+// An RE Engine game sends its own settings file, not the default copy beside it (Resident Evil 2 359);
+// a game played another way doesn't.
+// (the Moss tile's run, played as an RE Engine game: the session ring's eight slots are taken)
+put('data/ghostvr/games/FAKE79006/entry.ini', '[game]\nprofile = fake79006\ndir = /mnt/ext1/moss\nexe = Moss/Binaries/Win64/Moss-Win64-Shipping.exe\nmethod = refw\n');
+put('mnt/ext1/moss/Moss/Binaries/Win64/re2_config.ini', '[Render]\nTextureQuality=High (8GB)\nTargetPlatform=DirectX12\n');
+put('mnt/ext1/moss/Moss/Binaries/Win64/re2_config_default.ini', 'the defaults');
+const re2 = collectLogs({k: 'steam:846470', t: 'refw'}).logs || {};
+expect('PC: an RE Engine game\'s own settings file, not its default copy (359)',
+  /--- re2_config\.ini\n\[Render\]\nTextureQuality=High \(8GB\)/.test(re2['game-config.txt'] || '') && !re2['game-config.txt'].includes('the defaults'));
+expect('PC: no game settings file for a game played another way', !lab.logs?.['game-config.txt'] && !mossPc['game-config.txt']);
 const moss = collectLogs({k: 'ps4:CUSA09760', t: 'psvr'}).logs;
+expect('PS4: context.txt says which TGOVR ran', moss?.['context.txt']?.includes('tgovr: build dfd53f3d'));
 expect('PS4: last game is this one, after TGOVR\'s firmware and build', moss?.['agent.log']?.startsWith('tgovr: firmware 13.60\ntgovr: resident')
   && moss['agent.log'].includes('PS VR game: Moss') && !moss['agent.log'].includes('ASTRO'));
 expect('PS4: context', moss?.['context.txt']?.includes('firmware 13.60') && moss['context.txt'].includes('title CUSA09760'));

@@ -198,6 +198,12 @@ static volatile u32 g_dead; /* its GPU work stopped finishing: nothing more goes
 
 static struct {
   u32 buffers, dispatches, dropped, draws, gfx, waits, timeouts;
+  /* how long VrHand's GPU work took to finish, over the last 10 s (us): Astro Bot on 13.00 (reports 199, 226)
+   * never saw a hand, half the buffers of a run that saw them (763 a 12.5 s to Senran's 1419) and VrHand saying
+   * "write frame may overwrite read frame" 202 times: its camera frames came faster than its GPU work ended, and
+   * nothing said whether the game's own GPU work held that back */
+  u64 wait_us, wait_worst;
+  u32 wait_n;
 } g_stats;
 
 
@@ -446,7 +452,7 @@ static int wait_equeue(void *eq, void *ev, int num, int *out, u32 *timo) {
   int done = 1;
   if (HAND_SUBMIT && !g_dead && id >= 0x20 && id < NQ) {
     volatile u64 *label = g_end[id].label;
-    u64 want = g_end[id].want, deadline = sceKernelGetProcessTime();
+    u64 want = g_end[id].want, deadline = sceKernelGetProcessTime(), began = deadline;
     deadline += timo && *timo < 2000000 ? *timo : 2000000;
     done = 0;
     while (label) {
@@ -461,6 +467,12 @@ static int wait_equeue(void *eq, void *ev, int num, int *out, u32 *timo) {
     }
     if (!label)
       done = 1; /* nothing to poll: the buffer's end wrote no label */
+    else if (done) {
+      u64 took = sceKernelGetProcessTime() - began;
+      g_stats.wait_us += took, g_stats.wait_n++;
+      if (took > g_stats.wait_worst)
+        g_stats.wait_worst = took;
+    }
   } else {
     sceKernelUsleep(1000);
   }
@@ -723,10 +735,11 @@ static void track(void) {
     }
     if (++ticks == HAND_LOOKS) { /* 10 s */
       LOG("hand: seen %u%% / %u%% of the last 10 s; GPU: %u buffers, %u dispatches (%u dropped), "
-          "%u draws dropped, %u graphics buffers, %u waits (%u timed out)",
-          seen[0] * 100 / HAND_LOOKS, seen[1] * 100 / HAND_LOOKS, g_stats.buffers,
-          g_stats.dispatches, g_stats.dropped,
-          g_stats.draws, g_stats.gfx, g_stats.waits, g_stats.timeouts);
+          "%u draws dropped, %u graphics buffers, %u waits (%u timed out), its work done in %lu us on average, "
+          "%lu at worst", seen[0] * 100 / HAND_LOOKS, seen[1] * 100 / HAND_LOOKS, g_stats.buffers,
+          g_stats.dispatches, g_stats.dropped, g_stats.draws, g_stats.gfx, g_stats.waits, g_stats.timeouts,
+          g_stats.wait_n ? g_stats.wait_us / g_stats.wait_n : 0, g_stats.wait_worst);
+      g_stats.wait_us = g_stats.wait_worst = 0, g_stats.wait_n = 0;
       ticks = seen[0] = seen[1] = 0;
     }
     sceKernelUsleep(HAND_POLL);
@@ -757,6 +770,11 @@ void hand_wanted(void) {
   if (!HAND_TRACKING) {
     LOG("hand: the game tracks a DualShock 4 by its light bar; hand tracking is switched off in "
         "this build");
+    return;
+  }
+  if (vr_profile() & PROFILE_NO_HANDS) {
+    LOG("hand: the game tracks a DualShock 4 by its light bar; hand tracking stays off in this game (its start took "
+        "the console down): the controller stays at its place");
     return;
   }
   if (!tgovr_hdr.hands) {

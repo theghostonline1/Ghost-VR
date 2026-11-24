@@ -4,7 +4,8 @@
 # What the app carries to make games ready (app/ghost-vr/data/kit, app.json's resources): the title
 # shell as a zip, our OpenComposite and UEVR loader as zips (the app can only make a binary file by
 # unpacking one) and gv-tool.
-# Needs pc/build.sh shell, pc/opencomposite/build.sh, pc/uevr_loader/build.sh, pc/winebus/build_unix.sh
+# Needs pc/build.sh shell, pc/opencomposite/build.sh, pc/uevr_loader/build.sh, pc/winebus/build_unix.sh,
+# pc/wineopenxr/build_unix.sh + build_pe.sh (out-unix, out-pe)
 # and build_tool.sh first.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -24,6 +25,9 @@ zip -qj9X "$kit/wininet-fix.zip" pc/winefix/out/wininet.dll
 fix=$(mktemp -d)
 mkdir -p "$fix/win/wine/lib/wine/x86_64-unix"
 cp pc/wineopenxr/out-unix/wineopenxr.prx "$fix/win/wine/lib/wine/x86_64-unix/"
+# and its Windows half (pc/wineopenxr/build_pe.sh): the format table lives on both sides (B8G8R8X8, Thumper 385)
+mkdir -p "$fix/win/wine/lib/wine/x86_64-windows"
+cp pc/wineopenxr/out-pe/wineopenxr.dll "$fix/win/wine/lib/wine/x86_64-windows/"
 # Stream to headset's capture helper payload (remote/capture/build_ps5.sh): the app puts it in Payload
 # Manager's folder when a tile streams (tiles.js placeCaptureHelper)
 mkdir -p "$fix/capture"

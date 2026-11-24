@@ -33,6 +33,14 @@ expect('REFramework: no DXVK_NO_VR', !ini7.includes('DXVK_NO_VR'));
 expect('REFramework: dinput8 override', ini7.includes('dinput8=n,b'));
 expect('RE7 keeps its prefix and saves', has(ini7, 'profile = re7'));
 expect('RE7 add-on is data', has(ini7, 'kit = re7-reloaded') && has(ini7, 'mark = reframework/autorun/re7_vr_reload.lua'));
+// Report 364: RE7 VR Reloaded is made for the current build and the nightly; on the stable release's TDB49 build its
+// hooks crashed the game, so a legacy install has no [addon] (the shell then takes its files out)
+const re7legacy = makeEntry({k: 'steam:418370', n: 'Resident Evil 7 Biohazard', i: {steam: 418370}},
+  {dir: '/mnt/usb1/RE7', exe: 're7.exe', method: 'refw', tile: 'FAKE79000', version: 'v1.5.9.1 RE7_TDB49.zip'});
+expect('RE7 on REFramework\'s TDB49 build: no add-on (364)', !entryIni(re7legacy).includes('[addon]') && re7legacy.addon === null);
+const re7nightly = makeEntry({k: 'steam:418370', n: 'Resident Evil 7 Biohazard', i: {steam: 418370}},
+  {dir: '/mnt/usb1/RE7', exe: 're7.exe', method: 'refw', tile: 'FAKE79000', version: 'nightly-01143'});
+expect('RE7 on the nightly keeps its add-on', has(entryIni(re7nightly), 'kit = re7-reloaded'));
 expect('REFramework: movies override (class)', ini7.includes('mfreadwrite=n'));
 // Requiem has no per-game data: everything it needs comes from the class
 const re9 = entryIni(entry({k: 'steam:3764200', n: 'Resident Evil Requiem', i: {steam: 3764200}}, 'refw', 're9.exe'));

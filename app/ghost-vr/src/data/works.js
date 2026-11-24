@@ -6,6 +6,7 @@
 // console sends a random id made once, so it counts once per game; nothing else goes with it.
 import {FileSystem, Http} from '@ps5-react/core';
 import {DATA_DIR, note} from './state.js';
+import {VERSION} from '../version.js';
 
 const SERVER = 'https://theghostonline.dev/gvr/v1';
 const FILE = `${DATA_DIR}/works.json`;   // {games: {key: consoles}, mine: [keys this console sent]}
@@ -91,11 +92,15 @@ export function watchWorks() {
 
 /** Tells everyone the game works on this console. */
 export async function sendWorks(game) {
-  const query = `key=${encodeURIComponent(game.k)}&console=${consoleId()}&name=${encodeURIComponent(game.n)}&type=${game.t}`;
+  // The app's version goes with it (1.0.10 on): a Works from the release that fixed a game confirms that fix on
+  // /gvr, and the same console can press again for a later fix ("did it work?", data/confirm.js)
+  const query = `key=${encodeURIComponent(game.k)}&console=${consoleId()}&name=${encodeURIComponent(game.n)}&type=${game.t}`
+    + `&app=${VERSION}`;
   const response = await Http.request(`${SERVER}/works?${query}`, {method: 'POST', maxBytes: 64 * 1024});
   if (!response.ok) throw new Error(response.status === 429 ? 'Too many at once. Try again in a few minutes.'
     : 'Couldn’t reach theghostonline.dev. Try again later.');
   const added = saved.mine.includes(game.k) ? 0 : 1;
-  change({games: {...saved.games, [game.k]: (saved.games[game.k] || 0) + added}, mine: [...saved.mine, game.k]});
+  change({games: {...saved.games, [game.k]: (saved.games[game.k] || 0) + added},
+    mine: added ? [...saved.mine, game.k] : saved.mine});
   note(`works sent ${game.k}`);
 }

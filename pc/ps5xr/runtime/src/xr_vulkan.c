@@ -585,16 +585,7 @@ void vk_session_destroy(ps5xr_session *s)
 }
 
 /* -- swapchains ------------------------------------------------------------------ */
-static const int64_t kColorFormats[] = {
-    VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM,
-    /* D3D11 games' own back-buffer formats, which UEVR and REFramework copy
-     * into the swapchain; they reach Hmd2 through the scratch blit. */
-    VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_R16G16B16A16_SFLOAT,
-};
-static const int64_t kDepthFormats[] = {
-    VK_FORMAT_D32_SFLOAT, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_X8_D24_UNORM_PACK32,
-    VK_FORMAT_D16_UNORM,
-};
+#include "xr_formats.h"
 
 static bool is_depth(VkFormat f)
 {
@@ -827,7 +818,7 @@ static XrResult XRAPI_CALL x_EnumerateSwapchainImages(XrSwapchain h, uint32_t ca
     return XR_SUCCESS;
 }
 
-static XrResult XRAPI_CALL x_AcquireSwapchainImage(XrSwapchain h, const XrSwapchainImageAcquireInfo *info, uint32_t *index)
+static XrResult x_AcquireSwapchainImage_body(XrSwapchain h, const XrSwapchainImageAcquireInfo *info, uint32_t *index)
 {
     (void)info;
     ps5xr_swapchain *sc = sc_get(h);
@@ -844,7 +835,15 @@ static XrResult XRAPI_CALL x_AcquireSwapchainImage(XrSwapchain h, const XrSwapch
     return XR_SUCCESS;
 }
 
-static XrResult XRAPI_CALL x_WaitSwapchainImage(XrSwapchain h, const XrSwapchainImageWaitInfo *info)
+static XrResult XRAPI_CALL x_AcquireSwapchainImage(XrSwapchain h, const XrSwapchainImageAcquireInfo *info, uint32_t *index)
+{
+    render_probe_call(PROBE_CALL_ACQUIRE, 0, 0);
+    const XrResult rc = x_AcquireSwapchainImage_body(h, info, index);
+    render_probe_call(PROBE_CALL_ACQUIRE, 1, rc);
+    return rc;
+}
+
+static XrResult x_WaitSwapchainImage_body(XrSwapchain h, const XrSwapchainImageWaitInfo *info)
 {
     (void)info;
     ps5xr_swapchain *sc = sc_get(h);
@@ -858,7 +857,15 @@ static XrResult XRAPI_CALL x_WaitSwapchainImage(XrSwapchain h, const XrSwapchain
     return XR_SUCCESS;
 }
 
-static XrResult XRAPI_CALL x_ReleaseSwapchainImage(XrSwapchain h, const XrSwapchainImageReleaseInfo *info)
+static XrResult XRAPI_CALL x_WaitSwapchainImage(XrSwapchain h, const XrSwapchainImageWaitInfo *info)
+{
+    render_probe_call(PROBE_CALL_WAIT_IMAGE, 0, 0);
+    const XrResult rc = x_WaitSwapchainImage_body(h, info);
+    render_probe_call(PROBE_CALL_WAIT_IMAGE, 1, rc);
+    return rc;
+}
+
+static XrResult x_ReleaseSwapchainImage_body(XrSwapchain h, const XrSwapchainImageReleaseInfo *info)
 {
     (void)info;
     ps5xr_swapchain *sc = sc_get(h);
@@ -871,6 +878,14 @@ static XrResult XRAPI_CALL x_ReleaseSwapchainImage(XrSwapchain h, const XrSwapch
     sc->acquired_count--;
     sc->released_once = true;
     return XR_SUCCESS;
+}
+
+static XrResult XRAPI_CALL x_ReleaseSwapchainImage(XrSwapchain h, const XrSwapchainImageReleaseInfo *info)
+{
+    render_probe_call(PROBE_CALL_RELEASE, 0, 0);
+    const XrResult rc = x_ReleaseSwapchainImage_body(h, info);
+    render_probe_call(PROBE_CALL_RELEASE, 1, rc);
+    return rc;
 }
 
 /* -- compositor ----------------------------------------------------------------- */

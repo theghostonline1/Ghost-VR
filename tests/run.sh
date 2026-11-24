@@ -42,6 +42,10 @@ cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$
 # The hand angle on a Move's pose (Beat Saber 338): vr.c's own quaternion code and constant
 { sed -n '/^static void qmul/,/^static void qconj/p' $a/vr.c | sed '$d'; sed -n '/^static void qnorm/,/^}/p' $a/vr.c
   sed -n '/^static void qrot/,/^}/p' $a/vr.c; grep -m1 'static const float up\[4\]' $a/vr.c; } > "$out/move_angle_src.inc"
+# a Sense trigger as a Move's T: the analog value, the light-pull bit only without one (Iron Man 273/413)
+awk '/^static u32 move_trigger\(/,/^}/' $a/move.c > "$out/move_trigger_src.inc"
+cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_move_trigger" tests/ps4/test_move_trigger.c && \
+    "$out/test_move_trigger" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_move_angle" tests/ps4/test_move_angle.c -lm && \
     "$out/test_move_angle" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # TGOVR's sysmodule hooks: a module the game unloads and loads again gets the re-patch (Unity's setup dialog)
@@ -52,13 +56,48 @@ cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -I"$out" 
 # reports 235/244's 0x80920003, the VR setters rumble
 awk '/^void sense_vibrate\(/,/^}/' $a/sense.c > "$out/sense_new.inc"
 git show 2379bb1:ps4/agent/sense.c | awk '/^void sense_vibrate\(/,/^}/' > "$out/sense_old.inc"
-cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_sense_rumble" \
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -Icore -o "$out/test_sense_rumble" \
     tests/ps4/test_sense_rumble.c && "$out/test_sense_rumble" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# the compositor's upscale steps down when its passes crowd a game that misses frames (DRIVECLUB VR 191/275)
+awk '/^static u32 compose_filter_next\(/,/^}/' $a/compose.c > "$out/compose_filter_src.inc"
+cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_compose_filter" tests/ps4/test_compose_filter.c && \
+    "$out/test_compose_filter" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# flip events for the main and the social port on one queue: the stand-in stays the main port's (Touhou 327)
+awk '/^s32 h_sceVideoOutAddFlipEvent\(/,/^}/' $a/system.c > "$out/flip_event_src.inc"
+cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_flip_event_port" tests/ps4/test_flip_event_port.c && \
+    "$out/test_flip_event_port" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# GetFlipStatus after the blank flip kept off the TV: none of the game's flips pending (Squadrons 163/209/210/274)
+awk '/^s32 h_sceVideoOutGetFlipStatus\(/,/^}/' $a/system.c > "$out/flip_status_src.inc"
+cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_flip_status" tests/ps4/test_flip_status.c && \
+    "$out/test_flip_status" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# a vblank event moved to the VR refresh before the late imports are in (EVEREST VR 266 jumped to 0)
+{ awk '/^static int vbl_calls_ready\(/,/^}/' $a/system.c; awk '/^static void vbl_follow_vr\(/,/^}/' $a/system.c; } > "$out/vbl_follow_src.inc"
+cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_vbl_follow" tests/ps4/test_vbl_follow.c && \
+    "$out/test_vbl_follow" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# the reprojection's end event after its start, as Sony's (Blood & Truth 171/193/212/287 at 30 fps)
+grep '^#define END_AFTER_START_US' $a/system.c > "$out/reproj_events_src.inc"
+cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_reproj_events" tests/ps4/test_reproj_events.c && \
+    "$out/test_reproj_events" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# the PS VR setup dialog's status as a CommonDialog's (Hatsune Miku 309/319 waited for INITIALIZED)
+sed -n '/^static volatile u32 g_setup_status/,/^\/\* -* VR service dialog/p' $a/hmd.c | sed '$d' > "$out/setup_dialog_src.inc"
+cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_setup_dialog" tests/ps4/test_setup_dialog.c && \
+    "$out/test_setup_dialog" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# GetResolutionStatus in VR mode: PS VR's 1920x1080 at the VR rate, not the TV's 4K (Space Junkies 177)
+awk '/^s32 h_sceVideoOutGetResolutionStatus\(/,/^}/' $a/system.c > "$out/resolution_src.inc"
+cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_resolution_status" tests/ps4/test_resolution_status.c && \
+    "$out/test_resolution_status" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# the payload's entry wait on Densha de GO's start: a big pool's set-up runs untraced (reports 175, 310)
+awk '/^#define BIG_POOL/,/^}/' ps4/payload/main.c > "$out/entry_wait_src.inc"
+cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_entry_wait" tests/ps4/test_entry_wait.c && \
+    "$out/test_entry_wait" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# the payload's capped Unity render-scale stub executed (reports 401/145: 1.8 x 1.5 = 2.7 died in graphics memory)
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -Icore -o "$out/test_unity_cap" \
+    tests/ps4/test_unity_cap.c && "$out/test_unity_cap" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # PS5XR's Sense trigger effect lookup (psvr2.c) against stand-in libScePads: 12.40 by milpugeda's offset
 # (HLA-PSVR2 pull request 5), 13.60 by its own, other firmware by gv-tool's exports file; the code
 # before took nothing on 12.40 without the exports file
 pad_bind_src() {
-    { sed -n '/^static uintptr_t module_base(/,/^}/p; /^static int anchor_matches(/,/^}/p; /^static int in_code(/,/^}/p' "$1"
+    { sed -n '/^static int loaded_module(/,/^}/p; /^static uintptr_t module_base(/,/^}/p; /^static int anchor_matches(/,/^}/p; /^static int in_code(/,/^}/p' "$1"
       awk '/^static uintptr_t exports_file_offset\(/,/^}/' "$1"
       awk '/^\/\* libScePad.s trigger effect for the Sense controllers/{f=1} f{print} f&&/^}/&&b{exit} /^static int bind_trigger_effects/{b=1}' "$1"; }
 }
@@ -66,6 +105,14 @@ pad_bind_src pc/ps5xr/runtime/src/psvr2.c > "$out/pad_bind_src.inc"
 printf 'fw 1100\nlibScePad.sprx scePadVrControllerSetTriggerEffects 9a10\n' > "$out/pad_bind_exports.txt"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-function -fsanitize=address,undefined -I"$out" -o "$out/test_pad_bind" \
     tests/pc/test_pad_bind.c && PAD_BIND_EXPORTS="$out/pad_bind_exports.txt" "$out/test_pad_bind" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# PS5XR's rumble strength from Ghost VR's setting (psvr2.c rumble_scale, core/rumble.h; report 405)
+awk '/^static float rumble_scale\(/,/^}/' pc/ps5xr/runtime/src/psvr2.c > "$out/rumble_scale_src.inc"
+cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -Icore -DRUMBLE_FILE="\"$out/rumble.txt\"" -o "$out/test_rumble_scale" \
+    tests/pc/test_rumble_scale.c && "$out/test_rumble_scale" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# The Sense trigger's value and click from the analog channel, not the pad's light-pull bit (Beat Saber 403)
+sed -n '/^static float sense_trigger(/,/^}/p' pc/ps5xr/runtime/src/psvr2.c > "$out/sense_trigger.inc"
+cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_sense_trigger" \
+    tests/pc/test_sense_trigger.c && "$out/test_sense_trigger" || fail=1
 # PS5XR's PS VR2 start-up (psvr2.c, built for the Mac) on a simulated console failing at each step: the
 # player is told once, with the step and its code (ivmreg's idea, HLA-PSVR2 pull request 12)
 rt=pc/ps5xr/runtime/src
@@ -73,6 +120,10 @@ sed -n '/^#define HMD2_FUNCS/,/sceVrTracker2Finalize/p' $rt/psvr2.c > "$out/psvr
 cc -std=gnu11 -O1 -g -w -fsanitize=address -DPS5XR_HOSTED=1 -I$rt -Icore -I"$out" -Ipc/ps5xr/third_party/openxr/include \
     -o "$out/test_psvr2_tell" tests/pc/test_psvr2_tell.c $rt/psvr2.c $rt/xr_log.c core/*.c 2>&1 | grep -v 'ld: warning' || true
 "$out/test_psvr2_tell" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# TGOVR's web request log (netlog.c): every call passed on unchanged, host + path + status said, no query string
+sed -n '/^#define NET_N/,$p' $a/netlog.c > "$out/netlog_src.inc"
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_netlog" \
+    tests/ps4/test_netlog.c && "$out/test_netlog" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # TGOVR's Aim (aim.c) on a console whose special port has a racing wheel: the game gets the wheel's
 # port while it is in, the Aim from the Sense controllers when the port is empty (0.9.20 hid wheels)
 sed -n '/^#define PAD_PORT_SPECIAL/,$p' $a/aim.c > "$out/aim_src.inc"
@@ -136,6 +187,18 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ips4/pa
 # Homebrew's vulkan-loader and molten-vk. GVR_VALIDATION=1 adds the Khronos validation layer
 # (vulkan-validationlayers; set VK_LAYER_PATH to its explicit_layer.d).
 vk=${VULKAN_PREFIX:-/opt/homebrew}
+# wineopenxr's DXGI table against PS5XR's swapchain formats, for every colour format OpenComposite asks for
+# (tests/pc/test_formats.c; Thumper 385, B8G8R8X8). Headers only: mingw's dxgiformat.h after the system ones.
+mgw_inc=$(dirname "$(x86_64-w64-mingw32-gcc -print-file-name=libkernel32.a 2>/dev/null)")/../include
+if [ -f "$mgw_inc/dxgiformat.h" ] && [ -f "$vk/include/vulkan/vulkan_core.h" ]; then
+    cc -std=gnu11 -Wall -Wextra -Werror -DCOM_NO_WINDOWS_H -I"$vk/include" -idirafter "$mgw_inc" \
+        -o "$out/test_formats" tests/pc/test_formats.c && "$out/test_formats" || fail=1
+else
+    echo "formats: skipped (no mingw dxgiformat.h or Vulkan headers)"
+fi
+# PS5XR tells the tracker's relocalising from the head's samples and places LOCAL again (Ghost Town 387, SC5 366)
+cc -std=gnu11 -O1 -Wall -Wextra -Werror -Ipc/ps5xr/runtime/src -o "$out/test_relocalise" tests/pc/test_relocalise.c -lm &&
+    "$out/test_relocalise" || fail=1
 if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
     rt=pc/ps5xr/runtime/src
     rm -f "$out/pc_layers" # a compile error must not leave the last build to pass
@@ -145,6 +208,24 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         tests/pc/test_layers.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_input.c \
         $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
+    # XR_PS5XR_reattach_action_sets: OpenComposite's inputs onto the running session, no restart (test_reattach.c)
+    rm -f "$out/test_reattach"
+    cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Werror \
+        -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
+        -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_reattach" \
+        tests/pc/test_reattach.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_input.c \
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        grep -v 'ld: warning' || true
+    ASAN_OPTIONS=detect_leaks=0 "$out/test_reattach" 2>"$out/test_reattach.log" || { tail -5 "$out/test_reattach.log"; fail=1; }
+    # the render size when the console's direct memory runs out (test_mem_learn.c: below 2000x2040, counted at once)
+    rm -f "$out/test_mem_learn"
+    cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Werror \
+        -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
+        -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_mem_learn" \
+        tests/pc/test_mem_learn.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_input.c \
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        grep -v 'ld: warning' || true
+    ASAN_OPTIONS=detect_leaks=0 "$out/test_mem_learn" 2>"$out/test_mem_learn.log" || { tail -5 "$out/test_mem_learn.log"; fail=1; }
     # rectilinear output (ps5xr.ini warp = 0)
     export PW_PS5XR_OUTPUT_SCALE=1.0 # the 1984x2048 output the references were drawn for
     PW_PS5XR_WARP=0 ASAN_OPTIONS=detect_leaks=0 "$out/pc_layers" 2>"$out/pc_layers.log" || { tail -20 "$out/pc_layers.log"; fail=1; }
@@ -199,6 +280,14 @@ if [ -f pc/opencomposite/out/openvr_api.dll ] && [ -x "$oc_wine/bin/wine" ]; the
 else
     echo "oc: skipped (no pc/opencomposite/out/openvr_api.dll or no Wine at $oc_wine)"
 fi
+# uevr_loader under Wine (tests/uevr_loader): the backend still loads after the window, and the watch names the module
+# that owns the game window's procedure, the modules loaded after UEVR and UEVR's log going quiet (Returnal 374).
+if [ -x "$oc_wine/bin/wine" ] && command -v x86_64-w64-mingw32-gcc >/dev/null; then
+    UEVR_LOADER_TEST_OUT="$out/uevr_loader" tests/uevr_loader/run.sh >"$out/uevr_loader.txt" 2>&1 &&
+        echo "uevr_loader: $(tail -1 "$out/uevr_loader.txt")" || { grep -E 'FAIL' "$out/uevr_loader.txt" | head -20; fail=1; }
+else
+    echo "uevr_loader: skipped (no Wine at $oc_wine or no MinGW-w64)"
+fi
 # winebus's PS5 bus with the special controllers (tests/winebus): wheels, flight sticks and a guitar on a
 # stand-in libScePad, read as Wine's DirectInput reads them. Needs pc/winebus/build_unix.sh's tree.
 if [ -f pc/winebus/out/src/dlls/winebus.sys/bus_ps5.c ]; then
@@ -217,6 +306,7 @@ node --no-warnings tests/app/test_picture.mjs | tail -1; [ "${PIPESTATUS[0]}" = 
 node --no-warnings tests/app/test_entry.mjs || fail=1
 node --no-warnings tests/app/test_steamonline.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_reports.mjs || fail=1
+node --no-warnings tests/app/test_confirm.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_tgovr.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_titlemods.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_jobs.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
@@ -227,6 +317,7 @@ python3 -I tests/app/test_compat_server.py | tail -1; [ "${PIPESTATUS[0]}" = 0 ]
 node --no-warnings tests/app/test_realvr.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_uevr.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_mods.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+bash tests/engine/test_api_xr.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_refw.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_quest.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_custom.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1

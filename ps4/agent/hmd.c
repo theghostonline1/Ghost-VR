@@ -757,13 +757,17 @@ s32 h_sceHmdSetupDialogOpen(const void *param) {
   g_setup_status = CDLG_STATUS_FINISHED;
   return 0;
 }
+/* The status as a CommonDialog's goes: INITIALIZED after Initialize, FINISHED once opened (it closes at once).
+ * Both Hatsune Miku games (reports 309, 319) wait for INITIALIZED before they open it: answered FINISHED from
+ * Initialize on, they never opened it, never went on to VR and sat on a black screen ("hmdsetup: Initialize",
+ * then nothing). Every other game opens it straight away. */
 s32 h_sceHmdSetupDialogUpdateStatus(void) {
   /* a real dialog opened before the hooks went in sees the update call too */
   if (orig_sceHmdSetupDialogUpdateStatus)
     CALL_ORIG(s32(*)(void), sceHmdSetupDialogUpdateStatus);
-  return CDLG_STATUS_FINISHED;
+  return g_setup_status ? (s32)g_setup_status : CDLG_STATUS_FINISHED;
 }
-s32 h_sceHmdSetupDialogGetStatus(void) { return g_setup_status ? CDLG_STATUS_FINISHED : 0; }
+s32 h_sceHmdSetupDialogGetStatus(void) { return (s32)g_setup_status; }
 s32 h_sceHmdSetupDialogGetResult(struct hmd_setup_dialog_result *r) {
   static u32 n;
   LOG_FIRST(n, 3, "hmdsetup: GetResult -> OK");
@@ -793,10 +797,9 @@ s32 h_sceVrServiceDialogOpen(const void *param) {
   g_service_status = CDLG_STATUS_FINISHED;
   return 0;
 }
-s32 h_sceVrServiceDialogUpdateStatus(void) { return CDLG_STATUS_FINISHED; }
-s32 h_sceVrServiceDialogGetStatus(void) {
-  return g_service_status ? CDLG_STATUS_FINISHED : 0;
-}
+/* as the setup dialog's: INITIALIZED until it is opened */
+s32 h_sceVrServiceDialogUpdateStatus(void) { return g_service_status ? (s32)g_service_status : CDLG_STATUS_FINISHED; }
+s32 h_sceVrServiceDialogGetStatus(void) { return (s32)g_service_status; }
 s32 h_sceVrServiceDialogGetResult(s32 *r) {
   if (r)
     memset(r, 0, 8);

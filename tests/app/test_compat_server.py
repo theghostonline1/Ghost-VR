@@ -8,8 +8,10 @@ report from an older app doesn't count and one from the newest does, and a false
 by one console or whole. A showcase clip goes up in parts (one sent twice), waits in the
 private review post that mentions the owner, goes public on the owner's ✅, plays in ranges and is taken
 off Discord and the disk when its sender removes it; a file that isn't a video and a second copy are
-refused; the owner is added to a new private support thread."""
-import hashlib, json, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
+refused; the owner is added to a new private support thread. A game shows its art from the app's catalog
+(with its Steam hero, asked for from Steam's store API) and one with none its initials. Clips and eboots leave the disk its floor, and move to the cloud
+(an rclone remote; a folder here) and are read back from it, ranges too."""
+import hashlib, importlib.util, json, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -17,6 +19,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SHA = 'a' * 40
 FILES = {'gamedata': {'steam:1': {'exe': 'a.exe'}}, 'modrecipes': {'steam:1465360': {'game': 'SnowRunner'}}, 'uevrpacks': {}}
 MAIN = {'sha': SHA, 'files': FILES}   # what main holds now; the test moves it
+CATALOG = {'games': [{'k': 'steam:2', 'n': 'Racer', 't': 'uevr', 'a': '', 'i': {'steam': 2}}]}
+STEAM_ITEMS = {'response': {'store_items': [{'appid': 2, 'success': 1, 'assets': {'library_hero': 'abc123/library_hero.jpg'}}]}}
 OWNER_TOKEN = 'owner-token'
 AS_OWNER = {'Authorization': f'token {OWNER_TOKEN}'}
 RELEASED = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 10))
@@ -35,6 +39,10 @@ class Forgejo(BaseHTTPRequestHandler):
             self.wfile.write(data); return
         if self.path == '/api/v1/repos/theghostonline/Ghost-VR/branches/main':
             body = {'commit': {'id': sha}}
+        elif self.path == f'/theghostonline/Ghost-VR/raw/commit/{sha}/app/ghost-vr/src/catalog/catalog.json':
+            body = CATALOG
+        elif self.path.startswith('/steam/?input_json='):   # Steam's store API, asked for app 2
+            body = STEAM_ITEMS if [{'appid': 2}] == json.loads(urllib.parse.unquote(self.path.split('=', 1)[1]))['ids'] else {}
         elif self.path == '/api/v1/repos/theghostonline/Ghost-VR/releases?limit=50':
             body = [{'tag_name': 'v0.9.4-beta', 'published_at': RELEASED, 'prerelease': True, 'draft': False},
                     {'tag_name': 'v0.9.5-beta', 'published_at': None, 'prerelease': True, 'draft': True}]
@@ -133,7 +141,8 @@ def main():
     server = subprocess.Popen([sys.executable, '-I', str(ROOT / 'tools/compat_server.py'), '--data', data, '--port', str(port),
                                '--fixes-repo', f'http://127.0.0.1:{fake.server_port}/theghostonline/Ghost-VR',
                                '--discord', str(conf), '--discord-api', f'http://127.0.0.1:{discord.server_port}/api',
-                               '--showcase-every', '0.1', '--fixes-every', '0.2', '--forgejo', f'127.0.0.1:{fake.server_port}'],
+                               '--showcase-every', '0.1', '--fixes-every', '0.2', '--disk-floor', '0', '--forgejo', f'127.0.0.1:{fake.server_port}',
+                               '--steam-api', f'http://127.0.0.1:{fake.server_port}/steam/'],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     base = f'http://127.0.0.1:{port}/gvr'
     failed = 0
@@ -165,6 +174,11 @@ def main():
         stopped = {**report, 'key': 'steam:2', 'name': 'Racer', 'type': 'uevr', 'problem': 'install',
                    'logs': {'app.log': 'job link steam:2: Archives.extract failed'}}
         expect('a stopped install is taken with the app log', call(f'{base}/v1/report', json.dumps(stopped).encode())[0] == 200)
+        racer = lambda: row(call(f'{base}/')[1], 'Racer')
+        expect('a game shows its catalog cover and its Steam hero',
+               until(lambda: 'steam/apps/2/library_600x900.jpg' in racer() and 'steam/apps/2/abc123/library_hero.jpg' in racer()))
+        expect('a game with no art shows its initials', 'class="mono" aria-hidden="true">S<' in row(call(f'{base}/')[1], 'SnowRunner')
+               and '<img class="art"' not in row(call(f'{base}/')[1], 'SnowRunner'))
         # the sender deletes its own report; another console can't, and the logs go with it
         mine = json.loads(call(f'{base}/v1/report', json.dumps({**report, 'key': 'steam:9', 'name': 'Mine'}).encode())[1])['id']
         expect('another console can\'t delete it', call(f'{base}/v1/reports/{mine}?console={"d" * 32}', method='DELETE')[0] == 404)
@@ -185,9 +199,12 @@ def main():
         subprocess.run(cli + ['--takeback', 'steam:450390'], capture_output=True, text=True)
         expect('the whole game taken back', 'steam:450390' not in json.loads(call(f'{base}/v1/works.json')[1])['games'])
         fixed(base, data, cli, stopped, expect)
+        confirmed(base, data, cli, expect)
         showcase(base, data, expect)
         previews(base, data, expect)
         eboots(base, data, expect)
+        floor(expect)
+        cloud(expect, fake.server_port)
     finally:
         server.terminate()
         fake.shutdown()
@@ -237,9 +254,156 @@ def eboots(base, data, expect):
     expect('a PC report gets no eboot ask', 'eboot' not in json.loads(call(f'{base}/v1/report', json.dumps(pc).encode())[1]))
 
 
+def floor(expect):
+    """Clips and eboots leave the disk its floor (the server's disk is Forgejo's too: full, the site is down)."""
+    spec = importlib.util.spec_from_file_location('compat_server', ROOT / 'tools/compat_server.py')
+    cs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cs)
+    folder = Path(tempfile.mkdtemp(prefix='gvr-floor-'))
+    try:
+        store = cs.Store(folder)
+        tight = 4 * shutil.disk_usage(folder).free   # more than the disk has
+        clip = {'key': 'steam:1', 'type': 'openvr', 'title': 'FAKE79010', 'clip': '20261110_120000_00000001.webm',
+                'bytes': 10 << 20, 'seconds': 30, 'console': 'f' * 32}
+        sid, why = cs.Showcase(store, floor=tight).start(clip)
+        expect('a clip that would cut into the disk floor is refused', sid is None and 'full' in why)
+        expect('a part is held back below half the floor', cs.Showcase(store, floor=tight).short(1 << 20))
+        roomy = cs.Showcase(store, floor=0)
+        expect('with room the same clip is taken and its parts go on', roomy.start(clip)[0] and not roomy.short(1 << 20))
+        eboot = f'title CUSA00001\nbytes {1 << 20}\nsha256 {"b" * 64}\n'
+        expect('an eboot that would cut into the floor is not asked for', cs.Eboots(store, floor=tight).offer(eboot) is None)
+        expect('with room it is', 'url' in (cs.Eboots(store, floor=0).offer(eboot) or {}))
+        expect('an eboot part is held back below half the floor', cs.Eboots(store, floor=tight).short(1 << 20))
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def cloud(expect, forgejo_port):
+    """Whole eboots and previewed clips move to the cloud (a folder through rclone here), leave the disk only
+    once copied, count as kept, are read back whole and in ranges, and go from the cloud when removed."""
+    rclone = shutil.which('rclone')
+    if not rclone:
+        print('skip cloud: no rclone')
+        return
+    spec = importlib.util.spec_from_file_location('compat_server', ROOT / 'tools/compat_server.py')
+    cs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cs)
+    folder, remote = Path(tempfile.mkdtemp(prefix='gvr-cloud-')), Path(tempfile.mkdtemp(prefix='gvr-remote-'))
+    server = None
+    try:
+        store = cs.Store(folder)
+        sky = cs.Cloud(store, str(remote), rclone)
+        eboots, show = cs.Eboots(store, floor=0), cs.Showcase(store, floor=0)
+        eboots.cloud = show.cloud = sky
+        blob = bytes(range(256)) * 4000
+        sha = hashlib.sha256(blob).hexdigest()
+        eboots.path(sha).write_bytes(blob)
+        clip = {'key': 'steam:1', 'type': 'openvr', 'title': 'FAKE79010', 'clip': '20261110_120000_00000002.webm',
+                'bytes': len(blob), 'seconds': 30, 'console': 'f' * 32}
+        sid, _ = show.start(clip)
+        row = show.get(sid)
+        show.path(row).write_bytes(blob)
+        show.set(sid, state='public')
+        cs.Mover(sky, show, eboots).round()
+        expect('a clip without its preview stays here', show.path(row).exists() and not sky.has(show.cloud_name(row)))
+        show.preview_path(row).write_bytes(b'preview')
+        cs.Mover(sky, show, eboots).round()
+        expect('a whole eboot moves to the cloud and off the disk',
+               not eboots.path(sha).exists() and (remote / 'eboots' / f'{sha}.bin').read_bytes() == blob)
+        txt = f'title CUSA00001\nbytes {len(blob)}\nsha256 {sha}\n'
+        expect('one in the cloud is kept: a later report sends nothing', eboots.offer(txt) == {'kept': True})
+        expect('a previewed clip moves, its preview stays', not show.path(row).exists() and show.preview_path(row).exists()
+               and (remote / 'showcase' / show.path(row).name).read_bytes() == blob)
+        expect('a clip in the cloud counts as received and takes no room here', show.received(row) == len(blob) and show.used() == 0)
+        expect('a range is read back from the cloud', sky.open(show.cloud_name(row), 5, 10).stdout.read() == blob[5:15])
+        store.db.close()
+        port = 18792
+        server = subprocess.Popen([sys.executable, '-I', str(ROOT / 'tools/compat_server.py'), '--data', str(folder),
+                                   '--port', str(port), '--cloud', str(remote), '--rclone', rclone, '--ffmpeg', '',
+                                   '--disk-floor', '0', '--fixes-every', '60', '--forgejo', f'127.0.0.1:{forgejo_port}',
+                                   '--fixes-repo', f'http://127.0.0.1:{forgejo_port}/theghostonline/Ghost-VR'],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        base = f'http://127.0.0.1:{port}/gvr'
+        for _ in range(50):
+            try:
+                if call(f'{base}/v1/health')[0] == 200:
+                    break
+            except OSError:
+                pass
+            time.sleep(0.1)
+        code, got = call(f'{base}/v1/eboots/{sha}.bin', headers=AS_OWNER, raw=True)
+        expect('the owner gets an eboot from the cloud byte for byte', code == 200 and got == blob)
+        expect('nobody else does', call(f'{base}/v1/eboots/{sha}.bin')[0] == 403)
+        code, got = call(f'{base}/showcase/{sid}.webm', headers={'Range': 'bytes=100-1099'}, raw=True)
+        expect('a player gets a range of a clip from the cloud', code == 206 and got == blob[100:1100])
+        code, got = call(f'{base}/showcase/{sid}.webm', raw=True)
+        expect('and the whole clip', code == 200 and got == blob)
+        server.terminate()
+        server.wait(timeout=5)
+        server = None
+        store = cs.Store(folder)
+        sky = cs.Cloud(store, str(remote), rclone)
+        show = cs.Showcase(store, floor=0)
+        show.cloud = sky
+        show.remove_file(show.get(sid))
+        expect('a removed clip goes from the cloud too',
+               not list((remote / 'showcase').glob('*.webm')) and not sky.has(f'showcase/{sid}.webm'))
+    finally:
+        if server:
+            server.terminate()
+        shutil.rmtree(folder, ignore_errors=True)
+        shutil.rmtree(remote, ignore_errors=True)
+
+
 def row(page, name):
-    m = re.search(rf'<tr data-name="{re.escape(name.lower())}">.*?</tr>', page, re.S)
+    m = re.search(rf'<article [^>]*data-name="{re.escape(name.lower())}"[^>]*>.*?</article>', page, re.S)
     return m.group(0) if m else ''
+
+
+def confirmed(base, data, cli, expect):
+    """User 11-23: a fixed or waiting report turns into Works once a console presses Works on the release that fixed
+    it or newer (1.0.10's apps send their version; a press again moves its time and version on). Older apps send
+    none: their press counts by its time, for fixes from before 1.0.10."""
+    racers = [r['id'] for r in json.loads(call(f'{base}/v1/reports.json')[1])['reports'] if r['key'] == 'steam:2']
+    ids = ','.join(map(str, racers))
+    works = lambda console, app='': call(f'{base}/v1/works?key=steam:2&console={console}&name=Racer&type=uevr'
+                                         + (f'&app={app}' if app else ''), b'')
+    counts = lambda page, label: int((re.search(r'<b>(\d+)</b><span>' + label, page) or [0, -1])[1])
+    before = counts(call(f'{base}/')[1], 'fixed, try again')
+    subprocess.run(cli + ['--fixed', '0.9.4', '--reports', ids], capture_output=True, text=True)
+    page = call(f'{base}/')[1]
+    expect('fixed: try it again before anyone confirms', 'Try it again' in row(page, 'Racer')
+           and counts(page, 'fixed, try again') == before + 1)
+    listed = json.loads(call(f'{base}/v1/confirm.json')[1])['games']
+    expect('the app is told to ask for it (confirm.json)', listed.get('steam:2') == {'state': 'fixed', 'since': '0.9.4'})
+    works('f' * 32, '0.9.3')
+    page = call(f'{base}/')[1]
+    expect('a Works from an app older than the fix doesn\'t confirm it', 'Try it again' in row(page, 'Racer'))
+    works('f' * 32, '0.9.4')
+    page = call(f'{base}/')[1]
+    racer = row(page, 'Racer')
+    expect('the same console pressing again on the fixed release confirms it',
+           'Try it again' not in racer and '<span class="pill ok">Works</span>' in racer and 'Fixed in 0.9.4</small>' in racer
+           and 'Works now (fixed in 0.9.4)' in racer and counts(page, 'fixed, try again') == before)
+    expect('a press again is no new player', json.loads(call(f'{base}/v1/works.json')[1])['games'].get('steam:2') == 1)
+    expect('confirmed: the app stops asking', 'steam:2' not in json.loads(call(f'{base}/v1/confirm.json')[1])['games'])
+    subprocess.run(cli + ['--takeback', 'steam:2'], capture_output=True, text=True)
+    expect('taken back: try it again', 'Try it again' in row(call(f'{base}/')[1], 'Racer'))
+    works('a' * 32)   # an app before 1.0.10, after 0.9.4 came out
+    expect('an older app\'s press after the release confirms a fix from before 1.0.10',
+           'Try it again' not in row(call(f'{base}/')[1], 'Racer'))
+    subprocess.run(cli + ['--takeback', 'steam:2'], capture_output=True, text=True)
+    subprocess.run(cli + ['--fixed', '-', '--reports', ids], capture_output=True, text=True)
+    subprocess.run(cli + ['--waiting', '0.9.4', '--reports', ids], capture_output=True, text=True)
+    works('b' * 32, '0.9.3')
+    page = call(f'{base}/')[1]
+    expect('waiting: an older app\'s Works leaves it waiting', 'Waiting for info' in row(page, 'Racer'))
+    works('b' * 32, '0.9.4')
+    page = call(f'{base}/')[1]
+    expect('waiting: a Works on the release it waits for answers it', 'Waiting for info' not in row(page, 'Racer')
+           and counts(page, 'waiting for info') == 0)
+    subprocess.run(cli + ['--takeback', 'steam:2'], capture_output=True, text=True)
+    subprocess.run(cli + ['--waiting', '-', '--reports', ids], capture_output=True, text=True)
 
 
 def fixed(base, data, cli, stopped, expect):
@@ -284,6 +448,32 @@ def fixed(base, data, cli, stopped, expect):
     subprocess.run(cli + ['--waiting', '-', '--reports', ','.join(map(str, racers))], capture_output=True, text=True)
     expect('a waiting mark can be cleared', all(r['waiting'] == '' for r in json.loads(call(f'{base}/v1/reports.json')[1])['reports']
                                                 if r['id'] in racers))
+    racers = [r['id'] for r in json.loads(call(f'{base}/v1/reports.json')[1])['reports'] if r['key'] == 'steam:2']
+    out = subprocess.run(cli + ['--waiting', '0.9.12', '--ask', 'Turn PS VR2 on first <b>', '--reports',
+                                ','.join(map(str, racers))], capture_output=True, text=True).stdout
+    racer_row = row(call(f'{base}/')[1], 'Racer')
+    expect('a waiting mark can ask the player for something', out.strip() == f'{len(racers)} waiting'
+           and 'Waiting for a report from 0.9.12</span><span class="ask">Turn PS VR2 on first &lt;b&gt;</span>' in racer_row
+           and all(r['ask'] == 'Turn PS VR2 on first <b>' for r in json.loads(call(f'{base}/v1/reports.json')[1])['reports']
+                   if r['id'] in racers))
+    subprocess.run(cli + ['--waiting', '-', '--reports', ','.join(map(str, racers))], capture_output=True, text=True)
+    expect('clearing the waiting mark clears its ask', all(r['ask'] == '' and r['waiting'] == '' for r in
+                                                           json.loads(call(f'{base}/v1/reports.json')[1])['reports'] if r['id'] in racers))
+    out = subprocess.run(cli + ['--blocked', 'Online only', '--reports', ','.join(map(str, racers))],
+                         capture_output=True, text=True).stdout
+    page = call(f'{base}/')[1]
+    expect('a report Ghost VR can\'t fix leaves need fixing', out.strip() == f'{len(racers)} blocked'
+           and 'Can’t be fixed</span>' in row(page, 'Racer') and 'Needs fixing' not in row(page, 'Racer')
+           and 'Can’t be fixed in Ghost VR</span><span class="ask">Online only</span>' in row(page, 'Racer')
+           and re.search(r'<b>1</b><span>can’t be fixed', page) is not None)
+    subprocess.run(cli + ['--fixed', '0.9.4', '--reports', str(racers[-1])], capture_output=True, text=True)
+    expect('a fix on the same game wins over can\'t be fixed', 'Fixed in 0.9.4<' in row(call(f'{base}/')[1], 'Racer'))
+    subprocess.run(cli + ['--fixed', '-', '--reports', str(racers[-1])], capture_output=True, text=True)
+    call(f'{base}/v1/report', json.dumps({**stopped, 'app': '0.9.4'}).encode())
+    expect('a new report after it needs fixing again', 'Needs fixing' in row(call(f'{base}/')[1], 'Racer'))
+    subprocess.run(cli + ['--blocked', '-', '--reports', ','.join(map(str, racers))], capture_output=True, text=True)
+    expect('a can\'t-fix mark can be cleared', all(r['blocked'] == '' for r in json.loads(call(f'{base}/v1/reports.json')[1])['reports']
+                                                  if r['id'] in racers))
     MAIN.update(sha='b' * 40, files={**FILES, 'modrecipes': {'steam:1465360': {'game': 'SnowRunner', 'v': 2}}})
     expect('fix data changed after the report is Fix added',
            until(lambda: 'Fix added</span><small class="again">' in row(call(f'{base}/')[1], 'SnowRunner')))

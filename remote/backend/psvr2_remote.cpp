@@ -1343,6 +1343,20 @@ int psvr2_output_start(uint32_t eye_w, uint32_t eye_h, void * const * buffers, i
 	return 0;
 }
 
+// The console's direct memory, as psvr2.c reads it: a streamed game renders on this console's GPU too, so PS5XR's
+// memory-aware size learner (c950d5b, xr_instance.c) reads the same number with a remote headset.
+extern "C" size_t sceKernelGetDirectMemorySize(void);
+extern "C" int sceKernelAvailableDirectMemorySize(int64_t start, int64_t end, size_t align, int64_t *start_out,
+						  size_t *size_out);
+uint64_t psvr2_direct_largest_free(void)
+{
+	int64_t start = 0;
+	size_t size = 0;
+	if (sceKernelAvailableDirectMemorySize(0, (int64_t)sceKernelGetDirectMemorySize(), 0x10000, &start, &size) != 0)
+		return UINT64_MAX;
+	return size;
+}
+
 void psvr2_tv_mode(uint32_t w, uint32_t h)
 {
 	auto & b = B();

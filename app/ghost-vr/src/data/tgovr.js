@@ -10,7 +10,8 @@ import {FileSystem} from '@ps5-react/core';
 import {VERSIONS, isPs4} from '../catalog/index.js';
 import {ON_CONSOLE} from './console.js';
 import {gameData} from './entry.js';
-import {isSwapped, note, prefs, setPref} from './state.js';
+import {getState, isSwapped, note, prefs, setPref, toggleSwapped} from './state.js';
+import TGOVR_BUILD from './tgovr_build.json';
 
 export const PROFILES = '/data/tgovr/profiles';
 const FLAGS = /^[0-9a-f]{1,8}$/i;
@@ -128,3 +129,53 @@ export function setHands(on, root = ON_CONSOLE ? '' : null) {
   return handsOn(root);
 }
 
+
+// Which TGOVR is running, against the one this app came with (tools/tgovr_build.py; the payload logs
+// "resident, agent N bytes, build xxxxxxxx"). Players on app 1.0.9 ran TGOVRs from before 0.9.19 and hit crashes
+// that release had fixed (L.A. Noire 391, RE7 375, Blood & Truth 407): the updater puts the new tgovr.elf where
+// Payload Manager keeps it, which loads at the next console start, and a TGOVR kept anywhere else never changes.
+export const AGENT_LOG = '/data/tgovr/agent.log';
+
+/** The newest "resident" line's build ('' for a TGOVR from before 1.0.10, which logs none) or null without one. */
+export function runningBuild(text) {
+  const lines = String(text || '').split('\n').filter(line => line.includes('tgovr: resident, agent'));
+  if (!lines.length) return null;
+  return /, build ([0-9a-f]{8})/.exec(lines[lines.length - 1])?.[1] || '';
+}
+
+/** {running, wanted, stale}: stale when a TGOVR ran that isn't this app's (one with no build is older). */
+export function tgovrStale(text = null, wanted = TGOVR_BUILD.agent) {
+  if (text === null) {
+    try {
+      const all = FileSystem.readFile(AGENT_LOG);
+      text = all.length > 4 * 1024 * 1024 ? all.slice(-4 * 1024 * 1024) : all;
+    } catch { text = ''; }
+  }
+  const running = runningBuild(text);
+  return {running, wanted, stale: running !== null && running !== wanted};
+}
+
+/** The line reports carry (context.txt): which TGOVR ran, and the app's. */
+export function tgovrLine(text = null) {
+  const {running, wanted, stale} = tgovrStale(text);
+  if (running === null) return 'tgovr: no run logged';
+  return `tgovr: build ${running || 'older than 1.0.10 (logs none)'}, this app's ${wanted}${stale ? ' (another TGOVR: restart the console)' : ''}`;
+}
+
+export const TGOVR_STALE = 'The TGOVR that\'s running isn\'t the one that came with this Ghost VR, so PS4 games miss its fixes. '
+  + 'Restart the console so Payload Manager loads the new one. If you load TGOVR another way, load the tgovr.elf from the newest release.';
+
+// Games whose data now takes Move 0 as the left hand (DEEMO -Reborn- 398 "swap hands", Arashi 167 "hands are
+// swapped": both read Move 0 as the left, TGOVR gave it the right). Swap hands turns the data's choice round, so a
+// player who had already pressed it for one of them would get the hands crossed again: that press goes, once.
+export const SWAP_NOW_DEFAULT = ['ps4:CUSA13242', 'ps4:CUSA28024'];
+export function settleSwapDefaults(swapped = isSwapped, toggle = toggleSwapped, state = getState, set = setPref) {
+  const done = state().prefs.swapDefaultsSettled || [];
+  const now = SWAP_NOW_DEFAULT.filter(key => !done.includes(key));
+  if (!now.length) return [];
+  const undone = now.filter(key => swapped(key));
+  for (const key of undone) toggle(key);
+  set('swapDefaultsSettled', [...done, ...now]);
+  if (undone.length) note(`tgovr: Swap hands undone for ${undone.join(', ')}: their default is swapped now`);
+  return undone;
+}

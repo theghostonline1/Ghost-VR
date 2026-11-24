@@ -6,6 +6,7 @@
 #include "hooks_decl.h"
 
 #define VBL_USER_ID 0x7a5b
+#define END_AFTER_START_US 1500 /* the reprojection's end event after its start (vblank_thread) */
 #define VBL_START_USER_ID 0x7a5c
 #define FLIP_USER_ID 0x7a5d
 /* The flip events the game was handed, newest last: when it stalls in WaitEqueue [flip] after
@@ -13,6 +14,10 @@
  * the stall report says which flip_args it got and when, against the frames it handed over. */
 static struct { u64 at; s64 arg; u8 owed; } g_fliplog[8];
 static volatile u32 g_fliplog_n, g_flips_raised;
+/* the social screen's flip udata (h_sceVideoOutAddFlipEvent), and flip events handed to the game by whose */
+static int social_port(s32 vo);
+static volatile u64 g_social_flip_udata;
+static volatile u32 g_fl_ours, g_fl_main, g_fl_social;
 static volatile u32 g_mirror_flips_dropped; /* the console's flip events for the mirror's flips (WaitEqueue) */
 
 #define EVFILT_USER_ (-11)
@@ -27,7 +32,9 @@ static struct {
   s32 vo;
   volatile s32 moved;
   u64 last; /* vbl_count of the last event handed over on this queue */
+  u32 handed, refreshes, multi; /* events handed in the last 10 s, the refreshes they stood for, those for 2+ */
 } g_vbl[VBL_N];
+static u32 g_vbl_status_reads; /* sceVideoOutGetVblankStatus answered from the VR refresh, last 10 s */
 
 static void *vblank_thread(void *arg);
 static int vbl_slot(void *eq, s32 vo);
@@ -117,6 +124,7 @@ static void *vblank_thread(void *arg) {
         LOG("status: %u flip events of the TV mirror's kept from the game", g_mirror_flips_dropped);
       defaults_report();
     }
+    u64 started_at = now_us();
     if (g_vr.start_eq)
       sceKernelTriggerUserEvent(g_vr.start_eq, g_vr.start_id, 0);
     {
@@ -161,6 +169,14 @@ static void *vblank_thread(void *arg) {
           sceKernelTriggerUserEvent(g_vbl[i].eq, VBL_USER_ID, 0);
     }
     if (g_vr.end_eq) {
+      /* Sony's reprojection raises the end event once its pass is built and the pass's flip submitted
+       * (libSceHmd sub_fff0: start 0x101af, SubmitFlip 0x106e4, end 0x1091d), not with the start. Blood & Truth
+       * clears each event and adds it again before it waits (eboot 0x18a4149-0x18a4207: DeleteUserEvent,
+       * AddUserEvent, WaitEqueue, for start 0x80 and end 0x81): raised together, the end was cleared before it
+       * waited, so every wait took a full refresh and its 60 fps came out at 30 (reports 171, 193, 212, 287:
+       * 600 start and 600 end waits a 10 s, 8.3 ms each, Frame 33.33ms). */
+      while (g_vr.start_eq && now_us() - started_at < END_AFTER_START_US)
+        sceKernelUsleep(100);
       int rc = sceKernelTriggerUserEvent(g_vr.end_eq, g_vr.end_id, 0);
       if (rc != 0) {
         /* the real library adds the user event to the game's queue itself */
@@ -234,10 +250,32 @@ static int vbl_queue(void *eq) {
   return -1;
 }
 
+/* The calls vbl_follow_vr makes are the agent's own imports. One the game doesn't import itself is filled in late
+ * (CMD_RESOLVE, sent as PS VR2's libraries load), and a game that sets VR mode before that reached it empty:
+ * EVEREST VR (report 266) jumped to 0 from inside its sceVideoOutConfigureOutputMode (rdi its vblank queue, rsi
+ * the port: sceVideoOutDeleteVblankEvent's arguments; "51 resolved later", no "resolved" line before the crash).
+ * They are resolved there and then; still empty, the vblank event stays the TV's. */
+static int vbl_calls_ready(void) {
+  if (sceVideoOutDeleteVblankEvent && sceKernelAddUserEventEdge && sceKernelDeleteUserEvent)
+    return 1;
+  agent_request(CMD_RESOLVE);
+  if (sceVideoOutDeleteVblankEvent && sceKernelAddUserEventEdge && sceKernelDeleteUserEvent)
+    return 1;
+  static u32 n;
+  LOG_FIRST(n, 2, "videoout: the vblank calls aren't resolved (%p %p %p): the game's vblank event stays the TV's",
+            (void *)sceVideoOutDeleteVblankEvent, (void *)sceKernelAddUserEventEdge, (void *)sceKernelDeleteUserEvent);
+  return 0;
+}
+
 static void vbl_follow_vr(s32 vo, int vr) {
+  int ready = -1;
   for (int i = 0; i < VBL_N; i++) {
     if (!g_vbl[i].eq || g_vbl[i].vo != vo || g_vbl[i].moved == vr || g_vbl[i].moved == VBL_IN_VR)
       continue;
+    if (ready < 0)
+      ready = vbl_calls_ready();
+    if (!ready)
+      break;
     s32 a, b;
     if (vr) {
       a = sceVideoOutDeleteVblankEvent(g_vbl[i].eq, vo);
@@ -285,6 +323,21 @@ static void wait_report(u64 now) {
       LOG("wait: queue %p: %u waits, %lu ms inside, %u timeouts (timeout %u us)%s", g_wq[i].eq,
           g_wq[i].calls, (unsigned long)(g_wq[i].waited_us / 1000), g_wq[i].timeouts, g_wq[i].timo_us,
           g_wq[i].eq == g_vr.flip_eq ? " [flip]" : vbl_queue(g_wq[i].eq) >= 0 ? " [vblank]" : "");
+      if (g_wq[i].eq == g_vr.flip_eq) {
+        LOG("wait: flip events handed: %u for the headset's frames, %u the console's on the main port, %u the "
+            "social screen's", g_fl_ours, g_fl_main, g_fl_social);
+        g_fl_ours = g_fl_main = g_fl_social = 0;
+      }
+      /* GT Sport 392 ("races like a video at 2x speed", 120 Hz VR mode, 60 frames a second handed): which
+       * vblanks its clock was fed, beside the flip events above (its queue took both, 300 waits a second) */
+      int v = vbl_queue(g_wq[i].eq);
+      if (v >= 0) {
+        LOG("wait: vblank events handed: %u for %u refreshes (%u for 2 or more), %lu refreshes counted; %u "
+            "vblank status reads", g_vbl[v].handed, g_vbl[v].refreshes, g_vbl[v].multi,
+            (unsigned long)g_vr.vbl_count, g_vbl_status_reads);
+        g_vbl[v].handed = g_vbl[v].refreshes = g_vbl[v].multi = 0;
+        g_vbl_status_reads = 0;
+      }
       g_wq[i].calls = g_wq[i].timeouts = 0;
       g_wq[i].waited_us = 0;
     }
@@ -367,6 +420,12 @@ s32 h_sceKernelWaitEqueue(void *eq, u8 *ev, s32 num, s32 *out, u32 *timo) {
   if (rc == 0 && eq && (v >= 0 || eq == g_vr.flip_eq) && ev && out)
     for (s32 i = 0; i < *out; i++) {
       u8 *e = ev + (u64)i * 32; /* struct kevent: ident, filter, flags, fflags, data, udata */
+      if (*(s16 *)(e + 8) == EVFILT_VIDEO_OUT_ && (*(u64 *)e >> 48) == 6 && eq == g_vr.flip_eq) {
+        if (g_social_flip_udata && *(u64 *)(e + 24) == g_social_flip_udata)
+          g_fl_social++;
+        else
+          g_fl_main++;
+      }
       if (*(s16 *)(e + 8) != EVFILT_USER_)
         continue;
       /* As the console's own events reach a PS4 process (13.60 libSceVideoOut): the event in
@@ -375,6 +434,7 @@ s32 h_sceKernelWaitEqueue(void *eq, u8 *ev, s32 num, s32 *out, u32 *timo) {
       if (*(u64 *)e == VBL_USER_ID && v >= 0) {
         u64 c = g_vr.vbl_count, last = g_vbl[v].last, n = last && c > last ? c - last : 1;
         g_vbl[v].last = c;
+        g_vbl[v].handed++, g_vbl[v].refreshes += (u32)(n > 15 ? 15 : n), g_vbl[v].multi += n > 1;
         *(u64 *)e = 7ull << 48; /* SCE_VIDEO_OUT_EVENT_VBLANK */
         *(s16 *)(e + 8) = EVFILT_VIDEO_OUT_;
         *(u64 *)(e + 16) = (c << 16) | ((n > 15 ? 15 : n) << 12);
@@ -394,6 +454,7 @@ s32 h_sceKernelWaitEqueue(void *eq, u8 *ev, s32 num, s32 *out, u32 *timo) {
         *(s16 *)(e + 8) = EVFILT_VIDEO_OUT_;
         *(u64 *)(e + 16) = ((u64)arg << 16) | (1u << 12);
         *(u64 *)(e + 24) = g_vr.flip_udata;
+        g_fl_ours++;
         u32 k = __atomic_fetch_add(&g_fliplog_n, 1, __ATOMIC_RELAXED);
         g_fliplog[k & 7].at = now_us(), g_fliplog[k & 7].arg = arg;
         g_fliplog[k & 7].owed = owed;
@@ -406,8 +467,18 @@ s32 h_sceKernelWaitEqueue(void *eq, u8 *ev, s32 num, s32 *out, u32 *timo) {
  * port with each frame's flip_arg, and games pace on that event (Farpoint: 5 fps on its timeouts
  * without it). Here nothing flips that port, so a user event on the same queue stands in, raised
  * as each frame is shown on the headset (vblank_thread) and reported as the flip (WaitEqueue). */
+/* The social screen's port (bus 5) flips for real on the console, which raises its flip events itself. Touhou
+ * Kobuto V (report 327) adds flip events for its main port and then its social port on one queue: the stand-in
+ * went to the social port (its udata on every event raised for the headset's frames, and the mirror's own flip
+ * events no longer kept from the game, as that check wants the main port), and the game ran at 30 fps. */
+
 s32 h_sceVideoOutAddFlipEvent(void *eq, s32 vo, void *udata) {
   s32 rc = CALL_ORIG(s32(*)(void *, s32, void *), sceVideoOutAddFlipEvent, eq, vo, udata);
+  if (rc == 0 && eq && social_port(vo)) {
+    g_social_flip_udata = (u64)udata;
+    LOG("videoout: AddFlipEvent(eq %p, port 0x%x) -> 0x%x: the social screen's, its flips the console's", eq, vo, rc);
+    return rc;
+  }
   if (rc == 0 && eq) {
     s32 u = sceKernelAddUserEventEdge(eq, FLIP_USER_ID);
     g_vr.flip_vo = vo;
@@ -440,9 +511,16 @@ s32 h_sceVideoOutGetFlipStatus(s32 vo, u64 *st) {
     return 0;
   }
   s32 rc = CALL_ORIG(s32(*)(s32, u64 *), sceVideoOutGetFlipStatus, vo, st);
-  /* the mirror's flips are on the port now; the game's latest was the blank one kept off it */
-  if (rc == 0 && st && vo == g_main_port && g_vr.last_flip_dropped)
+  /* The mirror's flips are on the port now; the game's latest was the blank one kept off it, so none of its
+   * own is pending. Squadrons (eboot 0x2e21aed) submits that blank as it leaves the headset, then waits on its
+   * flip queue until gcQueueNum and flipPendingNum are both 0: with the mirror's queued flips counted it woke on
+   * the blank's event, saw them pending and waited again for an event that never came (reports 163, 209, 210,
+   * 274: Job1 in WaitEqueue [flip] from eboot.bin+0x2e21b36, then its Heartbeat watchdog). */
+  if (rc == 0 && st && vo == g_main_port && g_vr.last_flip_dropped) {
     st[3] = (u64)g_vr.owed_flip_arg;
+    st[6] = 0;                         /* gcQueueNum, flipPendingNum */
+    st[7] = (st[7] & ~0xffffffffull) | 0xffffffffull; /* currentBuffer: -1, the blank */
+  }
   return rc;
 }
 
@@ -450,6 +528,7 @@ s32 h_sceVideoOutGetFlipStatus(s32 vo, u64 *st) {
 s32 h_sceVideoOutGetVblankStatus(s32 vo, u64 *st) {
   s32 rc = CALL_ORIG(s32(*)(s32, u64 *), sceVideoOutGetVblankStatus, vo, st);
   if (rc == 0 && st && g_vr.vbl_eq && vo == g_vr.main_vo && g_vr.vr_active) {
+    g_vbl_status_reads++;
     st[0] = g_vr.vbl_count;
     st[1] = g_vr.vbl_time;
     st[2] = g_vr.vbl_tsc;
@@ -466,6 +545,7 @@ static struct {
   volatile s32 last_index;
   volatile u64 last_flip_us;
 } g_social = {.port = -1, .last_index = -1};
+static int social_port(s32 vo) { return g_social.port >= 0 && vo == g_social.port; }
 
 s32 h_sceVideoOutOpen(s32 user, s32 bus, s32 index, const void *param) {
   s32 rc = CALL_ORIG(s32(*)(s32, s32, s32, const void *), sceVideoOutOpen, user, bus, index, param);
@@ -615,11 +695,19 @@ s32 h_sceVideoOutModeSetAny_(void *mode, u32 size) {
   return rc;
 }
 
+/* In VR mode the main port is what PS VR's processor unit takes: 1920x1080 at the VR rate, whatever the TV is.
+ * The TV's own size went through before: Space Junkies (report 177) asks after setting VR mode, doubles its
+ * output size when the height is over 1080 (eboot 0x602625: cmp $0x439; shl), so on a 4K TV its GPU set-up got
+ * 3840x2160, failed with 0x8eee00ff and it stopped on its own assert (a write to 0). Squadrons and Battlefront
+ * ask at the same point (their reports: 3840x2160 refresh 0xd). SceVideoOutResolutionStatus: full width and
+ * height, pane width and height, then the refresh rate (u64). */
 s32 h_sceVideoOutGetResolutionStatus(s32 h, u32 *st) {
   s32 rc = CALL_ORIG(s32(*)(s32, u32 *), sceVideoOutGetResolutionStatus, h, st);
   static u32 n;
-  if (st && rc == 0 && h == g_vr.vr_mode_vo && g_vr.vr_mode_vo)
+  if (st && rc == 0 && h == g_vr.vr_mode_vo && g_vr.vr_mode_vo) {
+    st[0] = st[2] = 1920, st[1] = st[3] = 1080;
     *(u64 *)(st + 4) = g_vr.refresh_code; /* refreshRate: what the VR mode would give */
+  }
   if (st)
     LOG_FIRST(n, 6, "videoout: GetResolutionStatus(0x%x) -> 0x%x %ux%u refresh 0x%x", h, rc, st[0],
               st[1], st[4]);
@@ -940,6 +1028,19 @@ s32 h_sceKernelLoadStartModule(const char *path, u64 argc, const void *argv, u32
   return h;
 }
 
+/* A memory question that fails, said with what was asked: Brain Beats (report 414) printed
+ * "sceKernelVirtualQuery failed, 0x8002000d" eight times as its Mono heap grew, then died reading 0x30 on its main
+ * thread through mono-ps4.prx; Racket Fury (145) printed it once before the same kind of read. Every such failure
+ * in the reports came after the PS VR2 libraries were loaded into the game, and none said which address. Passed
+ * on unchanged. */
+s32 h_sceKernelVirtualQuery(const void *addr, s32 flags, void *info, u64 size) {
+  s32 rc = CALL_ORIG(s32(*)(const void *, s32, void *, u64), sceKernelVirtualQuery, addr, flags, info, size);
+  static u32 n;
+  if (rc != 0)
+    LOG_FIRST(n, 16, "kernel: VirtualQuery(%p, flags %d) -> 0x%x", addr, flags, rc);
+  return rc;
+}
+
 /* A game that starts another of its own programs (a hub launching each part) ends this process: PS VR
  * Worlds' runs (reports 108, 116) ended 3 s into VR with no exit, abort or crash line. Said here, with
  * the program and its first argument. */
@@ -1019,8 +1120,10 @@ s32 h_scePadRead(s32 handle, u8 *data, s32 num) {
   s32 n = CALL_ORIG(s32(*)(s32, u8 *, s32), scePadRead, handle, data, num);
   if (g_player < 0 && n > 0)
     g_player = handle;
-  for (s32 i = 0; data && handle == g_player && i < n; i++)
+  for (s32 i = 0; data && handle == g_player && i < n; i++) {
+    sense_into_pad(data + (u64)i * 0x78);
     vr_pad_read(data + (u64)i * 0x78);
+  }
   pad_trace(handle, "Read", n, n > 0 && data ? data + (u64)(n - 1) * 0x78 : 0);
   return n;
 }
@@ -1034,8 +1137,10 @@ s32 h_scePadReadState(s32 handle, u8 *data) {
   s32 rc = CALL_ORIG(s32(*)(s32, u8 *), scePadReadState, handle, data);
   if (g_player < 0 && rc == 0)
     g_player = handle;
-  if (rc == 0 && data && handle == g_player)
+  if (rc == 0 && data && handle == g_player) {
+    sense_into_pad(data);
     vr_pad_read(data);
+  }
   pad_trace(handle, "ReadState", rc, rc == 0 ? data : 0);
   return rc;
 }

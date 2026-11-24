@@ -21,6 +21,7 @@ import {fixesVersion} from './fixes.js';
 import {ON_CONSOLE, installInfo} from './console.js';
 import {tool} from './engine.js';
 import {note} from './state.js';
+import {tgovrLine} from './tgovr.js';
 
 const SERVER = 'https://theghostonline.dev/gvr/v1';
 export const REPORTS_PAGE = 'theghostonline.dev/gvr';
@@ -95,6 +96,17 @@ function sessionRun(tile, entryText = tail(`/data/ghostvr/games/${tile}/entry.in
   return best?.text || null;
 }
 
+/** How a tile's newest run ended: 'unhandled' when Wine ended it on an exception nothing caught ("Unhandled page
+ * fault ... no debugger, ending the process": DOOM VFR 408 and 11 more reports, with no trail but the address),
+ * 'clean' when it ended any other way, null when there is no finished run. tiles.js refreshWinedebug turns Wine's
+ * exception trace on for the next launch after an unhandled one. */
+export function lastRunEnd(tile) {
+  const run = sessionRun(tile);
+  if (!run) return null;
+  if (/Unhandled .* no debugger, ending the process/.test(run)) return 'unhandled';
+  return / (?:tile exit reason|vr shutdown why)=/.test(run) ? 'clean' : null;
+}
+
 /** What ended a PC game's run, in a line a player can read: the tile only says "CE-108255-1" (its
  * shell exits after Wine has), and the cause is the last thing Wine said (reports 100-102). A fault
  * address is named as module+offset from the run's own loaddll lines. null for a normal quit. */
@@ -162,7 +174,15 @@ function unityLog(entryIni) {
   const dir = iniValue(entryIni, 'dir'), exe = iniValue(entryIni, 'exe');
   const info = dir && exe ? tail(`${dir}/${exe.replace(/\.exe$/i, '')}_Data/app.info`, 4096) : null;
   const [company, product] = (info || '').split(/\r?\n/).map(part => part.trim());
-  if (company && product) return tail(`${low}/${company}/${product}/Player.log`, 512 * 1024);
+  if (company && product) {
+    const named = tail(`${low}/${company}/${product}/Player.log`, 512 * 1024);
+    if (named) return named;
+  }
+  // Unity before 2018 writes <exe>_Data/output_log.txt beside the program instead (Koikatsu 379, Unity 5.6: its 42 KB
+  // KoikatuVR_Data/output_log.txt was in the folder and the report sent none)
+  const old = dir && exe ? tail(`${dir}/${exe.replace(/\.exe$/i, '')}_Data/output_log.txt`, 512 * 1024) : null;
+  if (old) return old;
+  // none where app.info points (VR Kanojo 389 sent no Player.log): any of this game's under LocalLow
   const own = text => !/Z:\//.test(text.slice(0, 4096)) || text.slice(0, 4096).includes(`Z:${dir}/`);
   for (const company of list(low)) {
     for (const game of list(`${low}/${company.name}`)) {
@@ -332,6 +352,19 @@ function pcLogs(entry) {
       add('realvr.log', `${exeDir}/RealVR64.log`, 64 * 1024);
       if (!logs['realvr.log']) add('realvr.log', `${exeDir}/RealVR.log`, 64 * 1024);
     }
+    // An RE Engine game's own settings beside its program (re2_config.ini: Texture Quality's pool, the graphics
+    // API, image quality). Resident Evil 2 359: the console's free memory ran from 630 MB to 21 MB in two minutes
+    // of play with Wine's share flat, then vkd3d-proton's allocations failed; the pool that grows is the game's
+    // own setting, and the report had only the file's size.
+    if (iniValue(entry, 'method') === 'refw') {
+      const configs = list(exeDir).filter(file => !file.isDirectory && /_config\.ini$/i.test(file.name)
+        && !/_default_config\.ini$|_config_default\.ini$/i.test(file.name)).slice(0, 4);
+      const text = configs.map(file => {
+        const body = headAndTail(`${exeDir}/${file.name}`, 16 * 1024);
+        return body == null ? null : `--- ${file.name}\n${body}`;
+      }).filter(Boolean).join('\n');
+      if (text) logs['game-config.txt'] = text;
+    }
     // Ghost VR's record sits in the game's folder, which an RE Engine tile's dir can be a level below (entry.js programHome)
     const record = [dir, parentOf(dir), parentOf(parentOf(dir))].find(at => at && tail(`${at}/ghostvr.json`, 16) != null);
     if (record) add('install.json', `${record}/ghostvr.json`, 64 * 1024);
@@ -380,13 +413,20 @@ function pcLogs(entry) {
   // Binaries/. Its crash folder holds the error and the call stack the box leaves out (CrashContext.runtime-xml).
   const project = /^(?:.*\/)?([^/]+)\/Binaries\/Win(?:64|32)\//i.exec(exe || '')?.[1];
   if (project) {
-    const roots = [user && `${user}/AppData/Local/${project}/Saved`, dir && `${dir}/${project}/Saved`].filter(Boolean);
-    for (const root of roots) {
-      if (!logs['unreal.log']) add('unreal.log', `${root}/Logs/${project}.log`);
+    // The log is named after the project, which the program's name carries and the folder may not: The Marvellous
+    // Machine 395 is TMMSteam/Binaries/Win64/TheMarvellousMachine-Win64-Shipping.exe, and its report had only an
+    // empty crash record. Then any log in Saved/Logs, then the copy Unreal keeps in the crash's own folder.
+    const named = /^(.+?)-Win(?:64|32|GDK)(?:-[A-Za-z]+)?\.exe$/i.exec(stemOf(exe) + '.exe')?.[1];
+    const names = [...new Set([project, named].filter(Boolean))];
+    const roots = names.flatMap(name => [user && `${user}/AppData/Local/${name}/Saved`, dir && `${dir}/${project}/Saved`]);
+    for (const root of [...new Set(roots.filter(Boolean))]) {
+      for (const name of names) if (!logs['unreal.log']) add('unreal.log', `${root}/Logs/${name}.log`);
+      if (!logs['unreal.log']) add('unreal.log', newestIn(root, '.', /\.log$/i));
       if (!logs['unreal-crash.txt']) {
         const crash = newestIn(`${root}/Crashes`, '.', /^CrashContext\.runtime-xml$/i);
         if (crash) add('unreal-crash.txt', crash, 64 * 1024);
       }
+      if (!logs['unreal.log']) add('unreal.log', newestIn(`${root}/Crashes`, '.', /\.log$/i));
     }
   }
   add('app.log', '/data/ghostvr/app.log', 64 * 1024);
@@ -410,7 +450,7 @@ export function collectLogs(game, failed) {
   if (game.t === 'psvr') {
     const agent = agentRun(info.id);
     if (!agent) return {logs: null, missing: 'Play it once with TGOVR running first: the report sends TGOVR’s log of that run.'};
-    const logs = {'agent.log': agent, 'context.txt': context(game, [`title ${info.id}`])};
+    const logs = {'agent.log': agent, 'context.txt': context(game, [`title ${info.id}`, tgovrLine()])};
     const kernel = kernelCrash([info.id]);
     if (kernel) logs['kernel.txt'] = kernel;
     const eboot = tail(`${EBOOTS}/${info.id}.txt`, 4096);
@@ -446,6 +486,7 @@ export const LOG_ABOUT = {
   'context.txt': 'App version, firmware and which game. Always sent.',
   'entry.ini': 'How the game’s tile starts it.',
   'files.txt': 'The names and sizes of the files in the game’s folder.',
+  'game-config.txt': 'The game’s own settings file (RE Engine games: texture quality, graphics API).',
   'install.json': 'What the install found and put beside the game.',
   'kernel.txt': 'The console’s crash record for the game.',
   'note.txt': 'What you wrote.',

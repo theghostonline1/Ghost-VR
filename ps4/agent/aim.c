@@ -140,6 +140,39 @@ static u8 stick8(float v) {
   return (u8)(i < 0 ? 0 : i > 255 ? 255 : i);
 }
 
+/* A game with no Move and no Aim controller reads only its DualShock 4: Invasion! (report 213) never saw a press but PS
+ * at its select screen while its player held the Sense controllers. Their buttons (each its own half of the DualShock
+ * 4's bits already, as the Aim takes them), sticks and triggers are added to the DualSense's own: a stick or trigger
+ * the Sense moves further wins, the DualSense keeps working as it is, and a game with Moves or the Aim is left
+ * alone (g_vr.wants_sense, g_aim_open). */
+static u8 further(u8 pad, u8 sense) {
+  int a = pad > 128 ? pad - 128 : 128 - pad, b = sense > 128 ? sense - 128 : 128 - sense;
+  return b > a ? sense : pad;
+}
+void sense_into_pad(u8 *d) {
+  if (!d || g_vr.wants_sense || g_aim_open)
+    return;
+  struct sense_state l, r;
+  sense_read(0, 0, &l);
+  sense_read(1, 0, &r);
+  int lo = l.connected != 0, ro = r.connected != 0;
+  if (!lo && !ro)
+    return;
+  u32 b = (lo ? l.buttons : 0) | (ro ? r.buttons : 0);
+  *(u32 *)d |= b & 0x7fffffffu; /* the intercepted bit stays the DualSense's */
+  if (lo)
+    d[4] = further(d[4], stick8(l.stick[0])), d[5] = further(d[5], stick8(-l.stick[1]));
+  if (ro)
+    d[6] = further(d[6], stick8(r.stick[0])), d[7] = further(d[7], stick8(-r.stick[1]));
+  if (lo && l.trigger > d[8])
+    d[8] = (u8)l.trigger;
+  if (ro && r.trigger > d[9])
+    d[9] = (u8)r.trigger;
+  static u32 said;
+  if (b && !said++)
+    LOG("aim: the Sense controllers' presses go to the game's DualShock 4 too (it has no Move or Aim controller)");
+}
+
 /* ScePadData (0x78): buttons, sticks L R {x,y}, analog L2 R2, orientation quat, acceleration,
  * angular velocity, touch data, connected (+0x4c), timestamp (+0x50), ..., connected count (+0x68) */
 static void aim_fill(u8 *d) {
@@ -219,6 +252,9 @@ s32 h_scePadSetLightBar(s32 h, const void *colour) {
   return CALL_ORIG(s32(*)(s32, const void *), scePadSetLightBar, h, colour);
 }
 
+/* The game's own pad rumble, said when it changes: Iron Man VR's player (report 413) felt rumble "all the time"
+ * while TGOVR never got a Move rumble (no sceMoveSetVibration, no sense: vibration line), and a rumble on the
+ * DualSense's handle went to the console unseen. */
 s32 h_scePadSetVibration(s32 h, const u8 *v) {
   if (aim_handle(h) && real_on())
     h = g_real;
@@ -227,7 +263,15 @@ s32 h_scePadSetVibration(s32 h, const u8 *v) {
       sense_vibrate(1, (float)(v[0] > v[1] ? v[0] : v[1]) / 255.0f, 0);
     return 0;
   }
-  return CALL_ORIG(s32(*)(s32, const u8 *), scePadSetVibration, h, v);
+  s32 rc = CALL_ORIG(s32(*)(s32, const u8 *), scePadSetVibration, h, v);
+  static u32 n;
+  static s32 last_h;
+  static u8 last[2];
+  if (v && (h != last_h || v[0] != last[0] || v[1] != last[1])) {
+    last_h = h, last[0] = v[0], last[1] = v[1];
+    LOG_FIRST(n, 16, "pad: the game's rumble on pad 0x%x: large %u small %u -> 0x%x", h, v[0], v[1], rc);
+  }
+  return rc;
 }
 
 s32 h_scePadResetOrientation(s32 h) {

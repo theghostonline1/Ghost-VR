@@ -84,6 +84,19 @@ s32 h_sceMoveClose(s32 handle) {
   g_mv.m[i].open = 0;
   return 0;
 }
+/* A Sense trigger as the Move's T, 0..255. The pad's L2/R2 bit sets on a light pull and this used to read it as a
+ * full one: Iron Man VR's thrusters follow how far T is pulled and "triggers always boost" (report 273); 413's
+ * trigger lines are only ever 0 or 255 with the trigger held through the flight. As PS5XR does
+ * (psvr2.c sense_trigger, Beat Saber PC 403): once the analog channel has moved, T is the analog value; a
+ * trigger whose analog channel never moved keeps the bit standing for a full pull. */
+static u32 move_trigger(u32 analog, int bit, u8 *seen) {
+  if (analog > 10)
+    *seen = 1;
+  if (!*seen && bit && analog < 128)
+    return 255;
+  return analog;
+}
+
 
 s32 h_sceMoveIsValidHandle(s32 handle) { return move_side_of_handle(handle) >= 0; }
 
@@ -176,9 +189,8 @@ static int read_one(s32 handle, struct move_data *d) {
     o |= MOVE_BTN_SQUARE;
   if (s.stick[0] > 0.6f)
     o |= MOVE_BTN_CIRCLE;
-  u32 trig = s.trigger;
-  if ((b & (L2 | R2)) && trig < 128)
-    trig = 255;
+  static u8 analog_seen[2];
+  u32 trig = move_trigger(s.trigger, (b & (L2 | R2)) != 0, &analog_seen[side & 1]);
   if (trig > 20)
     o |= MOVE_BTN_T;
   /* a game that reads its Moves says so, and which presses the stick made (VR Karts, report 114: its

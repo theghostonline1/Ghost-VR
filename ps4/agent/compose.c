@@ -81,6 +81,17 @@ static struct {
   u32 filter;
 } g_c;
 
+/* The upscale for the next passes (gpu/compose.c filter: 2 Lanczos-3 over 6x6 texels, 0 one bilinear sample).
+ * DRIVECLUB VR (reports 191, 275) left the compositor so little of the GPU that a pass took 9.4-9.8 ms (3 ms in
+ * light games) while a quarter of the refreshes showed a frame again: its 60 fps came out at 43. Once a pass takes
+ * more than half a refresh and 10% or more of the refreshes go without a new frame, Lanczos-3's 36 reads a pixel
+ * step down to one, once, for the rest of the game. A game that keeps its rate keeps Lanczos-3 however long a pass
+ * takes (Statik: 6.5 ms, no frame missed), and a title profile's own filter choice stays. */
+static u32 compose_filter_next(u32 filter, int profile_chose, u64 avg_us, u32 refresh_hz, u32 again_pct) {
+  u64 half_refresh = 500000u / (refresh_hz ? refresh_hz : 120);
+  return filter == 2 && !profile_chose && avg_us > half_refresh && again_pct >= 10 ? 0 : filter;
+}
+
 static u32 pm4(u32 op, u32 body) { return 0xc0000000u | ((body - 1) << 16) | (op << 8); }
 
 /* GCN T# of one of our linear 2D textures (tiling index 8), pitch in pixels:
@@ -497,6 +508,8 @@ int compose_frame(const struct vr_frame *f, const struct compose_target *t,
   static u32 errors;
   if ((rc != 0 || !done) && errors++ < 8)
     LOG("compose: frame %u: submit 0x%x, %s", seq, rc, done ? "done" : "GPU timed out");
+  if (rc == 0 && !done && errors <= 2)
+    gen1_log_last("compose timed out");
   if (rc == 0 && !done) {
     for (int i = 0; i < 20000 && *label != seq; i++) /* up to 1 s more */
       sceKernelUsleep(50);
@@ -517,6 +530,13 @@ int compose_frame(const struct vr_frame *f, const struct compose_target *t,
     if (t0 - at >= 10000000) {
       LOG("compose: %lu passes, %lu us each (worst %lu) for 2 x %ux%u", (unsigned long)n,
           (unsigned long)(sum / n), (unsigned long)worst, t->w, t->h);
+      u32 next = compose_filter_next(g_c.filter, (vr_profile() & (PROFILE_BILINEAR | PROFILE_EASU)) != 0, sum / n,
+                                     g_vr.refresh_hz, g_frames_again_pct);
+      if (next != g_c.filter) {
+        LOG("compose: a pass takes %lu us, more than half a refresh, and %u%% of the refreshes showed a frame again: "
+            "one bilinear sample from now, not Lanczos-3", (unsigned long)(sum / n), g_frames_again_pct);
+        g_c.filter = next;
+      }
       sum = worst = n = 0, at = t0;
     }
   }

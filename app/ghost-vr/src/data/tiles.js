@@ -13,7 +13,7 @@ import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';
 import {coverOf, loadHero} from '../art.js';
 import {typeOf} from '../theme.js';
 import {DATA_DIR, note, prefs} from './state.js';
-import {makeEntry, entryIni, paramJson, withSteamOnline, gameData, programHome, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,
+import {makeEntry, entryIni, paramJson, withSteamOnline, gameData, programHome, addonFor, addonLines, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,
   DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV} from './entry.js';
 import {tool} from './engine.js';
 import {gameBySteam, gameByKey} from '../catalog/index.js';
@@ -22,6 +22,7 @@ import {STREAM_ENV, streams, streamingGames} from './remote.js';
 import {pictureScale, withPictureScale} from './picture.js';
 import RELEASE from './runtimes.json';
 import {isOnline, sweepOnline} from './steamonline.js';
+import {lastRunEnd} from './reports.js';
 
 const ON_CONSOLE = Platform.OS === 'ps5';
 export const HOMEBREW = ON_CONSOLE ? '/data/homebrew' : `${DATA_DIR}/homebrew`;
@@ -43,9 +44,19 @@ const names = path => { try { return FileSystem.readDir(path).map(entry => entry
 
 // --- ShadowMountPlus -----------------------------------------------------------------------------
 
+// A PC game's Home tile comes from ShadowMount+ (MANUAL: a requirement). When it isn't running the player only got
+// "Http.request: Could not connect to server" and an install that never finished (Half-Life: Alyx 412).
+export const SHADOWMOUNT_DOWN = 'ShadowMount+ isn’t running, and Ghost VR makes each PC game’s Home tile through it. '
+  + 'Load ShadowMount+ from Payload Manager, then try again.';
 async function shadowMount(route, body = {}) {
-  const response = await Http.request(`${SHADOWMOUNT}${route}`, {method: 'POST', body: JSON.stringify(body),
-    headers: {'Content-Type': 'application/json'}, maxBytes: 1024 * 1024});
+  let response;
+  try {
+    response = await Http.request(`${SHADOWMOUNT}${route}`, {method: 'POST', body: JSON.stringify(body),
+      headers: {'Content-Type': 'application/json'}, maxBytes: 1024 * 1024});
+  } catch (error) {
+    if (/connect|refused|reset/i.test(error?.message || '')) throw new Error(SHADOWMOUNT_DOWN);
+    throw error;
+  }
   return response.json();
 }
 
@@ -201,7 +212,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '1.0.9-1';
+const FIX = '1.0.10-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 // The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
 // a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
@@ -212,6 +223,7 @@ const NTDLL = 'win/wine/lib/wine/x86_64-unix';
 // a runtime's files are open to the games.
 const OPEN_MARK = '.ghostvr-open';
 const OC_ZIP = '/app0/data/kit/opencomposite.zip';
+const UEVR_LOADER_ZIP = '/app0/data/kit/uevr-loader.zip';
 const REFW_ZIP = '/app0/data/kit/refw-settings.zip';
 const REFW_SETTINGS = 'reframework/autorun/ps5vr_settings.lua';
 const UEVR_DIR = /(^|\/)uevr$/;
@@ -323,6 +335,13 @@ function behind() {
   return {runtimes, games};
 }
 
+/** The folders where install.js put our UEVR loader (version.dll beside the game's program, the uevr folder's parent):
+ * the fix lays the kit's copy over it, so a loader change reaches games installed before it (1.0.10's watch,
+ * Returnal 374). */
+export function uevrLoaderDirs(game) {
+  return (game?.uevr || []).map(home => `${game.dir}${home ? `/${home}` : ''}`).filter(dir => FileSystem.exists(`${dir}/version.dll`));
+}
+
 /** Brings every runtime, tile and OpenVR game up to FIX; run as the app starts and before a tile is made. */
 // prospero-win's launcher index: when it is there the shell offers only the profiles it names, so a
 // tile's own profile went unseen and the shell opened its launcher instead of the game (report 58,
@@ -418,6 +437,62 @@ export function refreshProgramHome(titles = gameTitles()) {
   return done;
 }
 
+/** The add-on's files out of a game's folder, as the shell takes them out when the add-on is off (pc/vrtitle 0001
+ * tile_addon_setup): each file its pcvr-addon-files.txt names, except the mod's settings files (the kit's "keep"
+ * rules) and the kit's own game files, then the list. The shell only does this while the entry has an [addon]
+ * section, so the app does it before the section goes. False when the game's folder isn't there (a USB drive out). */
+export function takeAddonOut(dir, kitDir) {
+  if (!dir || !FileSystem.exists(dir)) return false;
+  const list = `${dir}/pcvr-addon-files.txt`;
+  if (!FileSystem.exists(list)) return true;
+  const keep = textOf(`${kitDir}/rules`).split('\n').map(line => /^keep[ \t]+(\S.*?)[ \t]*$/.exec(line)?.[1]).filter(Boolean);
+  const under = (rel, path) => rel === path || rel.startsWith(`${path.replace(/\/$/, '')}/`);
+  for (const rel of textOf(list).split(/\r?\n/)) {
+    if (!rel || rel.startsWith('/') || rel.includes('..') || keep.some(path => under(rel, path))) continue;
+    if (FileSystem.exists(`${kitDir}/game/${rel}`)) continue;
+    try { if (FileSystem.exists(`${dir}/${rel}`)) FileSystem.remove(`${dir}/${rel}`); } catch { /* the shell's next pass */ }
+  }
+  FileSystem.remove(list);
+  return true;
+}
+
+/** A tile's [addon] section as its install's REFramework build allows (entry.js addonFor): out once REFramework is
+ * the stable release's build for an older type database (report 364), its files taken out of the game's folder
+ * first (takeAddonOut), back when the nightly is there again. Other sections stay. */
+export function refreshAddon(titles = gameTitles()) {
+  const done = [];
+  for (const title of titles) {
+    const path = `${GAMES}/${title}/entry.ini`;
+    const text = textOf(path);
+    let record;
+    try { record = JSON.parse(textOf(`${GAMES}/${title}/game.json`)); } catch { record = null; }
+    if (!text || !record?.key) continue;
+    const want = addonFor(gameData(record.key), record.version);
+    const has = /^\[addon\][ \t]*$/m.test(text);
+    if (!!want === has) continue;
+    let next;
+    if (has) {
+      const value = key => new RegExp(`^${key}[ \\t]*=[ \\t]*(.*)$`, 'm').exec(text)?.[1]?.trim() || '';
+      const kit = /^\[addon\][ \t]*$[\s\S]*?^kit[ \t]*=[ \t]*(.*)$/m.exec(text)?.[1]?.trim() || '';
+      if (!takeAddonOut(value('dir'), `${RUNTIMES}/${value('runtime')}/pcvr/addons/${kit}`)) continue;
+      const lines = text.replace(/\n+$/, '').split('\n');
+      const at = lines.findIndex(line => /^\[addon\][ \t]*$/.test(line));
+      let end = at + 1;
+      while (end < lines.length && !/^\[/.test(lines[end])) end++;
+      while (end - 1 > at && lines[end - 1] === '') end--;
+      lines.splice(at, end - at);
+      if (at > 0 && lines[at - 1] === '' && (at === lines.length || lines[at] === '')) lines.splice(at - 1, 1);
+      next = `${lines.join('\n')}\n`;
+    } else {
+      next = `${[text.replace(/\n+$/, ''), ...addonLines(want)].join('\n')}\n`;
+    }
+    FileSystem.writeFile(path, next, {sync: true});
+    done.push(`${title} ${want ? 'on' : 'off'}`);
+  }
+  if (done.length) note(`add-on by REFramework build: ${done.join(', ')}`);
+  return done;
+}
+
 /** The resolution debug view: PS5XR (PC games) and TGOVR (PS4 games) draw the game's eye size, what goes
  * to the headset and the frame rate in both eyes while this file is there. */
 const OSD_FLAG = `${DATA_DIR}/osd`;
@@ -428,6 +503,27 @@ export function setOsd(on) {
   note(`resolution view ${on ? 'on' : 'off'}`);
   return osdOn();
 }
+
+/** Rumble in games (report 405): the Sense controllers' strength as a percent of the game's own, in the file
+ * TGOVR reads when a PS VR game starts and PS5XR at a PC game's first rumble (core/rumble.h). No file = 100.
+ * Native PS VR2 games send their own values straight (Horizon CotM: force feedback x 255), as Ghost VR passes
+ * a game's, so a game made for the Move can feel stronger than its PS VR2 version: the player picks. */
+const RUMBLE_FILE = `${DATA_DIR}/rumble.txt`;
+export const RUMBLE_STEPS = [100, 75, 50, 25, 0];
+export function rumbleStrength() {
+  try {
+    const n = Number.parseInt(String(FileSystem.readFile(RUMBLE_FILE)).trim(), 10);
+    return Number.isInteger(n) ? Math.max(0, Math.min(100, n)) : 100;
+  } catch { return 100; }
+}
+export function setRumbleStrength(pct) {
+  if (pct >= 100) { if (FileSystem.exists(RUMBLE_FILE)) FileSystem.remove(RUMBLE_FILE); }
+  else FileSystem.writeFile(RUMBLE_FILE, `${Math.max(0, Math.round(pct))}\n`, {sync: true});
+  note(`rumble in games ${pct >= 100 ? 100 : Math.max(0, Math.round(pct))}%`);
+  return rumbleStrength();
+}
+/** The next step a press goes to (100, 75, 50, 25, off, 100 ...); a value set by hand goes back to 100. */
+export const nextRumble = pct => RUMBLE_STEPS[(RUMBLE_STEPS.indexOf(pct) + 1) % RUMBLE_STEPS.length];
 
 /** Unity's own VR, for a game that doesn't start in it: boot.config has VR off or a first device other than
  * OpenVR, and it carries OpenVR's plugin. On a PC the game then turns VR on through something a PS5 hasn't got:
@@ -526,13 +622,25 @@ export function refreshDxvk(titles = gameTitles(), conf = `${DATA_DIR}/dxvk.conf
   return done;
 }
 
-export function refreshWinedebug(titles = gameTitles()) {
+// Wine's exception trace (code, address, registers, each handler it tried), for one game's launches after Wine
+// ended its last run on an exception nothing caught: those reports carried only "Unhandled page fault on write
+// access to 0000000000000000 at address 00000001414C8526 ... no debugger" (DOOM VFR 408), and Wine here can't
+// start a debugger (a second process). Off again after a run that ends any other way.
+export const SEH_TRACE = ',+seh';
+
+export function refreshWinedebug(titles = gameTitles(), runEnd = lastRunEnd) {
   const done = [];
   for (const title of titles) {
     const path = `${GAMES}/${title}/entry.ini`;
     const text = textOf(path);
-    const next = text.replace(/^winedebug\s*=\s*(.*)$/m, (line, value) =>
-      (OLD_WINEDEBUG.includes(value.trim()) ? `winedebug = ${WINEDEBUG}` : line));
+    let end;
+    try { end = runEnd(title); } catch { end = null; }
+    const next = text.replace(/^winedebug\s*=\s*(.*)$/m, (line, value) => {
+      const now = OLD_WINEDEBUG.includes(value.trim()) ? WINEDEBUG : value.trim();
+      if (end === 'unhandled' && now === WINEDEBUG) return `winedebug = ${WINEDEBUG}${SEH_TRACE}`;
+      if (end === 'clean' && now === `${WINEDEBUG}${SEH_TRACE}`) return `winedebug = ${WINEDEBUG}`;
+      return now === value.trim() ? line : `winedebug = ${now}`;
+    });
     if (next !== text) {
       FileSystem.writeFile(path, next, {sync: true});
       done.push(title);
@@ -729,7 +837,7 @@ export async function applyRuntimeFix() {
     note(`backgrounds: ${error?.message || error}`);
   }
   for (const [what, step] of [['profiles.lst', () => listTilesInIndex()], ['winedebug', () => refreshWinedebug()], ['dxvk', () => refreshDxvk()],
-    ['overrides', () => refreshOverrides()], ['sound', () => refreshSound()], ['launch', () => refreshLaunchArgs()], ['settings', () => refreshSettings()], ['program home', () => refreshProgramHome()],
+    ['overrides', () => refreshOverrides()], ['sound', () => refreshSound()], ['launch', () => refreshLaunchArgs()], ['settings', () => refreshSettings()], ['program home', () => refreshProgramHome()], ['add-on', () => refreshAddon()],
     ['steam online', () => sweepOnline(gameTitles())]]) {
     try {
       step();
@@ -760,6 +868,7 @@ export async function applyRuntimeFix() {
     if (games.length) {
       const oc = games.some(game => game.dlls.length) && FileSystem.exists(OC_ZIP) ? await staged(OC_ZIP, 'opencomposite') : null;
       const refw = games.some(game => game.refw) && FileSystem.exists(REFW_ZIP) ? await staged(REFW_ZIP, 'refw-settings') : null;
+      const loader = games.some(game => uevrLoaderDirs(game).length) && FileSystem.exists(UEVR_LOADER_ZIP) ? await staged(UEVR_LOADER_ZIP, 'uevr-loader') : null;
       for (const game of games) {
         const parts = [];
         for (const dll of oc ? game.dlls : []) {
@@ -777,6 +886,10 @@ export async function applyRuntimeFix() {
           const file = `${folder}/user_script.txt`;
           FileSystem.writeFile(file, withTopSettings(FileSystem.exists(file) ? FileSystem.readFile(file) : ''), {sync: true});
           parts.push('UEVR settings');
+        }
+        for (const dir of loader ? uevrLoaderDirs(game) : []) {
+          await tool('copy', {from: loader, to: dir});
+          parts.push('UEVR loader');
         }
         FileSystem.writeFile(`${GAMES}/${game.title}/${FIX_MARK}`, FIX, {sync: true});
         done.push(`${game.title} ${parts.join(' + ') || 'nothing to lay'}`);

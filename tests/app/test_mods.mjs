@@ -196,6 +196,32 @@ expect('no recipe, no install', /No VR mod recipe/.test(message));
   globalThis.__gvTool = tool0;
 }
 
+// FlatOut 4 VR 415: listed as OpenVR, OpenXR on Steam, no VR DLL anywhere in the folder; its program carries
+// OpenXR's loader (gv-tool api xr=1). Native OpenXR, nothing of ours beside it. Only asked with xr=1; a program
+// without the loader still has no VR files.
+{
+  const tool0 = globalThis.__gvTool;
+  const asks = [];
+  globalThis.__gvTool = async (verb, args) => {
+    if (verb !== 'api') return tool0(verb, args);
+    asks.push(args);
+    return {openvr: false, openxr: false, openxr_built_in: args.xr === '1' && /Flatout\.exe$/.test(args.path)};
+  };
+  const path = join(temp, 'games', 'flatout4');
+  put(path, {'Flatout.exe': 'x'.repeat(60), 'CrashSender1403_x64.exe': 'x'.repeat(20), 'steam_api64.dll': 'x',
+    'fmod64.dll': 'x', 'WIN32/PACLOG/CUSTOMPAC/VR_ENGINE.PACLOG': 'x'});
+  const rec = await runInstall({source: 'folder', state: 'running', detail: {path}}, {k: 'steam:3844750', n: 'FlatOut 4: Total Insanity VR', t: 'openvr', i: {}}, () => {});
+  expect('415: native OpenXR from the built-in loader', rec.method === 'openxr' && rec.exe === 'Flatout.exe');
+  expect('415: nothing of ours beside it', !has(path, 'openvr_api.dll') && !has(path, 'openxr_loader.dll') && !has(path, 'opencomposite.ini'));
+  expect('415: asked with xr=1', asks.some(a => a.xr === '1'));
+  const none = join(temp, 'games', 'noxr');
+  put(none, {'Game.exe': 'x'});
+  let error = '';
+  try { await runInstall({source: 'folder', state: 'running', detail: {path: none}}, {k: 'steam:8', n: 'Flat', t: 'openxr', i: {}}, () => {}); } catch (e) { error = e.message; }
+  expect('no built-in loader: still no VR files', /no openxr_loader\.dll was found/.test(error));
+  globalThis.__gvTool = tool0;
+}
+
 rmSync(temp, {recursive: true, force: true});
 console.log(failed ? `mods: ${failed} FAILED` : 'mods: all passed');
 process.exit(failed ? 1 : 0);

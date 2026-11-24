@@ -21,10 +21,19 @@
  *   delay_ms=5000                  after the first visible window
  *   window_timeout_ms=120000       load anyway after this long
  *   runtime=openxr_loader.dll      written to config.txt; empty = leave it
+ *   watch_s=300                    how long the watch below runs; 0 = off
  * The log is uevr_loader.log beside the exe.
+ *
+ * After loading UEVR the thread watches for what its log can't say: which
+ * module owns the game window's procedure when it changes (UEVR hooks it, and
+ * a module that subclasses the window later makes UEVR's hook check call that
+ * module's procedure with UEVR's present lock held: Returnal 374 stopped there
+ * after UEVR went in while the game still had 115 modules to load), how many
+ * modules the game loads after UEVR, and when UEVR's log.txt stops growing.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <psapi.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <wchar.h>
@@ -201,6 +210,135 @@ static void set_runtime(const wchar_t *runtime)
     log_line("%ls: %s%s", file, key, value);
 }
 
+/* ---- watching after UEVR is in ------------------------------------------------ */
+#define MAX_MODULES 4096
+static HMODULE seen_modules[MAX_MODULES];
+static DWORD seen_count;
+
+static DWORD list_modules(HMODULE *out, DWORD max)
+{
+    DWORD bytes = 0;
+    if (!K32EnumProcessModules(GetCurrentProcess(), out, max * sizeof *out, &bytes))
+        return 0;
+    DWORD n = bytes / sizeof *out;
+    return n < max ? n : max;
+}
+
+/* "name+0xoff" for an address in a loaded module, "?" outside any. */
+static void owner_of(const void *addr, char *out, size_t n)
+{
+    HMODULE m = NULL;
+    wchar_t path[MAX_PATH];
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCWSTR)addr, &m) || !GetModuleFileNameW(m, path, MAX_PATH)) {
+        snprintf(out, n, "?");
+        return;
+    }
+    const wchar_t *base = wcsrchr(path, L'\\');
+    snprintf(out, n, "%.200ls+0x%llx", base ? base + 1 : path,
+             (unsigned long long)((const char *)addr - (const char *)m));
+}
+
+/* The game's largest visible top-level window: the one UEVR's swapchain draws to. */
+struct biggest { HWND wnd; LONG area; };
+static BOOL CALLBACK biggest_window(HWND w, LPARAM arg)
+{
+    struct biggest *b = (struct biggest *)arg;
+    DWORD pid = 0;
+    RECT r;
+    GetWindowThreadProcessId(w, &pid);
+    if (pid != GetCurrentProcessId() || !IsWindowVisible(w) || !GetClientRect(w, &r))
+        return TRUE;
+    LONG area = (r.right - r.left) * (r.bottom - r.top);
+    if (!b->wnd || area > b->area) {
+        b->wnd = w;
+        b->area = area;
+    }
+    return TRUE;
+}
+
+static LONGLONG file_size(const wchar_t *path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &a))
+        return -1;
+    return ((LONGLONG)a.nFileSizeHigh << 32) | a.nFileSizeLow;
+}
+
+static void watch(DWORD seconds)
+{
+    static HMODULE now[MAX_MODULES];
+    wchar_t appdata[MAX_PATH], uevr_log[MAX_PATH] = L"";
+    if (GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH))
+        swprintf(uevr_log, MAX_PATH, L"%ls\\UnrealVRMod\\%ls\\log.txt", appdata, exe_stem);
+    HWND last_wnd = NULL;
+    LONG_PTR last_proc = 0;
+    DWORD loaded_after = 0, last_report = 0, quiet_since = 0;
+    LONGLONG log_size = -1;
+    int stalled = 0;
+    const DWORD start = GetTickCount();
+    for (DWORD t = 0; t < seconds * 1000; t = GetTickCount() - start) {
+        struct biggest b = {0};
+        EnumWindows(biggest_window, (LPARAM)&b);
+        if (b.wnd) {
+            LONG_PTR proc = GetWindowLongPtrW(b.wnd, GWLP_WNDPROC);
+            if (b.wnd != last_wnd || proc != last_proc) {
+                char owner[MAX_PATH + 32];
+                owner_of((const void *)proc, owner, sizeof owner);
+                log_line("watch %lu ms: window %p (%ld px) procedure %p in %s", (unsigned long)t, (void *)b.wnd,
+                         (long)b.area, (void *)proc, owner);
+                last_wnd = b.wnd;
+                last_proc = proc;
+            }
+        }
+        DWORD n = list_modules(now, MAX_MODULES);
+        if (n && t - last_report >= 5000) {
+            char names[512] = "";
+            size_t used = 0;
+            DWORD added = 0;
+            for (DWORD i = 0; i < n; i++) {
+                DWORD j = 0;
+                while (j < seen_count && seen_modules[j] != now[i])
+                    j++;
+                if (j < seen_count)
+                    continue;
+                if (++added <= 3) {
+                    wchar_t path[MAX_PATH];
+                    if (GetModuleFileNameW(now[i], path, MAX_PATH)) {
+                        const wchar_t *base = wcsrchr(path, L'\\');
+                        used += (size_t)snprintf(names + used, sizeof names - used, "%s%ls", used ? ", " : "",
+                                                 base ? base + 1 : path);
+                    }
+                }
+            }
+            if (added) {
+                loaded_after += added;
+                log_line("watch %lu ms: %lu modules loaded since the last line (%lu since UEVR): %s%s",
+                         (unsigned long)t, (unsigned long)added, (unsigned long)loaded_after, names,
+                         added > 3 ? ", ..." : "");
+            }
+            memcpy(seen_modules, now, n * sizeof *now);
+            seen_count = n;
+            last_report = t;
+        }
+        if (uevr_log[0]) {
+            LONGLONG size = file_size(uevr_log);
+            if (size != log_size) {
+                if (stalled)
+                    log_line("watch %lu ms: UEVR's log grows again", (unsigned long)t);
+                log_size = size;
+                quiet_since = t;
+                stalled = 0;
+            } else if (!stalled && size > 0 && t - quiet_since >= 10000) {
+                log_line("watch %lu ms: UEVR's log has not grown for 10 s (%lld bytes)", (unsigned long)t, size);
+                stalled = 1;
+            }
+        }
+        Sleep(250);
+    }
+    log_line("watch ends after %lu s", (unsigned long)seconds);
+}
+
 /* ---- loading the backend ----------------------------------------------------- */
 static DWORD WINAPI loader_thread(void *arg)
 {
@@ -210,6 +348,7 @@ static DWORD WINAPI loader_thread(void *arg)
     setting(L"runtime", L"openxr_loader.dll", runtime, MAX_PATH);
     const DWORD delay = setting_ms(L"delay_ms", 5000);
     const DWORD timeout = setting_ms(L"window_timeout_ms", 120000);
+    const DWORD watch_s = setting_ms(L"watch_s", 300);
     if (backend[0] && backend[1] == L':')
         wcsncpy(path, backend, MAX_PATH - 1);
     else
@@ -229,8 +368,12 @@ static DWORD WINAPI loader_thread(void *arg)
         *slash = 0;
         SetDllDirectoryW(dir);
     }
+    seen_count = list_modules(seen_modules, MAX_MODULES);
+    log_line("%lu modules loaded before UEVR", (unsigned long)seen_count);
     HMODULE h = LoadLibraryW(path);
     log_line("LoadLibrary(%ls) -> %p (error %lu)", path, (void *)h, h ? 0ul : (unsigned long)GetLastError());
+    if (h && watch_s)
+        watch(watch_s);
     return 0;
 }
 

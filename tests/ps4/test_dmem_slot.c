@@ -23,8 +23,9 @@ static int fails;
 #define EBUSY_ (int)0x80020023
 static struct blk { s64 a, b; int type; } g_used[256];
 static int g_n;
+static s64 g_seg = 0x4000000000l + (s64)TOTAL; /* where the kernel put the SISR segment (0: none) */
 static int seg_ok(s64 a, s64 b) {
-  return (a >= 0 && b <= (s64)TOTAL) || (a >= 0x4000000000l + (s64)TOTAL && b <= 0x4000000000l + (s64)TOTAL + 0x20000000l);
+  return (a >= 0 && b <= (s64)TOTAL) || (g_seg && a >= g_seg && b <= g_seg + 0x20000000l);
 }
 static int busy(s64 a, s64 b) {
   for (int i = 0; i < g_n; i++)
@@ -32,6 +33,7 @@ static int busy(s64 a, s64 b) {
   return 0;
 }
 static int sim_alloc(s64 start, s64 end, size_t len, size_t align, int type, s64 *phys) {
+  if (!len) return (int)0x80020016; /* as the console: an empty request is invalid */
   if (!align) align = 0x4000;
   for (s64 a = (start + (s64)align - 1) & ~((s64)align - 1); a + (s64)len <= end; a += (s64)align)
     if (seg_ok(a, a + (s64)len) && !busy(a, a + (s64)len)) {
@@ -84,7 +86,7 @@ static void LOG(const char *fmt, ...) {
 #define PROFILE_NO_RESERVE 0x1
 #define PROFILE_TAKE_BACK 0x2
 static u32 vr_profile(void) { return 0; }
-static struct { int hands; } tgovr_hdr = {1};
+static struct { int hands; u32 sisr; u64 sisr_base; } tgovr_hdr = {1};
 static u64 vr2_module_of(u64 from, const char **mod) { *mod = "eboot.bin"; return 0; }
 
 #ifdef OLD
@@ -95,7 +97,7 @@ static u64 vr2_module_of(u64 from, const char **mod) { *mod = "eboot.bin"; retur
 
 static void setup(void) {
   g_n = 0, g_log[0] = 0;
-  memset(&g_res, 0, sizeof g_res);
+  { __typeof__(g_res) zero = {0}; g_res = zero; } /* memset is a no-op here (the mapping has no bytes) */
   g_used[g_n++] = (struct blk){0x0, 0x400000, 0}; /* the slot's holder: in use before the game's first ask */
   vr2_reserve();
 }
@@ -126,6 +128,17 @@ int main(void) {
   EXPECT("slot in the PS VR2 hold: named, hold given back, slot allocated",
          rc == 0 && phys == 0x154000000l && g_res.keep == 0 && strstr(g_log, "= the PS VR2 hold"));
 
+  /* an invalid request (RE7 326: 0 KB, 0x80020016): the console's answer, the reserve and the PS VR2 hold kept */
+  setup();
+  {
+    size_t given = g_res.given;
+    s64 keep = g_res.keep;
+    g_log[0] = 0;
+    rc = h_sceKernelAllocateDirectMemory(0, (s64)TOTAL, 0, 0x200000, 0, &phys);
+    EXPECT("0 KB: EINVAL as the console says, no reserve given, the PS VR2 hold kept",
+           rc == (int)0x80020016 && g_res.given == given && g_res.keep == keep && keep != 0);
+  }
+
   /* the whole range, nothing left in it: the extra segment, as before */
   setup();
   g_used[g_n++] = (struct blk){0x400000, 0x14fc00000l, 0}; /* the game's memory is all in use */
@@ -134,6 +147,32 @@ int main(void) {
   printf("whole range: rc 0x%x phys 0x%lx\n%s", rc, phys, g_log);
   EXPECT("a whole-range request still spills to the extra segment", rc == 0 && phys >= 0x4155c00000l && phys < 0x4161c00000l);
   EXPECT("the spill line carries the asked range", strstr(g_log, "allocation (0x0-0x155c00000, type 3") != 0);
+
+  /* WipEout 236 / EVEREST 266: nothing where the segment was computed to be. The kernel's launch line says where
+   * it is (payload kernel_sisr_say): the reserve goes there, the game keeps its whole size. */
+  g_seg = 0x4200000000l;
+  tgovr_hdr.sisr = 1, tgovr_hdr.sisr_base = (u64)g_seg;
+  setup();
+  printf("segment elsewhere:\n%s", g_log);
+  EXPECT("the kernel's SISR start is used", g_res.hidden && g_res.phys == g_seg + 0x20000000l - 0x14000000l &&
+         strstr(g_log, "SISR segment at 0x4200000000, not 0x4155c00000"));
+  /* the same without the kernel's line: the computed place fails, the log says what is free there */
+  tgovr_hdr.sisr = 0, tgovr_hdr.sisr_base = 0;
+  setup();
+  printf("segment elsewhere, unread:\n%s", g_log);
+  EXPECT("unread: no hidden reserve, the free memory at the computed place logged",
+         !g_res.hidden && strstr(g_log, "mem: free in 0x4155c00000-0x4175c00000: -> 0x"));
+  /* no segment, and the kernel said none: logged as such */
+  g_seg = 0;
+  tgovr_hdr.sisr = 2;
+  setup();
+  EXPECT("no segment said: logged", !g_res.hidden && strstr(g_log, "no SISR segment that it said"));
+  /* the kernel's line agrees with the computed place: as before, no extra line */
+  g_seg = 0x4000000000l + (s64)TOTAL;
+  tgovr_hdr.sisr = 1, tgovr_hdr.sisr_base = (u64)g_seg;
+  setup();
+  EXPECT("same place: reserve as 265 logged, no SISR line", g_res.phys == 0x4161c00000l && !strstr(g_log, "SISR"));
+  tgovr_hdr.sisr = 0, tgovr_hdr.sisr_base = 0;
 
   printf("%s: dmem slot %d failures\n", fails ? "FAIL" : "PASS", fails);
   return fails != 0;

@@ -13,6 +13,7 @@
 #include "gvr_stats.h"
 #include "psvr2.h"
 #include "xr_log.h"
+#include "rumble.h"   /* core/: the rumble strength the player chose */
 
 #include <errno.h>
 #include <fcntl.h>
@@ -164,6 +165,37 @@ static void psvr2_tell(const char *step, int rc, const char *advice)
 #define TELL_HEADSET "Check the headset is connected and turned on, then start the game again."
 #define TELL_REPORT "Start the game again, and if it keeps happening send a report from its page in Ghost VR."
 
+/* The handle of a module the title has loaded, by its file name ("libScePad.sprx"), from the process's module
+ * list. A Wine title loads more modules than the 256 handles the lookups used to ask for: on the console every
+ * Sense vibration lookup came back `libScePad missing` (18 reports, Beat Saber 390/403), though the title's own
+ * pad calls worked. The list now has room for 4096, a name matches on its last path part, and a failed lookup
+ * says what the list answered. Never loaded here: a second copy wouldn't see the title's open pads. */
+static int loaded_module(const char *file)
+{
+    static int32_t handles[4096];
+    size_t count = 0;
+    const int rc = sceKernelGetModuleList(handles, sizeof handles / sizeof *handles, &count);
+    if (count > sizeof handles / sizeof *handles)
+        count = sizeof handles / sizeof *handles;
+    char names[160] = "";
+    size_t used = 0;
+    for (size_t i = 0; rc == 0 && i < count; i++) {
+        module_info_t mi;
+        memset(&mi, 0, sizeof mi);
+        mi.size = sizeof mi;
+        if (sceKernelGetModuleInfo(handles[i], &mi) != 0)
+            continue;
+        mi.name[sizeof mi.name - 1] = 0;
+        const char *slash = strrchr(mi.name, '/');
+        if (!strcmp(slash ? slash + 1 : mi.name, file))
+            return handles[i];
+        if (i < 3 && used < sizeof names - 1)
+            used += (size_t)snprintf(names + used, sizeof names - used, "%s%s", used ? ", " : "", mi.name);
+    }
+    XRLOG("psvr2: %s not in the module list (0x%08x, %zu modules: %s...)", file, (unsigned)rc, count, names);
+    return -1;
+}
+
 static int load_sysmodule(uint32_t id, const char *name)
 {
     int rc = sceSysmoduleLoadModule(id);
@@ -176,17 +208,10 @@ static int load_sysmodule(uint32_t id, const char *name)
          * /data grant): the sandbox path no longer resolves, but the title loaded the
          * module before that, so find it among the loaded ones by name. */
         char file[64];
-        int32_t handles[256];
-        size_t count = 0;
         snprintf(file, sizeof file, "%s.sprx", name);
-        if (sceKernelGetModuleList(handles, 256, &count) == 0)
-            for (size_t i = 0; i < count && h < 0; i++) {
-                module_info_t mi;
-                memset(&mi, 0, sizeof mi);
-                mi.size = sizeof mi;
-                if (sceKernelGetModuleInfo(handles[i], &mi) == 0 && !strcmp(mi.name, file))
-                    h = handles[i];
-            }
+        const int found = loaded_module(file);
+        if (found >= 0)
+            h = found;
     }
     XRLOG("psvr2: sysmodule 0x%x %s -> 0x%08x, handle 0x%x", id, name, rc, h);
     return h;
@@ -196,7 +221,11 @@ static uintptr_t module_base(int h, const char *file, module_info_t *mi)
 {
     memset(mi, 0, sizeof *mi);
     mi->size = sizeof *mi;
-    if (sceKernelGetModuleInfo(h, mi) != 0 || strcmp(mi->name, file) != 0)
+    if (sceKernelGetModuleInfo(h, mi) != 0)
+        return 0;
+    mi->name[sizeof mi->name - 1] = 0;
+    const char *slash = strrchr(mi->name, '/');
+    if (strcmp(slash ? slash + 1 : mi->name, file) != 0)
         return 0;
     uintptr_t base = 0;
     for (unsigned i = 0; i < mi->nseg && i < 4; i++)
@@ -500,6 +529,7 @@ static struct {
     int sense_connected[2];
     uint32_t sense_buttons[2];
     float sense_trigger[2], sense_grip[2], sense_stick[2][2];
+    uint8_t sense_analog_seen[2], sense_click[2]; /* sense_trigger(): the trigger's analog channel moved; clicked */
     uint8_t last_raw[2][0x68];
     uint64_t next_open_try;
     /* DualSense fallback */
@@ -642,6 +672,23 @@ static uint32_t pad_bits_to_btn(uint32_t b)
 
 static uint32_t sense_touch[2];
 
+/* A Sense trigger's value and click. The pad's trigger bit sets on a light pull, and PS5XR used to read it as a
+ * full press (value 1.0, click on): Beat Saber 403 "really sensitive when you point to click on the song it doesn't
+ * wait for you to click it". Once the analog channel has moved, the value is the analog one and the click follows
+ * it (on at 0.55, off at 0.40, as a float read as a button); a trigger whose analog channel never moved keeps the
+ * bit standing for a full press. */
+static float sense_trigger(float analog, int bit, uint8_t *seen, uint8_t *click)
+{
+    if (analog > 0.04f)
+        *seen = 1;
+    if (!*seen) {
+        *click = bit != 0;
+        return bit && analog < 0.5f ? 1.0f : analog;
+    }
+    *click = *click ? analog > 0.40f : analog > 0.55f;
+    return analog;
+}
+
 static void sense_read(int side)
 {
     uint8_t raw[0x68];
@@ -675,8 +722,12 @@ static void sense_read(int side)
     if (now < P.menu_tap_until[side])
         P.sense_buttons[side] |= PSVR2_BTN_MENU;
     float trig = intercepted ? 0.0f : (raw[8] > raw[9] ? raw[8] : raw[9]) / 255.0f;
-    if ((P.sense_buttons[side] & PSVR2_BTN_TRIGGER) && trig < 0.5f)
-        trig = 1.0f;
+    trig = sense_trigger(trig, (P.sense_buttons[side] & PSVR2_BTN_TRIGGER) != 0, &P.sense_analog_seen[side],
+                         &P.sense_click[side]);
+    if (P.sense_click[side])
+        P.sense_buttons[side] |= PSVR2_BTN_TRIGGER;
+    else
+        P.sense_buttons[side] &= ~PSVR2_BTN_TRIGGER;
     P.sense_trigger[side] = trig;
     P.sense_grip[side] = (P.sense_buttons[side] & PSVR2_BTN_GRIP) ? 1.0f : 0.0f;
     P.sense_stick[side][0] = intercepted ? 0.0f : stick_axis(raw[4]);
@@ -1056,22 +1107,13 @@ static void bind_vr_vibration(void)
     if (bound)
         return;
     bound = 1;
-    int32_t handles[256];
-    size_t n = 0;
-    int rc_mode = -1, rc_vib = -1, found = 0;
+    int rc_mode = -1, rc_vib = -1;
     uintptr_t base = 0;
-    if (sceKernelGetModuleList(handles, 256, &n) != 0)
-        n = 0;
-    for (size_t i = 0; i < n && !found; i++) {
-        module_info_t mi;
-        memset(&mi, 0, sizeof mi);
-        mi.size = sizeof mi;
-        if (sceKernelGetModuleInfo(handles[i], &mi) != 0 || strcmp(mi.name, "libScePad.sprx"))
-            continue;
-        found = 1;
-        vr_vib_mode = pad_vr_export(handles[i], "scePadVrControllerSetVibrationMode", "Wf6-PNCyY20", 0x100b0,
-                                    &rc_mode, &base);
-        vr_vib = pad_vr_export(handles[i], "scePadVrControllerSetVibration", "DGCwN1Lmmys", 0x5610, &rc_vib, &base);
+    const int pad = loaded_module("libScePad.sprx");
+    const int found = pad >= 0;
+    if (found) {
+        vr_vib_mode = pad_vr_export(pad, "scePadVrControllerSetVibrationMode", "Wf6-PNCyY20", 0x100b0, &rc_mode, &base);
+        vr_vib = pad_vr_export(pad, "scePadVrControllerSetVibration", "DGCwN1Lmmys", 0x5610, &rc_vib, &base);
     }
     XRLOG("psvr2: Sense vibration setters: mode %s, intensity %s (libScePad %s, dlsym 0x%08x 0x%08x, base %p)",
           vr_vib_mode ? "found" : "not found", vr_vib ? "found" : "not found", found ? "loaded" : "missing",
@@ -1087,6 +1129,26 @@ static int pad_rumble(int h, int sense, uint8_t left, uint8_t right)
     }
     bind_vr_vibration();
     return vr_vib ? vr_vib(h, left > right ? left : right) : -1;
+}
+
+/* the strength the player chose (Settings > In the headset > Rumble in games, core/rumble.h), read once */
+static float rumble_scale(void)
+{
+    static int read;
+    static float scale = 1.0f;
+    if (!read) {
+        read = 1;
+        FILE *f = fopen(RUMBLE_FILE, "r");
+        if (f) {
+            char text[16] = {0};
+            if (!fgets(text, sizeof text, f))
+                text[0] = 0;
+            fclose(f);
+            scale = (float)rumble_pct_parse(text) / 100.0f;
+            XRLOG("psvr2: rumble at %.0f%% of the game's strength (%s)", scale * 100.0f, RUMBLE_FILE);
+        }
+    }
+    return scale;
 }
 
 void psvr2_haptic(int side, float amplitude, float seconds)
@@ -1115,7 +1177,7 @@ void psvr2_haptic(int side, float amplitude, float seconds)
             P.vib_mode_set[slot] = 1;
         }
         float a = amplitude < 0 ? 0 : amplitude > 1 ? 1 : amplitude;
-        const uint8_t v = (uint8_t)(a * 255);
+        const uint8_t v = (uint8_t)(a * rumble_scale() * 255.0f + 0.5f);
         int rc;
         if (h == P.ds) /* A DualSense rumbles on the side the hand is. */
             rc = pad_rumble(h, 0, side ? 0 : v, side ? v : 0);
@@ -1166,10 +1228,7 @@ static int bind_trigger_effects(void)
     if (bound)
         return set_vr_trigger_effects ? 0 : -1;
     bound = 1;
-    int32_t handles[256];
-    size_t n = 0;
-    if (sceKernelGetModuleList(handles, 256, &n) != 0)
-        return -1;
+    const int pad = loaded_module("libScePad.sprx");
     /* By name, or else at its 13.60 or 12.40 offset once a string of that firmware's
      * libScePad is where it should be (its code is execute-only: never read it), or
      * else from gv-tool's exports file on other firmware. 12.40's offset and anchor are
@@ -1179,19 +1238,15 @@ static int bind_trigger_effects(void)
         {{0x1f650, "scePadCtrlpSyncInit Error : cannot open [%08x]"}, 0xa730}, /* 13.60 */
         {{0x1b630, "/dev/ctrlp_sync"}, 0x84c0},                                /* 12.40 */
     };
-    int found = 0, rc = -1;
+    const int found = pad >= 0;
+    int rc = -1;
     uintptr_t base = 0, bound_at = 0;
-    for (size_t i = 0; i < n && !found; i++) {
+    if (found) {
         module_info_t mi;
-        memset(&mi, 0, sizeof mi);
-        mi.size = sizeof mi;
-        if (sceKernelGetModuleInfo(handles[i], &mi) != 0 || strcmp(mi.name, "libScePad.sprx"))
-            continue;
-        found = 1;
-        rc = sceKernelDlsym(handles[i], "scePadVrControllerSetTriggerEffects", (void **)&set_vr_trigger_effects);
+        rc = sceKernelDlsym(pad, "scePadVrControllerSetTriggerEffects", (void **)&set_vr_trigger_effects);
         if (rc || !set_vr_trigger_effects) {
             set_vr_trigger_effects = NULL;
-            base = module_base(handles[i], "libScePad.sprx", &mi);
+            base = module_base(pad, "libScePad.sprx", &mi);
             uintptr_t off = 0;
             for (size_t k = 0; base && !off && k < COUNT(known); k++)
                 if (anchor_matches(&mi, base, &known[k].anchor) && in_code(&mi, base + known[k].offset))
@@ -1685,17 +1740,15 @@ static int gv_hand_load(void)
         if (anchor_matches(&mi, g_hand_base, klibSceVrHandTables[k].anchor))
             g_hand_fw = klibSceVrHandTables[k].fw;
     /* VrTracker2's base, loaded already (psvr2_init). Find it by name. */
-    int32_t handles[256];
-    size_t count = 0;
     g_tracker_base = 0;
-    if (sceKernelGetModuleList(handles, 256, &count) == 0)
-        for (size_t i = 0; i < count && !g_tracker_base; i++) {
-            module_info_t ti;
-            memset(&ti, 0, sizeof ti);
-            ti.size = sizeof ti;
-            if (sceKernelGetModuleInfo(handles[i], &ti) == 0 && !strcmp(ti.name, "libSceVrTracker2.sprx"))
-                g_tracker_base = (uintptr_t)ti.seg[0].addr;
-        }
+    const int tracker = loaded_module("libSceVrTracker2.sprx");
+    if (tracker >= 0) {
+        module_info_t ti;
+        memset(&ti, 0, sizeof ti);
+        ti.size = sizeof ti;
+        if (sceKernelGetModuleInfo(tracker, &ti) == 0)
+            g_tracker_base = (uintptr_t)ti.seg[0].addr;
+    }
     return sceVrHandInitialize && sceVrHandStart && sceVrHandGetResult ? 0 : -1;
 }
 
@@ -1829,6 +1882,15 @@ void psvr2_direct_memory(uint64_t *pool, uint64_t *allocated, uint64_t *largest_
     size_t size = 0;
     if (sceKernelAvailableDirectMemorySize(0, (int64_t)*pool, 0x10000, &start, &size) == 0)
         *largest_free = size;
+}
+
+uint64_t psvr2_direct_largest_free(void)
+{
+    int64_t start = 0;
+    size_t size = 0;
+    if (sceKernelAvailableDirectMemorySize(0, (int64_t)sceKernelGetDirectMemorySize(), 0x10000, &start, &size) != 0)
+        return UINT64_MAX;
+    return size;
 }
 
 void psvr2_tv_mode(uint32_t w, uint32_t h)

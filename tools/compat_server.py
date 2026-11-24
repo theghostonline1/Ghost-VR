@@ -15,6 +15,8 @@ usage: compat_server.py --data <folder> [--port 8791] [--fixes-repo <Forgejo rep
 
   GET  /gvr/                                     the list as a page
   GET  /gvr/v1/works.json                        {schema, games: {key: consoles}}
+  GET  /gvr/v1/confirm.json                      {schema, games: {key: {state, since}}}: games whose fix or ask waits
+                                                 for a Works from release `since` or newer (the app asks "did it work?")
   POST /gvr/v1/works?key=steam:450390&console=<id>&name=The%20Lab&type=openvr  it works on a console
   POST /gvr/v1/report                            JSON {key, name, type, problem, console, app, logs}
   DELETE /gvr/v1/reports/<id>?console=<id>       the sender takes its own report down (logs too)
@@ -114,7 +116,7 @@ TYPE_NAMES = {'psvr': 'PS4 · PS VR', 'openvr': 'PC · SteamVR', 'openxr': 'PC �
 
 SHOWCASE_MAX = 600 * 1024 * 1024
 SHOWCASE_SECONDS = 15 * 60
-SHOWCASE_BUDGET = 4 * 1024 ** 3   # clips on disk, waiting or posted; the disk has about 6 GB free
+SHOWCASE_BUDGET = 4 * 1024 ** 3   # clips on disk, waiting or posted (DISK_FLOOR may stop them sooner)
 SHOWCASE_PER_DAY = 6              # per console
 SHOWCASE_CHUNK = 8 * 1024 * 1024     # the most a part may hold (apps that started with 8 MB parts resume with them)
 SHOWCASE_PART = 2 * 1024 * 1024      # what a new upload is told: a slow uplink loses less when a part breaks
@@ -134,8 +136,17 @@ PREVIEW_SECONDS = 180
 PREVIEW_KBPS = 3500
 HIDDEN = '\u2800'   # a masked link's text: Discord shows the video and not the link
 EBOOT_MAX = 512 * 1024 * 1024      # TGOVR keeps none bigger
-EBOOTS_BUDGET = 1536 * 1024 ** 2   # beside the showcase's 4 GB on a disk with about 6 GB free
+EBOOTS_BUDGET = 1536 * 1024 ** 2   # beside the showcase's 4 GB (DISK_FLOOR may stop them sooner)
 EBOOT_STALE = 7 * 24 * 3600        # a part-sent eboot nobody carries on with
+# The free space clips and eboots never take. The disk is shared with Forgejo, whose releases keep growing,
+# so the budgets above can't promise room: a full disk takes the whole site down (Forgejo's SQLite can't
+# write; 2026-11-10, a clip upload filled it). A new clip or eboot needs this much left after it, a part
+# of one already let in needs half of it (else 503, and the app sends the part again later).
+DISK_FLOOR = 2 * 1024 ** 3
+
+
+def disk_free(folder):
+    return shutil.disk_usage(folder).free
 
 IPV4 = re.compile(r'\b(?!127\.0\.0\.1\b)(?:\d{1,3}\.){3}\d{1,3}\b')
 EMAIL = re.compile(r'[\w.+-]+@[\w-]+\.[\w.-]+')
@@ -167,18 +178,39 @@ class Store:
                 self.db.execute('ALTER TABLE reports ADD COLUMN hidden INTEGER DEFAULT 0')
             if 'waiting' not in columns:   # the release whose logs would answer it (we asked for a new report)
                 self.db.execute('ALTER TABLE reports ADD COLUMN waiting TEXT')
+            if 'ask' not in columns:   # what the player is asked to do before that new report
+                self.db.execute('ALTER TABLE reports ADD COLUMN ask TEXT')
+            if 'blocked' not in columns:   # why Ghost VR can't fix it (outside what it changes)
+                self.db.execute('ALTER TABLE reports ADD COLUMN blocked TEXT')
+            if 'app' not in [row[1] for row in self.db.execute('PRAGMA table_info(works)')]:
+                # the app version a Works came from (1.0.10 on; '' before): it confirms fixes up to that version
+                self.db.execute("ALTER TABLE works ADD COLUMN app TEXT DEFAULT ''")
             self.db.execute('CREATE TABLE IF NOT EXISTS showcase (id TEXT PRIMARY KEY, token TEXT, console TEXT, '
                             'key TEXT, name TEXT, type TEXT, title TEXT, clip TEXT, bytes INTEGER, seconds REAL, '
                             'app TEXT, added INTEGER, state TEXT, review_msg TEXT, public_msg TEXT)')
             self.db.commit()
 
-    def add_works(self, key, console, name, kind):
+    def add_works(self, key, console, name, kind, app=''):
+        """A console's Works for a game. Pressed again (the app's "did it work?" after a fix), its time and app
+        version move on: that is what confirms a fix (report_states). True only for a new console."""
         with self.lock:
-            cur = self.db.execute('INSERT OR IGNORE INTO works VALUES (?, ?, ?)', (key, _hash(console), int(time.time())))
+            hashed = _hash(console)
+            new = self.db.execute('SELECT 1 FROM works WHERE key = ? AND console = ?', (key, hashed)).fetchone() is None
+            self.db.execute('INSERT INTO works (key, console, added, app) VALUES (?, ?, ?, ?) ON CONFLICT(key, console) '
+                            'DO UPDATE SET added = excluded.added, app = excluded.app',
+                            (key, hashed, int(time.time()), app))
             if name:
                 self.db.execute('INSERT OR REPLACE INTO names VALUES (?, ?, ?)', (key, name, kind))
             self.db.commit()
-            return cur.rowcount == 1
+            return new
+
+    def presses(self):
+        """Every Works press: key -> [(when, app version)]"""
+        with self.lock:
+            out = {}
+            for key, added, app in self.db.execute('SELECT key, added, app FROM works'):
+                out.setdefault(key, []).append((added, app or ''))
+            return out
 
     def names(self):
         with self.lock:
@@ -205,14 +237,15 @@ class Store:
     def reports(self, hidden=False):
         """Every report, newest first; hidden ones (taken off the public list) only when asked for."""
         with self.lock:
-            rows = self.db.execute('SELECT id, key, name, type, problem, app, added, logs, fixes, fixed_in, hidden, waiting '
+            rows = self.db.execute('SELECT id, key, name, type, problem, app, added, logs, fixes, fixed_in, hidden, waiting, '
+                                   'ask, blocked '
                                    'FROM reports ' + ('' if hidden else 'WHERE NOT hidden ') +
                                    'ORDER BY id DESC').fetchall()
         out = []
         for r in rows:
             report = {'id': r[0], 'key': r[1], 'name': r[2], 'type': r[3], 'problem': r[4], 'app': r[5], 'added': r[6],
                       'logs': r[7].split(',') if r[7] else [], 'fixes': r[8] or '', 'fixed_in': r[9] or '',
-                      'waiting': r[11] or ''}
+                      'waiting': r[11] or '', 'ask': r[12] or '', 'blocked': r[13] or ''}
             if r[10]:
                 report['hidden'] = True
             out.append(report)
@@ -244,11 +277,19 @@ class Store:
             self.db.commit()
             return cur.rowcount
 
-    def mark_waiting(self, version, ids):
-        """Marks reports as waiting for a new report from a release that logs what they didn't show ('' clears it).
-        Returns how many there were."""
+    def mark_waiting(self, version, ids, ask=''):
+        """Marks reports as waiting for a new report from a release that logs what they didn't show ('' clears it),
+        with what the player is asked to do first (ask, may be empty). Returns how many there were."""
         with self.lock:
-            cur = self.db.executemany('UPDATE reports SET waiting = ? WHERE id = ?', [(version or None, i) for i in ids])
+            cur = self.db.executemany('UPDATE reports SET waiting = ?, ask = ? WHERE id = ?',
+                                      [(version or None, (ask or None) if version else None, i) for i in ids])
+            self.db.commit()
+            return cur.rowcount
+
+    def mark_blocked(self, why, ids):
+        """Marks reports as something Ghost VR can't fix, with why ('' clears it). Returns how many there were."""
+        with self.lock:
+            cur = self.db.executemany('UPDATE reports SET blocked = ? WHERE id = ?', [(why or None, i) for i in ids])
             self.db.commit()
             return cur.rowcount
 
@@ -376,6 +417,19 @@ def check_report(body):
 FIX_FILES = ('gamedata', 'modrecipes', 'uevrpacks')
 FIX_PATH = 'app/ghost-vr/src/data'
 FIX_EVERY = 300
+# The page's game art, as the app finds it (app/ghost-vr/src/art.js), from its catalog on the same commit.
+CATALOG_PATH = 'app/ghost-vr/src/catalog/catalog.json'
+SONY = 'https://gs2-sec.ww.prod.dl.playstation.net/gs2-sec/appkgo/prod/'
+STEAM = 'https://shared.steamstatic.com/store_item_assets/steam/apps/'
+STEAM_API = 'https://api.steampowered.com/IStoreBrowseService/GetItems/v1/'
+PS_STORE = 'https://image.api.playstation.com/vulcan/'
+VIVE = 'https://www.viveport.com/media/catalog/product/cache/dd44ab9591c40efc99bce320df9a7888/'
+OCULUSDB = 'oculusdb.rui2015.me/cdn/images/'
+VRDB = 'static2.vrdb.app/images/'
+RESIZE = 'https://wsrv.nl/?'
+# Each kind's colour, as the app and the Discord feed show it (app/ghost-vr/src/theme.js).
+TYPE_COLOURS = {'psvr': '#3d7dff', 'ps5vr': '#ffffff', 'openvr': '#2bd46b', 'openxr': '#18c6d0', 'uevr': '#ff8a1f',
+                'refw': '#f04848', 'realvr': '#f0479a', 'mod': '#c6e03a', 'other': '#f5b82e'}
 
 
 def version(text):
@@ -424,9 +478,9 @@ class Fixes:
         with self.lock:
             return dict(self.release_dates)
 
-    def _fetch(self, url):
-        with urllib.request.urlopen(url, timeout=20) as response:
-            return json.loads(response.read(8 * 1024 * 1024))
+    def _fetch(self, url, limit=8 * 1024 * 1024):
+        with urllib.request.urlopen(url, timeout=30) as response:
+            return json.loads(response.read(limit))
 
     def refresh(self):
         owner_repo = urllib.parse.urlparse(self.repo).path.strip('/')
@@ -478,6 +532,145 @@ class Fixes:
             time.sleep(self.every)
 
 
+def norm(name):
+    return re.sub(r'[^a-z0-9]', '', (name or '').lower())
+
+
+def sized(url, width):
+    """A picture at the width the page shows it. The PlayStation Store sizes its own; the rest come through
+    wsrv.nl as WebP, since Sony's title PNGs are megabytes and Steam's heroes 3840 wide."""
+    if url.startswith(PS_STORE):
+        return f'{url}?w={width}&thumb=false'
+    return f'{RESIZE}url={urllib.parse.quote(url.split("://", 1)[-1], safe="/:")}&w={width}&output=webp&q=80'
+
+
+class Art:
+    """Each game's pictures for the page, found as the app finds them (app/ghost-vr/src/art.js): a cover and
+    a wide picture, from the app's catalog at the commit the fixes come from. A game added by name takes
+    the art of a catalog game with the same name. A Steam game's wide picture (its library hero) has a
+    hashed name on newer games that only Steam's store API gives, asked for in batches and kept. The last
+    good copies are kept on disk, so a restart shows the art at once."""
+    BATCH = 50
+
+    def __init__(self, folder, repo, fixes, steam_api=STEAM_API, every=FIX_EVERY):
+        self.path = Path(folder) / 'art.json'
+        self.heroes_path = Path(folder) / 'steam-heroes.json'
+        self.repo, self.fixes, self.steam_api, self.every = repo.rstrip('/'), fixes, steam_api, every
+        self.lock = threading.Lock()
+        saved = Fixes._load(self.path, {})
+        self.commit = saved.get('commit', '')
+        self.games = saved.get('games', {})    # key -> [type, art, steam id, viveport sku, Meta or Quest id]
+        self.names = saved.get('names', {})    # name without spaces or marks -> the key of a game with art
+        self.heroes = Fixes._load(self.heroes_path, {})   # Steam app id -> its hero's path ('' when it has none)
+
+    def refresh(self):
+        commit = self.fixes.get().get('commit')
+        if not commit or commit == self.commit:
+            return False
+        data = self.fixes._fetch(f'{self.repo}/raw/commit/{commit}/{CATALOG_PATH}', 16 * 1024 * 1024)
+        games, names = {}, {}
+        for entry in data['games']:
+            for game in [entry] + entry.get('v', []):   # the entry is its best version: its name wins
+                ids = game.get('i') or {}
+                art = game.get('a') or ''
+                games[game['k']] = [game.get('t', ''), art, ids.get('steam') or 0, ids.get('vive') or '',
+                                    ids.get('meta') or ids.get('quest') or '']
+                if art and art != '-':
+                    names.setdefault(norm(game.get('n')), game['k'])
+        Fixes._save(self.path, {'commit': commit, 'games': games, 'names': names})
+        with self.lock:
+            self.commit, self.games, self.names = commit, games, names
+        print(f'art {commit[:12]}: {len(games)} games', flush=True)
+        return True
+
+    def find(self, key, name=''):
+        """The catalog's entry with the pictures for a game (following '=<key>', a better version's art)."""
+        with self.lock:
+            game = self.games.get(key)
+            if game is None and name:
+                game = self.games.get(self.names.get(norm(name), ''))
+            for _ in range(3):
+                if game and game[1].startswith('='):
+                    game = self.games.get(game[1][1:])
+        return game
+
+    def steam_wanted(self, keys):
+        wanted = set()
+        for key, name in keys:
+            game = self.find(key, name)
+            if game and game[2] and str(game[2]) not in self.heroes:
+                wanted.add(int(game[2]))
+        return sorted(wanted)
+
+    def ask_steam(self, appids):
+        for start in range(0, len(appids), self.BATCH):
+            batch = appids[start:start + self.BATCH]
+            query = {'ids': [{'appid': appid} for appid in batch], 'data_request': {'include_assets': True},
+                     'context': {'language': 'english', 'country_code': 'US', 'steam_realm': 1}}
+            items = self.fixes._fetch(f'{self.steam_api}?input_json={urllib.parse.quote(json.dumps(query))}')
+            found = {}   # '' for a game Steam doesn't know or that has no hero: not asked again
+            for item in items.get('response', {}).get('store_items', []):
+                if item.get('appid') in batch:
+                    found[str(item['appid'])] = (item.get('assets') or {}).get('library_hero') or ''
+            with self.lock:
+                self.heroes.update(found)
+                Fixes._save(self.heroes_path, self.heroes)
+
+    def run(self, store):
+        while True:
+            try:
+                self.refresh()
+                names = store.names()
+                keys = {(r['key'], r['name']) for r in store.reports(hidden=True)}
+                keys |= {(key, names.get(key, ('', ''))[0]) for key in store.works()}
+                self.ask_steam(self.steam_wanted(keys))
+            except Exception as error:   # keep the last good copies; asked again next pass
+                print(f'art: {error}', flush=True)
+            time.sleep(self.every)
+
+    def of(self, key, name=''):
+        """{cover, cover_raw, shape (tall, square or wide), wide, wide_raw} as URLs, or None when the catalog
+        has no picture of the game. wide is None when it has no wide picture: the page blurs the cover."""
+        game = self.find(key, name)
+        if not game:
+            return None
+        kind, a, steam, vive, meta = game
+        cover, shape, wide = None, 'tall', None
+        if kind == 'psvr' and a and not a.startswith('~'):   # Sony's title metadata: icon0 and pic0
+            cover, shape, wide = f'{SONY}{a}/i/icon0.png', 'square', f'{SONY}{a}/i/pic0.png'
+        elif kind in ('psvr', 'ps5vr'):   # the PlayStation Store's art
+            front, _, back = a.lstrip('~').partition('|')
+            full = lambda path: (path if path.startswith('http') else PS_STORE + path) if path else None
+            cover, wide = full(front.lstrip('#')), full(back)
+            shape = 'square' if front.startswith('#') else 'tall'
+        elif steam:
+            hero = self.heroes.get(str(steam))
+            wide = f'{STEAM}{steam}/{hero or "library_hero.jpg"}' if hero != '' else None
+            if a.startswith('!'):
+                cover, shape = f'{STEAM}{steam}/{a[1:]}', 'wide'
+            elif a != '-':
+                cover = f'{STEAM}{steam}/{a or "library_600x900.jpg"}'
+        elif a.startswith('u:'):
+            cover, shape = a[2:], 'square'
+        elif vive and a and a != '-':
+            front, _, back = a.partition('|')
+            full = lambda part: (part if part.startswith('http') else f'{VIVE}{vive[0]}/{vive[1]}/{vive}.{part}') if part else None
+            cover, wide = full(front.lstrip('#')), full(back)
+            shape = 'square' if front.startswith('#') else 'wide'
+        elif a.startswith('q:'):
+            front, _, back = a[2:].partition('|')
+            cover = f'https://{VRDB}{front.lstrip("#")}.webp' if front.lstrip('#') else None
+            wide = f'https://{VRDB}{back}.webp' if back else None
+            shape = 'square' if front.startswith('#') else 'tall'
+        else:
+            app = a[2:] if a.startswith('o:') else meta if a == 'o' else ''
+            cover, shape = (f'https://{OCULUSDB}{app}', 'square') if app else (None, 'tall')
+        if not cover and not wide:
+            return None
+        return {'cover': cover and sized(cover, 240 if shape != 'wide' else 320), 'cover_raw': cover, 'shape': shape,
+                'wide': wide and sized(wide, 720), 'wide_raw': wide}
+
+
 class Showcase:
     """The clips: a row each in compat.db and the file in <data>/showcase. States: uploading, review (on
     disk, waiting for the owner), approved (✅, to be posted), public, removing (to be taken off Discord
@@ -485,11 +678,12 @@ class Showcase:
     FIELDS = ('id', 'token', 'console', 'key', 'name', 'type', 'title', 'clip', 'bytes', 'seconds', 'app', 'added',
               'state', 'review_msg', 'public_msg')
 
-    def __init__(self, store, budget=SHOWCASE_BUDGET):
+    def __init__(self, store, budget=SHOWCASE_BUDGET, floor=DISK_FLOOR):
         self.store = store
         self.folder = store.folder / 'showcase'
         self.folder.mkdir(exist_ok=True)
-        self.budget = budget
+        self.budget, self.floor = budget, floor
+        self.cloud = None              # a Cloud: clips' own files go there once their preview is made
         self.lock = threading.Lock()   # one writer per file at a time
         self.ffmpeg = None             # set when a Previewer runs; without one, posts link the clip itself
         self.no_preview = set()        # clips ffmpeg couldn't make a preview of
@@ -518,6 +712,12 @@ class Showcase:
     def preview_path(self, row):
         return self.folder / f'{row["id"]}.preview.mp4'
 
+    def cloud_name(self, row):
+        return f'showcase/{self.path(row).name}'
+
+    def in_cloud(self, row):
+        return bool(self.cloud) and self.cloud.has(self.cloud_name(row))
+
     def has_preview(self, row):
         return self.preview_path(row).exists()
 
@@ -529,10 +729,15 @@ class Showcase:
         try:
             return self.path(row).stat().st_size
         except OSError:
-            return 0
+            return row['bytes'] if self.in_cloud(row) else 0
 
     def used(self):
-        return sum(r['bytes'] for r in self._rows("WHERE state NOT IN ('removed')"))
+        """Bytes of clips on this disk (the cloud's don't count)."""
+        return sum(r['bytes'] for r in self._rows("WHERE state NOT IN ('removed')") if not self.in_cloud(r))
+
+    def short(self, length):
+        """Whether a part of `length` bytes would leave the disk below half its floor."""
+        return disk_free(self.folder) - length < self.floor // 2
 
     def authorised(self, row, token):
         return row and row['state'] != 'removed' and secrets.compare_digest(row['token'], _hash(token or ''))
@@ -562,6 +767,11 @@ class Showcase:
         if sum(1 for r in mine if r['added'] > time.time() - 86400) >= SHOWCASE_PER_DAY:
             return None, f'{SHOWCASE_PER_DAY} clips a day per console, try again tomorrow'
         if self.used() + size > self.budget:
+            return None, 'the showcase is full for now, try again later'
+        coming = sum(r['bytes'] - self.received(r) for r in self.with_state('uploading'))
+        free = disk_free(self.folder)
+        if free - coming - size < self.floor:
+            print(f'showcase: no room for {size >> 20} MB, {free >> 20} MB free on the disk', flush=True)
             return None, 'the showcase is full for now, try again later'
         sid, token = secrets.token_hex(8), secrets.token_hex(16)
         row = {'id': sid, 'token': _hash(token), 'console': _hash(console), 'key': key, 'name': str(body.get('name', ''))[:120],
@@ -614,6 +824,8 @@ class Showcase:
                 path.unlink()
             except FileNotFoundError:
                 pass
+        if self.in_cloud(row):
+            self.cloud.delete(self.cloud_name(row))
 
     def drop_stale(self):
         for row in self.with_state('uploading'):
@@ -630,10 +842,11 @@ class Eboots:
     checked, <sha256>.part while it comes. A later report of the same build sends nothing more. The files
     are the games' code, so only the owner ever gets them back."""
 
-    def __init__(self, store, budget=EBOOTS_BUDGET):
+    def __init__(self, store, budget=EBOOTS_BUDGET, floor=DISK_FLOOR):
         self.folder = store.folder / 'eboots'
         self.folder.mkdir(exist_ok=True)
-        self.budget = budget
+        self.budget, self.floor = budget, floor
+        self.cloud = None    # a Cloud: whole eboots go there, so the budget only holds what's on its way
         self.lock = threading.Lock()
         self.tokens = {}   # sha256 -> (hashed token, bytes, title): the upload going on for each
 
@@ -643,6 +856,9 @@ class Eboots:
     def part(self, sha):
         return self.folder / f'{sha}.part'
 
+    def kept(self, sha):
+        return self.path(sha).exists() or bool(self.cloud) and self.cloud.has(f'eboots/{sha}.bin')
+
     def used(self):
         return sum(p.stat().st_size for p in self.folder.iterdir() if p.suffix in ('.bin', '.part'))
 
@@ -651,6 +867,10 @@ class Eboots:
             return self.part(sha).stat().st_size
         except OSError:
             return 0
+
+    def short(self, length):
+        """Whether a part of `length` bytes would leave the disk below half its floor."""
+        return disk_free(self.folder) - length < self.floor // 2
 
     @staticmethod
     def info(text):
@@ -668,7 +888,7 @@ class Eboots:
         if not info:
             return None
         title, size, sha = info
-        if self.path(sha).exists():
+        if self.kept(sha):
             return {'kept': True}
         if not 0 < size <= EBOOT_MAX:
             return None
@@ -680,6 +900,10 @@ class Eboots:
                     print(f'eboot {p.stem[:12]} dropped: the upload stopped', flush=True)
             if self.used() - self.received(sha) + size > self.budget:
                 print(f'eboot {sha[:12]} {title} not asked for: the eboot space is full', flush=True)
+                return None
+            free = disk_free(self.folder)
+            if free - (size - self.received(sha)) < self.floor:
+                print(f'eboot {sha[:12]} {title} not asked for: {free >> 20} MB free on the disk', flush=True)
                 return None
             token = secrets.token_hex(16)
             self.tokens[sha] = (_hash(token), size, title)   # a newer report's upload takes over
@@ -722,6 +946,92 @@ class Eboots:
             self.part(sha).rename(self.path(sha))
             print(f'eboot {sha[:12]} {title} kept, {size >> 20} MB', flush=True)
             return have, None
+
+
+class Cloud:
+    """Big files kept in Google Drive through rclone, not on the server's disk (14 GB, shared with Forgejo,
+    whose release files keep growing): eboots once whole and checked, and clips' own files once their
+    preview (what Discord plays, kept here) is made. A file leaves this disk only after rclone has copied it
+    and checked it (size and MD5); the table cloud in compat.db lists what's there. Reading one back is
+    `rclone cat`, a range of it when a player asks for one. `remote` is an rclone path
+    (gdrive:theghostonline/ghost-vr on the server; a plain folder in the tests)."""
+
+    def __init__(self, store, remote, rclone='rclone'):
+        self.store, self.remote, self.rclone = store, remote.rstrip('/'), rclone
+        with store.lock:
+            store.db.execute('CREATE TABLE IF NOT EXISTS cloud (name TEXT PRIMARY KEY, bytes INTEGER, at INTEGER)')
+            store.db.commit()
+
+    def size(self, name):
+        """The file's bytes when it's in the cloud, else None."""
+        with self.store.lock:
+            row = self.store.db.execute('SELECT bytes FROM cloud WHERE name = ?', (name,)).fetchone()
+        return row[0] if row else None
+
+    def has(self, name):
+        return self.size(name) is not None
+
+    def put(self, path, name):
+        """Copies a file up; True once it's there, checked and listed."""
+        size = path.stat().st_size
+        out = subprocess.run(['nice', '-n', '19', self.rclone, 'copyto', str(path), f'{self.remote}/{name}'],
+                             capture_output=True, text=True, timeout=3 * 3600)
+        if out.returncode:
+            print(f'cloud {name} not copied: {out.stderr.strip()[-300:]}', flush=True)
+            return False
+        with self.store.lock:
+            self.store.db.execute('INSERT OR REPLACE INTO cloud VALUES (?, ?, ?)', (name, size, int(time.time())))
+            self.store.db.commit()
+        print(f'cloud {name} copied, {size >> 20} MB', flush=True)
+        return True
+
+    def delete(self, name):
+        out = subprocess.run([self.rclone, 'deletefile', f'{self.remote}/{name}'], capture_output=True, text=True,
+                             timeout=600)
+        if out.returncode and 'not found' not in out.stderr.lower():
+            print(f'cloud {name} not deleted: {out.stderr.strip()[-300:]}', flush=True)
+            return False
+        with self.store.lock:
+            self.store.db.execute('DELETE FROM cloud WHERE name = ?', (name,))
+            self.store.db.commit()
+        return True
+
+    def open(self, name, start=0, count=None):
+        """A process whose stdout is the file from `start`, `count` bytes of it or the rest."""
+        return subprocess.Popen([self.rclone, 'cat', '--offset', str(start)] + (['--count', str(count)] if count else [])
+                                + [f'{self.remote}/{name}'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+
+class Mover:
+    """Moves the big files to the cloud, one at a time at the lowest priority: eboots as soon as they're
+    whole, clips once their preview is made. A copy that fails stays here and is tried again next round."""
+
+    def __init__(self, cloud, showcase, eboots, every=60):
+        self.cloud, self.showcase, self.eboots, self.every = cloud, showcase, eboots, every
+
+    def round(self):
+        for path in sorted(self.eboots.folder.glob('*.bin')):
+            name = f'eboots/{path.name}'
+            if self.cloud.has(name) or self.cloud.put(path, name):
+                path.unlink(missing_ok=True)
+        for row in self.showcase.with_state('review', 'approved', 'public'):
+            path = self.showcase.path(row)
+            if not path.exists() or not self.showcase.has_preview(row):
+                continue
+            name = self.showcase.cloud_name(row)
+            if self.cloud.has(name) or self.cloud.put(path, name):
+                if (self.showcase.get(row['id']) or {}).get('state') in ('review', 'approved', 'public'):
+                    path.unlink(missing_ok=True)
+                else:   # taken down while it was being copied
+                    self.cloud.delete(name)
+
+    def run(self):
+        while True:
+            try:
+                self.round()
+            except Exception as error:   # the next round tries again; the server goes on
+                print(f'cloud round: {error!r}', flush=True)
+            time.sleep(self.every)
 
 
 class Previewer:
@@ -770,6 +1080,8 @@ class Previewer:
     def run(self):
         while True:
             for row in self.showcase.with_state('review', 'approved', 'public'):
+                if self.showcase.short(2 * PREVIEW_BYTES):
+                    break   # made once there's room again, not given up on
                 if not self.showcase.previewed(row):
                     self.make(row)
             time.sleep(self.every)
@@ -961,7 +1273,7 @@ class Announcer:
             time.sleep(self.every)
 
 
-def make_handler(store, limits, fixes, showcase, admin=None, eboots=None):
+def make_handler(store, limits, fixes, showcase, admin=None, eboots=None, art=None):
     eboots = eboots or Eboots(store)
 
     class Handler(BaseHTTPRequestHandler):
@@ -1001,9 +1313,11 @@ def make_handler(store, limits, fixes, showcase, admin=None, eboots=None):
             if self.command in ('GET', 'HEAD'):
                 if u.path in ('/gvr', '/gvr/'):
                     owner = self.is_admin()
-                    return self.send(200, page(store, fixes, owner), 'text/html', private=owner)
+                    return self.send(200, page(store, fixes, owner, art), 'text/html', private=owner)
                 if u.path == '/gvr/v1/works.json':
                     return self.send(200, {'schema': 1, 'games': store.works()})
+                if u.path == '/gvr/v1/confirm.json':
+                    return self.send(200, {'schema': 1, 'games': confirm_list(store, fixes)})
                 if u.path == '/gvr/v1/fixes.json':
                     return self.send(200, fixes.get())
                 if u.path == '/gvr/v1/reports.json':
@@ -1018,7 +1332,7 @@ def make_handler(store, limits, fixes, showcase, admin=None, eboots=None):
                     if m.group(3):
                         return self.video(showcase.preview_path(row), 'mp4')
                     if m.group(2):
-                        return self.video(showcase.path(row), m.group(2))
+                        return self.video(showcase.path(row), m.group(2), showcase.cloud_name(row))
                     return self.send(200, clip_html(row, showcase.has_preview(row)), 'text/html')
                 m = re.fullmatch(r'/gvr/v1/showcase/([0-9a-f]{16})', u.path)
                 if m:
@@ -1031,6 +1345,8 @@ def make_handler(store, limits, fixes, showcase, admin=None, eboots=None):
                 if m:
                     if not self.is_admin():
                         return self.send(403, {'ok': False, 'error': 'eboots are private'}, private=True)
+                    if not eboots.path(m.group(1)).exists() and eboots.cloud:
+                        return self.file(eboots.path(m.group(1)), eboots.cloud, f'eboots/{m.group(1)}.bin')
                     return self.file(eboots.path(m.group(1)))
                 m = re.fullmatch(r'/gvr/v1/reports/(\d+)/([\w.-]+)', u.path)
                 if m:
@@ -1047,7 +1363,9 @@ def make_handler(store, limits, fixes, showcase, admin=None, eboots=None):
                 if not limits.allow(self.client(), 'works'):
                     return self.send(429, {'ok': False, 'error': 'too many at once, try later'})
                 kind = q.get('type', '')
-                added = store.add_works(key, console, q.get('name', '')[:120], kind if kind in TYPE_NAMES else '')
+                app = q.get('app', '')
+                app = app if re.fullmatch(r'\d+\.\d+\.\d+', app) else ''
+                added = store.add_works(key, console, q.get('name', '')[:120], kind if kind in TYPE_NAMES else '', app)
                 if added:
                     print(f'works {key}', flush=True)
                 return self.send(200, {'ok': True, 'added': added})
@@ -1101,17 +1419,22 @@ def make_handler(store, limits, fixes, showcase, admin=None, eboots=None):
                 return self.refuse(503, 'the part was cut off', 'eboot')   # 5xx: the app sends it again
             if not eboots.authorised(sha, self.headers.get('X-Token')):
                 return self.refuse(404, 'no such upload', 'eboot')
+            if eboots.short(length):
+                return self.refuse(503, 'the server is short of space, try again later', 'eboot')
             have, error = eboots.write(sha, int(q['offset']), data)
             if error:
                 return self.send(409 if have else 422, {'ok': False, 'error': error, 'received': have})
             return self.send(200, {'ok': True, 'received': have})
 
-        def file(self, path):
-            """A whole file for the owner, sent a part at a time."""
-            try:
-                size = path.stat().st_size
-            except OSError:
-                return self.send(404, {'ok': False, 'error': 'not here'}, private=True)
+        def file(self, path, cloud=None, name=None):
+            """A whole file for the owner, sent a part at a time (from the cloud when it's there)."""
+            size = cloud.size(name) if cloud else None
+            if size is None:
+                try:
+                    size = path.stat().st_size
+                except OSError:
+                    return self.send(404, {'ok': False, 'error': 'not here'}, private=True)
+                cloud = None
             self.send_response(200)
             self.send_header('Content-Type', 'application/octet-stream')
             self.send_header('Content-Length', str(size))
@@ -1120,9 +1443,26 @@ def make_handler(store, limits, fixes, showcase, admin=None, eboots=None):
             self.end_headers()
             if self.command == 'HEAD':
                 return None
+            if cloud:
+                return self.pipe(cloud.open(name), size)
             with open(path, 'rb') as f:
                 shutil.copyfileobj(f, self.wfile, 1 << 20)
             return None
+
+        def pipe(self, proc, left):
+            """Sends `left` bytes of a cloud read; the read stops when the receiver hangs up."""
+            try:
+                while left:
+                    block = proc.stdout.read(min(1 << 20, left))
+                    if not block:
+                        break
+                    self.wfile.write(block)
+                    left -= len(block)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                proc.kill()
+                proc.wait()
 
         def refuse(self, code, error, what='showcase'):
             print(f'{what} refused: {error}', flush=True)
@@ -1161,6 +1501,8 @@ def make_handler(store, limits, fixes, showcase, admin=None, eboots=None):
                     # A connection that broke mid-part: 5xx, so an app that still hears it waits and sends
                     # the part again (a 4xx makes it give up the clip).
                     return self.refuse(503, 'the part was cut off')
+                if showcase.short(length):
+                    return self.refuse(503, 'the server is short of space, try again later')
                 have, error = showcase.write(row, int(q['offset']), data)
                 if error:
                     return self.send(409, {'ok': False, 'error': error, 'received': have})
@@ -1178,12 +1520,17 @@ def make_handler(store, limits, fixes, showcase, admin=None, eboots=None):
                 return self.send(200, {'ok': True, 'state': 'removing'})
             return self.refuse(404, 'unknown endpoint')
 
-        def video(self, path, ext):
-            """The clip, whole or a range of it, as browsers and Discord's player ask."""
+        def video(self, path, ext, cloud_name=None):
+            """The clip, whole or a range of it, as browsers and Discord's player ask (from the cloud once
+            it's there)."""
+            cloud = None
             try:
                 size = path.stat().st_size
             except OSError:
-                return self.send(404, {'ok': False, 'error': 'no such clip'})
+                size = showcase.cloud.size(cloud_name) if showcase.cloud and cloud_name else None
+                if size is None:
+                    return self.send(404, {'ok': False, 'error': 'no such clip'})
+                cloud = showcase.cloud
             start, end = 0, size - 1
             m = re.fullmatch(r'bytes=(\d*)-(\d*)', self.headers.get('Range', '').strip())
             if m and (m.group(1) or m.group(2)):
@@ -1207,6 +1554,8 @@ def make_handler(store, limits, fixes, showcase, admin=None, eboots=None):
             self.end_headers()
             if self.command == 'HEAD':
                 return
+            if cloud:
+                return self.pipe(cloud.open(cloud_name, start, end - start + 1), end - start + 1)
             with open(path, 'rb') as f:
                 f.seek(start)
                 left = end - start + 1
@@ -1249,25 +1598,38 @@ video{{width:100%;border-radius:14px;background:#000}}a{{color:#8466ff}}</style>
 
 
 def report_item(report, owner=False):
-    links = ' '.join(f'<a href="/gvr/v1/reports/{report["id"]}/{html.escape(name)}">{html.escape(name)}</a>'
-                     for name in report['logs']) if owner else ''
-    if owner:
-        links = f'<span class="tag">#{report["id"]}</span>' + ('<span class="tag">Hidden</span>' if report.get('hidden') else '') + links
-    when = time.strftime('%d %b', time.gmtime(report['added']))
+    when = time.gmtime(report['added'])
     what = html.escape(PROBLEMS.get(report['problem'], report['problem']))
     app = f'<span class="app">{html.escape(report["app"])}</span>' if report['app'] else ''
     tag = {'fixed': f'<span class="tag fix">Fixed in {html.escape(report["fixed_in"])}</span>',
            'fix added': '<span class="tag fix">Fix added</span>',
            'old': '<span class="tag">Older app, sent after the fix</span>',
-           'waiting': f'<span class="tag wait">Waiting for a report from {html.escape(report.get("waiting", ""))}</span>'}.get(report['state'], '')
-    return (f'<li class="{report["state"].replace(" ", "-")}"><span class="when">{when}</span><span class="what">{what}</span>'
-            f'{app}{tag}<span class="logs">{links}</span></li>')
+           'waiting': f'<span class="tag wait">Waiting for a report from {html.escape(report.get("waiting", ""))}</span>',
+           'blocked': '<span class="tag no">Can’t be fixed in Ghost VR</span>',
+           'confirmed': (f'<span class="tag ok">Works now{" (fixed in " + html.escape(report["fixed_in"]) + ")" if report["fixed_in"] else ""}'
+                         '</span>')}.get(report['state'], '')
+    said = report.get('blocked') if report['state'] == 'blocked' else report.get('ask') if report['state'] == 'waiting' else ''
+    if said:
+        tag += f'<span class="ask">{html.escape(said)}</span>'
+    if owner:
+        tag += (f'<span class="tag">#{report["id"]}</span>' + ('<span class="tag">Hidden</span>' if report.get('hidden') else '') +
+                '<span class="logs">' + ''.join(f'<a href="/gvr/v1/reports/{report["id"]}/{html.escape(name)}">{html.escape(name)}</a>'
+                                                for name in report['logs']) + '</span>')
+    return (f'<li class="{report["state"].replace(" ", "-")}"><time datetime="{time.strftime("%Y-%m-%d", when)}">'
+            f'{time.strftime("%d %b", when)}</time><span class="what">{what}</span>{app}<span class="meta">{tag}</span></li>')
 
 
-def report_states(reports, changed, releases):
+# Apps from this version on send theirs with a Works; a press without one counts for an older fix by its time only
+APP_SENDS_VERSION = (1, 0, 10)
+
+
+def report_states(reports, changed, releases, presses=None):
     """Sets each report's state: fixed (a release fixed it), fix added (its game's fix data changed after it
     was sent), old (sent after its game's first fix from an app older than the newest at the time), waiting (its
-    logs didn't show the cause: a release that logs more asks for a new report), or open."""
+    logs didn't show the cause, or the player has something to do first: a new report is asked for), blocked
+    (outside what Ghost VR can change), or open. With presses (Store.presses), a fixed, fix added, old or waiting
+    report becomes confirmed once a console presses Works for its game on the release it waits for or newer
+    (user 11-23: the fixed and waiting counts drain as players confirm)."""
     dates = sorted((when, version(number)) for number, when in releases.items())
     fixed_at = {}   # game -> when its first fix came out
     for r in reports:
@@ -1287,16 +1649,96 @@ def report_states(reports, changed, releases):
             r['state'] = 'old'
         elif r.get('waiting'):
             r['state'] = 'waiting'
+        elif r.get('blocked'):
+            r['state'] = 'blocked'
         else:
             r['state'] = 'open'
+    if presses:
+        for r in reports:
+            if r['state'] not in ('fixed', 'fix added', 'old', 'waiting'):
+                continue
+            want = r['fixed_in'] if r['state'] == 'fixed' else r.get('waiting') if r['state'] == 'waiting' else ''
+            want_v = version(want) if want else None
+            since = (releases.get('.'.join(map(str, want_v))) if want_v else
+                     changed.get(r['key']) if r['state'] == 'fix added' else fixed_at.get(r['key']))
+            for when, app in presses.get(r['key'], ()):
+                app_v = version(app) if app else None
+                if app_v and want_v:
+                    ok = app_v >= want_v
+                elif app_v:   # fix data with no release: a press from an app at least as new as the report's, after it
+                    ok = since is not None and when >= since and (not version(r['app']) or app_v >= version(r['app']))
+                else:   # an app from before 1.0.10 sends no version: its press counts after the release, for fixes before
+                    ok = since is not None and when >= since and (not want_v or want_v < APP_SENDS_VERSION)
+                if ok:
+                    r['state'] = 'confirmed'
+                    break
     return reports
 
 
-def page(store, fixes=None, owner=False):
-    """One row per game: whether players say it works, and the problems reported (their logs for the owner)."""
+def confirm_list(store, fixes):
+    """The games the app asks "did it work?" for: no open report, and a fixed or waiting one that a Works from release
+    `since` (the newest it waits for) or newer would confirm. Games with only fix data changes give their reports'
+    newest app."""
+    reports = report_states(store.reports(), fixes.changed(), fixes.releases(), store.presses())
+    games = {}
+    for r in reports:
+        games.setdefault(r['key'], []).append(r)
+    out = {}
+    for key, rs in games.items():
+        states = {r['state'] for r in rs}
+        if 'open' in states or not states & {'fixed', 'waiting', 'fix added', 'old'}:
+            continue
+        wants = [r['fixed_in'] if r['state'] == 'fixed' else r.get('waiting') if r['state'] == 'waiting' else r['app']
+                 for r in rs if r['state'] in ('fixed', 'waiting', 'fix added', 'old')]
+        wants = [w for w in wants if w and version(w)]
+        if wants:
+            out[key] = {'state': 'waiting' if 'waiting' in states else 'fixed', 'since': max(wants, key=version)}
+    return out
+
+
+def initials(name):
+    """What a game with no picture shows on its cover: the first letters of its first two words."""
+    return ''.join(word[0] for word in re.findall(r'[^\W_]+', name)[:2]).upper() or '?'
+
+
+def picture(cls, url, raw):
+    # data-raw: the picture straight from its store, tried when the sized copy can't be had
+    return (f'<img class="{cls}" src="{html.escape(url)}" data-raw="{html.escape(raw or "")}" alt="" loading="lazy" '
+            f'decoding="async">')
+
+
+def card(key, game, kind, pics, status, listed, state, works, latest):
+    """One game: its wide picture as a banner (the cover blurred when it has none) with the cover on it,
+    the name and kind, its status and the problems reported. The kind's colour runs through it."""
+    name = game['name'] or key
+    banner, cover, shape = '', '', 'square'
+    if pics:
+        shape = pics['shape'] if pics['cover'] else 'square'
+        if pics['cover']:
+            banner += picture('blur', pics['cover'], pics['cover_raw'])
+            cover = picture('art', pics['cover'], pics['cover_raw'])
+        if pics['wide']:
+            banner += picture('wide', pics['wide'], pics['wide_raw'])
+    return (f'<article class="game t-{kind}" data-name="{html.escape(name.lower())}" data-type="{kind}" '
+            f'data-state="{state}" data-works="{1 if works else 0}" data-when="{latest}" style="--c:{TYPE_COLOURS[kind]}">'
+            f'<div class="banner">{banner}</div><div class="head"><div class="cover {shape}">'
+            f'<span class="mono" aria-hidden="true">{html.escape(initials(name))}</span>{cover}</div>'
+            f'<div class="title"><h3>{html.escape(name)}</h3>'
+            f'<span class="kind"><i></i>{html.escape(TYPE_NAMES.get(game["type"], ""))}</span></div></div>'
+            f'<div class="status">{status}</div>{listed}</article>')
+
+
+PERSON = ('<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5" r="3"/>'
+          '<path d="M2 14.2C2 11.3 4.7 9.5 8 9.5s6 1.8 6 4.7c0 .4-.3.8-.8.8H2.8c-.5 0-.8-.4-.8-.8z"/></svg>')
+
+
+def page(store, fixes=None, owner=False, art=None):
+    """A card per game, with its art: whether players say it works, and the problems reported (their logs for
+    the owner). The counts on top filter the cards, and so do the kinds under them."""
     works = store.works()
     games = {}
-    reports = report_states(store.reports(hidden=owner), fixes.changed() if fixes else {}, fixes.releases() if fixes else {})
+    reports = report_states(store.reports(hidden=owner), fixes.changed() if fixes else {}, fixes.releases() if fixes else {},
+                            store.presses())
     for report in reports:
         game = games.setdefault(report['key'], {'name': report['name'], 'type': report['type'], 'reports': []})
         game['reports'].append(report)
@@ -1304,68 +1746,287 @@ def page(store, fixes=None, owner=False):
     for key in works:
         name, kind = names.get(key, ('', ''))
         games.setdefault(key, {'name': name, 'type': kind, 'reports': []})
-    rows, fixing, try_again, waiting = [], 0, 0, 0
+    cards, wall, kinds, fixing, try_again, waiting, blocked = [], [], {}, 0, 0, 0, 0
     for key, game in sorted(games.items(), key=lambda item: (item[1]['name'] or item[0]).lower()):
         count = works.get(key, 0)
-        states = {r['state'] for r in game['reports']}
+        states = {r['state'] for r in game['reports']} - {'confirmed'}   # confirmed ones count only as Works
         fixed_in = max((r['fixed_in'] for r in game['reports'] if r['fixed_in']), key=version, default='')
         status = '<span class="pill ok">Works</span>' if count else ''
-        said = f'<small>{count} {"player" if count == 1 else "players"}</small>' if count else ''
+        said, state = '', ''
         if 'open' in states:
             status += '<span class="pill bad">Needs fixing</span>'
+            state = 'fixing'
             fixing += 1
         elif 'waiting' in states:   # its logs didn't show why: a newer release logs more
             versions = sorted({r['waiting'] for r in game['reports'] if r['state'] == 'waiting'}, key=version)
             status += '<span class="pill wait">Waiting for info</span>'
-            said = f'<small class="again">Send a report from {html.escape(versions[-1])} or newer</small>' + said
+            said = f'<small class="again">Send a report from {html.escape(versions[-1])} or newer</small>'
+            state = 'waiting'
             waiting += 1
-        elif states:   # every report fixed, or sent from an older app after a fix
+        elif states - {'blocked'}:   # every report fixed, or sent from an older app after a fix
             status += (f'<span class="pill fix">Fixed in {html.escape(fixed_in)}</span>' if fixed_in
                        else '<span class="pill fix">Fix added</span>')
-            said = '<small class="again">Try it again</small>' + said
+            said = '<small class="again">Try it again</small>'
+            state = 'fixed'
             try_again += 1
-        shown = sorted(game['reports'], key=lambda r: (r['state'] != 'open', -r['id']))[:6]   # open ones first
-        items = ''.join(report_item(r, owner) for r in shown)
-        rows.append(f'<tr data-name="{html.escape((game["name"] or key).lower())}"><td><b>{html.escape(game["name"] or key)}</b>'
-                    f'<small>{html.escape(TYPE_NAMES.get(game["type"], ""))}</small></td><td>{status}{said}</td>'
-                    f'<td><ul>{items}</ul></td></tr>')
-    body = ''.join(rows) or '<tr><td colspan="3" class="empty">Nothing reported yet.</td></tr>'
-    return PAGE.replace('{rows}', body).replace('{works}', str(sum(1 for c in works.values() if c))) \
-        .replace('{fixing}', str(fixing)).replace('{fixed}', str(try_again)).replace('{waiting}', str(waiting))
+        elif states:   # only reports Ghost VR can't fix (each says why)
+            status += '<span class="pill no">Can’t be fixed</span>'
+            state = 'blocked'
+            blocked += 1
+        elif fixed_in:   # every report confirmed by a Works on the fixed release: it works, and says since when
+            said = f'<small class="again">Fixed in {html.escape(fixed_in)}</small>'
+        if count:
+            said += f'<small class="players">{PERSON}{count} {"player" if count == 1 else "players"}</small>'
+        items = [report_item(r, owner) for r in sorted(game['reports'], key=lambda r: (r['state'] != 'open', -r['id']))]
+        listed = ''
+        if items:   # open ones first, the rest folded away
+            listed = f'<ul class="reports">{"".join(items[:3])}</ul>'
+            if len(items) > 3:
+                listed += (f'<details class="more"><summary>{len(items) - 3} more</summary>'
+                           f'<ul class="reports">{"".join(items[3:])}</ul></details>')
+        kind = game['type'] if game['type'] in TYPE_COLOURS else 'other'
+        kinds[kind] = kinds.get(kind, 0) + 1
+        pics = art.of(key, game['name']) if art else None
+        latest = max((r['added'] for r in game['reports']), default=0)
+        cards.append(card(key, game, kind, pics, status + said, listed, state, count, latest))
+        if count and pics and pics['cover'] and pics['shape'] == 'tall':
+            wall.append((-count, (game['name'] or key).lower(), pics['cover'], pics['cover_raw']))
+    worked = sum(1 for c in works.values() if c)
+    stats = ''.join(f'<button class="stat {cls}" type="button" data-f="{f}" aria-pressed="false"><i></i><b>{n}</b>'
+                    f'<span>{label}</span></button>'
+                    for cls, f, n, label in (('all', '', len(cards), 'games listed'), ('ok', 'works', worked, 'games work'),
+                                             ('bad', 'fixing', fixing, 'need fixing'), ('fix', 'fixed', try_again, 'fixed, try again'),
+                                             ('wait', 'waiting', waiting, 'waiting for info'),
+                                             ('no', 'blocked', blocked, 'can’t be fixed')))
+    chips = ''.join(f'<button class="chip" type="button" data-t="{kind}" style="--c:{TYPE_COLOURS[kind]}" aria-pressed="false">'
+                    f'<i></i>{html.escape(TYPE_NAMES.get(kind, "PC").split(" · ")[-1])}<small>{n}</small></button>'
+                    for kind, n in sorted(kinds.items(), key=lambda item: (-item[1], item[0])))
+    wall.sort()   # the games most players say work, each once (a PS4 and a PC version can share a picture)
+    seen, shown = set(), []
+    for _, name, url, raw in wall:
+        if url not in seen and norm(name) not in seen:
+            seen |= {url, norm(name)}
+            shown.append((0, name, url, raw))
+    shown = shown[:20] if len(shown) >= 8 else []
+    columns = ''.join('<div class="col">' + ''.join(picture('w', url, raw) for _, _, url, raw in shown[i::4]) + '</div>'
+                      for i in range(4)) if shown else ''
+    releases = fixes.releases() if fixes else {}
+    newest = max(releases, key=version, default='')
+    body = ''.join(cards) or '<p class="none">Nothing reported yet.</p>'
+    return (PAGE.replace('{stats}', stats).replace('{chips}', chips).replace('{wall}', columns)
+            .replace('{version}', f' <span class="v">v{html.escape(newest)}</span>' if newest else '')
+            .replace('{owner}', '<span class="who">Signed in as theghostonline</span>' if owner else '')
+            .replace('{works}', str(worked)).replace('{fixing}', str(fixing)).replace('{cards}', body))
 
 
-PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Ghost VR compatibility</title><style>
-:root{--bg:#0d0c16;--panel:#16142a;--line:#2a2745;--ink:#f4f2fa;--soft:#b9b4d6;--muted:#8a85a8;--accent:#8466ff;--ok:#4cc38a;--bad:#ff8a5c}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:1100px;margin:0 auto;padding:40px 16px 80px}h1{font-size:32px;margin:0 0 6px;letter-spacing:-.5px}
-h1 span{color:var(--accent)}p.lead{color:var(--soft);margin:0 0 24px;max-width:720px}
-.stats{display:flex;gap:12px;margin:0 0 20px;flex-wrap:wrap}.stat{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 18px}
-.stat b{font-size:22px;display:block}.stat span{color:var(--muted);font-size:13px}
-input{width:100%;padding:12px 16px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:inherit;margin:0 0 16px}
-table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden}
-th,td{text-align:left;padding:12px 16px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-size:12px;letter-spacing:1.5px;text-transform:uppercase}
-td small{display:block;color:var(--muted);font-size:12px;margin-top:2px}tr:last-child td{border-bottom:0}
-.pill{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12px;font-weight:600;margin:0 6px 2px 0;white-space:nowrap}
-td small.again{color:var(--accent)}
-.ok{background:#4cc38a22;color:var(--ok)}.bad{background:#ff8a5c22;color:var(--bad)}.fix{background:#8f7bff22;color:var(--accent)}
-.wait{background:#f2c94c22;color:#f2c94c}.tag.wait{border-color:#f2c94c55}li.waiting .what{color:var(--muted)}
-ul{list-style:none;margin:0;padding:0}li{display:flex;gap:10px;flex-wrap:wrap;padding:2px 0}
-.when{color:var(--muted);min-width:52px}.what{color:var(--soft)}.logs a{color:var(--accent);margin-right:8px;text-decoration:none}
-.logs a:hover{text-decoration:underline}.empty{color:var(--muted);text-align:center;padding:40px}
-.app{color:var(--muted);font-size:12px}.tag{color:var(--muted);font-size:12px;border:1px solid var(--line);border-radius:99px;padding:0 8px}
-.tag.fix{color:var(--accent);border-color:#8f7bff55}li.fixed .what,li.fix-added .what,li.old .what{color:var(--muted)}
-@media(max-width:700px){th:nth-child(3),td:nth-child(3){display:none}}
-</style></head><body><main>
-<h1>Ghost <span>VR</span> compatibility</h1>
-<p class="lead">Sent by players from Ghost VR on their PS5. A game shows Works once a player confirms it plays in the headset. A problem is listed here so it can be fixed. The logs that come with a report are private. Only the developer can read them. When an update fixes it, the game says which version to try. After that, a report only counts when it comes from the newest Ghost VR. Waiting for info means the logs didn't show the cause yet, and a newer version logs more: a new report from it helps.</p>
-<div class="stats"><div class="stat"><b>{works}</b><span>games work</span></div><div class="stat"><b>{fixing}</b><span>need fixing</span></div><div class="stat"><b>{fixed}</b><span>fixed, try again</span></div><div class="stat"><b>{waiting}</b><span>waiting for info</span></div></div>
-<input id="q" placeholder="Find a game" autocomplete="off">
-<table><thead><tr><th>Game</th><th>Status</th><th>Problems reported</th></tr></thead><tbody id="rows">{rows}</tbody></table>
-</main><script>
-document.getElementById('q').addEventListener('input',e=>{const q=e.target.value.toLowerCase();
-for(const r of document.querySelectorAll('#rows tr[data-name]'))r.style.display=r.dataset.name.includes(q)?'':'none'});
-</script></body></html>"""
+GVR_GRADIENT = 'linear-gradient(110deg,#27c3c8,#5aafd8 30%,#a97bb1 55%,#e2557d 78%,#e5922c)'
+DISCORD = 'https://discord.gg/PU9Er858Qp'
+DISCORD_ICON = ('<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.317 4.37a19.79 19.79 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.865-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.74 19.74 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028 14.09 14.09 0 0 0 1.226-1.994.076.076 0 0 0-.041-.106 13.11 13.11 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.3 12.3 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.84 19.84 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>')
+
+# The site's look (theghostonline.dev's home page): Archivo, the purple brand, glass panels, a glow that takes
+# on the colour of what the pointer is on. Fonts and the logo come from the site's own /assets.
+PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Ghost VR compatibility</title>
+<meta name="description" content="{works} games work, {fixing} need fixing. Sent by players from Ghost VR on their PS5.">
+<meta property="og:site_name" content="theghostonline"><meta property="og:title" content="Ghost VR compatibility">
+<meta property="og:description" content="{works} games work, {fixing} need fixing. Sent by players from Ghost VR on their PS5.">
+<meta property="og:image" content="https://theghostonline.dev/assets/img/tiles/ghostvr.png"><meta property="og:url" content="https://theghostonline.dev/gvr/">
+<meta name="theme-color" content="#8466ff"><link rel="icon" href="/assets/img/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/assets/fonts/archivo-latin-standard-normal.woff2" as="font" type="font/woff2" crossorigin>
+<script>document.documentElement.classList.add('js');
+document.addEventListener('load',e=>{const i=e.target;if(i.tagName==='IMG')i.classList.add('in')},true);
+document.addEventListener('error',e=>{const i=e.target;if(i.tagName!=='IMG')return;
+if(i.dataset.raw&&i.getAttribute('src')!==i.dataset.raw)i.src=i.dataset.raw;else i.classList.add('gone')},true);</script>
+<style>
+@font-face{font-family:"Archivo";src:url("/assets/fonts/archivo-latin-standard-normal.woff2") format("woff2-variations"),url("/assets/fonts/archivo-latin-standard-normal.woff2") format("woff2");font-weight:100 900;font-stretch:62% 125%;font-display:swap}
+@font-face{font-family:"IBM Plex Mono";src:url("/assets/fonts/ibm-plex-mono-latin-500-normal.woff2") format("woff2");font-weight:500;font-display:swap}
+@property --wash{syntax:"<color>";inherits:true;initial-value:#8466ff}
+:root{--bg:#0b0a12;--nav:#09080f;--panel:#13121c;--ink:#ecebf3;--soft:#cfcde0;--muted:#a3a1b4;--faint:#86839c;
+--line:#ffffff12;--line2:#ffffff21;--brand:#8466ff;--ok:#4cc38a;--bad:#ff8a5c;--fix:#a993ff;--wait:#f2c94c;--no:#a3a1b4;--shade:#000;
+--display:"Archivo",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+--gvr:GVR_GRADIENT;color-scheme:dark}
+@media (prefers-color-scheme:light){:root{--bg:#f6f5fb;--nav:#ffffff;--panel:#ffffff;--ink:#15131f;--soft:#3b3850;--muted:#5e5a77;--faint:#77738f;
+--line:#15131f14;--line2:#15131f24;--ok:#1b9a5f;--bad:#dd5a28;--fix:#6c4ef3;--wait:#a87c00;--no:#6b6783;--shade:#3b3466;color-scheme:light}}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 var(--display);-webkit-font-smoothing:antialiased;min-height:100vh}
+a{color:inherit}button{font:inherit}
+.glow{position:fixed;inset:0;z-index:-1;pointer-events:none;transition:--wash .7s ease;
+background:radial-gradient(1000px 640px at 8% 38%,color-mix(in srgb,var(--wash) 15%,transparent),transparent 72%),
+radial-gradient(900px 520px at 94% -8%,color-mix(in srgb,var(--brand) 16%,transparent),transparent 70%)}
+.glow::after{content:"";position:absolute;inset:0;opacity:.5;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .06 0'/></filter><rect width='100%25' height='100%25' filter='url(%23n)'/></svg>")}
+.wrap{max-width:1200px;margin:0 auto;padding:0 max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left))}
+/* the site's bar */
+.nav{position:sticky;top:0;z-index:30;height:52px;display:flex;align-items:center;gap:4px;padding:0 max(14px,env(safe-area-inset-left));
+background:color-mix(in srgb,var(--nav) 80%,transparent);-webkit-backdrop-filter:blur(16px) saturate(1.4);backdrop-filter:blur(16px) saturate(1.4);
+box-shadow:0 1px 0 var(--line)}
+.nav a{display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 12px;border-radius:9px;font-weight:600;font-size:14px;text-decoration:none;color:var(--ink)}
+.nav a:hover{background:var(--line)}.nav .logo{padding:0 8px 0 4px}.nav .logo img{width:28px;height:28px;border-radius:8px;display:block}
+.nav .who{margin-left:auto;font-size:13px;font-weight:600;color:var(--fix);padding:5px 11px;border-radius:99px;box-shadow:0 0 0 1px color-mix(in srgb,var(--fix) 40%,transparent) inset}
+.ico{width:18px;height:18px;flex:none;fill:currentColor}
+/* the top: what this is, and a wall of games that work */
+.hero{position:relative;overflow:hidden;isolation:isolate}
+.hero .wrap{position:relative;z-index:2;display:grid;gap:20px;padding-top:76px;padding-bottom:44px}
+.hero .copy{display:grid;gap:18px;max-width:610px}
+h1{margin:0;font-family:var(--display);font-weight:800;font-stretch:118%;font-size:clamp(2.5rem,6vw,4.3rem);line-height:.98;letter-spacing:-.022em;text-wrap:balance}
+h1 .dot{background:var(--gvr);-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{margin:0;font-size:1.13rem;line-height:1.55;color:var(--soft);max-width:58ch}
+.lead.more{font-size:.98rem;color:var(--muted)}
+.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:6px}
+.btn{display:inline-flex;align-items:center;gap:8px;height:44px;padding:0 18px;border-radius:12px;font-weight:650;font-size:1rem;text-decoration:none;color:var(--ink);
+background:color-mix(in srgb,var(--ink) 7%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--ink) 14%,transparent) inset;transition:background .15s ease}
+.btn:hover{background:color-mix(in srgb,var(--ink) 12%,transparent)}
+.btn.gvr{color:#fff;text-shadow:0 1px 2px #0000004d;background:var(--gvr);box-shadow:0 1px 0 #ffffff55 inset,-8px 10px 24px -12px #27c3c8,8px 10px 24px -12px #e2557d}
+.btn.gvr:hover{filter:brightness(1.08)}.btn .v{font-family:var(--mono);font-size:.8em;font-weight:500;opacity:.9}
+.wallbox{position:absolute;z-index:1;top:0;bottom:0;right:0;width:min(66vw,900px);overflow:hidden;pointer-events:none;
+-webkit-mask-image:linear-gradient(90deg,transparent,#000 34%),linear-gradient(180deg,#000 52%,transparent 97%);-webkit-mask-composite:source-in;
+mask-image:linear-gradient(90deg,transparent,#000 34%),linear-gradient(180deg,#000 52%,transparent 97%);mask-composite:intersect}
+.wall{position:absolute;top:-120px;bottom:-120px;right:-50px;display:flex;gap:16px;transform:rotate(-8deg);opacity:.6}
+.wall .col{display:flex;flex-direction:column;gap:16px;animation:drift 70s ease-in-out infinite alternate}
+.wall .col:nth-child(2n){margin-top:-110px;animation-direction:alternate-reverse}
+.wall img{width:156px;aspect-ratio:2/3;object-fit:cover;border-radius:16px;background:var(--panel);box-shadow:0 24px 44px -20px #000}
+@keyframes drift{from{transform:translateY(0)}to{transform:translateY(-140px)}}
+@media (prefers-reduced-motion:reduce){.wall .col{animation:none}*{transition:none!important}}
+/* the counts, which filter */
+.stats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin:0 0 18px}
+.stat{--s:var(--brand);position:relative;overflow:hidden;text-align:left;cursor:pointer;border:0;color:var(--ink);padding:16px 18px 15px;border-radius:18px;
+background:color-mix(in srgb,var(--panel) 84%,transparent);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);
+box-shadow:0 0 0 1px var(--line) inset,0 1px 0 #ffffff0a inset;transition:box-shadow .2s ease,background .2s ease,transform .2s ease}
+.stat:hover{box-shadow:0 0 0 1px color-mix(in srgb,var(--s) 40%,transparent) inset;transform:translateY(-1px)}
+.stat b{display:block;font-weight:800;font-stretch:114%;font-size:2.1rem;line-height:1.05;letter-spacing:-.02em}
+.stat span{color:var(--muted);font-size:.92rem;font-weight:600}
+.stat i{position:absolute;right:16px;top:17px;width:9px;height:9px;border-radius:50%;background:var(--s);box-shadow:0 0 12px var(--s)}
+.stat.ok{--s:var(--ok)}.stat.bad{--s:var(--bad)}.stat.fix{--s:var(--fix)}.stat.wait{--s:var(--wait)}.stat.no{--s:var(--no)}.stat.all i{display:none}
+.stat.on{background:linear-gradient(150deg,color-mix(in srgb,var(--s) 24%,var(--panel)),var(--panel) 75%);
+box-shadow:0 0 0 1px color-mix(in srgb,var(--s) 60%,transparent) inset,0 22px 44px -28px var(--s)}
+.stat:focus-visible,.chip:focus-visible,.seg button:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+/* search, order and kinds */
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 12px}
+.search{position:relative;flex:1 1 280px}
+.search svg{position:absolute;left:15px;top:50%;width:17px;height:17px;transform:translateY(-50%);fill:none;stroke:var(--muted);stroke-width:2;stroke-linecap:round}
+.search input{width:100%;height:46px;padding:0 44px 0 43px;border:0;border-radius:14px;background:color-mix(in srgb,var(--panel) 88%,transparent);color:var(--ink);font:inherit;font-size:15px;
+box-shadow:0 0 0 1px var(--line2) inset;-webkit-appearance:none;appearance:none}
+.search input::placeholder{color:var(--faint)}.search input:focus{outline:none;box-shadow:0 0 0 2px var(--brand) inset}
+.search kbd{position:absolute;right:12px;top:50%;transform:translateY(-50%);font:500 12px var(--mono);color:var(--faint);padding:2px 7px;border-radius:6px;box-shadow:0 0 0 1px var(--line2) inset}
+.seg{display:inline-flex;padding:4px;gap:2px;border-radius:14px;background:color-mix(in srgb,var(--panel) 88%,transparent);box-shadow:0 0 0 1px var(--line2) inset}
+.seg button{border:0;background:none;color:var(--muted);font-weight:650;font-size:14px;height:38px;padding:0 14px;border-radius:10px;cursor:pointer}
+.seg button[aria-pressed=true]{background:color-mix(in srgb,var(--ink) 11%,transparent);color:var(--ink)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 26px}
+.chip{--c:var(--brand);display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 14px 0 12px;border:0;border-radius:99px;cursor:pointer;
+font-weight:650;font-size:13.5px;color:var(--soft);background:color-mix(in srgb,var(--ink) 5%,transparent);box-shadow:0 0 0 1px var(--line) inset;transition:background .15s ease,box-shadow .15s ease}
+.chip:hover{background:color-mix(in srgb,var(--c) 12%,transparent)}
+.chip i{width:9px;height:9px;border-radius:50%;background:var(--c);box-shadow:0 0 0 1px #00000026 inset,0 0 10px color-mix(in srgb,var(--c) 70%,transparent)}
+.chip small{font:500 12px var(--mono);color:var(--faint)}
+.chip[aria-pressed=true]{color:var(--ink);background:color-mix(in srgb,var(--c) 18%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--c) 55%,transparent) inset}
+/* the games */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(350px,100%),1fr));gap:18px}
+.game{--c:var(--brand);position:relative;display:flex;flex-direction:column;padding-bottom:16px;border-radius:20px;overflow:hidden;isolation:isolate;
+background:var(--panel);box-shadow:0 18px 40px -30px var(--shade);transition:transform .3s cubic-bezier(.2,.7,.2,1),box-shadow .3s ease}
+.game[hidden]{display:none}
+.game::after{content:"";position:absolute;inset:0;z-index:4;border-radius:inherit;pointer-events:none;box-shadow:0 0 0 1px var(--line) inset,0 1px 0 #ffffff0d inset;transition:box-shadow .3s ease}
+.game:hover{transform:translateY(-3px);box-shadow:0 34px 60px -34px color-mix(in srgb,var(--c) 75%,transparent)}
+.game:hover::after{box-shadow:0 0 0 1px color-mix(in srgb,var(--c) 50%,transparent) inset}
+.banner{position:relative;height:132px;overflow:hidden;
+background:radial-gradient(130% 150% at 0% 0%,color-mix(in srgb,var(--c) 55%,var(--panel)),color-mix(in srgb,var(--c) 12%,var(--panel)) 75%)}
+.banner img{position:absolute;object-fit:cover}
+.banner .blur{inset:-34px;width:calc(100% + 68px);height:calc(100% + 68px);filter:blur(24px) saturate(1.5);opacity:.8}
+.banner .wide{inset:0;width:100%;height:100%;object-position:50% 30%;transition:transform 1s cubic-bezier(.2,.7,.2,1),opacity .5s ease}
+.game:hover .banner .wide{transform:scale(1.05)}
+.banner::after{content:"";position:absolute;inset:0;
+background:linear-gradient(180deg,transparent 28%,color-mix(in srgb,var(--panel) 62%,transparent) 72%,var(--panel)),
+linear-gradient(100deg,color-mix(in srgb,var(--c) 22%,transparent),transparent 55%)}
+.js img.art,.js img.wide,.js img.blur,.js .wall img{opacity:0;transition:opacity .5s ease}
+.js .banner img.blur.in{opacity:.8}.js img.art.in,.js img.wide.in,.js .wall img.in{opacity:1}
+img.gone{display:none}
+.head{position:relative;z-index:2;display:flex;align-items:flex-end;gap:14px;margin-top:-64px;padding:0 18px}
+.cover{position:relative;flex:none;display:grid;place-items:center;overflow:hidden;border-radius:14px;
+background:linear-gradient(150deg,color-mix(in srgb,var(--c) 92%,#fff),color-mix(in srgb,var(--c) 45%,#000));
+box-shadow:0 0 0 4px var(--panel),0 18px 30px -12px #000000b0}
+.cover.tall{width:80px;height:120px}.cover.square{width:98px;height:98px}.cover.wide{width:158px;height:74px}
+.cover .art{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.cover .mono{font-weight:800;font-stretch:122%;font-size:1.7rem;letter-spacing:-.02em;color:#fff;text-shadow:0 2px 12px #00000059}
+.t-ps5vr .cover .mono,.t-mod .cover .mono{color:#0d0c16;text-shadow:none}
+.title{flex:1;min-width:0;padding-bottom:3px}
+.title h3{margin:0;font-weight:760;font-stretch:106%;font-size:1.1rem;line-height:1.18;letter-spacing:-.005em;
+display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.kind{display:inline-flex;align-items:center;gap:7px;margin-top:5px;color:var(--muted);font-size:.82rem;font-weight:600}
+.kind i{width:8px;height:8px;border-radius:50%;background:var(--c);box-shadow:0 0 0 1px #00000026 inset,0 0 10px color-mix(in srgb,var(--c) 80%,transparent)}
+.status{display:flex;flex-wrap:wrap;align-items:center;gap:6px 6px;padding:15px 18px 0}
+.pill{--s:var(--brand);display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 11px 0 9px;border-radius:99px;font-size:12.5px;font-weight:700;white-space:nowrap;
+color:var(--s);background:color-mix(in srgb,var(--s) 13%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--s) 34%,transparent) inset}
+.pill::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor}
+.pill.ok{--s:var(--ok)}.pill.bad{--s:var(--bad)}.pill.fix{--s:var(--fix)}.pill.wait{--s:var(--wait)}.pill.no{--s:var(--no)}
+.again{font-size:.83rem;font-weight:650;color:var(--fix);margin-left:2px}
+.game[data-state=waiting] .again{color:var(--wait)}
+.players{margin-left:auto;display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:.83rem;font-weight:600;white-space:nowrap}
+.players svg{width:14px;height:14px;fill:currentColor;opacity:.8}
+.reports{list-style:none;margin:14px 18px 0;padding:10px 0 0;border-top:1px solid var(--line);display:grid;gap:2px}
+.more .reports{margin-top:0;padding-top:0;border:0}
+.reports li{display:grid;grid-template-columns:52px minmax(0,1fr) auto;column-gap:10px;padding:5px 0;font-size:.89rem;line-height:1.4}
+.reports time{color:var(--faint);font:500 .76rem/1.85 var(--mono)}
+.reports .what{color:var(--ink)}
+.reports .meta{grid-column:2/4;display:flex;flex-wrap:wrap;gap:5px;margin-top:4px}.reports .meta:empty{display:none}
+.reports .app{grid-column:3;grid-row:1;align-self:start;margin-top:1px}
+.reports li.fixed .what,.reports li.fix-added .what,.reports li.old .what,.reports li.waiting .what,.reports li.blocked .what{color:var(--muted)}
+.app{font:500 .74rem/1.6 var(--mono);color:var(--muted);padding:0 7px;border-radius:6px;background:color-mix(in srgb,var(--ink) 7%,transparent)}
+.tag{font-size:.74rem;line-height:1.6;font-weight:650;color:var(--muted);padding:0 8px;border-radius:99px;box-shadow:0 0 0 1px var(--line2) inset}
+.tag.fix{color:var(--fix);box-shadow:0 0 0 1px color-mix(in srgb,var(--fix) 42%,transparent) inset}
+.tag.ok{color:var(--ok);box-shadow:0 0 0 1px color-mix(in srgb,var(--ok) 42%,transparent) inset}
+.tag.wait{color:var(--wait);box-shadow:0 0 0 1px color-mix(in srgb,var(--wait) 42%,transparent) inset}
+.tag.no{color:var(--no);box-shadow:0 0 0 1px color-mix(in srgb,var(--no) 42%,transparent) inset}
+.reports .ask{flex-basis:100%;color:var(--soft);font-size:.84rem;line-height:1.4}
+.logs{display:inline-flex;flex-wrap:wrap;gap:4px 10px}.logs a{font:500 .74rem/1.6 var(--mono);color:var(--fix);text-decoration:none}.logs a:hover{text-decoration:underline}
+.more summary{list-style:none;cursor:pointer;margin:2px 18px 0 80px;padding:4px 0;width:max-content;color:var(--fix);font-size:.85rem;font-weight:650}
+.more summary::-webkit-details-marker{display:none}.more summary::after{content:" +";}.more[open] summary::after{content:" \\2212"}
+.more summary:hover{text-decoration:underline}
+.none{margin:40px 0;text-align:center;color:var(--muted);font-size:1.05rem}
+.foot{display:flex;flex-wrap:wrap;align-items:center;gap:6px 20px;margin-top:64px;padding:26px 0 calc(40px + env(safe-area-inset-bottom));border-top:1px solid var(--line);color:var(--muted);font-size:.92rem}
+.foot img{width:22px;height:22px;border-radius:6px}.foot a{text-decoration:none;font-weight:600}.foot a:hover{color:var(--ink)}
+.foot .home{display:inline-flex;align-items:center;gap:9px;color:var(--ink)}
+@media (max-width:1180px){.wallbox{width:min(60vw,700px)}.wall{opacity:.42}}
+@media (max-width:980px){.stats{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:860px){.wallbox{width:100%}.wall{right:-25%;opacity:.3}.hero .wrap{padding-top:52px}}
+@media (max-width:620px){.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.stat{padding:13px 15px}.stat b{font-size:1.75rem}
+.search kbd{display:none}.seg{width:100%}.seg button{flex:1}.nav .hide{display:none}.lead{font-size:1.05rem}
+.wallbox{-webkit-mask-image:linear-gradient(180deg,#000,transparent 70%);mask-image:linear-gradient(180deg,#000,transparent 70%)}.wall{opacity:.16}
+.hero .wrap{padding-top:40px;padding-bottom:32px}.btn{height:42px;padding:0 15px}.head{padding:0 16px}.status{padding:14px 16px 0}.reports{margin:14px 16px 0}}
+</style></head><body><div class="glow" id="glow"></div>
+<nav class="nav"><a class="logo" href="/" aria-label="theghostonline"><img src="/assets/img/logo.svg" alt=""></a>
+<a href="/explore/repos">Explore</a><a class="hide" href="/theghostonline/Ghost-VR">Ghost VR</a><a href="DISCORD_URL" rel="noopener">Discord</a>{owner}</nav>
+<header class="hero"><div class="wallbox" aria-hidden="true"><div class="wall">{wall}</div></div><div class="wrap"><div class="copy">
+<h1>Ghost VR compatibility<span class="dot">.</span></h1>
+<p class="lead">Sent by players from Ghost VR on their PS5. A game shows Works once a player confirms it plays in the headset. A problem is listed here so it can be fixed. The logs that come with a report are private. Only the developer can read them.</p>
+<p class="lead more">When an update fixes it, the game says which version to try. After that, a report only counts when it comes from the newest Ghost VR. Waiting for info means a new report would help: the logs didn't show the cause yet and a newer version logs more, or there's something to try first (the report says what). Can't be fixed means it's outside what Ghost VR can change, and the report says why.</p>
+<div class="actions"><a class="btn gvr" href="/theghostonline/Ghost-VR/releases">Ghost VR{version}</a><a class="btn" href="/manual/ghost-vr/">Manual</a>
+<a class="btn" href="DISCORD_URL" rel="noopener">DISCORD_ICONJoin the Discord</a></div></div></div></header>
+<main class="wrap">
+<div class="stats" role="group" aria-label="Show">{stats}</div>
+<div class="bar"><label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>
+<input id="q" type="search" placeholder="Find a game" autocomplete="off" spellcheck="false" aria-label="Find a game"><kbd>/</kbd></label>
+<div class="seg" role="group" aria-label="Order"><button type="button" data-o="name" aria-pressed="true">A to Z</button><button type="button" data-o="new" aria-pressed="false">Newest reports</button></div></div>
+<div class="chips" role="group" aria-label="Kind">{chips}</div>
+<div class="grid" id="grid">{cards}</div><p class="none" id="none" hidden>No game matches that.</p>
+<footer class="foot"><a class="home" href="/"><img src="/assets/img/logo.svg" alt="">theghostonline</a><a href="/theghostonline/Ghost-VR">Source</a>
+<a href="/manual/ghost-vr/">Manual</a><a href="DISCORD_URL" rel="noopener">Discord</a></footer></main>
+<script>(()=>{
+const grid=document.getElementById('grid'),cards=[...grid.querySelectorAll('.game')],q=document.getElementById('q'),
+none=document.getElementById('none'),glow=document.getElementById('glow'),F={works:1,fixing:1,fixed:1,waiting:1,blocked:1};
+let filter=F[location.hash.slice(1)]?location.hash.slice(1):'',kind='',order='name';
+const press=(sel,attr,val)=>{for(const b of document.querySelectorAll(sel))b.setAttribute('aria-pressed',b.dataset[attr]===val)};
+function show(){const t=q.value.trim().toLowerCase();let n=0;
+for(const c of cards){const d=c.dataset,ok=(!t||d.name.includes(t))&&(!kind||d.type===kind)&&
+(!filter||(filter==='works'?d.works==='1':d.state===filter));c.hidden=!ok;n+=ok}
+none.hidden=n>0||!cards.length;press('.stat','f',filter);press('.chip','t',kind);press('.seg button','o',order);
+for(const s of document.querySelectorAll('.stat'))s.classList.toggle('on',s.dataset.f===filter)}
+function sort(){const list=order==='new'?[...cards].sort((a,b)=>b.dataset.when-a.dataset.when):cards;grid.append(...list)}
+document.querySelector('.stats').addEventListener('click',e=>{const b=e.target.closest('.stat');if(!b)return;
+filter=b.dataset.f===filter?'':b.dataset.f;history.replaceState(null,'',filter?'#'+filter:location.pathname+location.search);show()});
+document.querySelector('.chips').addEventListener('click',e=>{const b=e.target.closest('.chip');if(!b)return;kind=b.dataset.t===kind?'':b.dataset.t;show()});
+document.querySelector('.seg').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;order=b.dataset.o;sort();show()});
+q.addEventListener('input',show);
+addEventListener('keydown',e=>{if(e.key==='/'&&document.activeElement!==q){e.preventDefault();q.focus()}else if(e.key==='Escape'&&document.activeElement===q){q.value='';show();q.blur()}});
+grid.addEventListener('pointerover',e=>{const c=e.target.closest('.game');if(c)glow.style.setProperty('--wash',c.style.getPropertyValue('--c'))});
+grid.addEventListener('pointerleave',()=>glow.style.removeProperty('--wash'));
+show()})();</script></body></html>""".replace('GVR_GRADIENT', GVR_GRADIENT).replace('DISCORD_URL', DISCORD).replace('DISCORD_ICON', DISCORD_ICON)
 
 
 def main():
@@ -1379,14 +2040,23 @@ def main():
     ap.add_argument('--fixed', help='the release that fixed --reports, or - for not fixed')
     ap.add_argument('--reports', default='', help='report ids, comma separated')
     ap.add_argument('--waiting', help='the release whose logs would answer --reports (a new report asked for), or - to clear')
+    ap.add_argument('--ask', default='', help='with --waiting: what the player is asked to do first, shown on the page')
+    ap.add_argument('--blocked', help='why Ghost VR can\'t fix --reports, shown on the page, or - to clear')
     ap.add_argument('--hide', action='store_true', help='take --reports off the public list')
     ap.add_argument('--unhide', action='store_true', help='put --reports back on the public list')
     ap.add_argument('--forgejo', default='127.0.0.1:3000', help='the Forgejo that says who is signed in')
     ap.add_argument('--fixes-every', type=float, default=FIX_EVERY)
+    ap.add_argument('--steam-api', default=STEAM_API, help='Steam\'s store API, for games\' wide pictures')
     ap.add_argument('--discord', help='JSON {token, review, public, owner, tickets}: the bot and its channels')
     ap.add_argument('--discord-api', default='https://discord.com/api/v10')
     ap.add_argument('--showcase-every', type=float, default=20)
     ap.add_argument('--showcase-budget', type=int, default=SHOWCASE_BUDGET)
+    ap.add_argument('--disk-floor', type=int, default=DISK_FLOOR >> 20,
+                    help='MB of the disk that clips and eboots leave free (0: no floor)')
+    ap.add_argument('--cloud', default='', help='rclone path the big files move to (gdrive:theghostonline/ghost-vr); '
+                    'empty: they stay here')
+    ap.add_argument('--rclone', default=shutil.which('rclone') or 'rclone')
+    ap.add_argument('--cloud-every', type=float, default=60)
     ap.add_argument('--ffmpeg', default=shutil.which('ffmpeg') or '', help='makes the clips\' previews; empty: none')
     a = ap.parse_args()
     store = Store(a.data)
@@ -1418,11 +2088,25 @@ def main():
         ids = [int(i) for i in a.reports.split(',') if i.strip()]
         if not ids:
             raise SystemExit('--waiting needs --reports')
-        print(f'{store.mark_waiting("" if a.waiting == "-" else ".".join(map(str, version(a.waiting))), ids)} waiting')
+        print(f'{store.mark_waiting("" if a.waiting == "-" else ".".join(map(str, version(a.waiting))), ids, a.ask)} waiting')
+        return
+    if a.blocked:
+        ids = [int(i) for i in a.reports.split(',') if i.strip()]
+        if not ids:
+            raise SystemExit('--blocked needs --reports')
+        print(f'{store.mark_blocked("" if a.blocked == "-" else a.blocked, ids)} blocked')
         return
     fixes = Fixes(a.data, a.fixes_repo, a.fixes_every)
     threading.Thread(target=fixes.run, daemon=True).start()
-    showcase = Showcase(store, a.showcase_budget)
+    art = Art(a.data, a.fixes_repo, fixes, a.steam_api, a.fixes_every)
+    threading.Thread(target=art.run, args=(store,), daemon=True).start()
+    showcase = Showcase(store, a.showcase_budget, a.disk_floor << 20)
+    eboots = Eboots(store, floor=a.disk_floor << 20)
+    if a.cloud:
+        showcase.cloud = eboots.cloud = Cloud(store, a.cloud, a.rclone)
+        threading.Thread(target=Mover(showcase.cloud, showcase, eboots, a.cloud_every).run, daemon=True).start()
+    else:
+        print('cloud: none, big files stay on this disk', flush=True)
     ffprobe = shutil.which('ffprobe', path=os.path.dirname(a.ffmpeg) or None) if a.ffmpeg else None
     if a.ffmpeg and ffprobe:
         threading.Thread(target=Previewer(showcase, a.ffmpeg, ffprobe, min(10, a.showcase_every)).run, daemon=True).start()
@@ -1441,7 +2125,7 @@ def main():
     print(f'serving {len(store.works())} working games, {len(store.reports())} reports, '
           f'{len(showcase.with_state("review", "approved", "public"))} clips on 127.0.0.1:{a.port}', flush=True)
     host, port = a.forgejo.rsplit(':', 1)
-    ThreadingHTTPServer(('127.0.0.1', a.port), make_handler(store, Limits(), fixes, showcase, Admin(host, int(port)))).serve_forever()
+    ThreadingHTTPServer(('127.0.0.1', a.port), make_handler(store, Limits(), fixes, showcase, Admin(host, int(port)), eboots, art)).serve_forever()
 
 
 if __name__ == '__main__':

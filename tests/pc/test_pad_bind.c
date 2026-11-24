@@ -41,19 +41,27 @@ static int dlsym_answers;
 static uint32_t console_fw = 0x1240;
 static void named_function(void) {}
 
+/* A Wine title has hundreds of modules (case wine-title: 600, libScePad near the end), and the list is refused
+ * when the caller's room is smaller (Beat Saber 390/403 on 13.60: `libScePad missing` though its pad calls
+ * worked). Case full-path: names come as paths. */
+static size_t list_size = 2;
+static int full_paths;
 int sceKernelGetModuleList(int32_t *handles, size_t num, size_t *actual)
 {
-    if (num < 2) return -1;
-    handles[0] = 0x11; /* libkernel.sprx */
-    handles[1] = 0x24; /* libScePad.sprx */
-    *actual = 2;
+    if (num < list_size) return (int)0x80020012;
+    for (size_t i = 0; i < list_size; i++)
+        handles[i] = 0x100 + (int32_t)i;
+    handles[0] = 0x11;             /* libkernel.sprx */
+    handles[list_size - 1] = 0x24; /* libScePad.sprx */
+    *actual = list_size;
     return 0;
 }
 int sceKernelGetModuleInfo(int handle, module_info_t *mi)
 {
     memset(mi, 0, sizeof *mi);
     mi->size = sizeof *mi;
-    snprintf(mi->name, sizeof mi->name, "%s", handle == 0x24 ? "libScePad.sprx" : "libkernel.sprx");
+    snprintf(mi->name, sizeof mi->name, "%s%s", full_paths ? "/system/common/lib/" : "",
+             handle == 0x24 ? "libScePad.sprx" : handle == 0x11 ? "libkernel.sprx" : "libSceWine.prx");
     if (handle != 0x24) return 0;
     mi->nseg = 2;
     mi->seg[0].addr = (uint64_t)(uintptr_t)module;
@@ -107,6 +115,18 @@ static int run_case(const char *which)
         want = 0x9a10;
     } else if (!strcmp(which, "named")) {
         dlsym_answers = 1;
+    } else if (!strcmp(which, "wine-title") || !strcmp(which, "full-path")) {
+        console_fw = 0x1360;
+        memcpy(module + 0x1f650, "scePadCtrlpSyncInit Error : cannot open [%08x]", 47);
+        if (!strcmp(which, "wine-title"))
+            list_size = 600;
+        else
+            full_paths = 1;
+#ifdef PAD_BIND_OLD
+        want = 0; /* before: a 256-handle list and exact names */
+#else
+        want = 0xa730;
+#endif
     } else if (!strcmp(which, "12.40-short")) {
         /* the 12.40 string at its place, but 0x84c0 isn't code in this library: refused */
         code_size = 0x8000;
@@ -129,7 +149,7 @@ int main(int argc, char **argv)
 {
     if (argc > 1)
         return run_case(argv[1]);
-    const char *cases[] = {"12.40", "12.40-short", "13.60", "other", "exports", "named"};
+    const char *cases[] = {"12.40", "12.40-short", "13.60", "other", "exports", "named", "wine-title", "full-path"};
     int fail = 0;
     for (size_t i = 0; i < COUNT(cases); i++) {
         fflush(stdout);

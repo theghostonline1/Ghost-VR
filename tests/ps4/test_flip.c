@@ -79,7 +79,7 @@ static void *orig_sceVideoOutGetFlipStatus = (void *)orig_status;
 static struct { void *eq; u32 calls, timeouts, timo_us; u64 waited_us; } g_wq[WQ_N];
 static void wait_report(u64 now) { (void)now; }
 static int vbl_queue(void *eq) { (void)eq; return -1; }
-static struct { u64 last; void *udata; } g_vbl[1];
+static struct { u64 last; void *udata; u32 handed, refreshes, multi; } g_vbl[1];
 int waitprof_enter(int kind, u64 site, u64 caller, u64 arg) { (void)kind, (void)site, (void)caller, (void)arg; return -1; }
 void waitprof_leave(int slot) { (void)slot; }
 void hmd_distortion_flipped(s64 arg) { (void)arg; }

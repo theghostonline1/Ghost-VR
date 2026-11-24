@@ -42,6 +42,7 @@
 
 #include "pt.h"
 #include "../../core/engine_scan.h"
+#include "../../core/rumble.h"
 
 #define OUT_DIR "/data/tgovr"
 #include "prepare.h"
@@ -89,11 +90,16 @@ struct a_header {
   uint32_t osd, render_pct; /* the resolution debug view (/data/ghostvr/osd), the render scale set (%) */
   uint32_t hands;           /* hand tracking on (OUT_DIR/hands, the app's setting) */
   uint32_t mods;            /* this title's mod files are mounted at /tgovr_mods (mount_mods) */
+  uint32_t rumble;          /* the Sense rumble strength chosen: 1 + percent (core/rumble.h), 0 = full */
+  uint32_t sisr;            /* the game's launch read in the kernel log: 1 its SISR start, 2 none said, 0 unread */
+  uint64_t sisr_base;       /* the kernel's `SISR DMEM starts from` offset (kernel_sisr_say) */
 };
 _Static_assert(offsetof(struct a_header, ue4_value) == 120, "agent header");
 _Static_assert(offsetof(struct a_header, osd) == 152, "agent header");
 _Static_assert(offsetof(struct a_header, hands) == 160, "agent header");
+_Static_assert(offsetof(struct a_header, rumble) == 168, "agent header");
 _Static_assert(offsetof(struct a_header, mods) == 164, "agent header");
+_Static_assert(offsetof(struct a_header, sisr_base) == 176, "agent header");
 struct a_shared_head {
   uint64_t log_wpos;
   uint32_t log_lock, boot_done, cmd, cmd_seq;
@@ -744,6 +750,20 @@ static int load_agent(pid_t pid) {
     hdr->hands = stat(OUT_DIR "/hands", &st) == 0;
     hdr->mods = g_mods_mounted;
     hdr->render_pct = g_engine.render_pct;
+    char text[16] = {0};
+    FILE *rf = fopen(RUMBLE_FILE, "r");
+    if (rf) {
+      if (!fgets(text, sizeof text, rf))
+        text[0] = 0;
+      fclose(rf);
+    }
+    hdr->rumble = rumble_hdr_value(rf ? rumble_pct_parse(text) : 100);
+  }
+  {
+    unsigned long long sisr = 0;
+    int found = kernel_sisr_say(pid, &sisr);
+    hdr->sisr = found == 1 ? (sisr ? 1 : 2) : 0;
+    hdr->sisr_base = sisr;
   }
   for (int i = 0; i < 4; i++)
     hdr->ue4_value[i] = i < g_engine.ue4_n ? g_engine.ue4_value[i] : 0;
@@ -1867,15 +1887,16 @@ static void move_off_mem_traps(pid_t pid) {
  * most PS VR games (Unity 73, UE4 67 of the 162 whose engine is known), and each keeps that size in
  * one place this finds in the game's code (core/engine_scan.h) while the game is held at its first
  * stop:
- *  - Unity: every call and tail jump to its SetRenderScale (the script setters jump) goes through 13
- *    bytes of padding that multiply the requested scale (Beat Saber 1.4 x 1.5 = 2.1: 2016x2268 an
- *    eye, from 1344x1512). Unity checks the memory for it and keeps the old scale if it won't fit.
+ *  - Unity: every call and tail jump to its SetRenderScale (the script setters jump) goes through
+ *    three 13-byte padding slots that multiply the requested scale, up to 2.1 and never below the
+ *    game's own (Beat Saber 1.4 x 1.5 = 2.1: 2016x2268 an eye, from 1344x1512). Unity's own memory
+ *    check let 1.8 x 1.5 = 2.7 through and two games died in its graphics memory (11-23, the cap).
  *  - UE4 (off unless OUT_DIR/render.txt asks, "ue4 160"): the statics where its PS VR plugin keeps
  *    the address of r.ScreenPercentage's value go to the agent, which keeps that value at least
  *    there while the game runs (vr2.c). UE4 checks no memory first: Moss took 200 (3840x2160 from
  *    2592x1458) at 60 fps, then its graphics memory needed 282 MB more than the console had left and
  *    it stopped with a fatal error (11-07).
- * OUT_DIR/render.txt: "unity 1.25" / "ue4 160" change them, "off" leaves every game at its own
+ * OUT_DIR/render.txt: "unity 1.25" / "unity_max 2.4" / "ue4 160" change them, "off" leaves every game at its own
  * size; profile flag 0x8000 does that for one title. */
 static void engine_patch(pid_t pid) {
   static pid_t done = -1;
@@ -1883,7 +1904,7 @@ static void engine_patch(pid_t pid) {
     return;
   done = pid;
   memset(&g_engine, 0, sizeof g_engine);
-  float unity = 1.5f;
+  float unity = 1.5f, unity_max = 2.1f; /* the cap: core/engine_scan.h es_unity_stub_capped */
   unsigned ue4 = 0; /* UE4 runs out of memory: opt-in */
   FILE *f = fopen(OUT_DIR "/render.txt", "r");
   if (f) {
@@ -1892,6 +1913,8 @@ static void engine_patch(pid_t pid) {
       float v;
       if (!strncmp(line, "off", 3))
         unity = 1.0f, ue4 = 0;
+      else if (sscanf(line, "unity_max %f", &v) == 1 && v >= 1.0f && v <= 4.0f)
+        unity_max = v;
       else if (sscanf(line, "unity %f", &v) == 1 && v >= 1.0f && v <= 2.0f)
         unity = v;
       else if (sscanf(line, "ue4 %f", &v) == 1 && v >= 0 && v <= 300)
@@ -1932,22 +1955,27 @@ static void engine_patch(pid_t pid) {
   uint64_t fn, calls[8];
   int nc = es_unity_set_render_scale(&m, &fn, calls, 8);
   if (nc && unity > 1.0f) {
-    uint64_t cave = es_cave(&m, 13, fn), factor = es_find_float(&m, unity);
-    if (!cave || !factor) {
-      say("render size: Unity SetRenderScale at 0x%lx (%d calls), but no padding (0x%lx) or no %.2f (0x%lx) for "
-          "the stub: its own size", (unsigned long)fn, nc, (unsigned long)cave, unity, (unsigned long)factor);
+    uint64_t caves[3] = {0}, factor = es_find_float(&m, unity);
+    int ncave = es_caves(&m, 13, fn, caves, 3);
+    if (ncave < 3 || !factor) {
+      say("render size: Unity SetRenderScale at 0x%lx (%d calls), but %d of 3 padding slots or no %.2f (0x%lx) for "
+          "the stub: its own size", (unsigned long)fn, nc, ncave, unity, (unsigned long)factor);
     } else {
-      uint8_t stub[13], back[13];
-      es_unity_stub(stub, cave, fn, factor);
-      int ok = kernel_proc_copyin(pid, stub, cave, 13) == 0 && kernel_proc_copyout(pid, cave, back, 13) == 0 &&
-               !memcmp(stub, back, 13);
+      uint8_t stub[3][13], back[13];
+      es_unity_stub_capped(stub, caves, fn, factor, unity_max);
+      int ok = 1;
+      for (int k = 2; ok && k >= 0; k--) /* the last first: a call reaches only finished slots */
+        ok = kernel_proc_copyin(pid, stub[k], caves[k], 13) == 0 && kernel_proc_copyout(pid, caves[k], back, 13) == 0 &&
+             !memcmp(stub[k], back, 13);
       for (int c = 0; ok && c < nc; c++) {
-        int32_t rel = (int32_t)((int64_t)cave - (int64_t)(calls[c] + 5)), got = 0;
+        int32_t rel = (int32_t)((int64_t)caves[0] - (int64_t)(calls[c] + 5)), got = 0;
         ok = kernel_proc_copyin(pid, &rel, calls[c] + 1, 4) == 0 &&
              kernel_proc_copyout(pid, calls[c] + 1, &got, 4) == 0 && got == rel;
       }
-      say("render size: Unity SetRenderScale at 0x%lx: %d calls and jumps through a stub at 0x%lx that multiplies the scale "
-          "by %.2f -> %s", (unsigned long)fn, nc, (unsigned long)cave, unity, ok ? "ok" : "FAILED");
+      say("render size: Unity SetRenderScale at 0x%lx: %d calls and jumps through a stub at 0x%lx/0x%lx/0x%lx that "
+          "multiplies the scale by %.2f up to %.2f (never below the game's own) -> %s", (unsigned long)fn, nc,
+          (unsigned long)caves[0], (unsigned long)caves[1], (unsigned long)caves[2], unity, unity_max,
+          ok ? "ok" : "FAILED");
       if (ok)
         g_engine.render_pct = (uint32_t)(unity * 100.0f + 0.5f);
     }
@@ -2024,6 +2052,55 @@ static void log_big_maps(pid_t pid) {
           (long)e->kve_end, (unsigned long)((e->kve_end - e->kve_start) >> 20), e->kve_protection,
           e->kve_type, (long)e->kve_offset, e->kve_path);
     p += e->kve_structsize;
+  }
+  free(buf);
+}
+
+/* The game's mappings from the agent's start to 4 MB past its end, said when they change (up to 12 listings):
+ * the agent and TGOVR's reserve sit side by side with a gap between them that the game's own small mappings
+ * fall into. Synth Riders (report 410) died in a PSN toolkit callback reading 0x2103f0138, through a structure
+ * at 0x2103efd48 in that gap (agent 0x21001c000-0x2103cc000, reserve at 0x210400000) and past a mapping that
+ * ended at 0x2103f0000, and nothing said whose mapping that was. */
+static void log_maps_near(pid_t pid) {
+  static int listings;
+  static uint64_t last;
+  if (listings >= 12 || !g_base)
+    return;
+  uint64_t lo = (uint64_t)g_base, hi = (uint64_t)g_base + g_size + (4ull << 20);
+  int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_VMMAP, pid};
+  size_t size = 0;
+  if (sysctl(mib, 4, NULL, &size, NULL, 0) != 0 || !size)
+    return;
+  size = size * 4 / 3;
+  uint8_t *buf = malloc(size);
+  if (!buf || sysctl(mib, 4, buf, &size, NULL, 0) != 0) {
+    free(buf);
+    return;
+  }
+  uint64_t hash = 1469598103934665603ull;
+  struct kinfo_vmentry *near[16];
+  int n = 0;
+  for (uint8_t *p = buf; p < buf + size;) {
+    struct kinfo_vmentry *e = (struct kinfo_vmentry *)p;
+    if (e->kve_structsize <= 0)
+      break;
+    if (e->kve_end > lo && e->kve_start < hi) {
+      hash = (hash ^ e->kve_start) * 1099511628211ull;
+      hash = (hash ^ e->kve_end) * 1099511628211ull;
+      hash = (hash ^ (uint64_t)e->kve_protection) * 1099511628211ull;
+      if (n < 16)
+        near[n++] = e;
+    }
+    p += e->kve_structsize;
+  }
+  if (hash != last) {
+    last = hash;
+    listings++;
+    say("maps near the agent (0x%lx-0x%lx, listing %d):", (long)lo, (long)hi, listings);
+    for (int i = 0; i < n; i++)
+      say("  0x%lx-0x%lx (%lu KB) prot 0x%x type %d %s", (long)near[i]->kve_start, (long)near[i]->kve_end,
+          (unsigned long)((near[i]->kve_end - near[i]->kve_start) >> 10), near[i]->kve_protection,
+          near[i]->kve_type, near[i]->kve_path);
   }
   free(buf);
 }
@@ -2124,6 +2201,18 @@ static void narrow_question(pid_t pid, const struct reg *r) {
  * the game's first memory call), 1 = neither came in wait_ms (use the traps), -1 = the load
  * failed, -3 = the game ended. */
 #define BUSY_START_MS 60000 /* the entry wait for a game whose start-up is busy before its entry point */
+#define BIG_POOL (1ull << 30)
+
+/* Whether to keep tracing the game's system calls before its entry point, after one more (a pool expand of
+ * pool_len bytes, or 0). Tracing is there for the free direct memory questions, and a traced call costs about
+ * 2 ms here (Densha de GO: 20000 in 41.6 s). A pool of gigabytes is then set up page by page: traced, Densha's
+ * 5215 MB never reached its entry point (report 175: the game ended 41.6 s in; 310: "not reached in 60000 ms",
+ * so it asked for PS VR). The questions the pool is sized from come before its expand, so after a big pool the
+ * rest of the start runs untraced and the entry breakpoint and memory traps still catch it. */
+static int entry_keep_tracing(unsigned syscalls, uint64_t pool_len) {
+  return syscalls < 20000 && pool_len < BIG_POOL;
+}
+
 static int inject_at_entry(pid_t pid, int wait_ms) {
   struct stat hands_st;
   g_hold = HOLD_TOP + (stat(OUT_DIR "/hands", &hands_st) == 0 ? HOLD_HANDS : 0);
@@ -2180,7 +2269,7 @@ static int inject_at_entry(pid_t pid, int wait_ms) {
       hit = 1, hit_k = k, hit_tid = pt_tid;
       say("entry: thread %d called %s before the entry point", pt_tid, g_mt_nid[k]);
     } else if (sig == SIGTRAP && tracing) {
-      if (++syscalls >= 20000) {
+      if (!entry_keep_tracing(++syscalls, 0)) {
         tracing = 0;
         /* still busy before its entry point: its start-up just takes longer (Densha de GO, report 143) */
         if (wait_ms < BUSY_START_MS) {
@@ -2193,13 +2282,13 @@ static int inject_at_entry(pid_t pid, int wait_ms) {
         pt_copyout(pid, r.r_rbp + 8, &caller, 8);
         say("entry: pool expand from 0x%lx: length 0x%lx, from 0x%lx to 0x%lx, alignment 0x%x",
             (long)caller, (long)in[0], (long)in[1], (long)in[2], (unsigned)in[3]);
-        /* A pool of gigabytes is set up page by page before the entry point: Densha de GO's 5.2 GB
-         * took its start past the 5 s wait (report 143: "not reached in 5000 ms", 20000 system calls),
-         * and the traps after that never caught it (report 82: 43 s from its pool expand). */
-        if (in[0] >= (1ull << 30) && wait_ms < BUSY_START_MS) {
-          wait_ms = BUSY_START_MS;
-          say("entry: a pool of %lu MB comes first: waiting up to %d ms for the entry point",
-              (unsigned long)(in[0] >> 20), wait_ms);
+        /* A pool of gigabytes is set up page by page before the entry point (entry_keep_tracing) */
+        if (!entry_keep_tracing(syscalls, in[0])) {
+          tracing = 0;
+          if (wait_ms < BUSY_START_MS)
+            wait_ms = BUSY_START_MS;
+          say("entry: a pool of %lu MB comes first: its set-up runs untraced, waiting up to %d ms for the entry "
+              "point", (unsigned long)(in[0] >> 20), wait_ms);
         }
       } else if (asks_available_dmem(&r)) {
         narrow_question(pid, &r);
@@ -2429,6 +2518,7 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
     }
     if (ticks % 25 == 24) {
       peek(pid);
+      log_maps_near(pid);
       if (!g_avrec_done && g_av_patched && ticks < 25 * 20)
         av_mark_vr2_record(pid);
       repatch(pid, 0); /* the loader may bind the game's imports after the hooks went in */
@@ -2476,7 +2566,13 @@ int main(void) {
     return 1;
   }
   g_ctl = ctl_open();
-  say("resident, agent %ld bytes%s", (long)(agent_elf_end - agent_elf),
+  /* Which TGOVR this is: FNV-1a of the agent it carries. The app compares it with its own (data/tgovr_build.json,
+   * tools/tgovr_build.py): reports showed players on app 1.0.9 running a TGOVR from before 0.9.19 (L.A. Noire 391,
+   * RE7 375, Blood & Truth 407), with crashes 0.9.19 had already fixed, and nothing in the log said so. */
+  uint32_t build = 2166136261u;
+  for (const uint8_t *p = agent_elf; p < agent_elf_end; p++)
+    build = (build ^ *p) * 16777619u;
+  say("resident, agent %ld bytes, build %08x%s", (long)(agent_elf_end - agent_elf), build,
       g_ctl < 0 ? " (control port busy)" : "");
   char tid[16];
   if (find_game(-1, tid) < 0) /* a re-send with a game open says nothing */

@@ -210,8 +210,17 @@ static int take_back(size_t total, size_t len) {
 #define HIDDEN_DMEM 0x20000000ul
 #define HIDDEN_BASE 0x4000000000l
 static int reserve_hidden(size_t total, size_t size) {
-  s64 q[3], base = HIDDEN_BASE + (s64)total, top = base + (s64)HIDDEN_DMEM, at = base, phys = 0;
+  s64 q[3], base = HIDDEN_BASE + (s64)total, top, at, phys = 0;
   void *va = 0;
+  /* Where the kernel said the segment starts (payload kernel_sisr_say), when it said: WipEout 236 (8.40)
+   * and EVEREST 266 (13.20) got 0x80020023 at the computed place with nothing in use there. */
+  if (tgovr_hdr.sisr == 1 && tgovr_hdr.sisr_base && (s64)tgovr_hdr.sisr_base != base) {
+    LOG("mem: the kernel put this game's SISR segment at 0x%lx, not 0x%lx", (s64)tgovr_hdr.sisr_base, base);
+    base = (s64)tgovr_hdr.sisr_base;
+  } else if (tgovr_hdr.sisr == 2) {
+    LOG("mem: the kernel set up no SISR segment that it said for this game (looked for at 0x%lx)", base);
+  }
+  top = base + (s64)HIDDEN_DMEM, at = base;
   for (int i = 0; i < 8 && sceKernelDirectMemoryQuery(at, 1, q, sizeof q) == 0 && q[1] > at &&
                   q[0] < top; i++) {
     LOG("mem: in the extra segment: in use 0x%lx-0x%lx (%lu MB), type %ld", q[0], q[1],
@@ -225,6 +234,12 @@ static int reserve_hidden(size_t total, size_t size) {
   if (rc != 0 || mrc != 0) {
     if (rc == 0)
       sceKernelReleaseDirectMemory(phys, size);
+    /* what the kernel calls free in the segment: none (no segment there) or less than the reserve */
+    s64 fs = 0;
+    size_t fsz = 0;
+    int arc = sceKernelAvailableDirectMemorySize(base, top, 0x200000, &fs, &fsz);
+    LOG("mem: free in 0x%lx-0x%lx: -> 0x%x, %lu MB at 0x%lx", base, top, arc, arc == 0 ? fsz >> 20 : 0,
+        arc == 0 ? fs : 0);
     return -1;
   }
   g_res.va = va, g_res.phys = phys, g_res.size = size, g_res.total = total, g_res.hidden = 1;
@@ -339,6 +354,13 @@ static int keep_give(void) {
   return 1;
 }
 
+/* A request that fails as invalid fails on any console, and no room makes it work: RESIDENT EVIL 7 (report 326) asked
+ * for 0 KB (0x80020016, EINVAL), and the room-making below gave 96 MB of the reserve to the spare and the PS VR2 hold
+ * to the game for it; the game then took that room and PS VR2 found 4 MB ("no room for PS VR2, the game is left
+ * alone"). RE7 375 and DiRT Rally 84/85 made the same kind of request. */
+#define DMEM_EINVAL ((int)0x80020016)
+static int dmem_room_helps(int rc, size_t len) { return len != 0 && rc != DMEM_EINVAL; }
+
 /* the size a game is told for its direct memory */
 static size_t told_of(size_t real) {
   if (g_res.size && !g_res.hidden && real > g_res.size + RESERVE_HIDE)
@@ -392,7 +414,7 @@ int h_sceKernelAllocateDirectMemory(s64 start, s64 end, size_t len, size_t align
   static u32 nalloc;
   LOG_FIRST(nalloc, 48, "mem: game alloc %lu KB (0x%lx-0x%lx, align 0x%lx, type %d) -> 0x%x at 0x%lx",
             len >> 10, start, end, align, type, rc, rc == 0 && phys ? *phys : 0);
-  if (rc == 0 || !g_res.size)
+  if (rc == 0 || !g_res.size || !dmem_room_helps(rc, len))
     return rc;
   if (g_res.hidden && game_slot(start, end)) {
     if (log_slot_holder("allocation", start, end, len, rc) && keep_give())
@@ -443,7 +465,7 @@ int h_sceKernelMemoryPoolExpand(s64 start, s64 end, size_t len, size_t align, s6
   static u32 n;
   LOG_FIRST(n, 16, "mem: game pool expand %lu MB (0x%lx-0x%lx, align 0x%lx) -> 0x%x at 0x%lx",
             len >> 20, start, end, align, rc, rc == 0 && phys ? *phys : 0);
-  if (rc == 0 || !g_res.size)
+  if (rc == 0 || !g_res.size || !dmem_room_helps(rc, len))
     return rc;
   if (g_res.hidden && game_slot(start, end)) {
     if (log_slot_holder("pool", start, end, len, rc) && keep_give())
@@ -1131,6 +1153,25 @@ static void pace(u64 now) {
  * come in time isn't waited on after 30 misses in a row. */
 static void wait_label(const struct vr_frame *f) {
   static u32 misses, off;
+  /* Once not waited on: does a frame's label turn nonzero after it was used (it was drawn later than it went to
+   * the headset, a torn or old picture), or never? 17 titles stopped the wait, Mortal Blitz (report 301: "screen
+   * tearing and ghosting") among them, with nothing saying which. Every 10 s while frames go without waiting. */
+  static volatile u64 *prev;
+  static u32 used, late, ever;
+  static u64 since;
+  if (off && prev) {
+    used++;
+    if (*prev)
+      late++, ever = 1;
+  }
+  prev = f->label && !f->label_at_start ? f->label : 0;
+  if (off && used && now_us() - since >= 10000000) {
+    static u32 said;
+    if (said++ < 12)
+      LOG("vr2: %u frames went to the headset unwaited in 10 s; %u of them had their label written afterwards%s", used,
+          late, ever ? "" : " (none ever: the game doesn't write it per frame)");
+    used = late = 0, since = now_us();
+  }
   if (!f->label || f->label_at_start || off)
     return;
   u64 t0 = now_us();
@@ -1141,7 +1182,7 @@ static void wait_label(const struct vr_frame *f) {
     return;
   }
   if (++misses >= 30) {
-    off = 1;
+    off = 1, since = now_us();
     LOG("vr2: the game's frame labels aren't written within 12 ms (30 in a row): frames go without waiting");
   }
 }
@@ -1150,10 +1191,42 @@ static void wait_label(const struct vr_frame *f) {
 static struct {
   u32 handed, err, qfull;
 } g_stat;
+volatile u32 g_frames_again_pct;
 
 /* Every 10 s, the stats line both tracks log (core/gvr_stats.h): refreshes and which frames they
  * showed come from the flips (gen1.c). In half-rate mode every frame is meant to be shown twice,
  * so one repeat per shown frame is the design, not counted. */
+/* Psychonauts 214 ("it bounces when moving head", 60 frames a second, pacing clean): how far each frame's
+ * render pose was from the head when the frame went to Hmd2, and how old it was. Hmd2 reprojects from that
+ * pose, so a frame drawn at an old or a wrong pose is the picture moving against the head. */
+static struct {
+  u32 n;
+  float sum_deg, max_deg;
+  u64 sum_age, max_age;
+} g_pose_err;
+
+static void pose_err_add(const float rot[4], u64 render_time) {
+  float hp[3], hq[4];
+  if (!vr2_head_pose(0, hp, hq))
+    return;
+  float d = rot[0] * hq[0] + rot[1] * hq[1] + rot[2] * hq[2] + rot[3] * hq[3];
+  if (d < 0)
+    d = -d;
+  if (d > 1)
+    d = 1;
+  /* 2 acos(d) in degrees, without libm: 2 sqrt(2 (1 - d)) for the small angles this is about (sqrtss) */
+  float x = 2.0f * (1.0f - d);
+  float deg = 2.0f * __builtin_sqrtf(x > 0 ? x : 0) * 57.2957795f;
+  u64 now = now_us(), age = render_time && now > render_time ? now - render_time : 0;
+  g_pose_err.n++;
+  g_pose_err.sum_deg += deg;
+  if (deg > g_pose_err.max_deg)
+    g_pose_err.max_deg = deg;
+  g_pose_err.sum_age += age;
+  if (age > g_pose_err.max_age)
+    g_pose_err.max_age = age;
+}
+
 static void stats_line(u64 now) {
   static u64 t0;
   static u32 r0, s0, a0, h0, e0, q0;
@@ -1172,12 +1245,21 @@ static void stats_line(u64 now) {
     st.refreshes = r - r0;
     st.handed = handed;
     st.again = again;
+    g_frames_again_pct = st.refreshes ? again * 100 / st.refreshes : 0;
     st.never = handed > shown ? handed - shown : 0;
     st.qfull = g_stat.qfull - q0;
     st.err = g_stat.err - e0;
     char line[192];
     gvr_stats_format(line, sizeof line, &st);
     LOG("%s", line);
+    if (g_pose_err.n) {
+      LOG("vr2: frames' render poses against the head as they went to Hmd2: %u frames, %u.%u deg apart on "
+          "average, %u.%u at most; %lu ms old on average, %lu at most", g_pose_err.n,
+          (u32)(g_pose_err.sum_deg / g_pose_err.n), (u32)(g_pose_err.sum_deg * 10 / g_pose_err.n) % 10,
+          (u32)g_pose_err.max_deg, (u32)(g_pose_err.max_deg * 10) % 10,
+          (unsigned long)(g_pose_err.sum_age / g_pose_err.n / 1000), (unsigned long)(g_pose_err.max_age / 1000));
+      memset(&g_pose_err, 0, sizeof g_pose_err);
+    }
   }
   t0 = now, r0 = r, s0 = s, a0 = a, h0 = g_stat.handed, e0 = g_stat.err, q0 = g_stat.qfull;
 }
@@ -1205,6 +1287,7 @@ static int submit_frame(u64 frame, int b, const struct vr_frame *f, const struct
     vr_game_to_tracker(&seat, pos, rot);
   } else {
     vr_game_to_tracker(&f->render_pose, pos, rot);
+    pose_err_add(rot, f->render_time);
   }
   /* Hmd2's layer type 0x10, as Horizon Call of the Mountain fills it */
   memset(lp, 0, 0x148);
@@ -1337,6 +1420,22 @@ static void game_loop(void) {
      * to send a frame again, and one that pauses its frames while it loads 10 s, so the headset
      * doesn't drop out of VR mode in between (it shows the last frame, as PS VR did). */
     u64 lf = g_vr.last_frame_us, t = now_us(); /* now may be older than the game's last frame */
+    /* An earlier look, once per stop: Déraciné (380) froze 2 s after a position reset and the player closed
+     * it 8.5 s later, before the 10 s list below; whether the headset still refreshes tells a game that
+     * stopped from a GPU that did (its refreshes stopped there: "vblank: on the clock"). */
+    static u64 early_for, seen_lf;
+    static u32 refreshes_at_lf;
+    if (lf != seen_lf) { /* the game's newest frame: the headset's refresh count then */
+      seen_lf = lf;
+      refreshes_at_lf = gen1_refreshes();
+    }
+    if (g_vr_mode && g_vr.vr_active && t > lf && t - lf > 4000000u && early_for != lf) {
+      early_for = lf;
+      u32 since = gen1_refreshes() - refreshes_at_lf; /* ~360-480 in 4 s while the headset refreshes */
+      LOG("vr2: no frame from the game for 4 s; the headset refreshed %u times since (%s)", since,
+          since > 100 ? "it still runs: the game stopped" : "it stopped too: the GPU or the headset's output");
+      waitprof_stalls(500000, "no frame from the game for 4 s");
+    }
     if (g_vr_mode && t > lf && t - lf > (g_vr.vr_active ? 10000000u : 3000000u)) {
       /* where the game's threads are when its frames stop, and again if it stays silent: a game
        * that died here (Squadrons' first menu, report 33) left nothing else to go on */

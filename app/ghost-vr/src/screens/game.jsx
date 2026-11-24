@@ -22,11 +22,12 @@ import {uevrPack} from '../data/uevr.js';
 import {STEP_LABEL, enqueue, cancel, getJobs, subscribeJobs} from '../data/jobs.js';
 import {launch} from '../data/launch.js';
 import {isFavourite, note, prefs, setPref, subscribe, toggleFavourite, isSwapped, toggleSwapped, sentReports, rememberReport, forgetReport} from '../data/state.js';
-import {writeGameProfiles} from '../data/tgovr.js';
+import {handsOn, setHands, writeGameProfiles} from '../data/tgovr.js';
 import {modSetFor, modState, setMods} from '../data/titlemods.js';
 import {steamState, subscribeSteam} from '../data/steam.js';
 import {metaState, subscribeMeta} from '../data/meta.js';
 import {sendWorks, sentWorks, subscribeWorks} from '../data/works.js';
+import {answered} from '../data/confirm.js';
 import {drives, preferredDrive} from '../data/drives.js';
 import {ALWAYS_SENT, INSTALL_PROBLEM, LOG_ABOUT, PROBLEMS, REPORTS_PAGE, collectLogs, deleteReport, ebootInfo, lastRun, sendReport} from '../data/reports.js';
 import {showToast} from '../app/events.js';
@@ -104,6 +105,10 @@ const GUIDE = {
 // A PS VR game that found its DualShock 4 by the light bar, through the PS Camera.
 const HANDS = 'Hand tracking: where PS VR’s camera followed the DualShock 4’s light bar, the PS VR2 headset’s own cameras follow your hands and put the controller in them.';
 const HANDS_PLAY = 'When the game shows the controller in VR, hold it in both hands in front of you: the headset finds your hands and the controller follows them.';
+// Off (the default: a few other games took the console down starting it), the controller hangs in front of the
+// head and turns by its own motion sensors, whose heading drifts: Statik's player (report 393) recentred every
+// two minutes and called it "controller and head position quickly decalibrate".
+const HANDS_OFF = 'Hand tracking is off, so the controller stays in front of you and its heading drifts. Turn it on below. It starts off because a few other games crashed with it.';
 const guideFor = game => (GUIDE[game.t] && game.f?.includes('h')
   ? {...GUIDE[game.t], play: [...GUIDE[game.t].play, HANDS_PLAY]}
   : GUIDE[game.t]) || (game.t === 'other' ? null
@@ -299,6 +304,44 @@ function PlayGuide({game, color, how, where}) {
   );
 }
 
+/** "Did it work?": the game got a fix in `since` and was played since the app last started (data/confirm.js). It
+ * works confirms the fix on /gvr; Still broken goes to Report a problem with this run's logs. Asked once a version. */
+function ConfirmDialog({game, since, color, onClose, onBroken}) {
+  const [sending, setSending] = useState(false);
+  const done = useCallback(() => { answered(game.k); onClose(); }, [game, onClose]);
+  const works = useCallback(async () => {
+    if (sending) return;
+    setSending(true);
+    try {
+      await sendWorks(game);
+      answered(game.k);
+      showToast(`Thanks. The fix for ${game.n} counts as working now.`);
+      onClose();
+    } catch (error) {
+      setSending(false);
+      showToast(error.message, {error: true});
+    }
+  }, [game, onClose, sending]);
+  const broken = useCallback(() => { answered(game.k); onBroken(); }, [game, onBroken]);
+  return (
+    <Dialog focusKey="confirm-dialog" title="Did it work?" color={color} onClose={done}>
+      <Text className="font-inter text-[16px] leading-[24px] text-soft">
+        {`${game.n} got a fix in Ghost VR ${since}, and you just played it.`}
+      </Text>
+      <Text className="font-inter text-[16px] leading-[24px] text-soft">
+        If it plays properly now, say so and the fix counts as working for everyone. If not, send a report with this run's log so it gets looked at again.
+      </Text>
+      <View className="h-[4px]" />
+      <View className="flex-row gap-[12px]">
+        <Button focusKey="confirm-later" icon="close" label="Not now" onPress={done} />
+        <Button focusKey="confirm-broken" icon="warning" label="Still broken" onPress={broken} />
+        <Button focusKey="confirm-works" primary color={color} icon="check" label={sending ? 'Sending…' : 'It works'} autoFocus
+          onPress={works} disabled={sending} />
+      </View>
+    </Dialog>
+  );
+}
+
 /** The warning before It works: one press puts the game in everyone's Community tested list, so it has to be true. */
 function WorksDialog({game, color, onClose}) {
   const [sending, setSending] = useState(false);
@@ -378,6 +421,9 @@ export function GameScreen({params, hide, covered}) {
   const [asking, setAsking] = useState(false);
   const closeAsking = useCallback(() => setAsking(false), []);
   const [reporting, setReporting] = useState(false);
+  const [confirming, setConfirming] = useState(params.confirm || '');
+  const closeConfirming = useCallback(() => setConfirming(''), []);
+  const brokenConfirming = useCallback(() => { setConfirming(''); setReporting(true); }, []);
   const [unreporting, setUnreporting] = useState(0);
   const closeUnreporting = useCallback(() => setUnreporting(0), []);
   const closeReporting = useCallback(() => setReporting(false), []);
@@ -398,6 +444,7 @@ export function GameScreen({params, hide, covered}) {
   const ended = useMemo(() => (game && game.t !== 'psvr' && !job ? (() => { try { return lastRun(game); } catch { return null; } })() : null), [game, job]);
 
   const [sure, setSure] = useState(false);
+  const [hands, setHandsState] = useState(() => { try { return handsOn(); } catch { return false; } });
   const play = useCallback(async () => {
     try {
       const online = await launch(game);
@@ -525,6 +572,17 @@ export function GameScreen({params, hide, covered}) {
         showToast(on ? `Left and right swap in ${game.n} from its next start` : `Left and right go back to usual in ${game.n} from its next start`);
       }} />);
   }
+  // A light-bar game (catalog f: h): the one setting that puts the controller in the player's hands, here where
+  // the player looks, as well as in Settings (report 393).
+  if (info && !job && game.t === 'psvr' && game.f?.includes('h')) {
+    buttons.push(<Button key="hands" focusKey="act-hands" icon="person" label={hands ? 'Hand tracking: on' : 'Hand tracking: off'}
+      onPress={() => {
+        let on;
+        try { on = setHands(!hands); } catch (error) { showToast(error.message, {error: true}); return; }
+        setHandsState(on);
+        showToast(on ? 'Hand tracking on from the next PS VR game you start' : 'Hand tracking off');
+      }} />);
+  }
   for (const version of familyOf(game).filter(other => other !== game)) {
     buttons.push(<Button key={version.k} focusKey={`act-${version.k}`} icon={installInfo(version) ? 'ps5' : 'layers'}
       label={`${PLATFORM[version.t] || 'PC'} version`} onPress={() => nav.replace('game', {key: version.k, exact: true})} />);
@@ -610,6 +668,7 @@ export function GameScreen({params, hide, covered}) {
               {`VR mod: ${game.x.map(([name, author]) => (author ? `${name} by ${author}` : name)).join(', ')}`}
             </Text> : null}
             {game.f?.includes('h') ? <Text numberOfLines={3} className="font-semi text-[15px]" style={{color: type.color}}>{HANDS}</Text> : null}
+            {game.f?.includes('h') && game.t === 'psvr' && !hands ? <Text numberOfLines={3} className="font-mid text-[15px] text-warn">{HANDS_OFF}</Text> : null}
             <View className="h-[6px]" />
             {job ? <JobPanel job={job} color={type.color} /> : null}
             {!job && failed && failed.error !== 'Cancelled' ? (
@@ -639,6 +698,8 @@ export function GameScreen({params, hide, covered}) {
           <Hints items={[['cross', 'Select'], ['square', 'Favourite'], ['circle', 'Back']]} />
         </View>
         {asking ? <WorksDialog game={game} color={type.color} onClose={closeAsking} /> : null}
+        {confirming && !reporting ? <ConfirmDialog game={game} since={confirming} color={type.color} onClose={closeConfirming}
+          onBroken={brokenConfirming} /> : null}
         {showcasing ? <ShowcasePanel game={game} onClose={closeShowcase} /> : null}
         {streamHelp ? <StreamDialog game={game} color={type.color} onClose={closeStreamHelp} /> : null}
         {reporting ? <ReportDialog game={game} failed={info ? null : failed} color={type.color} onClose={closeReporting} /> : null}

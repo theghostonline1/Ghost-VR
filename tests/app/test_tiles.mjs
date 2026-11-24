@@ -35,6 +35,12 @@ const entrySrc = readFileSync(join(source, 'entry.js'), 'utf8');
 const homeAt = entrySrc.indexOf('export function programHome');
 const programHomeSrc = "const folderOf = path => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');\n"
   + entrySrc.slice(homeAt, entrySrc.indexOf('\n}\n', homeAt) + 3).replace('export function', 'function') + '\n';
+// the real addonFor / addonLines (entry.js), for refreshAddon
+const legacyAt = entrySrc.indexOf('export const onLegacyReframework');
+const linesAt = entrySrc.indexOf('export function addonLines');
+const addonSrc = "const clean = value => String(value ?? '').replace(/[\\r\\n]+/g, ' ').trim();\n"
+  + entrySrc.slice(legacyAt, entrySrc.indexOf('\n', entrySrc.indexOf('export const addonFor')) + 1).replaceAll('export const', 'const')
+  + entrySrc.slice(linesAt, entrySrc.indexOf('\n}\n', linesAt) + 3).replace('export function', 'function') + '\n';
 writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'utf8')
   .replace("import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';",
     "const {FileSystem, Http} = globalThis.__gv, Archives = {}, Downloads = {}, Platform = {OS: 'ps5'};")
@@ -42,8 +48,9 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {typeOf} from '../theme.js';", 'const typeOf = () => ({color: "#8a8f9c"});')
   .replace("import {DATA_DIR, note, prefs} from './state.js';", "const DATA_DIR = '/data/ghostvr', note = text => globalThis.__gv.notes.push(text), prefs = {};")
   .replace("import {isOnline, sweepOnline} from './steamonline.js';", 'const isOnline = () => false, sweepOnline = () => [];')
-  .replace("import {makeEntry, entryIni, paramJson, withSteamOnline, gameData, programHome, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,\n  DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV} from './entry.js';",
-    programHomeSrc + "const makeEntry = null, entryIni = null, paramJson = null, withSteamOnline = entry => entry, gameData = () => ({}), OLD_WINEDEBUG = ['err+all,+loaddll'], WINEDEBUG = 'err+all,+loaddll,+dialog,+msgbox', OVERRIDES_ADDED = ['vulkan-1=b'], SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']}, RUNTIME = {refw: 'pw020', quest: 'kit012', default: 'kit020'}, VENTURE = 'venture-0201', VENTURE_EXE = 'venture-runtime.exe', DXVK_CONF = 'dxvk.allowMemoryOvercommit = True\\ndxgi.maxDeviceMemory = 4096\\n', DXVK_ENV = 'DXVK_CONFIG_FILE=Z:/data/ghostvr/dxvk.conf', OLD_DXVK_ENV = 'DXVK_CONFIG=dxvk.allowMemoryOvercommit=True';")
+  .replace("import {lastRunEnd} from './reports.js';", 'const lastRunEnd = tile => globalThis.__gv.runEnd?.[tile] ?? null;')
+  .replace("import {makeEntry, entryIni, paramJson, withSteamOnline, gameData, programHome, addonFor, addonLines, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,\n  DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV} from './entry.js';",
+    programHomeSrc + addonSrc + "const makeEntry = null, entryIni = null, paramJson = null, withSteamOnline = entry => entry, gameData = key => globalThis.__gv.gamedata?.[key] || {}, OLD_WINEDEBUG = ['err+all,+loaddll'], WINEDEBUG = 'err+all,+loaddll,+dialog,+msgbox', OVERRIDES_ADDED = ['vulkan-1=b'], SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']}, RUNTIME = {refw: 'pw020', quest: 'kit012', default: 'kit020'}, VENTURE = 'venture-0201', VENTURE_EXE = 'venture-runtime.exe', DXVK_CONF = 'dxvk.allowMemoryOvercommit = True\\ndxgi.maxDeviceMemory = 4096\\n', DXVK_ENV = 'DXVK_CONFIG_FILE=Z:/data/ghostvr/dxvk.conf', OLD_DXVK_ENV = 'DXVK_CONFIG=dxvk.allowMemoryOvercommit=True';")
   .replace("import {tool} from './engine.js';", 'const tool = async (name, args) => { globalThis.__gv.tools.push([name, args]); };')
   .replace("import {gameBySteam, gameByKey} from '../catalog/index.js';", 'const gameBySteam = () => null; const gameByKey = () => null;')
   .replace("import {UEVR_PROFILE, withTopSettings} from './uevr.js';", "const UEVR_PROFILE = 'uevr-profile', withTopSettings = x => x;")
@@ -51,7 +58,7 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {pictureScale, withPictureScale} from './picture.js';", 'const pictureScale = () => null, withPictureScale = x => x;')
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {runtimes: {kit020: [], pw020: []}};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {UNIX_FIXES, registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, refreshProgramHome, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, placeCaptureHelper, CAPTURE_DIR} = await import(join(temp, 'tiles.mjs'));
+const {SHADOWMOUNT_DOWN, UNIX_FIXES, registration, freeTitle, listTilesInIndex, refreshWinedebug, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, refreshProgramHome, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, placeCaptureHelper, CAPTURE_DIR} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -95,6 +102,19 @@ expect('old class winedebug refreshed, a hand-set one kept', refreshWinedebug().
   files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes('winedebug = err+all,+loaddll,+dialog,+msgbox\nargs') &&
   files.get('/data/ghostvr/games/FAKE79001/entry.ini').includes('+relay'));
 expect('and only once', refreshWinedebug().length === 0);
+// DOOM VFR 408: Wine ended the last run on an unhandled exception: the next launch carries Wine's exception trace;
+// a hand-set winedebug is never touched; a clean run after it takes the trace off.
+globalThis.__gv.runEnd = {FAKE79000: 'unhandled', FAKE79001: 'unhandled'};
+expect('unhandled exception: the next launch traces exceptions, a hand-set one kept', refreshWinedebug().join() === 'FAKE79000' &&
+  files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes(`winedebug = err+all,+loaddll,+dialog,+msgbox${SEH_TRACE}\n`) &&
+  files.get('/data/ghostvr/games/FAKE79001/entry.ini').includes('winedebug = err+all,+loaddll,+relay\n'));
+expect('still unhandled: left as it is', refreshWinedebug().length === 0);
+globalThis.__gv.runEnd = {FAKE79000: null};
+expect('no finished run: left as it is', refreshWinedebug().length === 0);
+globalThis.__gv.runEnd = {FAKE79000: 'clean'};
+expect('a clean run: the trace comes off', refreshWinedebug().join() === 'FAKE79000' &&
+  files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes('winedebug = err+all,+loaddll,+dialog,+msgbox\n'));
+globalThis.__gv.runEnd = {};
 
 // Reports 189/192 (HL:A out of memory on kit020): DXVK's options come from dxvk.conf, with the card named 4 GB;
 // old tiles' DXVK_CONFIG line is swapped for the file's, a hand-set DXVK line stays.
@@ -293,6 +313,13 @@ expect('winebus: a runtime without one, nothing', unixFixFor(stage, '/data/ghost
 // The resolution view's switch: /data/ghostvr/osd, which PS5XR and TGOVR look for.
 expect('resolution view on: the flag file', setOsd(true) === true && files.has('/data/ghostvr/osd') && osdOn());
 expect('and off', setOsd(false) === false && !files.has('/data/ghostvr/osd'));
+// Rumble in games (report 405): the percent TGOVR and PS5XR read (core/rumble.h); 100 = no file, the game's own
+expect('rumble: no file is the game\'s own strength', rumbleStrength() === 100);
+expect('rumble: presses step 100, 75, 50, 25, off, 100', [100, 75, 50, 25, 0].map(nextRumble).join() === '75,50,25,0,100');
+expect('rumble 50: the file holds 50', setRumbleStrength(50) === 50 && files.get('/data/ghostvr/rumble.txt') === '50\n');
+expect('rumble off: 0, not the default', setRumbleStrength(0) === 0 && files.get('/data/ghostvr/rumble.txt') === '0\n');
+expect('rumble back to 100: the file goes', setRumbleStrength(100) === 100 && !files.has('/data/ghostvr/rumble.txt'));
+expect('rumble set by hand to 60: the next press is 100', nextRumble(60) === 100);
 // Stream to headset: the capture helper goes into Payload Manager's folder when a tile streams
 {
   const stage = '/stage';
@@ -325,5 +352,54 @@ const re2Ini = files.get('/data/ghostvr/games/FAKE79004/entry.ini');
 expect('RE Engine tile a level down: dir, exe, steam_dir rewritten', moved.join() === 'FAKE79004' && re2Ini.includes('dir = /mnt/usb0/pcvr/RE2/RESIDENT EVIL 2 DX12\n')
   && re2Ini.includes('exe = re2.exe\n') && re2Ini.includes('steam_dir = \n') && files.get('/data/ghostvr/games/FAKE79001/entry.ini').includes('dir = /data/pcvr/HLA\n'));
 expect('and only once', refreshProgramHome(['FAKE79004']).length === 0);
+// Report 364: RE7 VR Reloaded out of a tile whose REFramework is the stable release's TDB49 build, back with the nightly;
+// other sections stay, a game with no add-on is left alone
+{
+  const addon = {dir: 'pcvr/RE7-Reloaded', mark: 'reframework/autorun/re7_vr_reload.lua', name: 'RE7 VR Reloaded', kit: 're7-reloaded'};
+  globalThis.__gv.gamedata = {'steam:418370': {addon}};
+  const ini = '[game]\nid = FAKE79000\ndir = /mnt/usb1/RE7\nexe = re7.exe\nmethod = refw\nruntime = pw020\n\n[env]\nA=1\n\n[settings]\n\n[addon]\ndir = pcvr/RE7-Reloaded\nmark = reframework/autorun/re7_vr_reload.lua\nname = RE7 VR Reloaded\nkit = re7-reloaded\n\n[helper]\nprogram = x\n';
+  files.set('/data/ghostvr/games/FAKE79000/entry.ini', ini);
+  files.set('/data/ghostvr/games/FAKE79000/game.json', JSON.stringify({key: 'steam:418370', method: 'refw', version: 'v1.5.9.1 RE7_TDB49.zip'}));
+  files.set('/data/ghostvr/games/FAKE79001/game.json', JSON.stringify({key: 'steam:546560', method: 'openvr'}));
+  // the game's folder is on a USB drive that isn't there: nothing changes yet
+  expect('add-on: game folder missing, [addon] kept for later', refreshAddon(['FAKE79000']).length === 0
+    && files.get('/data/ghostvr/games/FAKE79000/entry.ini') === ini);
+  dirs.set('/mnt/usb1/RE7', []);
+  const put = ['reframework/autorun/re7_vr_reload.lua', 'reframework/autorun/re7_vr_holster.lua', 'reframework/data/re7_vr/re7_vr_holster.json', 'reframework/plugins/x.dll'];
+  for (const rel of put) files.set(`/mnt/usb1/RE7/${rel}`, 'mod');
+  files.set('/mnt/usb1/RE7/reframework/autorun/ps5vr_settings.lua', 'ours');
+  files.set('/mnt/usb1/RE7/pcvr-addon-files.txt', `${put.join('\n')}\n`);
+  files.set('/data/ghostvr/runtime/pw020/pcvr/addons/re7-reloaded/rules', '# x\ntake reframework\nskip reframework/plugins/assets\nkeep reframework/data\n');
+  const off = refreshAddon(['FAKE79000', 'FAKE79001']);
+  const offIni = files.get('/data/ghostvr/games/FAKE79000/entry.ini');
+  expect('RE7 on TDB49: [addon] out (364)', off.join() === 'FAKE79000 off' && !offIni.includes('[addon]') && !offIni.includes('re7-reloaded')
+    && offIni.includes('[env]\nA=1\n') && offIni.includes('[settings]\n\n[helper]\nprogram = x\n'));
+  expect('RE7 on TDB49: the add-on\'s files out, its settings and ours stay', !files.has('/mnt/usb1/RE7/reframework/autorun/re7_vr_reload.lua')
+    && !files.has('/mnt/usb1/RE7/reframework/autorun/re7_vr_holster.lua') && !files.has('/mnt/usb1/RE7/reframework/plugins/x.dll')
+    && files.has('/mnt/usb1/RE7/reframework/data/re7_vr/re7_vr_holster.json') && files.has('/mnt/usb1/RE7/reframework/autorun/ps5vr_settings.lua')
+    && !files.has('/mnt/usb1/RE7/pcvr-addon-files.txt'));
+  expect('add-on: once', refreshAddon(['FAKE79000']).length === 0);
+  files.set('/data/ghostvr/games/FAKE79000/game.json', JSON.stringify({key: 'steam:418370', method: 'refw', version: 'nightly-01143'}));
+  const on = refreshAddon(['FAKE79000']);
+  const onIni = files.get('/data/ghostvr/games/FAKE79000/entry.ini');
+  expect('RE7 back on the nightly: [addon] again', on.join() === 'FAKE79000 on' && onIni.endsWith('\n[addon]\ndir = pcvr/RE7-Reloaded\nmark = reframework/autorun/re7_vr_reload.lua\nname = RE7 VR Reloaded\nkit = re7-reloaded\n'));
+  expect('a game with no add-on is left alone', !files.get('/data/ghostvr/games/FAKE79001/entry.ini').includes('[addon]'));
+  delete globalThis.__gv.gamedata;
+}
+// 1.0.10: the fix lays the kit's UEVR loader over the version.dll install.js put beside a UEVR game's program
+files.set('/mnt/usb1/Returnal/Returnal/Binaries/Win64/version.dll', 'old loader');
+files.set('/mnt/usb1/Stray/version.dll', 'old loader');
+expect('UEVR loader: where install put it, a level down or at the top', uevrLoaderDirs({dir: '/mnt/usb1/Returnal', uevr: ['Returnal/Binaries/Win64']}).join() === '/mnt/usb1/Returnal/Returnal/Binaries/Win64'
+  && uevrLoaderDirs({dir: '/mnt/usb1/Stray', uevr: ['']}).join() === '/mnt/usb1/Stray');
+expect('UEVR loader: no version.dll there, nothing laid', uevrLoaderDirs({dir: '/mnt/usb1/Gone', uevr: ['']}).length === 0 && uevrLoaderDirs({dir: '/x', uevr: []}).length === 0);
+// Half-Life: Alyx 412: ShadowMount+ not running, the install failed on "Could not connect to server"
+{
+  const before = globalThis.__gv.Http.request;
+  globalThis.__gv.Http.request = async () => { throw new Error('Http.request: Could not connect to server'); };
+  let said = '';
+  try { await registration('FAKE79002'); } catch (error) { said = error.message; }
+  expect('ShadowMount+ not running: the player is told to load it', said === SHADOWMOUNT_DOWN && said.includes('Payload Manager'));
+  globalThis.__gv.Http.request = before;
+}
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

@@ -112,6 +112,20 @@ export function programHome(method, dir, exe, steamDir, launcher) {
   return {dir: `${dir}/${folder}`, exe: exe.slice(folder.length + 1), steam_dir: inside};
 }
 
+/** The game's add-on (gamedata addon), unless REFramework there is the stable release's build for an older type
+ * database (install.js legacyReframework, version "<tag> RE7_TDB49.zip"): RE7 VR Reloaded is made for the game's
+ * current build and REFramework's nightly. On a TDB49 copy its scripts logged "missing method
+ * PlayerGun.reload(Inventory)" and "Invalid number of arguments ... via.murmur_hash.calc32", and RE7 crashed 16 s
+ * into a new game inside a function REFramework had hooked for it (report 364: c0000005 at re7.exe+0x245ae9d,
+ * RCX 0, DINPUT8.dll+0x697b5 in the stack). With no [addon] the shell takes the add-on's files out again. */
+export const onLegacyReframework = version => /_TDB\d+\.zip$/i.test(String(version || ''));
+export const addonFor = (data, version) => (data?.addon && !onLegacyReframework(version) ? data.addon : null);
+
+/** The [addon] section's lines for an entry.ini, or none. */
+export function addonLines(addon) {
+  return addon ? ['', '[addon]', ...['dir', 'mark', 'name', 'kit'].map(key => `${key} = ${clean(addon[key])}`)] : [];
+}
+
 /** One game's entry from what the install found: dir, exe, method, source, tile. */
 export function makeEntry(game, found, runtimes = '/data/ghostvr/runtime') {
   const data = gameData(game.k);
@@ -137,7 +151,7 @@ export function makeEntry(game, found, runtimes = '/data/ghostvr/runtime') {
     dlc_prefix: data.dlc_prefix || '',
     env: [...COMMON_ENV, ...klass.env, ...(data.env || [])],
     settings: [...klass.settings, ...(data.settings || [])],
-    addon: data.addon || null,
+    addon: addonFor(data, found.version),
   };
   const home = !quest && programHome(entry.method, entry.dir, entry.exe, entry.steam_dir, entry.launcher);
   if (home) Object.assign(entry, home);
@@ -180,10 +194,7 @@ export function entryIni(entry) {
   if (entry.steam) lines.push(`steam = ${clean(entry.steam)}`);
   lines.push('', '[env]', ...entry.env.map(clean));
   lines.push('', '[settings]', ...entry.settings.map(clean));
-  if (entry.addon) {
-    lines.push('', '[addon]');
-    for (const key of ['dir', 'mark', 'name', 'kit']) lines.push(`${key} = ${clean(entry.addon[key])}`);
-  }
+  lines.push(...addonLines(entry.addon));
   if (entry.helper) {
     lines.push('', '[helper]');
     for (const key of ['program', 'ready', 'wait']) lines.push(`${key} = ${clean(entry.helper[key])}`);

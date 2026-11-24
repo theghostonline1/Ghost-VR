@@ -87,11 +87,20 @@ struct agent_header {
   /* written by the injector: this title's mod files are mounted at /tgovr_mods (OUT_DIR/mods/
    * <TITLEID>, payload mount_mods): mods.c opens a copy there in place of the game's file */
   u32 mods;
+  /* written by the injector: the Sense rumble strength the player chose (core/rumble.h: 1 + percent, 0 = not
+   * set = full), /data/ghostvr/rumble.txt */
+  u32 rumble;
+  /* written by the injector: the game's launch read in the kernel log (payload kernel_sisr_say): 1 = the
+   * kernel said where its SISR segment starts (sisr_base), 2 = it said nothing of one, 0 = not read */
+  u32 sisr;
+  u64 sisr_base;
 };
 _Static_assert(__builtin_offsetof(struct agent_header, ue4_value) == 120, "agent header");
 _Static_assert(__builtin_offsetof(struct agent_header, osd) == 152, "agent header");
 _Static_assert(__builtin_offsetof(struct agent_header, hands) == 160, "agent header");
 _Static_assert(__builtin_offsetof(struct agent_header, mods) == 164, "agent header");
+_Static_assert(__builtin_offsetof(struct agent_header, rumble) == 168, "agent header");
+_Static_assert(__builtin_offsetof(struct agent_header, sisr_base) == 176, "agent header");
 extern struct agent_header tgovr_hdr; /* core.c */
 
 /* per-title behaviour (payload/profiles.c) */
@@ -119,6 +128,10 @@ extern struct agent_header tgovr_hdr; /* core.c */
 /* The Move's pose turned up by the hand angle (vr.c): the Sense controller's pose points 32 degrees below the hand
  * holding it (PS5XR's grip_pitch, measured in Half-Life: Alyx). Beat Saber's sabers pointed down (report 338). */
 #define PROFILE_MOVE_HAND_ANGLE 0x100000
+/* Hand tracking never starts in this title, whatever the player chose: its start took the console down (hand.c:
+ * Spice and Wolf 77, DOOM 3 VR 409 and the Discord report of a console left needing safe mode, Keep Talking and
+ * Richie's Plank 104/105) */
+#define PROFILE_NO_HANDS 0x200000
 u32 vr_profile(void);
 
 struct size_align {

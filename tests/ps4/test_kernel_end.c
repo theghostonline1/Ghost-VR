@@ -117,6 +117,39 @@ int main(void) {
   ngot = 0;
   CHECK(kernel_end_lines(one, strlen(one), 7, NULL, 300, collect, NULL) == 1 && has("exit_value=3."));
 
+  /* SISR: the segment's start as the kernel said it at the game's launch (lines as Astro Bot's launch on
+   * our console printed them, run43.log.klog 10-17), another launch's lines after it left out, and a
+   * launch that said none */
+  {
+    char sisr[] =
+        "[KERNEL] INFO: unlinked SISR shared memory: 0\n"
+        "[KERNEL] INFO: enable SISR memory\n"
+        "<118>[Syscore App] processSpawn(pid, 0x6018, 0x160186f0, appParam, processParam, 1, 1, 1, param, debug, 0)\n"
+        "<118>[Syscore App] new pid=0x41f[Syscore App] attributeExe= 0\n"
+        "[KERNEL] INFO: DMEM size is increased to 0x170000000 for SISR DMEM\n"
+        "<118>[AppMgr Trace]: New Process, pid=0x41f, created.\n"
+        "[KERNEL] INFO: SISR shared memory was allocated\n"
+        "[KERNEL] INFO: SISR DMEM starts from 0x4164000000 cnt 1\n"
+        "<118>[Syscore App] new pid=0x41f0[Syscore App] attributeExe= 0\n"
+        "[KERNEL] INFO: SISR DMEM starts from 0x4199000000 cnt 1\n"
+        "<118>[Syscore App] new pid=0x420[Syscore App] attributeExe= 0\n"
+        "<118>[AppMgr Trace]: New Process, pid=0x420, created.\n";
+    char again[sizeof sisr];
+    memcpy(again, sisr, sizeof sisr);
+    unsigned long long base = 1;
+    ngot = 0;
+    CHECK(kernel_sisr_lines(sisr, strlen(sisr), 0x41f, &base, 8, collect, NULL) == 1);
+    CHECK(base == 0x4164000000ull);
+    CHECK(has("enable SISR memory") && has("DMEM size is increased to 0x170000000") && has("starts from 0x4164000000"));
+    CHECK(!has("0x4199000000")); /* pid 0x41f0's launch, not 0x41f's */
+    base = 1;
+    ngot = 0;
+    memcpy(sisr, again, sizeof sisr);
+    CHECK(kernel_sisr_lines(sisr, strlen(sisr), 0x420, &base, 8, collect, NULL) == 1 && base == 0);
+    memcpy(sisr, again, sizeof sisr);
+    CHECK(kernel_sisr_lines(sisr, strlen(sisr), 0x999, &base, 8, collect, NULL) == 0 && base == 0);
+  }
+
   free(text);
   free(copy);
   printf("%s kernel_end\n", failures ? "FAILED" : "ok");

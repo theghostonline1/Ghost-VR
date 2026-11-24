@@ -16,6 +16,7 @@ typedef struct {
     float last_tan[2][4];
     int submits, repeats;
     uint64_t late;       /* reported as psvr2_stats.late (tests set it) */
+    uint64_t dmem_largest; /* psvr2_direct_largest_free (tests set it; 0 = unknown) */
     uint64_t gpu_us;     /* the last psvr2_note_gpu */
     warp_axis warp[2][2]; /* the last psvr2_set_warp */
     psvr2_controller ctl[2]; /* what psvr2_get_controller reports (left, right) */

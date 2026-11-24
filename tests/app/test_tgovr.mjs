@@ -32,7 +32,7 @@ const files = {
   'catalog.mjs': "export const VERSIONS = globalThis.__gvVersions, isPs4 = game => game.t === 'psvr';",
   'console.mjs': 'export const ON_CONSOLE = false;',
   'entry.mjs': 'export const gameData = key => globalThis.__gvData(key);',
-  'state.mjs': 'export const note = text => globalThis.__gvNotes.push(text), isSwapped = key => globalThis.__gvSwapped.has(key), prefs = globalThis.__gvPrefs, setPref = (k, v) => { globalThis.__gvPrefs[k] = v; };',
+  'state.mjs': 'export const note = text => globalThis.__gvNotes.push(text), isSwapped = key => globalThis.__gvSwapped.has(key), prefs = globalThis.__gvPrefs, setPref = (k, v) => { globalThis.__gvPrefs[k] = v; }, getState = () => ({prefs: globalThis.__gvPrefs}), toggleSwapped = key => { const s = globalThis.__gvSwapped; if (s.has(key)) s.delete(key); else s.add(key); return s.has(key); };',
 };
 for (const [name, text] of Object.entries(files)) writeFileSync(join(stubs, name), text);
 const url = name => pathToFileURL(join(stubs, name)).href;
@@ -41,9 +41,10 @@ const code = readFileSync(join(app, 'data/tgovr.js'), 'utf8')
   .replace("'../catalog/index.js'", `'${url('catalog.mjs')}'`)
   .replace("'./console.js'", `'${url('console.mjs')}'`)
   .replace("'./entry.js'", `'${url('entry.mjs')}'`)
-  .replace("'./state.js'", `'${url('state.mjs')}'`);
+  .replace("'./state.js'", `'${url('state.mjs')}'`)
+  .replace("import TGOVR_BUILD from './tgovr_build.json';", "const TGOVR_BUILD = {agent: 'dfd53f3d'};");
 writeFileSync(join(stubs, 'tgovr.mjs'), code);
-const {PROFILES, flagsOf, tgovrProfiles, writeGameProfiles, writeTgovrProfiles, tgovrAutoload, setTgovrAutoload, applyAutoloadDefault, handsOn, setHands, TGOVR_HANDS, PLDMGR_AUTOLOAD, TGOVR_PAYLOAD} = await import(url('tgovr.mjs'));
+const {settleSwapDefaults, SWAP_NOW_DEFAULT, runningBuild, tgovrStale, tgovrLine, PROFILES, flagsOf, tgovrProfiles, writeGameProfiles, writeTgovrProfiles, tgovrAutoload, setTgovrAutoload, applyAutoloadDefault, handsOn, setHands, TGOVR_HANDS, PLDMGR_AUTOLOAD, TGOVR_PAYLOAD} = await import(url('tgovr.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -54,7 +55,8 @@ expect('Squadrons: every region gets the memory flag', ['CUSA15080', 'CUSA15089'
 expect('Astro Bot: every region gets its flags', ['CUSA12431', 'CUSA12392', 'CUSA13610', 'CUSA14802', 'CUSA12307', 'CUSA11436', 'CUSA12308']
   .every(id => real[id] === '7'));
 expect('Beat Saber: every region gets the Sense hand angle (report 338)', ['CUSA12878', 'CUSA14143', 'CUSA32319'].every(id => real[id] === '100000'));
-expect('no other game gets flags', Object.keys(real).length === 13);
+// 13 + DEEMO -Reborn-'s 6 regions + Arashi's 3 (Move 0 the left hand) + 9 with no hand tracking
+expect('no other game gets flags', Object.keys(real).length === 31);
 const odd = byId(tgovrProfiles([{k: 'ps4:A', t: 'psvr', i: {ps4: ['CUSA00001']}}, {k: 'ps4:B', t: 'psvr', i: {ps4: ['CUSA00002']}},
   {k: 'steam:1', t: 'openvr', i: {steam: 1}}], key => ({'ps4:A': {tgovr: '4; rm'}, 'ps4:B': {tgovr: 'FF'}, 'steam:1': {tgovr: '1'}})[key] || {}));
 expect('a value that isn\'t hex is dropped, hex is lower case, PC games never', JSON.stringify(odd) === '{"CUSA00002":"ff"}');
@@ -62,7 +64,7 @@ expect('a value that isn\'t hex is dropped, hex is lower case, PC games never', 
 const root = join(temp, 'console');
 writeTgovrProfiles(root);
 const us = join(root, PROFILES, 'CUSA15080');
-expect('written under /data/tgovr/profiles', readFileSync(us, 'utf8') === '40\n' && globalThis.__gvNotes.length === 13);
+expect('written under /data/tgovr/profiles', readFileSync(us, 'utf8') === '40\n' && globalThis.__gvNotes.length === 31);
 utimesSync(us, 1000, 1000);
 writeFileSync(join(root, PROFILES, 'CUSA12431'), '1\n');
 globalThis.__gvNotes = [];
@@ -116,5 +118,31 @@ expect('swapped back: a game without flags has no files, one with flags has its 
 }
 
 rmSync(temp, {recursive: true, force: true});
+// The TGOVR running against this app's (L.A. Noire 391, RE7 375, Blood & Truth 407 ran pre-0.9.19 TGOVRs on app 1.0.9)
+{
+  const old = 'x\n12:00:00.000 tgovr: resident, agent 497352 bytes\n';
+  const mine = old + '13:00:00.000 tgovr: resident, agent 508832 bytes, build dfd53f3d\n';
+  const other = mine + '14:00:00.000 tgovr: resident, agent 508832 bytes, build 0badc0de\n';
+  expect('no run logged: nothing to say', runningBuild('') === null && !tgovrStale('').stale && tgovrLine('') === 'tgovr: no run logged');
+  expect('a TGOVR from before 1.0.10 (no build) is another one', runningBuild(old) === '' && tgovrStale(old).stale
+    && tgovrLine(old).includes('older than 1.0.10') && tgovrLine(old).includes('restart the console'));
+  expect('this app\'s TGOVR, last started: fine', runningBuild(mine) === 'dfd53f3d' && !tgovrStale(mine).stale
+    && !tgovrLine(mine).includes('restart'));
+  expect('the newest start counts: another build after it is stale', tgovrStale(other).running === '0badc0de' && tgovrStale(other).stale);
+}
+// DEEMO -Reborn- 398 and Arashi 167 take Move 0 as the left hand: their data says so for every region
+expect('DEEMO and Arashi: Move 0 is the left hand in their data', real['CUSA13140'] === '8' && real['CUSA28024'] === '8');
+expect('hand tracking never starts where its start took the console down (DOOM 3 VR 409, Spice and Wolf, KTANE, Richie\'s Plank)',
+  ['CUSA23402', 'CUSA23403', 'CUSA16705', 'CUSA16667', 'CUSA16637', 'CUSA06477', 'CUSA06561', 'CUSA14576', 'CUSA13902'].every(id => real[id] === '200000'));
+{
+  globalThis.__gvSwapped.add('ps4:CUSA13242');   // a player who had fixed DEEMO with Swap hands
+  globalThis.__gvPrefs.swapDefaultsSettled = undefined;
+  const undone = settleSwapDefaults();
+  expect('a Swap hands press made before the default changed goes, once', undone.join() === 'ps4:CUSA13242'
+    && !globalThis.__gvSwapped.has('ps4:CUSA13242'));
+  globalThis.__gvSwapped.add('ps4:CUSA13242');   // pressed again now: kept
+  expect('a press after that stays', settleSwapDefaults().length === 0 && globalThis.__gvSwapped.has('ps4:CUSA13242'));
+  globalThis.__gvSwapped.delete('ps4:CUSA13242');
+}
 console.log(failed ? `tgovr: ${failed} failed` : 'tgovr: all passed');
 process.exit(failed ? 1 : 0);

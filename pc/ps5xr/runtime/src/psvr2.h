@@ -109,6 +109,9 @@ void psvr2_tv_mode(uint32_t w, uint32_t h);
 int psvr2_set_warp(const warp_axis warp[2][2], uint32_t eye_w, uint32_t eye_h);
 /* The process's direct memory: size, allocated, largest free block (bytes). */
 void psvr2_direct_memory(uint64_t *pool, uint64_t *allocated, uint64_t *largest_free);
+/* The largest free block of the process's direct memory, in one call (psvr2_direct_memory walks every
+ * allocation). UINT64_MAX when it can't be read. */
+uint64_t psvr2_direct_largest_free(void);
 void psvr2_output_stop(void);
 int psvr2_output_mode(void);
 int psvr2_output_set_mode(int mode);

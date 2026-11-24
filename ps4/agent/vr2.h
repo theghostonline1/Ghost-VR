@@ -41,9 +41,12 @@ void gen1_install(const int handles[NLIBS]);
 int gen1_upload_shader(void);
 void gen1_note_game_tsharp(const u32 *t);
 int gen1_queue_ready(void);
+void gen1_log_last(const char *why);
 u32 gen1_refreshes(void);
 void gen1_flip_counts(u32 *refreshes, u32 *shown, u32 *again); /* for the stats line */
 int gen1_submit_acb(const u32 *cb, u32 ndw);
+/* the last 10 s (vr2.c stats_line): refreshes that showed a frame again beyond the design, in percent */
+extern volatile u32 g_frames_again_pct;
 extern volatile u32 g_display_pitch; /* set by ps5compat.c for the linear headset buffers */
 
 /* ps5compat.c */
@@ -83,6 +86,7 @@ struct sense_state {
 };
 void sense_poll(void);
 int sense_read(int side, u64 time, struct sense_state *out);
+void sense_into_pad(u8 *d); /* aim.c: the Sense controllers into a DualShock 4 report (no Move, no Aim) */
 int sense_connected(int side);
 void sense_vibrate(int side, float amp, u32 ms);
 

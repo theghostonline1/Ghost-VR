@@ -83,6 +83,16 @@ static XrResult XRAPI_CALL x_DestroyActionSet(XrActionSet h)
     ps5xr_actionset *set = set_get(h);
     if (!set)
         return XR_ERROR_HANDLE_INVALID;
+    /* An attached set an app destroys while its session lives (OpenComposite does on a second manifest) leaves the
+     * session's list: sync and the bindings read it */
+    ps5xr_session *sess = set->inst ? set->inst->session : NULL;
+    if (sess) {
+        uint32_t n = 0;
+        for (uint32_t k = 0; k < sess->attached_count; k++)
+            if (sess->attached_sets[k] != set)
+                sess->attached_sets[n++] = sess->attached_sets[k];
+        sess->attached_count = n;
+    }
     for (ps5xr_actionset **p = &g_sets; *p; p = &(*p)->next)
         if (*p == set) {
             *p = set->next;
@@ -370,18 +380,26 @@ static XrResult XRAPI_CALL x_AttachSessionActionSets(XrSession session, const Xr
     ps5xr_session *s = sess_get(session);
     if (!s)
         return XR_ERROR_HANDLE_INVALID;
-    if (s->attached)
+    /* XR_PS5XR_reattach_action_sets: a second attach replaces the sets (the earlier ones stay immutable). OpenComposite
+     * otherwise restarts the whole session to load a game's inputs, and Unity games hung in that restart on the console
+     * (/gvr 340 352 353 356 365 366 377 378 406: `Restarting session for inputs...` never finished). */
+    const bool again = s->attached;
+    if (again && !s->inst->ext.reattach_sets)
         return XR_ERROR_ACTIONSETS_ALREADY_ATTACHED;
     if (info->countActionSets > 16)
         return XR_ERROR_LIMIT_REACHED;
+    for (uint32_t i = 0; i < info->countActionSets; i++)
+        if (!set_get(info->actionSets[i]))
+            return XR_ERROR_HANDLE_INVALID;
+    s->attached_count = 0;
     for (uint32_t i = 0; i < info->countActionSets; i++) {
         ps5xr_actionset *set = set_get(info->actionSets[i]);
-        if (!set)
-            return XR_ERROR_HANDLE_INVALID;
         set->attached = true;
         s->attached_sets[s->attached_count++] = set;
     }
     s->attached = true;
+    if (again)
+        XRLOG("input: %u action sets attached again on the running session", s->attached_count);
     input_on_attach(s);
     return XR_SUCCESS;
 }

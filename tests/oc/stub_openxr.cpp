@@ -67,6 +67,7 @@ static const XrTime kPeriod = 11111111; // 90 Hz
 
 struct Instance {
 	std::deque<XrEventDataBuffer> events;
+	bool reattach = false; // XR_PS5XR_reattach_action_sets enabled
 };
 struct Swapchain;
 struct Session {
@@ -77,6 +78,7 @@ struct Session {
 	XrTime nextFrame = 0;
 	uint64_t frames = 0, framesWithLayers = 0;
 	std::set<Swapchain*> swapchains;
+	bool attached = false, profileSent = false; // GVR_STUB_PROFILE: like PS5XR, a profile after the first sync
 };
 struct Swapchain {
 	Session* sess = nullptr;
@@ -108,6 +110,72 @@ static std::vector<std::string> g_paths(1); // XrPath n = g_paths[n]; 0 = XR_NUL
 
 static const char* kSessionStateNames[] = { "UNKNOWN", "IDLE", "READY", "SYNCHRONIZED", "VISIBLE", "FOCUSED", "STOPPING", "LOSS_PENDING", "EXITING" };
 
+// DXVK's IDXGIVkInteropDevice (dxvk-interop.h's order)
+struct VkInteropDevice {
+	struct Vtbl {
+		HRESULT(STDMETHODCALLTYPE* QueryInterface)(void*, REFIID, void**);
+		ULONG(STDMETHODCALLTYPE* AddRef)(void*);
+		ULONG(STDMETHODCALLTYPE* Release)(void*);
+		void(STDMETHODCALLTYPE* GetVulkanHandles)(void*, void** instance, void** physical, void** device);
+		void* GetSubmissionQueue;
+		void* TransitionSurfaceLayout;
+		void(STDMETHODCALLTYPE* FlushRenderingCommands)(void*);
+		void(STDMETHODCALLTYPE* LockSubmissionQueue)(void*);
+		void(STDMETHODCALLTYPE* ReleaseSubmissionQueue)(void*);
+	} * lpVtbl;
+};
+static const GUID kIID_IDXGIVkInteropDevice = { 0xe2ef5fa5, 0xdc21, 0x4af7, { 0x90, 0xc4, 0xf6, 0x7e, 0xf6, 0xa0, 0x93, 0x23 } };
+
+// GVR_STUB_WINEOPENXR=1: the game's queue as wineopenxr.dll holds it on the console (pc/wineopenxr/pe/wineopenxr.c
+// queue_lock/queue_unlock): DXVK's submission queue locked around every runtime call that touches the queue, a
+// FlushRenderingCommands first where wineopenxr drains (CreateSession, DestroySession, ReleaseSwapchainImage,
+// DestroySwapchain), and PS5XR's vkDeviceWaitIdle on the game's device when a swapchain goes (xr_vulkan.c).
+static bool stub_wineopenxr()
+{
+	const char* e = getenv("GVR_STUB_WINEOPENXR");
+	return e && *e == '1';
+}
+static VkInteropDevice* interop_of(ID3D11Device* dev)
+{
+	VkInteropDevice* interop = nullptr;
+	if (FAILED(dev->QueryInterface(kIID_IDXGIVkInteropDevice, (void**)&interop)))
+		return nullptr;
+	return interop;
+}
+static void wxr_queue_lock(ID3D11Device* dev, bool drain)
+{
+	if (!stub_wineopenxr() || !dev)
+		return;
+	if (VkInteropDevice* i = interop_of(dev)) {
+		if (drain)
+			i->lpVtbl->FlushRenderingCommands(i);
+		i->lpVtbl->LockSubmissionQueue(i);
+		i->lpVtbl->Release(i);
+	}
+}
+static void wxr_queue_unlock(ID3D11Device* dev)
+{
+	if (!stub_wineopenxr() || !dev)
+		return;
+	if (VkInteropDevice* i = interop_of(dev)) {
+		i->lpVtbl->ReleaseSubmissionQueue(i);
+		i->lpVtbl->Release(i);
+	}
+}
+static void wxr_device_wait_idle(ID3D11Device* dev)
+{
+	if (!stub_wineopenxr() || !dev)
+		return;
+	static auto wait = (LONG(WINAPI*)(void*))GetProcAddress(LoadLibraryA("vulkan-1.dll"), "vkDeviceWaitIdle");
+	if (VkInteropDevice* i = interop_of(dev)) {
+		void *inst = nullptr, *phys = nullptr, *vkdev = nullptr;
+		i->lpVtbl->GetVulkanHandles(i, &inst, &phys, &vkdev);
+		if (wait && vkdev)
+			wait(vkdev);
+		i->lpVtbl->Release(i);
+	}
+}
+
 static void push_state(Session* s, XrSessionState st)
 {
 	s->state = st;
@@ -128,9 +196,11 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrEnumerateInstanceExtensionProperties(c
 {
 	// D3D11 for the app, Vulkan because PS5XR offers it too and DXVK's OpenVR helper asks OpenComposite for Vulkan
 	// extensions as soon as a D3D11 device is made
+	// GVR_STUB_REATTACH=1 adds PS5XR's XR_PS5XR_reattach_action_sets (a second attach replaces the sets)
 	static const struct { const char* name; uint32_t ver; } exts[] = { { XR_KHR_D3D11_ENABLE_EXTENSION_NAME, XR_KHR_D3D11_enable_SPEC_VERSION },
-		{ "XR_KHR_vulkan_enable", 8 } };
-	const uint32_t n = sizeof(exts) / sizeof(exts[0]);
+		{ "XR_KHR_vulkan_enable", 8 }, { "XR_PS5XR_reattach_action_sets", 1 } };
+	const char* re = getenv("GVR_STUB_REATTACH");
+	const uint32_t n = sizeof(exts) / sizeof(exts[0]) - (re && *re == '1' ? 0 : 1);
 	*count = n;
 	if (cap == 0)
 		return XR_SUCCESS;
@@ -157,6 +227,8 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrCreateInstance(const XrInstanceCreateI
 		exts += std::string(" ") + info->enabledExtensionNames[i];
 	logf("xrCreateInstance app='%s' engine='%s' extensions:%s", info->applicationInfo.applicationName, info->applicationInfo.engineName, exts.c_str());
 	auto* i = new Instance;
+	for (uint32_t k = 0; k < info->enabledExtensionCount; k++)
+		i->reattach |= !strcmp(info->enabledExtensionNames[k], "XR_PS5XR_reattach_action_sets");
 	g_instances.insert(i);
 	*out = (XrInstance)i;
 	return XR_SUCCESS;
@@ -346,6 +418,8 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrCreateSession(XrInstance inst, const X
 		return XR_ERROR_GRAPHICS_DEVICE_INVALID;
 	}
 	dev->AddRef();
+	wxr_queue_lock(dev, true); // wineopenxr's w_CreateSession
+	wxr_queue_unlock(dev);
 	auto* s = new Session;
 	s->inst = (Instance*)inst;
 	s->dev = dev;
@@ -359,6 +433,8 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrCreateSession(XrInstance inst, const X
 
 static XRAPI_ATTR XrResult XRAPI_CALL s_xrDestroySession(XrSession sess)
 {
+	wxr_queue_lock(((Session*)sess)->dev, true); // wineopenxr's w_DestroySession
+	wxr_queue_unlock(((Session*)sess)->dev);
 	std::lock_guard<std::recursive_mutex> l(g_lock);
 	auto* s = (Session*)sess;
 	logf("xrDestroySession %p after %llu frames (%llu with layers)", (void*)s, (unsigned long long)s->frames, (unsigned long long)s->framesWithLayers);
@@ -366,7 +442,9 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrDestroySession(XrSession sess)
 	auto& q = s->inst->events;
 	for (auto it = q.begin(); it != q.end();) {
 		auto* e = (XrEventDataSessionStateChanged*)&*it;
-		if (e->type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED && e->session == sess)
+		// (an interaction profile event names its session at the same place)
+		if ((e->type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED || e->type == XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED)
+		    && e->session == sess)
 			it = q.erase(it);
 		else
 			++it;
@@ -504,6 +582,8 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrWaitFrame(XrSession sess, const XrFram
 
 static XRAPI_ATTR XrResult XRAPI_CALL s_xrBeginFrame(XrSession sess, const XrFrameBeginInfo*)
 {
+	wxr_queue_lock(((Session*)sess)->dev, false);
+	wxr_queue_unlock(((Session*)sess)->dev);
 	return ((Session*)sess)->running ? XR_SUCCESS : XR_ERROR_SESSION_NOT_RUNNING;
 }
 
@@ -560,7 +640,12 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrEndFrame(XrSession sess, const XrFrame
 	// A runtime reads the layers some time into xrEndFrame (PS5XR records its layer jobs, then waits for the GPU):
 	// an app thread that destroys a swapchain meanwhile leaves a layer pointing at freed images. The pause stands for
 	// that time; the check below says when it happened.
+	// wineopenxr holds the game's queue over PS5XR's whole xrEndFrame (its layer jobs go on that queue and it waits
+	// for them): the pause under the lock stands for that. The stub's own read-back below is D3D11 work PS5XR never
+	// does, so it runs after the queue is given back (DXVK would wait on itself under the lock).
+	wxr_queue_lock(((Session*)sess)->dev, false);
 	Sleep(1);
+	wxr_queue_unlock(((Session*)sess)->dev);
 	std::lock_guard<std::recursive_mutex> l(g_lock);
 	auto* s = (Session*)sess;
 	if (!s->running)
@@ -665,19 +750,6 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrCreateSwapchain(XrSession sess, const 
 	return XR_SUCCESS;
 }
 
-// DXVK's IDXGIVkInteropDevice, only up to FlushRenderingCommands (vtable slot 6)
-struct VkInteropDevice {
-	struct Vtbl {
-		HRESULT(STDMETHODCALLTYPE* QueryInterface)(void*, REFIID, void**);
-		ULONG(STDMETHODCALLTYPE* AddRef)(void*);
-		ULONG(STDMETHODCALLTYPE* Release)(void*);
-		void* GetVulkanHandles;
-		void* GetSubmissionQueue;
-		void* TransitionSurfaceLayout;
-		void(STDMETHODCALLTYPE* FlushRenderingCommands)(void*);
-	} * lpVtbl;
-};
-static const GUID kIID_IDXGIVkInteropDevice = { 0xe2ef5fa5, 0xdc21, 0x4af7, { 0x90, 0xc4, 0xf6, 0x7e, 0xf6, 0xa0, 0x93, 0x23 } };
 
 static XRAPI_ATTR XrResult XRAPI_CALL s_xrDestroySwapchain(XrSwapchain h)
 {
@@ -685,7 +757,14 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrDestroySwapchain(XrSwapchain h)
 	// What wineopenxr does before PS5XR frees the images (queue_lock with drain): flush DXVK's work on the app's
 	// device, on whatever thread the app destroys from. GVR_STUB_INTEROP_FLUSH=0 leaves it out.
 	const char* flush = getenv("GVR_STUB_INTEROP_FLUSH");
-	if (!flush || strcmp(flush, "0")) {
+	if (stub_wineopenxr()) {
+		wxr_queue_lock(sc->sess->dev, true);
+		wxr_device_wait_idle(sc->sess->dev);
+		wxr_queue_unlock(sc->sess->dev);
+		static volatile LONG n;
+		if (InterlockedIncrement(&n) <= 3)
+			logf("xrDestroySwapchain: wineopenxr's queue lock + drain and PS5XR's vkDeviceWaitIdle, thread %lu", GetCurrentThreadId());
+	} else if (!flush || strcmp(flush, "0")) {
 		VkInteropDevice* interop = nullptr;
 		static volatile LONG flushes;
 		if (SUCCEEDED(sc->sess->dev->QueryInterface(kIID_IDXGIVkInteropDevice, (void**)&interop)) && interop) {
@@ -725,6 +804,8 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrEnumerateSwapchainImages(XrSwapchain h
 static XRAPI_ATTR XrResult XRAPI_CALL s_xrAcquireSwapchainImage(XrSwapchain h, const XrSwapchainImageAcquireInfo*, uint32_t* index)
 {
 	auto* sc = (Swapchain*)h;
+	wxr_queue_lock(sc->sess->dev, false);
+	wxr_queue_unlock(sc->sess->dev);
 	*index = sc->next;
 	sc->next = (sc->next + 1) % sc->images.size();
 	return XR_SUCCESS;
@@ -738,6 +819,8 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrWaitSwapchainImage(XrSwapchain, const 
 static XRAPI_ATTR XrResult XRAPI_CALL s_xrReleaseSwapchainImage(XrSwapchain h, const XrSwapchainImageReleaseInfo*)
 {
 	auto* sc = (Swapchain*)h;
+	wxr_queue_lock(sc->sess->dev, true);
+	wxr_queue_unlock(sc->sess->dev);
 	sc->lastReleased = (int)((sc->next + sc->images.size() - 1) % sc->images.size());
 	return XR_SUCCESS;
 }
@@ -801,20 +884,53 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrSuggestInteractionProfileBindings(XrIn
 	return XR_SUCCESS;
 }
 
-static XRAPI_ATTR XrResult XRAPI_CALL s_xrAttachSessionActionSets(XrSession, const XrSessionActionSetsAttachInfo* info)
+// GVR_STUB_PROFILE=1 answers as PS5XR does on the console: once action sets are attached, the first xrSyncActions
+// raises XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED and both hands report the Touch profile (opencomposite.log on
+// the console: `Creating infoset`, then `/user/hand/left - Using interaction profile: .../oculus/touch_controller`).
+// Unset, no profile ever (the stub's old answer).
+static bool stub_profile()
 {
-	logf("xrAttachSessionActionSets: %u sets", info->countActionSets);
+	const char* e = getenv("GVR_STUB_PROFILE");
+	return e && *e == '1';
+}
+
+static XRAPI_ATTR XrResult XRAPI_CALL s_xrAttachSessionActionSets(XrSession sess, const XrSessionActionSetsAttachInfo* info)
+{
+	std::lock_guard<std::recursive_mutex> l(g_lock);
+	auto* s = (Session*)sess;
+	// OpenXR: once per session; PS5XR with XR_PS5XR_reattach_action_sets: again, replacing the sets
+	if (s->attached && !s->inst->reattach) {
+		logf("xrAttachSessionActionSets: %u sets refused, already attached", info->countActionSets);
+		return XR_ERROR_ACTIONSETS_ALREADY_ATTACHED;
+	}
+	logf("xrAttachSessionActionSets: %u sets%s", info->countActionSets, s->attached ? " (again, on the running session)" : "");
+	s->attached = true;
 	return XR_SUCCESS;
 }
 
-static XRAPI_ATTR XrResult XRAPI_CALL s_xrGetCurrentInteractionProfile(XrSession, XrPath, XrInteractionProfileState* st)
+static XRAPI_ATTR XrResult XRAPI_CALL s_xrGetCurrentInteractionProfile(XrSession sess, XrPath, XrInteractionProfileState* st)
 {
+	std::lock_guard<std::recursive_mutex> l(g_lock);
 	st->interactionProfile = XR_NULL_PATH;
+	if (stub_profile() && ((Session*)sess)->profileSent)
+		s_xrStringToPath(nullptr, "/interaction_profiles/oculus/touch_controller", &st->interactionProfile);
 	return XR_SUCCESS;
 }
 
-static XRAPI_ATTR XrResult XRAPI_CALL s_xrSyncActions(XrSession, const XrActionsSyncInfo*)
+static XRAPI_ATTR XrResult XRAPI_CALL s_xrSyncActions(XrSession sess, const XrActionsSyncInfo*)
 {
+	std::lock_guard<std::recursive_mutex> l(g_lock);
+	auto* s = (Session*)sess;
+	if (stub_profile() && s->attached && !s->profileSent) {
+		s->profileSent = true;
+		XrEventDataBuffer buf{ XR_TYPE_EVENT_DATA_BUFFER };
+		auto* e = (XrEventDataInteractionProfileChanged*)&buf;
+		e->type = XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED;
+		e->next = nullptr;
+		e->session = sess;
+		s->inst->events.push_back(buf);
+		logf("session %p: interaction profile changed (touch)", (void*)s);
+	}
 	return XR_SUCCESS;
 }
 

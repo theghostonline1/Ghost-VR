@@ -1,0 +1,70 @@
+Ghost VR: inputs attach to the running session on PS5XR (XR_PS5XR_reattach_action_sets), no session restart.
+
+Unity games with legacy input hung on the console in MaybeRestartForInputs: their main thread restarted the
+session from GetControllerState while the render thread was in Submit, and opencomposite.log ends at
+"Restarting session for inputs..." with no "Session restart successful!" (/gvr 340 352 353 356 365 366 377 378
+406; patch 0004's probe: "Submit 8 calls, inside one for 15.6 s"). PS5XR now takes a second
+xrAttachSessionActionSets on a session, replacing the sets, so the callers' own BindInputsForSession puts the
+game's inputs on the running session. Runtimes without the extension keep the restart.
+
+diff --git a/DrvOpenXR/DrvOpenXR.cpp b/DrvOpenXR/DrvOpenXR.cpp
+index 15ae07b..1b08948 100644
+--- a/DrvOpenXR/DrvOpenXR.cpp
++++ b/DrvOpenXR/DrvOpenXR.cpp
+@@ -238,6 +238,12 @@ IBackend* DrvOpenXR::CreateOpenXRBackend(const char* startupInfo)
+ 	if (availableExtensions.contains("XR_FB_display_refresh_rate"))
+ 		extensions.push_back("XR_FB_display_refresh_rate");
+ 
++	// Ghost VR's PS5XR: action sets attach again on a running session, so inputs need no session restart (XrBackend.cpp)
++	if (availableExtensions.contains("XR_PS5XR_reattach_action_sets")) {
++		extensions.push_back("XR_PS5XR_reattach_action_sets");
++		oc_xr_reattach_action_sets = true;
++	}
++
+ 	const char* const layers[] = {
+ #ifdef XR_VALIDATION_LAYER_PATH
+ 		"XR_APILAYER_LUNARG_core_validation",
+diff --git a/DrvOpenXR/XrBackend.cpp b/DrvOpenXR/XrBackend.cpp
+index faef008..56d6c3b 100644
+--- a/DrvOpenXR/XrBackend.cpp
++++ b/DrvOpenXR/XrBackend.cpp
+@@ -49,6 +49,7 @@
+ using namespace vr;
+ 
+ std::mutex inputRestartMutex;
++bool oc_xr_reattach_action_sets = false;
+ std::unique_ptr<TemporaryGraphics> XrBackend::temporaryGraphics = nullptr;
+ XrBackend::XrBackend(bool useVulkanTmpGfx, bool useD3D11TmpGfx)
+ {
+@@ -1200,6 +1201,16 @@ void XrBackend::MaybeRestartForInputs()
+ 	if (infoSet == XR_NULL_HANDLE && (!input || !input->AreActionsLoaded()))
+ 		return;
+ 
++	// Ghost VR: PS5XR takes the game's action sets on the running session (XR_PS5XR_reattach_action_sets). The restart
++	// is what Unity games hung in on the console: their main thread restarted the session from GetControllerState while
++	// the render thread was in Submit, and opencomposite.log ends at "Restarting session for inputs..." (/gvr 340 352 353
++	// 356 365 366 377 378 406; 1.0.8's probe: "Submit 8 calls, inside one"). The callers attach the new sets themselves
++	// (BindInputsForSession), on this session.
++	if (oc_xr_reattach_action_sets) {
++		OOVR_LOG("Inputs attach to the running session (the runtime takes a second attach): no session restart");
++		return;
++	}
++
+ 	OOVR_LOG("Restarting session for inputs...");
+ 	DrvOpenXR::SetupSession();
+ 	OOVR_LOG("Session restart successful!");
+diff --git a/DrvOpenXR/XrBackend.h b/DrvOpenXR/XrBackend.h
+index 646a205..e653ca3 100644
+--- a/DrvOpenXR/XrBackend.h
++++ b/DrvOpenXR/XrBackend.h
+@@ -15,6 +15,10 @@
+ 
+ class XrGenericTracker;
+ 
++// Set when the runtime offers XR_PS5XR_reattach_action_sets (Ghost VR's PS5XR): a second xrAttachSessionActionSets
++// on a running session replaces the attached sets, so loading inputs needs no session restart (MaybeRestartForInputs)
++extern bool oc_xr_reattach_action_sets;
++
+ class XrBackend : public IBackend {
+ public:
+ 	DECLARE_BACKEND_FUNCS(virtual, override)

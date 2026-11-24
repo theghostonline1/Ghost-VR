@@ -224,6 +224,7 @@ sceSystemServiceLoadExec
 sceAppContentGetAddcontInfoList
 sceAppContentAddcontMount
 sceKernelLoadStartModule
+sceKernelVirtualQuery
 scePadRead
 scePadReadState
 scePadIsMoveConnected
@@ -282,6 +283,13 @@ exit
 _Exit
 quick_exit
 _exit
+# netlog.c
+sceHttpCreateConnection
+sceHttpCreateRequest2
+sceHttpSendRequest
+sceHttpGetStatusCode
+sceNpWebApiCreateRequest
+sceNpWebApiSendRequest2
 # np_score.c
 sceNpScoreCreateNpTitleCtx
 sceNpScoreCreateNpTitleCtxA

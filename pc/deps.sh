@@ -89,6 +89,11 @@ fi
 if ! grep -q ipc_resource_manager refs/OpenComposite/OCOVR/openvr_api.cpp; then
     git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0005-missing-interfaces.patch"
 fi
+# 0006: on PS5XR (XR_PS5XR_reattach_action_sets) a game's inputs go on the running session; the input restart is
+# what Unity games hung in (/gvr 340 352 353 356 365 366 377 378 406)
+if ! grep -q oc_xr_reattach_action_sets refs/OpenComposite/DrvOpenXR/XrBackend.h; then
+    git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0006-reattach-action-sets.patch"
+fi
 
 # The Wine runtime of Playden's kit 0.12 (prospero-win f729534, github.com/leolobato/prospero-win):
 # v0.2.0's plus the memory fixes a game this size needs (patches 0603 and 0982). Its lib/ and share/ only.

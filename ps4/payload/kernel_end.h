@@ -16,3 +16,12 @@ int kernel_end_lines(char *text, size_t size, long pid, const char *title, int m
  * say("kernel: ..."), or one line saying it holds nothing about the pid. Returns the count, -1 when
  * the buffer can't be read. */
 int kernel_end_say(long pid, const char *title);
+
+/* The kernel log's lines about the SISR segment set up as process `pid` launched (from shortly before its
+ * `new pid=0x<pid>` line to the next launch), at most `max` handed to `emit`; *base = the offset in its
+ * `SISR DMEM starts from 0x...` line after the launch, else 0. Returns 1 when the launch is in the log. */
+int kernel_sisr_lines(char *text, size_t size, long pid, unsigned long long *base, int max,
+                      void (*emit)(const char *line, void *ctx), void *ctx);
+
+/* On the console: the same from kern.msgbuf, into say("kernel: ..."). 1 found, 0 not in the log, -1 unreadable. */
+int kernel_sisr_say(long pid, unsigned long long *base);

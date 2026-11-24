@@ -122,8 +122,27 @@ static void convert_descriptors(u32 *a, u32 *b) {
 static volatile u64 *volatile g_wait_label;
 static volatile u64 g_wait_value;
 
+/* What Hmd2's buffers hold, for the log: each packet type the first time it appears, and the last
+ * buffer's packets, said when a pass of ours times out behind it. Blood & Truth (317, 342, 407) and PS VR
+ * Worlds (169) died with GPU_FAULT_BAD_COMMAND_ASYNC on "HP3D(pipe1) Agc/Gnm Compositor", the pipe of Hmd2's
+ * queue, and Ultrawings (397) with GPU_FAULT_PAGE_FAULT_ASYNC there: a packet the gen1 context refuses passes
+ * through untouched when this rewrite doesn't know it, and nothing said which. */
+static u8 g_op_seen[256];
+static u8 g_last_ops[48];
+static u32 g_last_nops, g_last_ndw;
+
+void gen1_log_last(const char *why) {
+  char line[48 * 3 + 1];
+  u32 n = 0;
+  for (u32 k = 0; k < g_last_nops && k < sizeof g_last_ops; k++)
+    n += (u32)agent_snprintf(line + n, sizeof line - n, "%02x ", g_last_ops[k]);
+  line[n ? n - 1 : 0] = 0;
+  LOG("gen1: %s: Hmd2's last buffer (%u dwords, %u packets): %s", why, g_last_ndw, g_last_nops, n ? line : "none");
+}
+
 static void convert_buffer(u32 *cb, u32 ndw) {
   u32 i = 0;
+  g_last_nops = 0, g_last_ndw = ndw;
   while (i < ndw) {
     u32 h = cb[i], type = h >> 30;
     if (type == 2) {
@@ -131,9 +150,20 @@ static void convert_buffer(u32 *cb, u32 ndw) {
       continue;
     }
     u32 len = ((h >> 16) & 0x3fff) + 2;
-    if (type != 3 || i + len > ndw)
+    if (type != 3 || i + len > ndw) {
+      static u32 bad;
+      LOG_FIRST(bad, 4, "gen1: Hmd2 buffer: a type %u header 0x%08x at dword %u of %u (left as it is)", type, h, i, ndw);
       return;
+    }
     u32 op = (h >> 8) & 0xff, *d = cb + i + 1;
+    if (g_last_nops < sizeof g_last_ops)
+      g_last_ops[g_last_nops] = (u8)op;
+    g_last_nops++;
+    if (!g_op_seen[op]) {
+      g_op_seen[op] = 1;
+      LOG("gen1: Hmd2 packet 0x%02x first seen (%u dwords%s)", op, len,
+          op == 0x76 ? ", register" : "");
+    }
     if ((op == 0x79 && (d[0] & 0xffff) >= 0x340 && (d[0] & 0xffff) <= 0x347) ||
         (op == 0x37 && ((d[0] >> 8) & 0xf) == 0 && d[1] >= 0xc340 && d[1] <= 0xc347)) {
       cb[i] = 0xc0001000u | ((len - 2) << 16); /* profiler marker -> NOP */

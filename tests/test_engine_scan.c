@@ -65,6 +65,7 @@ int main(void) {
       {"CUSA09760", "Moss (UE4)", 0x52f47e8, 0, 0},
       {"CUSA13643", "Tetris Effect (UE4, vr.PixelDensity: not covered)", 0, 0, 0},
       {"CUSA12878", "Beat Saber (Unity: 2 calls, 3 tail jumps)", 0, 0x9cf800, 5},
+      {"CUSA15936", "Shadow Legend VR 1.02 (Unity, own scale 1.8)", 0, 0xbc9fa0, 5},
       {"CUSA12392", "Astro Bot (own engine)", 0, 0, 0},
       {"CUSA15089", "Squadrons (Frostbite)", 0, 0, 0},
   };
@@ -82,27 +83,35 @@ int main(void) {
       has |= statics[q] == k[t].ue4;
     uint64_t ue4 = ns ? statics[0] : 0;
     int nc = es_unity_set_render_scale(&m, &fn, calls, 8);
-    uint64_t cave = nc ? es_cave(&m, 13, fn) : 0, factor = nc ? es_find_float(&m, 1.5f) : 0;
-    printf("%-50s UE4 value statics %d (first %#llx), Unity SetRenderScale %#llx (%d calls), stub at %#llx, 1.5f at %#llx\n",
-           k[t].what, ns, (unsigned long long)ue4, (unsigned long long)fn, nc, (unsigned long long)cave,
+    uint64_t caves[3] = {0}, factor = nc ? es_find_float(&m, 1.5f) : 0;
+    int ncave = nc ? es_caves(&m, 13, fn, caves, 3) : 0;
+    printf("%-50s UE4 value statics %d (first %#llx), Unity SetRenderScale %#llx (%d calls), stub at %#llx/%#llx/%#llx, "
+           "1.5f at %#llx\n", k[t].what, ns, (unsigned long long)ue4, (unsigned long long)fn, nc,
+           (unsigned long long)caves[0], (unsigned long long)caves[1], (unsigned long long)caves[2],
            (unsigned long long)factor);
     CHECK(k[t].ue4 ? has : ns == 0, "%s: UE4 statics %d, want %#llx among them", k[t].id, ns,
           (unsigned long long)k[t].ue4);
     CHECK(fn == k[t].unity_fn && nc == k[t].unity_calls, "%s: Unity %#llx/%d", k[t].id, (unsigned long long)fn, nc);
     if (nc) {
-      CHECK(cave != 0 && factor != 0, "%s: no padding for the stub or no 1.5f", k[t].id);
-      uint8_t stub[13];
-      es_unity_stub(stub, cave, fn, factor);
-      int32_t j, d;
-      memcpy(&j, stub + 9, 4), memcpy(&d, stub + 4, 4);
-      float fv;
-      memcpy(&fv, m.b + (factor - m.base), 4);
-      CHECK(cave + 13 + (int64_t)j == fn && cave + 8 + (int64_t)d == factor && fv == 1.5f, "%s: stub arithmetic",
-            k[t].id);
-      for (int i = 0; i < 13; i++) /* the stub goes over padding only */
-        CHECK(m.b[cave - m.base + i] == 0xcc || m.b[cave - m.base + i] == 0x90, "%s: stub over code", k[t].id);
+      CHECK(ncave == 3 && factor != 0, "%s: %d of 3 padding slots for the stub, 1.5f at %#llx", k[t].id, ncave,
+            (unsigned long long)factor);
+      CHECK(caves[0] != caves[1] && caves[1] != caves[2] && caves[0] != caves[2], "%s: three distinct slots", k[t].id);
+      uint8_t stub[3][13];
+      es_unity_stub_capped(stub, caves, fn, factor, 2.1f);
+      int32_t ja, jb, jc, d, dc;
+      memcpy(&d, stub[0] + 4, 4), memcpy(&ja, stub[0] + 9, 4), memcpy(&dc, stub[1] + 4, 4), memcpy(&jb, stub[1] + 9, 4);
+      memcpy(&jc, stub[2] + 5, 4);
+      float fv, cap;
+      memcpy(&fv, m.b + (factor - m.base), 4), memcpy(&cap, stub[2] + 9, 4);
+      CHECK(caves[0] + 8 + (int64_t)d == factor && fv == 1.5f && caves[0] + 13 + (int64_t)ja == caves[1] &&
+                caves[1] + 8 + (int64_t)dc == caves[2] + 9 && caves[1] + 13 + (int64_t)jb == caves[2] &&
+                caves[2] + 9 + (int64_t)jc == fn && cap == 2.1f,
+            "%s: stub arithmetic", k[t].id);
+      for (int q = 0; q < 3; q++)
+        for (int i = 0; i < 13; i++) /* the stub goes over padding only */
+          CHECK(m.b[caves[q] - m.base + i] == 0xcc || m.b[caves[q] - m.base + i] == 0x90, "%s: stub over code", k[t].id);
       for (int c = 0; c < nc; c++) {
-        int64_t rel = (int64_t)cave - (int64_t)(calls[c] + 5);
+        int64_t rel = (int64_t)caves[0] - (int64_t)(calls[c] + 5);
         CHECK(rel > -0x7fffffffll && rel < 0x7fffffffll && (m.b[calls[c] - m.base] == 0xe8 || m.b[calls[c] - m.base] == 0xe9),
               "%s: call %d", k[t].id, c);
       }

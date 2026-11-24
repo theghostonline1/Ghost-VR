@@ -5,6 +5,7 @@
  * sceKernelIsPs4Process import answers "PS5" on the VR threads (ps5compat.c).
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "vr2.h"
+#include "rumble.h"
 
 static struct {
   volatile s32 pad[2];
@@ -170,7 +171,8 @@ void sense_vibrate(int side, float amp, u32 ms) {
     g_s.vib_mode[side] = 1; /* once: the intensity call answers for itself */
   }
   amp = amp < 0 ? 0 : amp > 1 ? 1 : amp;
-  u8 m = (u8)(amp * 255);
+  /* the strength the player chose (Settings > In the headset > Rumble in games, core/rumble.h) */
+  u8 m = (u8)(amp * rumble_factor(tgovr_hdr.rumble) * 255.0f + 0.5f);
   s32 vrc = scePadVrControllerSetVibration(h, m);
   ps5compat_borrow(0);
   static u32 nv, nok;

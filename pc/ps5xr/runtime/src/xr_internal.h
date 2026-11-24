@@ -77,13 +77,18 @@ xpose xp_yaw_only(xpose a);
 /* -- objects ----------------------------------------------------------------- */
 struct ps5xr_session;
 
+/* PS5XR's own: a second xrAttachSessionActionSets on a session replaces the attached sets (OpenXR allows one).
+ * OpenComposite loads a game's inputs onto the running session with it instead of restarting the session
+ * (pc/opencomposite/patches/0006). */
+#define XR_PS5XR_REATTACH_ACTION_SETS_EXTENSION_NAME "XR_PS5XR_reattach_action_sets"
+
 typedef struct ps5xr_instance {
     uint32_t magic;
     char app_name[XR_MAX_APPLICATION_NAME_SIZE];
     char engine_name[XR_MAX_ENGINE_NAME_SIZE];
     struct {
         bool vulkan2, vulkan1, timespec, local_floor, refresh_rate, debug_utils, eye_gaze,
-            hand_tracking, depth_layer, visibility_mask;
+            hand_tracking, depth_layer, visibility_mask, reattach_sets;
     } ext;
     /* paths */
     char *paths[MAX_PATHS];
@@ -344,6 +349,9 @@ typedef struct ps5xr_session {
     int lock_pending;          /* the cadence the game has fitted since lock_room_since */
     uint64_t lock_room_since;
     uint32_t lock_late;        /* locked frames that missed their refresh, this log window */
+    /* this log window's frames by their layers (Puzzling Places 388 "screen flickers sometimes"): the layer list
+     * changed from the frame before, none at all (the last picture repeats), composing refused (it repeats too) */
+    uint32_t lay_prev, lay_changed, lay_empty, lay_refused, lay_kinds_prev;
     double lock_miss;          /* share of recent locked frames that missed (EMA) */
     uint64_t lock_free_until;  /* after too many misses, no lock before this */
     uint64_t vb_count0, vb_time0;
@@ -352,6 +360,8 @@ typedef struct ps5xr_session {
     /* recentre when the headset is put back on */
     int last_worn;
     uint64_t off_since_us, recenter_at_us;
+    float jump_pos[3], jump_q[4]; /* the head's last sample, for the tracker's relocalising (xr_jump.h) */
+    uint64_t jump_t;
     head_sample samples[8];
     uint32_t sample_next;
     /* spaces */
@@ -441,8 +451,12 @@ float warp_strength(void);
 void render_size(const char *app, uint32_t *w, uint32_t *h);
 void render_probe_frame(uint64_t frames);
 /* the app's frame-loop calls (in = 0 on entry, 1 on return with rc), for the line when its frames stop */
-enum { PROBE_CALL_WAIT, PROBE_CALL_BEGIN, PROBE_CALL_END, PROBE_CALL_POLL, PROBE_CALL_N };
+/* the app's calls the frame-stop line reports (render_probe_call); the swapchain ones because Batman: Arkham VR
+ * 363/369 stopped inside OpenComposite's Submit after xrBeginFrame with no xrEndFrame following */
+enum { PROBE_CALL_WAIT, PROBE_CALL_BEGIN, PROBE_CALL_END, PROBE_CALL_POLL, PROBE_CALL_ACQUIRE, PROBE_CALL_WAIT_IMAGE,
+       PROBE_CALL_RELEASE, PROBE_CALL_N };
 void render_probe_call(int which, int out, int rc);
+void render_learn_speed(const char *app, double app_gpu_ms, double comp_gpu_ms, double frame_ms, double refresh_ms);
 void render_probe_start(void);
 
 /* config (/app0/ps5xr.ini) */

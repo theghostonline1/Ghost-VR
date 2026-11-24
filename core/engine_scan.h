@@ -21,6 +21,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 struct es_mem {
   const uint8_t *b; /* a copy of the code segment */
@@ -188,16 +189,60 @@ static inline uint64_t es_find_float(const struct es_mem *m, float f) {
   return 0;
 }
 
-/* Unity's padding stub (13 bytes): vmulss xmm0, xmm0, [factor]; jmp fn */
-static inline void es_unity_stub(uint8_t out[13], uint64_t at, uint64_t fn, uint64_t factor) {
-  const uint8_t head[4] = {0xc5, 0xfa, 0x59, 0x05};
+/* k distinct n-byte padding slots (es_cave's kind), the nearest to `near` first; how many were found */
+static inline int es_caves(const struct es_mem *m, size_t n, uint64_t near, uint64_t *out, int k) {
+  int got = 0;
+  uint64_t dist[8];
+  if (k > 8)
+    k = 8;
+  for (uint64_t i = 0; i + 2 < m->size; i++) {
+    if (m->b[i] != 0xc3 || (m->b[i + 1] != 0xcc && m->b[i + 1] != 0x90))
+      continue;
+    uint64_t s = i + 1, e = s;
+    while (e < m->size && m->b[e] == m->b[s] && e - s < 64)
+      e++;
+    i = e - 1;
+    uint64_t at = m->base + s, d = at > near ? at - near : near - at;
+    if (e - s < n || d >= 0x70000000 || (got == k && d >= dist[k - 1]))
+      continue;
+    int q = got < k ? got++ : k - 1; /* insert in distance order */
+    while (q > 0 && dist[q - 1] > d)
+      out[q] = out[q - 1], dist[q] = dist[q - 1], q--;
+    out[q] = at, dist[q] = d;
+  }
+  return got;
+}
+
+static inline void es_put32(uint8_t *p, int64_t v) {
   for (int i = 0; i < 4; i++)
-    out[i] = head[i];
-  int32_t d = (int32_t)(int64_t)(factor - (at + 8));
-  for (int i = 0; i < 4; i++)
-    out[4 + i] = (uint8_t)((uint32_t)d >> (8 * i));
-  out[8] = 0xe9;
-  int32_t j = (int32_t)(int64_t)(fn - (at + 13));
-  for (int i = 0; i < 4; i++)
-    out[9 + i] = (uint8_t)((uint32_t)j >> (8 * i));
+    p[i] = (uint8_t)((uint32_t)(int32_t)v >> (8 * i));
+}
+
+/* Unity's padding stub, capped (11-23), over three 13-byte padding slots at[0..2]:
+ *   a: vmulss xmm15, xmm0, [factor]   ; jmp b
+ *   b: vminss xmm15, xmm15, [c + 9]   ; jmp c
+ *   c: vmaxss xmm0, xmm15, xmm0       ; jmp fn ; the cap as a float
+ * = max(scale, min(scale * factor, cap)): the game's scale raised, never past cap, never below the game's own (a NaN
+ * stays the game's). No padding run is longer than 15 bytes (functions are 16-aligned) and the Unity games hold no
+ * such cap constant, hence three slots. xmm15 is no argument register and every xmm register is the called
+ * function's to use (SysV), so SetRenderScale sees only xmm0 changed.
+ * Why the cap: the two games whose own scale was 1.8 went to 2.7 (5184x2916 for both eyes) and both died in Unity's
+ * graphics memory within seconds (Shadow Legend VR 401: heap error in mspace ALLOC_GFX 0.4 s after the first VR
+ * frame; Racket Fury 145: UnityGfxDeviceWorker reads 0x30), while 2.1 ran (Beat Saber 1.4 x 1.5). 2.1 is also
+ * where an eye (960x1080 at scale 1) reaches the PS VR2 panel's 2000x2040; more only costs memory. */
+static inline void es_unity_stub_capped(uint8_t out[3][13], const uint64_t at[3], uint64_t fn, uint64_t factor,
+                                        float cap) {
+  static const uint8_t a[4] = {0xc5, 0x7a, 0x59, 0x3d}, b[4] = {0xc5, 0x02, 0x5d, 0x3d}, c[4] = {0xc5, 0x82, 0x5f, 0xc0};
+  memcpy(out[0], a, 4);
+  es_put32(out[0] + 4, (int64_t)(factor - (at[0] + 8)));
+  out[0][8] = 0xe9;
+  es_put32(out[0] + 9, (int64_t)(at[1] - (at[0] + 13)));
+  memcpy(out[1], b, 4);
+  es_put32(out[1] + 4, (int64_t)(at[2] + 9 - (at[1] + 8)));
+  out[1][8] = 0xe9;
+  es_put32(out[1] + 9, (int64_t)(at[2] - (at[1] + 13)));
+  memcpy(out[2], c, 4);
+  out[2][4] = 0xe9;
+  es_put32(out[2] + 5, (int64_t)(fn - (at[2] + 9)));
+  memcpy(out[2] + 9, &cap, 4);
 }

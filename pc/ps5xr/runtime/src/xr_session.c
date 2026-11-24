@@ -3,6 +3,7 @@
  * loop (paced by Hmd2's predicted display times) and the views.
  */
 #include "xr_internal.h"
+#include "xr_jump.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -157,6 +158,24 @@ void sess_recenter_checks(ps5xr_session *s, uint64_t now)
         s->recenter_at_us = now + 1500000;   /* let the head settle */
     }
     s->last_worn = worn;
+    /* the tracker moved to its map frame under a LOCAL placed in the old one (xr_jump.h): placed again */
+    psvr2_pose dev;
+    if (worn && s->local_set && psvr2_head(0, &dev, NULL, NULL, NULL)) {
+        float metres, cos_half;
+        if (s->jump_t && now > s->jump_t &&
+            xr_tracker_jumped(s->jump_pos, s->jump_q, dev.pos, dev.quat, now - s->jump_t, &metres, &cos_half)) {
+            XRLOG("session: the tracker jumped %.2f m, cos %.3f, in %u ms (it relocalised): LOCAL placed again",
+                  (double)metres, (double)cos_half, (unsigned)((now - s->jump_t) / 1000));
+            s->jump_t = 0;
+            sess_recenter(s, true);
+            return;
+        }
+        memcpy(s->jump_pos, dev.pos, sizeof s->jump_pos);
+        memcpy(s->jump_q, dev.quat, sizeof s->jump_q);
+        s->jump_t = now;
+    } else {
+        s->jump_t = 0;
+    }
     if (s->recenter_at_us && now >= s->recenter_at_us) {
         s->recenter_at_us = 0;
         if (s->local_set) {
@@ -351,6 +370,10 @@ static XrResult XRAPI_CALL x_DestroySession(XrSession session)
         output_learn(s->inst->app_name, s->out_scale, s->out_cost.app_ms / n, s->out_cost.comp_ms / n,
                      s->out_cost.frame_ms / n, 1000.0 / psvr2_refresh_hz());
     }
+    if (s->out_cost.n >= 300)
+        render_learn_speed(s->inst->app_name, s->out_cost.app_ms / (double)s->out_cost.n,
+                           s->out_cost.comp_ms / (double)s->out_cost.n, s->out_cost.frame_ms / (double)s->out_cost.n,
+                           psvr2_refresh_hz() > 0.0f ? 1000.0 / psvr2_refresh_hz() : 0.0);
     psvr2_output_stop();
     vk_session_destroy(s);
     pthread_mutex_lock(&space_mu);
@@ -573,6 +596,17 @@ static XrResult XRAPI_CALL x_CreateActionSpace(XrSession session, const XrAction
     sp->action = a;
     sp->subaction = info->subactionPath;
     *out = (XrSpace)sp;
+    /* Ancient Dungeon 306 ('angle of vr controllers is odd ... rotated higher up') at the 32 degrees Ghost Town and
+     * Half-Life: Alyx look right with: which pose action a game draws a hand from, and the turn it adds itself */
+    static int told;
+    if (told++ < 8) {
+        const XrQuaternionf q = info->poseInActionSpace.orientation;
+        const XrVector3f v = info->poseInActionSpace.position;
+        const double pitch = asin(fmax(-1.0, fmin(1.0, 2.0 * (q.w * q.x - q.y * q.z)))) * 57.29578;
+        const char *sub = info->subactionPath ? path_str(s->inst, info->subactionPath) : NULL;
+        XRLOG("input: pose space for '%s' %s (%u bindings), its own offset %.3f %.3f %.3f pitch %.1f deg", a->name,
+              sub && sub[0] ? sub : "(both hands)", a->bind_count, (double)v.x, (double)v.y, (double)v.z, pitch);
+    }
     return XR_SUCCESS;
 }
 
@@ -969,8 +1003,22 @@ static XrResult x_EndFrame_body(XrSession session, const XrFrameEndInfo *info)
     if (info->environmentBlendMode != XR_ENVIRONMENT_BLEND_MODE_OPAQUE)
         return XR_ERROR_ENVIRONMENT_BLEND_MODE_UNSUPPORTED;
     s->begun = false;
+    {
+        /* which kinds of layers this frame has (bit per type: projection, quad, cylinder, ...) and how many */
+        uint32_t kinds = 0;
+        for (uint32_t i = 0; i < info->layerCount && i < MAX_LAYERS; i++)
+            if (info->layers[i])
+                kinds |= 1u << ((uint32_t)info->layers[i]->type % 31u);
+        if (!info->layerCount)
+            s->lay_empty++;
+        else if (s->tm_n && (info->layerCount != s->lay_prev || kinds != s->lay_kinds_prev))
+            s->lay_changed++;
+        s->lay_prev = info->layerCount, s->lay_kinds_prev = kinds;
+    }
     const uint64_t t_in = psvr2_now_us();
     XrResult r = end_frame(s, info);
+    if (XR_FAILED(r))
+        s->lay_refused++;
     const uint64_t t_out = psvr2_now_us();
     if (s->tm_wait_ret && t_in > s->tm_wait_ret) {
         s->tm_app += t_in - s->tm_wait_ret;
@@ -1008,6 +1056,10 @@ static XrResult x_EndFrame_body(XrSession session, const XrFrameEndInfo *info)
               1000.0 / s->tm_last[3], (double)s->tm_last[3], (double)s->tm_last[0], (double)pc[0], (double)pc[1],
               s->tm_nap / n / 1000.0, (double)s->tm_last[1], (double)s->tm_last[2], (double)pc[2], (double)pc[3],
               s->busy_est_us / 1000.0, s->lock_n, s->lock_late);
+        if (s->lay_changed || s->lay_empty || s->lay_refused)
+            XRLOG("frame layers: %u frames changed their layers from the frame before, %u had none (the last picture "
+                  "repeated), %u refused; last %u layers", s->lay_changed, s->lay_empty, s->lay_refused, s->lay_prev);
+        s->lay_changed = s->lay_empty = s->lay_refused = 0;
         s->tm_wait = s->tm_app = s->tm_end = s->tm_n = s->tm_nap = 0;
         s->lock_late = 0;
         s->tm_t0 = t_out;

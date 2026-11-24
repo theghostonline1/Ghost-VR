@@ -263,6 +263,8 @@ static void *mirror_thread(void *arg) {
     if (rc != 0 || !done) {
       if (errors++ < 8)
         LOG("mirror: frame %u: submit 0x%x, %s", seq, rc, done ? "done" : "GPU timed out");
+      if (rc == 0 && !done && errors <= 2)
+        gen1_log_last("mirror timed out");
       if (errors > 30) {
         LOG("mirror: giving up");
         return 0;
