@@ -11,7 +11,7 @@ off Discord and the disk when its sender removes it; a file that isn't a video a
 refused; the owner is added to a new private support thread. A game shows its art from the app's catalog
 (with its Steam hero, asked for from Steam's store API) and one with none its initials. Clips and eboots leave the disk its floor, and move to the cloud
 (an rclone remote; a folder here) and are read back from it, ranges too."""
-import hashlib, importlib.util, json, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
+import base64, hashlib, importlib.util, json, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -201,6 +201,7 @@ def main():
         fixed(base, data, cli, stopped, expect)
         confirmed(base, data, cli, expect)
         showcase(base, data, expect)
+        evidence(base, data, stopped, expect)
         previews(base, data, expect)
         eboots(base, data, expect)
         floor(expect)
@@ -253,6 +254,59 @@ def eboots(base, data, expect):
     pc = {**report, 'key': 'steam:2', 'type': 'uevr', 'logs': {'session.log': 'tile entry: FAKE79003', 'eboot.txt': txt(wrong)}}
     expect('a PC report gets no eboot ask', 'eboot' not in json.loads(call(f'{base}/v1/report', json.dumps(pc).encode())[1]))
 
+
+
+def evidence(base, data, stopped, expect):
+    """User 11-24: each report says what happened in the player's own words (from the app that asks, 1.0.12), and
+    can carry screenshots and a clip of the game: from the console that sent it, private, never posted. Sent from a
+    client of its own (X-Forwarded-For), so the hour's report allowance of the other sections isn't used up."""
+    me = {'X-Forwarded-For': '10.24.11.24'}
+    newer = {**stopped, 'app': '1.0.12', 'logs': {**stopped['logs']}}
+    code, body = call(f'{base}/v1/report', json.dumps(newer).encode(), headers=me)
+    expect('1.0.12 on: a report without the player\'s words is refused', code == 422 and 'own words' in body)
+    newer['logs']['note.txt'] = 'ok then'
+    expect('…and a word or two isn\'t enough', call(f'{base}/v1/report', json.dumps(newer).encode(), headers=me)[0] == 422)
+    newer['logs']['note.txt'] = 'The race starts, then the picture freezes after the countdown.'
+    code, body = call(f'{base}/v1/report', json.dumps(newer).encode(), headers=me)
+    expect('with what happened it is taken', code == 200)
+    rid = json.loads(body)['id']
+    expect('an older app\'s report is taken without words', call(f'{base}/v1/report', json.dumps({**stopped, 'app': '1.0.11'}).encode(), headers=me)[0] == 200)
+    jpeg = b'\xff\xd8\xff\xe0' + b'shot' * 100
+    shot = lambda console, blob: call(f'{base}/v1/reports/{rid}/screenshot?console={console}',
+                                      json.dumps({'data': base64.b64encode(blob).decode()}).encode(), headers=me)
+    expect('another console can\'t add a screenshot', shot('d' * 32, jpeg)[0] == 422)
+    expect('a file that isn\'t a JPEG is refused', shot('c' * 32, b'GIF89a' + b'x' * 50)[0] == 422)
+    code, body = shot('c' * 32, jpeg)
+    expect('its sender adds a screenshot (shot-1.jpg)', code == 200 and json.loads(body)['name'] == 'shot-1.jpg')
+    for _ in range(3):
+        shot('c' * 32, jpeg)
+    expect('up to 4 a report', shot('c' * 32, jpeg)[0] == 422)
+    expect('screenshots are private', call(f'{base}/v1/reports/{rid}/shot-1.jpg')[0] == 403)
+    code, got = call(f'{base}/v1/reports/{rid}/shot-1.jpg', headers=AS_OWNER, raw=True)
+    expect('the owner sees it as it was sent', code == 200 and got == jpeg)
+    clip = {'key': 'steam:2', 'name': 'Racer', 'type': 'uevr', 'title': 'FAKE79003', 'clip': '20261124_101500_00000001.webm',
+            'bytes': 10, 'seconds': 12.0, 'console': 'c' * 32, 'app': '1.0.12', 'report': rid}
+    expect('another console can\'t add a clip to it', call(f'{base}/v1/showcase', json.dumps({**clip, 'console': 'd' * 32}).encode())[0] == 422)
+    started = json.loads(call(f'{base}/v1/showcase', json.dumps(clip).encode())[1])
+    sid, auth = started['id'], {'X-Token': started['token']}
+    call(f'{base}/v1/showcase/{sid}/data?offset=0', b'\x1a\x45\xdf\xa3abcdef', 'PUT', auth)
+    code, body = call(f'{base}/v1/showcase/{sid}/done', b'', headers=auth)
+    expect('a clip sent with the report stays with it (evidence), not for review', code == 200 and json.loads(body)['state'] == 'evidence')
+    expect('one clip a report', call(f'{base}/v1/showcase', json.dumps({**clip, 'clip': '20261124_101600_00000002.webm'}).encode())[0] == 422)
+    stored = next(r for r in json.loads(call(f'{base}/v1/reports.json')[1])['reports'] if r['id'] == rid)
+    expect('the report lists its evidence', stored['evidence'] == ['shot-1.jpg', 'shot-2.jpg', 'shot-3.jpg', 'shot-4.jpg', 'clip.webm'])
+    time.sleep(0.4)
+    expect('nothing about it goes to Discord', not any(f'{sid}' in json.dumps(m) for m in FakeDiscord.messages.values()))
+    expect('its clip has no public page', call(f'{base}/showcase/{sid}')[0] == 404 and call(f'{base}/showcase/{sid}.webm')[0] == 404)
+    expect('the clip is private', call(f'{base}/v1/reports/{rid}/clip')[0] == 403)
+    code, got = call(f'{base}/v1/reports/{rid}/clip', headers=AS_OWNER, raw=True)
+    expect('the owner gets the clip', code == 200 and got.startswith(b'\x1a\x45\xdf\xa3'))
+    expect('the owner\'s page links the evidence', f'/gvr/v1/reports/{rid}/shot-1.jpg' in call(f'{base}/', headers=AS_OWNER)[1]
+           and f'/gvr/v1/reports/{rid}/clip' in call(f'{base}/', headers=AS_OWNER)[1])
+    expect('its sender deletes the report', call(f'{base}/v1/reports/{rid}?console={"c" * 32}', method='DELETE')[0] == 200)
+    expect('…and the screenshots and the clip go with it', not list((Path(data) / 'logs').glob(f'{rid}.shot-*.jpg'))
+           and call(f'{base}/v1/reports/{rid}/clip', headers=AS_OWNER)[0] == 404
+           and not list((Path(data) / 'showcase').glob(f'{sid}.*')))
 
 def floor(expect):
     """Clips and eboots leave the disk its floor (the server's disk is Forgejo's too: full, the site is down)."""

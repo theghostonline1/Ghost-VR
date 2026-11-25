@@ -536,13 +536,17 @@ Nothing here helps? [Send a report](https://theghostonline.dev/manual/ghost-vr/r
 
 ## Sending a report
 
-1. **Play the game** until the problem happens, then close it.
-2. **Open its page** in Ghost VR and pick **Report a problem**.
-3. **Say what happened** in a few words and pick what kind of problem it is.
-4. **Check the logs.** Each log says what it holds. Leave any of them out with a press.
-5. **Send.** You get a report number back.
+1. **Play the game** until the problem happens. If you can, press **Create** to take a screenshot or save a
+   clip of it, then close the game.
+2. **Open its page** in Ghost VR, pick **Report a problem** and the kind of problem.
+3. **Say exactly what happened.** The keyboard opens by itself: what you did, what you saw and when. The
+   report can't be sent without it, because a log alone rarely says what the problem looked like.
+4. **Pick your screenshots or a clip.** The game's own captures show up under the logs, newest first: up to 4
+   screenshots and one clip. A press picks one, another press takes it out.
+5. **Check the logs.** Each log says what it holds. Leave any of them out with a press.
+6. **Send.** You get a report number back. A clip keeps sending in the background.
 
-> **Your logs stay private.** Logs are only visible to the Ghost VR account, not on the public list. You can delete your own report later from the same page.
+> **Your logs and captures stay private.** Logs, screenshots and clips sent with a report are only visible to the Ghost VR account, never on the public list or Discord. You can delete your own report later from the same page, and they go with it.
 
 The public list at [theghostonline.dev/gvr](https://theghostonline.dev/gvr) shows what works and what
 needs fixing. When a release fixes a game, its reports there say so.

@@ -122,16 +122,18 @@ async function sendParts(job, clip, game, record, offset, chunk, onProgress) {
 }
 
 /** Sends a clip, or carries on with one that stopped. Resolves when it's waiting for theghostonline. */
-export async function sendClip(game, clip, onProgress, job = {}) {
+export async function sendClip(game, clip, onProgress, job = {}, report = null) {
   if (!titlesOf(game).includes(clip.title)) throw new Error('That clip wasn’t recorded in this game.');
   load();
-  let record = records[clip.path];
+  // A report's evidence (data/evidence.js) has a record of its own: the same clip can be in the showcase too.
+  const recordKey = report ? `report:${report}:${clip.path}` : clip.path;
+  let record = records[recordKey];
   let offset = 0;
   let chunk = 8 * 1024 * 1024;
   if (record?.token) {
     const {ok, reply} = await request(`/showcase/${record.id}`, {token: record.token});
     if (ok && reply.state !== 'uploading') {
-      records[clip.path] = {...record, state: reply.state, page: reply.page || ''};
+      records[recordKey] = {...record, state: reply.state, page: reply.page || ''};
       save();
       return;
     }
@@ -140,9 +142,11 @@ export async function sendClip(game, clip, onProgress, job = {}) {
   }
   if (!record) {
     const {ok, reply} = await request('/showcase', {method: 'POST', body: {key: game.k, name: game.n, type: game.t,
-      title: clip.title, clip: clip.name, bytes: clip.bytes, seconds: clip.seconds, console: consoleId(), app: VERSION}});
+      title: clip.title, clip: clip.name, bytes: clip.bytes, seconds: clip.seconds, console: consoleId(), app: VERSION,
+      ...(report ? {report} : {})}});
     if (!ok) throw new Error(reply.error ? `The server didn’t take it: ${reply.error}.` : 'Couldn’t reach theghostonline.dev. Try again later.');
-    record = records[clip.path] = {id: reply.id, token: reply.token, state: 'uploading', game: game.k, sent: Date.now()};
+    record = records[recordKey] = {id: reply.id, token: reply.token, state: 'uploading', game: game.k, sent: Date.now(),
+      ...(report ? {report} : {})};
     chunk = reply.chunk || chunk;
     save();
     note(`showcase ${reply.id} ${game.k} ${clip.name}`);
@@ -150,9 +154,9 @@ export async function sendClip(game, clip, onProgress, job = {}) {
   await sendParts(job, clip, game, record, offset, chunk, onProgress);
   const {ok, reply} = await request(`/showcase/${record.id}/done`, {method: 'POST', token: record.token});
   if (!ok) throw new Error(reply.error ? `The server didn’t take it: ${reply.error}.` : 'Couldn’t reach theghostonline.dev. Try again later.');
-  records[clip.path] = {...record, state: reply.state || 'review'};
+  records[recordKey] = {...record, state: reply.state || 'review'};
   save();
-  note(`showcase ${record.id} sent`);
+  note(`showcase ${record.id} sent${report ? ` (report ${report})` : ''}`);
 }
 
 /** Asks the server where each of these clips is now (waiting, posted, removed by theghostonline). */

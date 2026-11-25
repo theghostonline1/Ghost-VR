@@ -27,7 +27,7 @@ mkdirSync(stubs);
 writeFileSync(join(stubs, 'core.mjs'), 'export const FileSystem = globalThis.__gvFs, Http = {}, DeviceInfo = {get: () => ({firmware: "13.60", model: "CFI-1216A"})};');
 writeFileSync(join(stubs, 'console.mjs'), 'export const ON_CONSOLE = false, installInfo = game => globalThis.__gvInstalled[game.k] || null;');
 writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = async () => ({});');
-writeFileSync(join(stubs, 'state.mjs'), 'export const note = () => {};');
+writeFileSync(join(stubs, 'state.mjs'), "export const note = () => {}; export const DATA_DIR = '/data/ghostvr';");
 writeFileSync(join(stubs, 'works.mjs'), "export const consoleId = () => '0'.repeat(32);");
 const url = name => pathToFileURL(join(stubs, name)).href;
 const code = readFileSync(join(source, 'reports.js'), 'utf8')

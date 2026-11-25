@@ -18,6 +18,8 @@
 //   exports out                                 PS VR2 library exports by NID from the kernel, for PS5XR
 //   crashes out, [from]                         each game's crash block from the kernel log, one file each
 //   titles  ids, out, [root]                    installed titles' names from their param.sfo, as JSON in out
+//   shots   titles, out, list, [root]           the titles' screenshots with small JPEGs, as JSON in list (reports)
+//   shot    path, titles, out, [root]           one of them as a JPEG to send, base64 text in out (reports)
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -791,12 +793,12 @@ static void hdr_to_sdr(unsigned char *rgb, size_t pixels) {
   }
 }
 
-// Decodes the JPEG XR at `in` and writes it as a w x h JPEG at `out` (box-averaged down).
-static int jxr_thumbnail(const char *in, const char *out, int w, int h) {
+// Decodes the JPEG XR at `in` into `small` (w x h RGB, box-averaged down; HDR toned to SDR). 0 when done.
+static int jxr_small(const char *in, int w, int h, unsigned char *small) {
   PKCodecFactory *codecs = NULL;
   PKImageDecode *decoder = NULL;
   PKFormatConverter *converter = NULL;
-  unsigned char *rgb = NULL, *small = NULL;
+  unsigned char *rgb = NULL;
   int ok = 0;
   I32 iw = 0, ih = 0;
   if (PKCreateCodecFactory(&codecs, WMP_SDK_VERSION) < 0) goto done;
@@ -813,7 +815,17 @@ static int jxr_thumbnail(const char *in, const char *out, int w, int h) {
   info->cROILeftX = info->cROITopY = 0;
   info->cROIWidth = info->cThumbnailWidth;
   info->cROIHeight = info->cThumbnailHeight;
-  if (converter->Initialize(converter, decoder, NULL, GUID_PKPixelFormat24bppRGB) < 0) goto done;
+  // 8-bit pictures come as BGRA or BGR (PS5 screenshots: 32bppBGRA), which jxrlib won't turn into RGB: they are
+  // read as they are and their channels swapped below. 10-bit HDR (clip thumbnails) is converted to RGB.
+  int px = 3, order[3] = {0, 1, 2};
+  PKPixelFormatGUID own;
+  if (decoder->GetPixelFormat(decoder, &own) >= 0 &&
+      (IsEqualGUID(&own, &GUID_PKPixelFormat32bppBGRA) || IsEqualGUID(&own, &GUID_PKPixelFormat32bppBGR))) {
+    if (converter->Initialize(converter, decoder, NULL, own) < 0) goto done;
+    px = 4, order[0] = 2, order[2] = 0;
+  } else if (converter->Initialize(converter, decoder, NULL, GUID_PKPixelFormat24bppRGB) < 0) {
+    goto done;
+  }
   iw = (I32)info->cThumbnailWidth;
   ih = (I32)info->cThumbnailHeight;
   PKPixelFormatGUID format;
@@ -823,8 +835,7 @@ static int jxr_thumbnail(const char *in, const char *out, int w, int h) {
   // each row has room for the wider of the two.
   const size_t stride = (size_t)iw * 4;
   rgb = malloc(stride * ih);
-  small = malloc((size_t)w * h * 3);
-  if (!rgb || !small) goto done;
+  if (!rgb) goto done;
   PKRect rect = {0, 0, iw, ih};
   if (converter->Copy(converter, &rect, rgb, (U32)stride) < 0) goto done;
   for (int y = 0; y < h; y++) {
@@ -834,30 +845,53 @@ static int jxr_thumbnail(const char *in, const char *out, int w, int h) {
       unsigned sum[3] = {0, 0, 0}, n = 0;
       for (int sy = y0; sy < y1; sy++)
         for (int sx = x0; sx < x1; sx++, n++)
-          for (int c = 0; c < 3; c++) sum[c] += rgb[(size_t)sy * stride + (size_t)sx * 3 + c];
+          for (int c = 0; c < 3; c++) sum[c] += rgb[(size_t)sy * stride + (size_t)sx * px + order[c]];
       for (int c = 0; c < 3; c++) small[((size_t)y * w + x) * 3 + c] = (unsigned char)(sum[c] / (n ? n : 1));
     }
   }
   if (hdr) hdr_to_sdr(small, (size_t)w * h);
-  char part[PATH_MAX];
-  snprintf(part, sizeof part, "%s.part", out);
-  Bytes jpeg = {0};
-  if (stbi_write_jpg_to_func(jpeg_bytes, &jpeg, w, h, 3, small, 82) && jpeg.data) {
-    const int fd = open(part, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd >= 0) {
-      const int written = write(fd, jpeg.data, jpeg.size) == (ssize_t)jpeg.size;
-      close(fd);
-      ok = written && chmod(part, 0666) == 0 && rename(part, out) == 0;
-      if (!ok) unlink(part);
-    }
-  }
-  free(jpeg.data);
+  ok = 1;
 done:
   free(rgb);
-  free(small);
   if (converter) converter->Release(&converter);
   else if (decoder) decoder->Release(&decoder);
   if (codecs) codecs->Release(&codecs);
+  return ok ? 0 : -1;
+}
+
+// Writes `bytes` to `out` through a .part file, readable by the app. 0 when done.
+static int write_whole(const char *out, const unsigned char *bytes, size_t size) {
+  char part[PATH_MAX];
+  snprintf(part, sizeof part, "%s.part", out);
+  const int fd = open(part, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  if (fd < 0) return -1;
+  const int written = write(fd, bytes, size) == (ssize_t)size;
+  close(fd);
+  const int ok = written && chmod(part, 0666) == 0 && rename(part, out) == 0;
+  if (!ok) unlink(part);
+  return ok ? 0 : -1;
+}
+
+// w x h RGB as a JPEG in memory (quality q); jpeg->data NULL when it failed.
+static void jpeg_of(const unsigned char *rgb, int w, int h, int q, Bytes *jpeg) {
+  memset(jpeg, 0, sizeof *jpeg);
+  if (!stbi_write_jpg_to_func(jpeg_bytes, jpeg, w, h, 3, rgb, q) || !jpeg->data) {
+    free(jpeg->data);
+    memset(jpeg, 0, sizeof *jpeg);
+  }
+}
+
+// Decodes the JPEG XR at `in` and writes it as a w x h JPEG at `out` (box-averaged down).
+static int jxr_thumbnail(const char *in, const char *out, int w, int h) {
+  unsigned char *small = malloc((size_t)w * h * 3);
+  int ok = 0;
+  if (small && jxr_small(in, w, h, small) == 0) {
+    Bytes jpeg;
+    jpeg_of(small, w, h, 82, &jpeg);
+    ok = jpeg.data && write_whole(out, jpeg.data, jpeg.size) == 0;
+    free(jpeg.data);
+  }
+  free(small);
   return ok ? 0 : -1;
 }
 
@@ -934,6 +968,169 @@ static int do_clips(void) {
   fputs("\n]\n", json);
   if (fclose(json) != 0 || chmod(part, 0666) != 0 || rename(part, list) != 0) return fail("clips: %s: %s", list, strerror(errno));
   say("ok {\"count\":%d,\"thumbnails\":%d}", count, made);
+  return 0;
+}
+
+// --- shots, shot --------------------------------------------------------------------------------
+// Screenshots, for a report's evidence (the app's Report a problem). The PS5 files each one under the
+// title it was taken in, as the clips:
+//   <root>/photo/NPXS40087/<TITLEID>/<dir>/<YYYYMMDD_HHMMSS_n>.jxr|.jpg|.png
+// (JPEG XR for HDR, as /user/av_contents/photo/NPXS40087/CUSA12392/04e/20261031_222627_00531277.jxr on the
+// test console 10-31). `shots` lists the titles' screenshots with a small JPEG of each, as `clips` does; `shot`
+// makes one of them a JPEG to send (1600 wide at most, under SHOT_MAX), written as base64 text, since the app
+// reads files only as UTF-8. Only a screenshot under the titles asked for is read.
+#define SHOT_MAX (700 * 1024)
+
+// The picture at `in` (JPEG XR, JPEG or PNG) as RGB at most `width` wide (or exactly w x h for JPEG XR,
+// which can't be asked its size here): *w, *h set; NULL if it can't be read.
+static unsigned char *picture_rgb(const char *in, int width, int *w, int *h) {
+  const char *dot = strrchr(in, '.');
+  if (dot && !strcmp(dot, ".jxr")) {
+    static const int sizes[][2] = {{1600, 900}, {1280, 720}, {960, 540}, {384, 216}};
+    for (size_t k = 0; k < sizeof sizes / sizeof sizes[0]; k++) {
+      if (sizes[k][0] > width) continue;
+      unsigned char *small = malloc((size_t)sizes[k][0] * sizes[k][1] * 3);
+      if (small && jxr_small(in, sizes[k][0], sizes[k][1], small) == 0) {
+        *w = sizes[k][0], *h = sizes[k][1];
+        return small;
+      }
+      free(small);
+    }
+    return NULL;
+  }
+  int iw = 0, ih = 0, channels = 0;
+  unsigned char *rgb = stbi_load(in, &iw, &ih, &channels, 3);
+  if (!rgb || iw < 1 || ih < 1) { stbi_image_free(rgb); return NULL; }
+  const int ow = iw > width ? width : iw, oh = (int)((long long)ih * ow / iw) > 0 ? (int)((long long)ih * ow / iw) : 1;
+  unsigned char *small = malloc((size_t)ow * oh * 3);
+  if (small) {
+    for (int y = 0; y < oh; y++) {
+      const int y0 = (int)((long long)y * ih / oh), y1 = (int)((long long)(y + 1) * ih / oh);
+      for (int x = 0; x < ow; x++) {
+        const int x0 = (int)((long long)x * iw / ow), x1 = (int)((long long)(x + 1) * iw / ow);
+        unsigned sum[3] = {0, 0, 0}, n = 0;
+        for (int sy = y0; sy < (y1 > y0 ? y1 : y0 + 1); sy++)
+          for (int sx = x0; sx < (x1 > x0 ? x1 : x0 + 1); sx++, n++)
+            for (int c = 0; c < 3; c++) sum[c] += rgb[((size_t)sy * iw + sx) * 3 + c];
+        for (int c = 0; c < 3; c++) small[((size_t)y * ow + x) * 3 + c] = (unsigned char)(sum[c] / (n ? n : 1));
+      }
+    }
+    *w = ow, *h = oh;
+  }
+  stbi_image_free(rgb);
+  return small;
+}
+
+static int is_shot_name(const char *name) {
+  const char *dot = strrchr(name, '.');
+  return dot && (!strcmp(dot, ".jxr") || !strcmp(dot, ".jpg") || !strcmp(dot, ".png")) && strlen(name) == 24 + strlen(dot);
+}
+
+static int do_shots(void) {
+  const char *root = arg("root")[0] ? arg("root") : "/user/av_contents";
+  const char *out = arg("out"), *list = arg("list");
+  if (!out[0] || !list[0]) return fail("shots: out and list are needed");
+  char titles[PATH_MAX * 2];
+  snprintf(titles, sizeof titles, "%s", arg("titles"));
+  char folder_path[PATH_MAX];
+  snprintf(folder_path, sizeof folder_path, "%s", out);
+  for (char *slash = folder_path + 1; (slash = strchr(slash, '/')); slash++) { *slash = 0; mkdir(folder_path, 0777); *slash = '/'; }
+  mkdir(folder_path, 0777);
+  char part[PATH_MAX];
+  snprintf(part, sizeof part, "%s.part", list);
+  FILE *json = fopen(part, "w");
+  if (!json) return fail("shots: %s: %s", part, strerror(errno));
+  fputs("[", json);
+  int count = 0, made = 0;
+  for (char *title = strtok(titles, " "); title; title = strtok(NULL, " ")) {
+    if (strlen(title) != 9 || strchr(title, '/') || strchr(title, '.')) continue;
+    char folder[PATH_MAX];
+    snprintf(folder, sizeof folder, "%s/photo/NPXS40087/%s", root, title);
+    DIR *dirs = opendir(folder);
+    if (!dirs) continue;
+    for (struct dirent *d; (d = readdir(dirs));) {
+      if (d->d_name[0] == '.') continue;
+      char sub[PATH_MAX];
+      snprintf(sub, sizeof sub, "%s/%s", folder, d->d_name);
+      DIR *files = opendir(sub);
+      if (!files) continue;
+      for (struct dirent *f; (f = readdir(files));) {
+        if (!is_shot_name(f->d_name)) continue;
+        char path[PATH_MAX], thumb[PATH_MAX];
+        snprintf(path, sizeof path, "%s/%s", sub, f->d_name);
+        struct stat st;
+        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        snprintf(thumb, sizeof thumb, "%s/%s-%.24s.jpg", out, title, f->d_name);
+        if (access(thumb, F_OK) != 0) {
+          int w = 0, h = 0;
+          unsigned char *small = picture_rgb(path, 384, &w, &h);
+          if (small) {
+            Bytes jpeg;
+            jpeg_of(small, w, h, 82, &jpeg);
+            if (jpeg.data && write_whole(thumb, jpeg.data, jpeg.size) == 0) made++;
+            free(jpeg.data);
+            free(small);
+          }
+        }
+        fprintf(json, "%s\n{\"path\":\"%s\",\"title\":\"%s\",\"name\":\"%s\",\"bytes\":%lld,\"thumb\":\"%s\"}", count ? "," : "",
+                path, title, f->d_name, (long long)st.st_size, access(thumb, F_OK) == 0 ? thumb : "");
+        count++;
+      }
+      closedir(files);
+    }
+    closedir(dirs);
+  }
+  fputs("\n]\n", json);
+  if (fclose(json) != 0 || chmod(part, 0666) != 0 || rename(part, list) != 0) return fail("shots: %s: %s", list, strerror(errno));
+  say("ok {\"count\":%d,\"thumbnails\":%d}", count, made);
+  return 0;
+}
+
+static int do_shot(void) {
+  const char *root = arg("root")[0] ? arg("root") : "/user/av_contents";
+  const char *path = arg("path"), *out = arg("out");
+  if (!path[0] || !out[0]) return fail("shot: path and out are needed");
+  // Only a screenshot filed under one of the titles asked for (the game the report is about).
+  const char *name = strrchr(path, '/');
+  int allowed = 0;
+  char titles[PATH_MAX * 2];
+  snprintf(titles, sizeof titles, "%s", arg("titles"));
+  for (char *title = strtok(titles, " "); title && !allowed; title = strtok(NULL, " ")) {
+    char prefix[PATH_MAX];
+    snprintf(prefix, sizeof prefix, "%s/photo/NPXS40087/%s/", root, title);
+    allowed = strlen(title) == 9 && !strncmp(path, prefix, strlen(prefix)) && !strstr(path, "/..") &&
+              name && strchr(path + strlen(prefix), '/') == name && is_shot_name(name + 1);
+  }
+  if (!allowed) return fail("shot: not a screenshot of this game");
+  Bytes jpeg = {0};
+  int w = 0, h = 0;
+  static const int widths[] = {1600, 1280, 960};
+  for (size_t k = 0; k < sizeof widths / sizeof widths[0]; k++) {
+    unsigned char *rgb = picture_rgb(path, widths[k], &w, &h);
+    if (!rgb) return fail("shot: %s can't be read", path);
+    free(jpeg.data);
+    jpeg_of(rgb, w, h, 80, &jpeg);
+    free(rgb);
+    if (jpeg.data && jpeg.size <= SHOT_MAX) break;
+  }
+  if (!jpeg.data || jpeg.size > SHOT_MAX) { free(jpeg.data); return fail("shot: too big to send"); }
+  static const char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const size_t n = (jpeg.size + 2) / 3 * 4;
+  char *text = malloc(n);
+  if (!text) { free(jpeg.data); return fail("shot: out of memory"); }
+  for (size_t i = 0, o = 0; i < jpeg.size; i += 3) {
+    const unsigned v = (unsigned)jpeg.data[i] << 16 | (i + 1 < jpeg.size ? (unsigned)jpeg.data[i + 1] << 8 : 0) |
+                       (i + 2 < jpeg.size ? jpeg.data[i + 2] : 0);
+    text[o++] = table[v >> 18 & 63], text[o++] = table[v >> 12 & 63];
+    text[o++] = i + 1 < jpeg.size ? table[v >> 6 & 63] : '=';
+    text[o++] = i + 2 < jpeg.size ? table[v & 63] : '=';
+  }
+  const int ok = write_whole(out, (const unsigned char *)text, n) == 0;
+  free(text);
+  const size_t bytes = jpeg.size;
+  free(jpeg.data);
+  if (!ok) return fail("shot: %s: %s", out, strerror(errno));
+  say("ok {\"bytes\":%zu,\"width\":%d,\"height\":%d}", bytes, w, h);
   return 0;
 }
 
@@ -1621,7 +1818,7 @@ int main(void) {
   }
   static const struct { const char *name; int (*run)(void); } verbs[] = {
     {"art", do_art}, {"copy", do_copy}, {"allow", do_allow}, {"remove", do_remove}, {"rmtree", do_rmtree}, {"launch", do_launch},
-    {"api", do_api}, {"exports", do_exports}, {"clips", do_clips}, {"crashes", do_crashes}, {"titles", do_titles},
+    {"api", do_api}, {"exports", do_exports}, {"clips", do_clips}, {"shots", do_shots}, {"shot", do_shot}, {"crashes", do_crashes}, {"titles", do_titles},
     {"apk", do_apk}, {"meta", do_meta}, {"unbind", do_unbind},
   };
   for (size_t i = 0; i < sizeof verbs / sizeof verbs[0]; i++)

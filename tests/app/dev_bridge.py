@@ -28,7 +28,10 @@ APP = os.path.join(REPO, 'app', 'ghost-vr')
 
 
 def real(text):
-    return text.replace('/download0', os.path.join(SANDBOX, 'download0')).replace('/app0', APP)
+    # Only the app's logical paths: a path gv-tool already gave back real (a listed screenshot, sent back to `shot`)
+    # holds .../sandbox/download0 and stays as it is.
+    text = re.sub(r'(?<!/sandbox)/download0', os.path.join(SANDBOX, 'download0').replace('\\', '\\\\'), text)
+    return re.sub(r'(?<![\w.])/app0', APP.replace('\\', '\\\\'), text)
 
 
 jobs, lock, serial = {}, threading.Lock(), [0]

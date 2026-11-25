@@ -19,11 +19,16 @@ usage: compat_server.py --data <folder> [--port 8791] [--fixes-repo <Forgejo rep
                                                  for a Works from release `since` or newer (the app asks "did it work?")
   POST /gvr/v1/works?key=steam:450390&console=<id>&name=The%20Lab&type=openvr  it works on a console
   POST /gvr/v1/report                            JSON {key, name, type, problem, console, app, logs}
-  DELETE /gvr/v1/reports/<id>?console=<id>       the sender takes its own report down (logs too)
+  DELETE /gvr/v1/reports/<id>?console=<id>       the sender takes its own report down (logs and evidence too)
+  POST /gvr/v1/reports/<id>/screenshot?console=<id>  JSON {data: base64 JPEG}: a screenshot the player picked as
+                                                 evidence, from the console that sent the report, within 2 hours,
+                                                 up to 4 (shot-1.jpg ...); a clip as evidence goes through the
+                                                 showcase's upload with {report: <id>} and stays private (clip)
   GET  /gvr/v1/reports.json                      every report, newest first, without the logs, with the
                                                  release that fixed it (fixed_in) once there is one
                                                  (hidden ones only for the owner, marked hidden)
   GET  /gvr/v1/reports/<id>/<log name>           one log of a report, as text: owner only (theghostonline's
+                                                 Forgejo session); shot-N.jpg and clip (clip.preview.mp4) the same
                                                  Forgejo session cookie, or Authorization: token <its token>)
   PUT  /gvr/v1/eboots/<sha256>/data?offset=N     X-Token; the next part of a PS4 game's eboot.bin, when a
                                                  report's answer asked for it ({eboot: {url, token, received,
@@ -69,6 +74,7 @@ comes from the newest Ghost VR at the time it was sent: an older app hasn't got 
 and their dates come from the same Forgejo.
 """
 import argparse
+import base64
 import http.client
 import gzip
 import hashlib
@@ -90,11 +96,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 RATE_WINDOW = 3600
-RATE_MAX = {'works': 30, 'report': 10, 'showcase': 20}   # per client per hour
+RATE_MAX = {'works': 30, 'report': 10, 'showcase': 20, 'evidence': 30}   # per client per hour
 KEY = re.compile(r'(steam|ps4|ps5|vive|meta|quest|mod|pc):[\w.-]{1,80}')   # the catalog's keys; pc: a game the player added by name
 CONSOLE = re.compile(r'[0-9a-f]{32}')
 LOG_NAME = re.compile(r'[\w.-]{1,40}')
 MAX_BODY = 3 * 1024 * 1024
+# Evidence (user 11-24: "each report needs manual input before sending of the exact issue ... a screenshot"):
+# what the player wrote is required from the app that asks for it, and screenshots or a clip of the game go
+# with the report, from the console that sent it and soon after.
+NOTE_MIN = 10                     # letters at least, in note.txt
+NOTE_FROM = (1, 0, 12)            # the app that asks for them (older apps' reports are taken as they were)
+SHOTS_MAX = 4
+SHOT_BYTES = 768 * 1024           # a JPEG gv-tool makes (shot: 1600 wide, under 700 KB)
+EVIDENCE_WINDOW = 2 * 3600
 MAX_LOG = 1024 * 1024
 LOGS_BUDGET = 300 * 1024 * 1024   # the server's disk is small
 
@@ -182,12 +196,17 @@ class Store:
                 self.db.execute('ALTER TABLE reports ADD COLUMN ask TEXT')
             if 'blocked' not in columns:   # why Ghost VR can't fix it (outside what it changes)
                 self.db.execute('ALTER TABLE reports ADD COLUMN blocked TEXT')
+            if 'evidence' not in columns:   # what the player sent besides the logs: shot-1.jpg, ..., clip.webm
+                self.db.execute('ALTER TABLE reports ADD COLUMN evidence TEXT')
             if 'app' not in [row[1] for row in self.db.execute('PRAGMA table_info(works)')]:
                 # the app version a Works came from (1.0.10 on; '' before): it confirms fixes up to that version
                 self.db.execute("ALTER TABLE works ADD COLUMN app TEXT DEFAULT ''")
             self.db.execute('CREATE TABLE IF NOT EXISTS showcase (id TEXT PRIMARY KEY, token TEXT, console TEXT, '
                             'key TEXT, name TEXT, type TEXT, title TEXT, clip TEXT, bytes INTEGER, seconds REAL, '
-                            'app TEXT, added INTEGER, state TEXT, review_msg TEXT, public_msg TEXT)')
+                            'app TEXT, added INTEGER, state TEXT, review_msg TEXT, public_msg TEXT, report INTEGER)')
+            if 'report' not in [row[1] for row in self.db.execute('PRAGMA table_info(showcase)')]:
+                # a clip sent as a report's evidence (private: never reviewed or posted)
+                self.db.execute('ALTER TABLE showcase ADD COLUMN report INTEGER')
             self.db.commit()
 
     def add_works(self, key, console, name, kind, app=''):
@@ -238,14 +257,15 @@ class Store:
         """Every report, newest first; hidden ones (taken off the public list) only when asked for."""
         with self.lock:
             rows = self.db.execute('SELECT id, key, name, type, problem, app, added, logs, fixes, fixed_in, hidden, waiting, '
-                                   'ask, blocked '
+                                   'ask, blocked, evidence '
                                    'FROM reports ' + ('' if hidden else 'WHERE NOT hidden ') +
                                    'ORDER BY id DESC').fetchall()
         out = []
         for r in rows:
             report = {'id': r[0], 'key': r[1], 'name': r[2], 'type': r[3], 'problem': r[4], 'app': r[5], 'added': r[6],
                       'logs': r[7].split(',') if r[7] else [], 'fixes': r[8] or '', 'fixed_in': r[9] or '',
-                      'waiting': r[11] or '', 'ask': r[12] or '', 'blocked': r[13] or ''}
+                      'waiting': r[11] or '', 'ask': r[12] or '', 'blocked': r[13] or '',
+                      'evidence': r[14].split(',') if r[14] else []}
             if r[10]:
                 report['hidden'] = True
             out.append(report)
@@ -258,11 +278,48 @@ class Store:
             self.db.commit()
             gone = cur.rowcount == 1
         if gone:
-            try:
-                (self.logs / f'{rid}.json.gz').unlink()
-            except OSError:
-                pass
+            for path in [self.logs / f'{rid}.json.gz'] + [self.shot_path(rid, n) for n in range(1, SHOTS_MAX + 1)]:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
         return gone
+
+    def report_row(self, rid):
+        """{id, console (its hash), added, evidence} of a report, or None."""
+        with self.lock:
+            r = self.db.execute('SELECT id, console, added, evidence FROM reports WHERE id = ?', (rid,)).fetchone()
+        return {'id': r[0], 'console': r[1], 'added': r[2], 'evidence': r[3].split(',') if r[3] else []} if r else None
+
+    def add_evidence(self, rid, name):
+        with self.lock:
+            r = self.db.execute('SELECT evidence FROM reports WHERE id = ?', (rid,)).fetchone()
+            if r is None:
+                return
+            names = r[0].split(',') if r[0] else []
+            if name not in names:
+                self.db.execute('UPDATE reports SET evidence = ? WHERE id = ?', (','.join(names + [name]), rid))
+                self.db.commit()
+
+    def shot_path(self, rid, n):
+        return self.logs / f'{rid}.shot-{n}.jpg'
+
+    def add_shot(self, rid, console, data):
+        """A screenshot the sender picked: (its name, None) or (None, why not)."""
+        r = self.report_row(rid)
+        if not r or r['console'] != _hash(console):
+            return None, 'no such report from this console'
+        if r['added'] < time.time() - EVIDENCE_WINDOW:
+            return None, 'that report is too old to add to'
+        shots = [n for n in r['evidence'] if n.startswith('shot-')]
+        if len(shots) >= SHOTS_MAX:
+            return None, f'up to {SHOTS_MAX} screenshots a report'
+        if not 0 < len(data) <= SHOT_BYTES or data[:3] != b'\xff\xd8\xff':
+            return None, 'that isn’t a screenshot gv-tool made'
+        name = f'shot-{len(shots) + 1}.jpg'
+        self.shot_path(rid, len(shots) + 1).write_bytes(data)
+        self.add_evidence(rid, name)
+        return name, None
 
     def hide(self, ids, hidden=True):
         with self.lock:
@@ -403,6 +460,10 @@ def check_report(body):
         if not isinstance(name, str) or not LOG_NAME.fullmatch(name) or not isinstance(text, str):
             return None, 'bad log'
         clean[name] = scrub(text[-MAX_LOG:])
+    app = str(body.get('app', ''))[:20]
+    version = tuple(int(x) for x in re.findall(r'\d+', app)[:3]) if re.fullmatch(r'\d+\.\d+\.\d+', app) else ()
+    if version >= NOTE_FROM and len(re.sub(r'\W', '', clean.get('note.txt', ''))) < NOTE_MIN:
+        return None, 'say what happened, in your own words'
     # A stopped install has no run yet: the app's log line for that job is the proof.
     need, proof = ('app.log', f' {key}: ') if problem == 'install' else NEEDS[kind]
     if proof not in clean.get(need, ''):
@@ -674,9 +735,9 @@ class Art:
 class Showcase:
     """The clips: a row each in compat.db and the file in <data>/showcase. States: uploading, review (on
     disk, waiting for the owner), approved (✅, to be posted), public, removing (to be taken off Discord
-    and deleted), removed."""
+    and deleted), removed; evidence: a clip sent with a report (its `report`), private, never posted."""
     FIELDS = ('id', 'token', 'console', 'key', 'name', 'type', 'title', 'clip', 'bytes', 'seconds', 'app', 'added',
-              'state', 'review_msg', 'public_msg')
+              'state', 'review_msg', 'public_msg', 'report')
 
     def __init__(self, store, budget=SHOWCASE_BUDGET, floor=DISK_FLOOR):
         self.store = store
@@ -761,10 +822,19 @@ class Showcase:
             return None, f'clips can be up to {SHOWCASE_MAX >> 20} MB'
         if not isinstance(seconds, (int, float)) or not 0 < seconds <= SHOWCASE_SECONDS:
             return None, f'clips can be up to {SHOWCASE_SECONDS // 60} minutes'
-        mine = self._rows("WHERE console = ? AND state != 'removed'", (_hash(console),))
-        if any(r['title'] == title and r['clip'] == clip for r in mine):
+        report = body.get('report')
+        if report is not None:   # a report's evidence: the console that sent the report, soon after, one clip
+            r = self.store.report_row(report) if isinstance(report, int) else None
+            if not r or r['console'] != _hash(console):
+                return None, 'no such report from this console'
+            if r['added'] < time.time() - EVIDENCE_WINDOW:
+                return None, 'that report is too old to add to'
+            if self._rows("WHERE report = ? AND state != 'removed'", (report,)):
+                return None, 'this report has a clip already'
+        mine = self._rows("WHERE console = ? AND state != 'removed' AND report IS NULL", (_hash(console),))
+        if report is None and any(r['title'] == title and r['clip'] == clip for r in mine):
             return None, 'this clip was sent already'
-        if sum(1 for r in mine if r['added'] > time.time() - 86400) >= SHOWCASE_PER_DAY:
+        if report is None and sum(1 for r in mine if r['added'] > time.time() - 86400) >= SHOWCASE_PER_DAY:
             return None, f'{SHOWCASE_PER_DAY} clips a day per console, try again tomorrow'
         if self.used() + size > self.budget:
             return None, 'the showcase is full for now, try again later'
@@ -777,7 +847,7 @@ class Showcase:
         row = {'id': sid, 'token': _hash(token), 'console': _hash(console), 'key': key, 'name': str(body.get('name', ''))[:120],
                'type': kind, 'title': title, 'clip': clip, 'bytes': size, 'seconds': float(seconds),
                'app': str(body.get('app', ''))[:20], 'added': int(time.time()), 'state': 'uploading',
-               'review_msg': None, 'public_msg': None}
+               'review_msg': None, 'public_msg': None, 'report': report}
         with self.store.lock:
             self.store.db.execute(f'INSERT INTO showcase VALUES ({",".join("?" * len(self.FIELDS))})',
                                   tuple(row[f] for f in self.FIELDS))
@@ -815,8 +885,16 @@ class Showcase:
             self.remove_file(row)
             self.set(row['id'], state='removed')
             return 'that file isn’t a video'
+        if row.get('report'):
+            self.set(row['id'], state='evidence')
+            self.store.add_evidence(row['report'], f'clip.{row["clip"].rsplit(".", 1)[1]}')
+            return None
         self.set(row['id'], state='review')
         return None
+
+    def evidence_of(self, rid):
+        rows = self._rows("WHERE report = ? AND state = 'evidence'", (rid,))
+        return rows[0] if rows else None
 
     def remove_file(self, row):
         for path in (self.path(row), self.preview_path(row)):
@@ -1014,13 +1092,13 @@ class Mover:
             name = f'eboots/{path.name}'
             if self.cloud.has(name) or self.cloud.put(path, name):
                 path.unlink(missing_ok=True)
-        for row in self.showcase.with_state('review', 'approved', 'public'):
+        for row in self.showcase.with_state('review', 'approved', 'public', 'evidence'):
             path = self.showcase.path(row)
             if not path.exists() or not self.showcase.has_preview(row):
                 continue
             name = self.showcase.cloud_name(row)
             if self.cloud.has(name) or self.cloud.put(path, name):
-                if (self.showcase.get(row['id']) or {}).get('state') in ('review', 'approved', 'public'):
+                if (self.showcase.get(row['id']) or {}).get('state') in ('review', 'approved', 'public', 'evidence'):
                     path.unlink(missing_ok=True)
                 else:   # taken down while it was being copied
                     self.cloud.delete(name)
@@ -1072,14 +1150,14 @@ class Previewer:
             print(f'showcase {row["id"]} no preview: {str(detail).strip()[-300:]}', flush=True)
             return
         part.rename(out)
-        if (self.showcase.get(row['id']) or {}).get('state') not in ('review', 'approved', 'public'):
+        if (self.showcase.get(row['id']) or {}).get('state') not in ('review', 'approved', 'public', 'evidence'):
             out.unlink(missing_ok=True)   # removed while it was being made
             return
         print(f'showcase {row["id"]} preview {out.stat().st_size >> 20} MB in {time.time() - started:.0f} s', flush=True)
 
     def run(self):
         while True:
-            for row in self.showcase.with_state('review', 'approved', 'public'):
+            for row in self.showcase.with_state('review', 'approved', 'public', 'evidence'):
                 if self.showcase.short(2 * PREVIEW_BYTES):
                     break   # made once there's room again, not given up on
                 if not self.showcase.previewed(row):
@@ -1352,7 +1430,21 @@ def make_handler(store, limits, fixes, showcase, admin=None, eboots=None, art=No
                 if m:
                     if not self.is_admin():
                         return self.send(403, {'ok': False, 'error': 'logs are private'}, private=True)
-                    text = store.log(int(m.group(1)), m.group(2))
+                    rid, name = int(m.group(1)), m.group(2)
+                    shot = re.fullmatch(r'shot-(\d)\.jpg', name)
+                    if shot:
+                        path = store.shot_path(rid, int(shot.group(1)))
+                        return self.send(200, path.read_bytes(), 'image/jpeg', private=True) if path.exists() else \
+                            self.send(404, {'ok': False, 'error': 'no such screenshot'}, private=True)
+                    if name.startswith('clip'):
+                        row = showcase.evidence_of(rid)
+                        if not row:
+                            return self.send(404, {'ok': False, 'error': 'no clip with this report'}, private=True)
+                        if name == 'clip.preview.mp4' or (name == 'clip' and showcase.has_preview(row)):
+                            return self.video(showcase.preview_path(row), 'mp4', private=True)
+                        ext = row['clip'].rsplit('.', 1)[1]
+                        return self.video(showcase.path(row), ext, showcase.cloud_name(row), private=True)
+                    text = store.log(rid, name)
                     return self.send(200, text, 'text/plain; charset=utf-8', private=True) if text is not None else \
                         self.send(404, {'ok': False, 'error': 'no such log'}, private=True)
                 return self.send(404, {'ok': False, 'error': 'unknown endpoint'})
@@ -1403,8 +1495,30 @@ def make_handler(store, limits, fixes, showcase, admin=None, eboots=None, art=No
                     return self.send(400, {'ok': False, 'error': 'console required'})
                 if not store.remove_report(int(m.group(1)), console):
                     return self.send(404, {'ok': False, 'error': 'no such report from this console'})
+                for row in showcase._rows("WHERE report = ? AND state != 'removed'", (int(m.group(1)),)):
+                    showcase.remove_file(row)
+                    showcase.set(row['id'], state='removed')
                 print(f'report {m.group(1)} deleted by its sender', flush=True)
                 return self.send(200, {'ok': True})
+            m = re.fullmatch(r'/gvr/v1/reports/(\d+)/screenshot', u.path)
+            if m and self.command == 'POST':
+                console = q.get('console', '')
+                length = int(self.headers.get('Content-Length') or 0)
+                if not CONSOLE.fullmatch(console):
+                    return self.send(400, {'ok': False, 'error': 'console required'})
+                if not 0 < length <= SHOT_BYTES * 2:
+                    return self.send(413, {'ok': False, 'error': 'screenshot too big'})
+                if not limits.allow(self.client(), 'evidence'):
+                    return self.send(429, {'ok': False, 'error': 'too many at once, try later'})
+                try:
+                    data = base64.b64decode(json.loads(self.rfile.read(length))['data'], validate=True)
+                except (ValueError, KeyError, TypeError):
+                    return self.send(400, {'ok': False, 'error': 'not a screenshot'})
+                name, error = store.add_shot(int(m.group(1)), console, data)
+                if error:
+                    return self.send(422, {'ok': False, 'error': error})
+                print(f'report {m.group(1)} {name} ({len(data) >> 10} KB)', flush=True)
+                return self.send(200, {'ok': True, 'name': name})
             m = re.fullmatch(r'/gvr/v1/eboots/([0-9a-f]{64})/data', u.path)
             if m and self.command == 'PUT':
                 return self.eboot_part(m.group(1), q)
@@ -1511,7 +1625,8 @@ def make_handler(store, limits, fixes, showcase, admin=None, eboots=None, art=No
                 error = showcase.finish(row)
                 if error:
                     return self.refuse(409, error)
-                print(f'showcase {row["id"]} complete, waiting for review', flush=True)
+                print(f'showcase {row["id"]} complete, ' + (f'evidence for report {row["report"]}' if row.get('report')
+                                                             else 'waiting for review'), flush=True)
                 return self.send(200, {'ok': True, 'state': showcase.get(row['id'])['state']})
             if not m.group(2) and self.command == 'DELETE':
                 showcase.remove_file(row)
@@ -1520,7 +1635,7 @@ def make_handler(store, limits, fixes, showcase, admin=None, eboots=None, art=No
                 return self.send(200, {'ok': True, 'state': 'removing'})
             return self.refuse(404, 'unknown endpoint')
 
-        def video(self, path, ext, cloud_name=None):
+        def video(self, path, ext, cloud_name=None, private=False):
             """The clip, whole or a range of it, as browsers and Discord's player ask (from the cloud once
             it's there)."""
             cloud = None
@@ -1550,7 +1665,7 @@ def make_handler(store, limits, fixes, showcase, admin=None, eboots=None, art=No
             self.send_header('Content-Length', str(end - start + 1))
             if m and (m.group(1) or m.group(2)):
                 self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
-            self.send_header('Cache-Control', 'public, max-age=3600')
+            self.send_header('Cache-Control', 'no-store' if private else 'public, max-age=3600')
             self.end_headers()
             if self.command == 'HEAD':
                 return
@@ -1614,7 +1729,9 @@ def report_item(report, owner=False):
     if owner:
         tag += (f'<span class="tag">#{report["id"]}</span>' + ('<span class="tag">Hidden</span>' if report.get('hidden') else '') +
                 '<span class="logs">' + ''.join(f'<a href="/gvr/v1/reports/{report["id"]}/{html.escape(name)}">{html.escape(name)}</a>'
-                                                for name in report['logs']) + '</span>')
+                                                for name in report['logs']) +
+                ''.join(f'<a class="evidence" href="/gvr/v1/reports/{report["id"]}/{"clip" if name.startswith("clip") else html.escape(name)}">'
+                        f'{"clip" if name.startswith("clip") else html.escape(name)}</a>' for name in report.get('evidence', [])) + '</span>')
     return (f'<li class="{report["state"].replace(" ", "-")}"><time datetime="{time.strftime("%Y-%m-%d", when)}">'
             f'{time.strftime("%d %b", when)}</time><span class="what">{what}</span>{app}<span class="meta">{tag}</span></li>')
 

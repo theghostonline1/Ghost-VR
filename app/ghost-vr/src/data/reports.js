@@ -20,14 +20,19 @@ import {VERSION as APP_VERSION} from '../version.js';
 import {fixesVersion} from './fixes.js';
 import {ON_CONSOLE, installInfo} from './console.js';
 import {tool} from './engine.js';
-import {note} from './state.js';
+import {DATA_DIR, note} from './state.js';
 import {tgovrLine} from './tgovr.js';
 
-const SERVER = 'https://theghostonline.dev/gvr/v1';
+// The desktop preview can send to a local server with a file holding its address (as data/showcase.js).
+const SERVER = ON_CONSOLE ? 'https://theghostonline.dev/gvr/v1'
+  : ((() => { try { return FileSystem.readFile(`${DATA_DIR}/dev-showcase-server`); } catch { return null; } })()
+    || 'https://theghostonline.dev/gvr/v1').trim();
 export const REPORTS_PAGE = 'theghostonline.dev/gvr';
 const SESSION_LOGS = '/data/prospero-win/logs';
 const PREFIXES = '/data/prospero-win/prefixes';
-const AGENT_LOG = '/data/tgovr/agent.log';
+// The desktop preview has no /data: a stand-in TGOVR log beside its own data (as data/showcase.js's dev-av).
+const DEV_AGENT_LOG = `${DATA_DIR}/dev-tgovr/agent.log`;
+const agentLog = () => (!ON_CONSOLE && FileSystem.exists?.(DEV_AGENT_LOG) ? DEV_AGENT_LOG : '/data/tgovr/agent.log');
 const EBOOTS = '/data/tgovr/eboot';   // TGOVR's copies, <TITLEID>.bin + .txt (ps4/payload/eboot_keep.c)
 const CRASHES = '/data/ghostvr/crashes';
 const CRASH_AGE = 7 * 24 * 3600;
@@ -200,7 +205,7 @@ function agentRun(titleId) {
   // A long session's start can be further back than 1 MB (Squadrons logged 968 KB in a few minutes,
   // report 33): then the last 8 MB, so a report is never refused for a game that was played
   for (const bytes of [1024 * 1024, 8 * 1024 * 1024]) {
-    const run = agentRunIn((tail(AGENT_LOG, bytes) || '').split('\n'), titleId);
+    const run = agentRunIn((tail(agentLog(), bytes) || '').split('\n'), titleId);
     if (run) return run.length <= RUN_MAX ? run : `${run.slice(0, HEAD)}\n[... the middle left out ...]\n${run.slice(-(RUN_MAX - HEAD - 64))}`;
   }
   return null;

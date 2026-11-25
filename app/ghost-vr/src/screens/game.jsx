@@ -7,8 +7,8 @@
 // several versions (PS5, PC, PS4) opens on the one this console has, and lists the others. Square
 // adds it to Favourites.
 import {useCallback, useEffect, useMemo, useState, useSyncExternalStore} from 'react';
-import {View, Text, FocusScope, ScrollView} from '@ps5-react/core';
-import {Button, COLOR, IconButton, ProgressRing, px, size} from '../ui/kit.jsx';
+import {View, Text, Image, FocusScope, ScrollView} from '@ps5-react/core';
+import {Button, COLOR, Icon, IconButton, ProgressRing, px, size} from '../ui/kit.jsx';
 import {Badges, TypeBadge, EacMark} from '../ui/badges.jsx';
 import {Dialog} from '../ui/dialog.jsx';
 import {lightFor} from '../ui/backdrop.jsx';
@@ -38,6 +38,8 @@ import {entryTextOf, isOnline, onlineBlocker, onlineFeature, setOnline} from '..
 import {placeCaptureHelper} from '../data/tiles.js';
 import {factsOf} from './home.jsx';
 import {ShowcasePanel} from './showcase.jsx';
+import {NOTE_MIN, SHOTS_MAX, listEvidence, noteEnough, pick, sendEvidence} from '../data/evidence.js';
+import {thumbUrl} from '../data/showcase.js';
 import {launch as launchSound, playLaunch} from '../../sounds.js';
 
 // The size eboot.txt gives, for the report dialog
@@ -149,13 +151,45 @@ function JobPanel({job, color}) {
 
 /** A report of what went wrong, sent with the logs of the run (data/reports.js): first what happened,
  * then the logs that go with it. */
+/** A screenshot or clip in the report's evidence strip: lit while picked. */
+function EvidenceCard({item, picked, color, onPress, autoFocus}) {
+  const [broken, setBroken] = useState(false);
+  const url = !broken && thumbUrl(item);
+  const W = 176, H = 99;
+  return (
+    <View focusKey={`evidence-${item.name}`} onPress={onPress} autoFocus={autoFocus}
+      className="rounded-lg overflow-hidden bg-ink border-[3px] focused:border-snow"
+      style={{width: px(W + 6), height: px(H + 6), borderColor: picked ? color : '#2a2740'}}>
+      {url ? <Image source={{uri: url}} resizeMode="cover" onError={() => setBroken(true)} style={{width: px(W), height: px(H)}} />
+        : <View className="items-center justify-center" style={{width: px(W), height: px(H)}}>
+          <Icon name={item.kind === 'clip' ? 'video' : 'image'} size={30} color={COLOR.muted} /></View>}
+      <View className="absolute left-[6px] top-[6px] h-[22px] px-[8px] flex-row items-center gap-[4px] rounded-md bg-ink/85">
+        <Icon name={item.kind === 'clip' ? 'video' : 'image'} size={14} color={picked ? color : COLOR.soft} />
+        <Text className="font-semi text-[11px] text-snow">{item.kind === 'clip'
+          ? `${Math.floor(item.seconds / 60)}:${String(Math.floor(item.seconds % 60)).padStart(2, '0')}` : 'Screenshot'}</Text>
+      </View>
+      {picked ? (
+        <View className="absolute right-[6px] top-[6px] w-[24px] h-[24px] rounded-full items-center justify-center" style={{backgroundColor: color}}>
+          <Icon name="check" size={16} color={COLOR.white} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 function ReportDialog({game, failed, color, onClose}) {
   const nav = useNav();
   const {logs, missing, install} = useMemo(() => collectLogs(game, failed), [game, failed]);
   const [problem, setProblem] = useState(install ? INSTALL_PROBLEM : null);
   const [sending, setSending] = useState(false);
-  // The player's own words: "Plays, but needs a tweak" says nothing about which tweak (report 34)
+  // The player's own words: "Plays, but needs a tweak" says nothing about which tweak (report 34). Required since
+  // 1.0.12 (user 11-24: "each report needs manual input before sending of the exact issue"): the keyboard opens by
+  // itself once the problem is picked, and Send waits for them.
   const [words, setWords] = useState('');
+  const [asked, setAsked] = useState(false);
+  // Screenshots and clips of this game to send with it (data/evidence.js): null while they're looked for.
+  const [items, setItems] = useState(null);
+  const [picked, setPicked] = useState([]);
   // Logs the player leaves out (press a log), and the one whose contents are shown
   const [left, setLeft] = useState(() => new Set());
   const [about, setAbout] = useState(null);
@@ -165,24 +199,46 @@ function ReportDialog({game, failed, color, onClose}) {
     if (next.has(name)) next.delete(name); else next.add(name);
     return next;
   });
-  const write = async () => {
-    const text = await askText(nav, {title: `${game.n}: what you saw`, value: words, placeholder: 'What happened, or what needs a tweak'});
+  const write = useCallback(async () => {
+    const text = await askText(nav, {title: `${game.n}: what exactly happened?`, value: words,
+      placeholder: 'What you did, what you saw, and when (at the start, in a level, after a menu...)'});
     if (text != null) setWords(text.trim().slice(0, 2000));
-  };
+  }, [nav, game, words]);
+  useEffect(() => {
+    if (problem && !asked && !missing) {
+      setAsked(true);
+      write();
+    }
+  }, [problem, asked, missing, write]);
+  useEffect(() => {
+    if (install || missing) { setItems([]); return undefined; }
+    let live = true;
+    listEvidence(game).then(list => { if (live) setItems(list); }).catch(() => { if (live) setItems([]); });
+    return () => { live = false; };
+  }, [game, install, missing]);
   const send = useCallback(async () => {
     if (sending) return;
+    if (!noteEnough(words)) { write(); return; }
     setSending(true);
     try {
       const kept = Object.fromEntries(Object.entries(logs).filter(([name]) => !left.has(name)));
-      const id = await sendReport(game, problem.key, words ? {...kept, 'note.txt': words} : kept);
+      const id = await sendReport(game, problem.key, {...kept, 'note.txt': words});
       rememberReport(game.k, id);
-      showToast(`Report sent. It’s on ${REPORTS_PAGE} with its logs.`);
+      const shots = picked.filter(p => p.kind === 'shot').length, clip = picked.some(p => p.kind === 'clip');
+      if (picked.length) {
+        await sendEvidence(game, id, picked, (fraction, error) => {
+          if (fraction === 1) showToast(`Your clip went with report #${id}.`);
+          if (fraction < 0) showToast(`The clip for report #${id} stopped: ${error}`, {error: true});
+        });
+      }
+      showToast(`Report sent${shots ? ` with ${shots === 1 ? 'a screenshot' : `${shots} screenshots`}` : ''}${clip
+        ? `${shots ? ',' : ''} the clip is on its way` : ''}. It’s on ${REPORTS_PAGE}.`);
       onClose();
     } catch (error) {
       setSending(false);
       showToast(error.message, {error: true});
     }
-  }, [game, problem, logs, words, onClose, sending, left]);
+  }, [game, problem, logs, words, onClose, sending, left, picked, write]);
   if (missing) {
     return (
       <Dialog focusKey="report-dialog" title="No log to send yet" color={color} onClose={onClose}>
@@ -228,12 +284,47 @@ function ReportDialog({game, failed, color, onClose}) {
       {words ? (
         <Text className="font-inter text-[15px] leading-[22px] text-white" numberOfLines={3}>{`“${words}”`}</Text>
       ) : null}
+      {!noteEnough(words) ? (
+        <Text className="font-semi text-[14px] leading-[20px]" style={{color: COLOR.warn}}>
+          {`Say exactly what happened before it sends (at least ${NOTE_MIN} letters): what you did, what you saw and when.`}
+        </Text>
+      ) : null}
+      {!install ? (
+        <View className="gap-[8px]">
+          <Text className="font-heavy text-[13px] tracking-[2px] text-muted">
+            {`SCREENSHOTS AND CLIPS${picked.length ? ` · ${picked.length} PICKED` : ''}`}
+          </Text>
+          {items === null ? (
+            <Text className="font-inter text-[14px] text-muted">Looking for this game’s screenshots and clips…</Text>
+          ) : items.length ? (
+            <>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{width: px(760)}}>
+                <View className="flex-row gap-[10px] py-[4px]">
+                  {items.map(item => (
+                    <EvidenceCard key={item.path} item={item} color={color} picked={picked.some(p => p.path === item.path)}
+                      onPress={() => setPicked(now => pick(now, item))} />
+                  ))}
+                </View>
+              </ScrollView>
+              <Text className="font-inter text-[13px] leading-[19px] text-muted">
+                {`Press one to send it with the report: up to ${SHOTS_MAX} screenshots and one clip. Only theghostonline sees them.`}
+              </Text>
+            </>
+          ) : (
+            <Text className="font-inter text-[14px] leading-[20px] text-muted">
+              {`No screenshots or clips of ${game.n} yet. If it still runs, press Create in the game to take a screenshot or save a clip, then report again: a picture shows the problem best.`}
+            </Text>
+          )}
+        </View>
+      ) : null}
       <View className="h-[4px]" />
       <View className="flex-row gap-[12px]">
         <Button focusKey="report-back" icon="back" label="Back" onPress={install ? onClose : () => setProblem(null)} />
-        <Button focusKey="report-words" icon="subs" label={words ? 'Change what you wrote' : 'Say what you saw'} onPress={write} />
-        <Button focusKey="report-confirm" primary color={color} icon="share" label={sending ? 'Sending…' : 'Send the report'}
-          autoFocus onPress={send} disabled={sending} />
+        <Button focusKey="report-words" icon="subs" label={words ? 'Change what you wrote' : 'Say what happened'} onPress={write}
+          autoFocus={!noteEnough(words)} />
+        <Button focusKey="report-confirm" primary color={color} icon="share"
+          label={sending ? 'Sending…' : noteEnough(words) ? 'Send the report' : 'Say what happened first'}
+          autoFocus={noteEnough(words)} onPress={send} disabled={sending || !noteEnough(words)} />
       </View>
     </Dialog>
   );
