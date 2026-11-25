@@ -38,11 +38,13 @@
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <pthread.h>
 
 #include <ps5/kernel.h>
 
 #include "pt.h"
 #include "../../core/engine_scan.h"
+#include "../../core/unity_learn.h"
 #include "../../core/rumble.h"
 
 #define OUT_DIR "/data/tgovr"
@@ -122,9 +124,11 @@ static uint64_t g_hdroff;
  * timed, and set beside the kernel's crash report, whose coredump is named by its time. Squadrons'
  * log (report 33) couldn't say how long the game was silent before it crashed. */
 static int g_log_bol = 1;
+static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER; /* the watchdog says from its own thread */
 static void log_write(const char *p, size_t n) {
   if (!g_logf)
     return;
+  pthread_mutex_lock(&g_log_mu);
   while (n) {
     if (g_log_bol) {
       struct timespec ts;
@@ -141,6 +145,7 @@ static void log_write(const char *p, size_t n) {
   }
   fflush(g_logf);
   fsync(fileno(g_logf)); /* a console that goes down keeps the log up to here */
+  pthread_mutex_unlock(&g_log_mu);
 }
 
 void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -707,7 +712,9 @@ static struct {
   int ue4_n;
   uint64_t ue4_value[4];
   uint32_t render_pct; /* the scale set, for the resolution view (0 = the game's own) */
+  int unity_raised;    /* the Unity stub went in this run (core/unity_learn.h) */
 } g_engine;
+static uint64_t g_vr_start_ms; /* mono_ms() when the agent's log said the first VR frame went out (0: not yet) */
 
 static int load_agent(pid_t pid) {
   const Elf64_Ehdr *eh = (const Elf64_Ehdr *)agent_elf;
@@ -1578,6 +1585,7 @@ static void restore_av_service(void) {
 }
 
 static void reset_game_state(void) {
+  g_vr_start_ms = 0;
   free(g_mirror);
   g_mirror = NULL;
   free(g_slots);
@@ -1687,6 +1695,34 @@ static uint64_t mono_ms(void) {
 /* How a wait for the game ended, as the kernel said it: the old line printed the last stop's status
  * after a failed waitpid as if the game had ended with it (report 82: "status 0x57f", a SIGTRAP
  * stop). */
+/* What the relay loop (serve) is doing, for the watchdog: RESIDENT EVIL 7 418 (9.00) asked for a re-patch after
+ * LoadModule(0xd7) and agent.log ended there, with no "re-patch done", no "game gone" and no kernel lines: the
+ * payload stopped relaying, or the console went down (log_write syncs each line). A step that takes 3 s says so. */
+static const char *volatile g_step;
+static volatile uint64_t g_step_ms;
+static void step(const char *what) {
+  g_step_ms = mono_ms();
+  g_step = what;
+}
+static void *watchdog(void *unused) {
+  (void)unused;
+  const char *told = NULL;
+  uint64_t told_at = 0, told_ms = 0;
+  for (;;) {
+    sleep(1);
+    const char *s = g_step;
+    const uint64_t at = g_step_ms, now = mono_ms();
+    if (!s || now - at < 3000)
+      continue;
+    if (told == s && told_at == at && now - told_ms < 30000)
+      continue;
+    say("watchdog: the relay has been in \"%s\" for %.1f s: the agent's log waits until it comes back", s,
+        (double)(now - at) / 1000.0);
+    told = s, told_at = at, told_ms = now;
+  }
+  return NULL;
+}
+
 static void say_wait_end(const char *where, pid_t w, int st, int err) {
   if (w < 0)
     say("%s: waiting for the game failed (errno %d): it is no longer ours to wait for", where, err);
@@ -2015,7 +2051,7 @@ static void engine_patch(pid_t pid) {
           (unsigned long)caves[0], (unsigned long)caves[1], (unsigned long)caves[2], unity, unity_max,
           ok ? "ok" : "FAILED");
       if (ok)
-        g_engine.render_pct = (uint32_t)(unity * 100.0f + 0.5f);
+        g_engine.render_pct = (uint32_t)(unity * 100.0f + 0.5f), g_engine.unity_raised = 1;
     }
   } else if (nc) {
     say("render size: Unity, its own scale (render.txt)");
@@ -2482,6 +2518,39 @@ static void peek(pid_t pid) {
   say("peek: %llu of %llu bytes at 0x%llx", done, len, addr);
 }
 
+/* `text` within the n bytes at p (the payload SDK's libc has no memmem) */
+static int has_text(const char *p, size_t n, const char *text) {
+  const size_t k = strlen(text);
+  for (size_t i = 0; i + k <= n; i++)
+    if (p[i] == text[0] && !memcmp(p + i, text, k))
+      return 1;
+  return 0;
+}
+
+/* A Unity game that crashed soon after its first VR frame with its scale raised starts at its own next time
+ * (core/unity_learn.h: Shadow Legend VR 401/417, Racket Fury 145). */
+static void unity_learn(int crashed, uint64_t gone_ms) {
+  const uint32_t was = profile_for(g_title);
+  const uint32_t next = ul_next_profile(was, g_engine.unity_raised, crashed, g_vr_start_ms, gone_ms);
+  if (g_engine.unity_raised && crashed && g_vr_start_ms)
+    say("render size: the game crashed %.1f s after its first VR frame with Unity's scale raised%s",
+        (double)(gone_ms - g_vr_start_ms) / 1000.0, next ? "" : " (not soon enough to blame the raise, or already off)");
+  if (!next)
+    return;
+  char path[96];
+  snprintf(path, sizeof path, OUT_DIR "/profiles/%s", g_title);
+  FILE *f = fopen(path, "w");
+  if (f) {
+    fprintf(f, "%x\n", next);
+    fclose(f);
+  }
+  say("render size: %s's graphics memory didn't take the raised scale: its next start keeps the game's own "
+      "(%s 0x%x -> 0x%x%s)", g_title, path, was, next, f ? "" : ", NOT written");
+  if (f)
+    notify("Ghost VR: this game stopped as its VR picture started at the sharper size. Start it again: it now "
+           "runs at its own size.");
+}
+
 /* Relay the agent's log and serve its requests until the game ends (0) or a newer injector
  * asks this one to leave (1). */
 static int serve(pid_t pid, intptr_t proc, int adopted) {
@@ -2492,7 +2561,9 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
   static char ring[LOG_SIZE];
   for (int ticks = 0;; ticks++) {
     struct a_shared_head sh;
+    step("reading the agent's state");
     if (!game_alive(pid, proc) || kernel_proc_copyout(pid, shared, &sh, sizeof sh) != 0) {
+      g_step = NULL;
       say("game gone");
       return 0;
     }
@@ -2508,9 +2579,15 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
       fwrite(ring, 1, n, stdout);
       fflush(stdout);
       log_write(ring, n);
+      if (!g_vr_start_ms && has_text(ring, n, "VR frames start")) /* hmd.c's line */
+        g_vr_start_ms = mono_ms();
       rpos = sh.log_wpos;
     }
     if (sh.cmd >= 2 && sh.cmd <= 12 && sh.cmd_seq != sh.cmd_ack) {
+      static const char *const cmd_step[13] = {[2] = "late imports", [5] = "unbound imports", [6] = "an import override",
+                                               [7] = "staging a library", [10] = "a hand model", [11] = "the cameras",
+                                               [12] = "an import trace"};
+      step(cmd_step[sh.cmd] ? cmd_step[sh.cmd] : "an agent command");
       if (sh.cmd == 2)
         say("resolved %d late imports", resolve_missing(pid));
       else if (sh.cmd == 5) {
@@ -2552,20 +2629,27 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
     }
     if (sh.repatch) {
       uint32_t zero = 0;
+      step(sh.repatch == 2 ? "a re-patch with a rescan" : "a re-patch");
       repatch(pid, sh.repatch == 2);
       kernel_proc_copyin(pid, &zero, shared + offsetof(struct a_shared_head, repatch), 4);
     }
     if (ticks % 25 == 24) {
+      step("peek");
       peek(pid);
+      step("the maps near the agent");
       log_maps_near(pid);
+      step("the VR2 record");
       if (!g_avrec_done && g_av_patched && ticks < 25 * 20)
         av_mark_vr2_record(pid);
+      step("the periodic re-patch");
       repatch(pid, 0); /* the loader may bind the game's imports after the hooks went in */
       if (ctl_quit_requested()) {
+        g_step = NULL;
         say("a newer injector took over");
         return 1;
       }
     }
+    g_step = NULL;
     usleep(sh.repatch ? 1000 : 20000);
   }
 }
@@ -2576,6 +2660,11 @@ int main(void) {
   mkdir(OUT_DIR, 0777);
   mkdir(OUT_DIR "/profiles", 0777);
   g_logf = fopen(OUT_DIR "/agent.log", "a");
+  {
+    pthread_t wd;
+    if (pthread_create(&wd, NULL, watchdog, NULL) == 0)
+      pthread_detach(wd);
+  }
   unsigned fw = kernel_get_fw_version() >> 16;
   g_fw = fw_profile(fw);
   if (!g_fw || !g_fw->av[0].va) {
@@ -2676,8 +2765,11 @@ int main(void) {
     unmount_mods();
     if (!quit) {
       /* why it went, from the kernel while its lines are still in the buffer (kernel_end.c) */
+      const uint64_t gone_ms = mono_ms();
+      int crashed = 0;
       usleep(500000);
-      kernel_end_say(pid, g_title);
+      kernel_end_say_crash(pid, g_title, &crashed);
+      unity_learn(crashed, gone_ms);
     }
     done = pid;
     reset_game_state();

@@ -74,6 +74,10 @@ cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_flip
 { awk '/^static int vbl_calls_ready\(/,/^}/' $a/system.c; awk '/^static void vbl_follow_vr\(/,/^}/' $a/system.c; } > "$out/vbl_follow_src.inc"
 cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_vbl_follow" tests/ps4/test_vbl_follow.c && \
     "$out/test_vbl_follow" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# leaving VR mode for an HDR TV mode is back to 2D (GT Sport 427 ran its 2D game at 2x on the VR refresh)
+{ grep '^static int is_vr_refresh' $a/system.c; awk '/^s32 h_sceVideoOutConfigureOutputMode_\(/,/^}/' $a/system.c; } > "$out/output_mode_src.inc"
+cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_output_mode" tests/ps4/test_output_mode.c && \
+    "$out/test_output_mode" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # the reprojection's end event after its start, as Sony's (Blood & Truth 171/193/212/287 at 30 fps)
 grep '^#define END_AFTER_START_US' $a/system.c > "$out/reproj_events_src.inc"
 cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_reproj_events" tests/ps4/test_reproj_events.c && \
@@ -93,6 +97,9 @@ cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_entr
 # the payload's capped Unity render-scale stub executed (reports 401/145: 1.8 x 1.5 = 2.7 died in graphics memory)
 cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -Icore -o "$out/test_unity_cap" \
     tests/ps4/test_unity_cap.c && "$out/test_unity_cap" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# a Unity game that crashed right after its first VR frame with its scale raised keeps its own next time
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_unity_learn" \
+    tests/ps4/test_unity_learn.c && "$out/test_unity_learn" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # PS5XR's Sense trigger effect lookup (psvr2.c) against stand-in libScePads: 12.40 by milpugeda's offset
 # (HLA-PSVR2 pull request 5), 13.60 by its own, other firmware by gv-tool's exports file; the code
 # before took nothing on 12.40 without the exports file
@@ -361,6 +368,9 @@ node --no-warnings tests/app/test_custom.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0
 tests/app/test_tool_copy.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 tests/app/test_tool_api.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 tests/app/test_tool_unbind.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# a picked shortcut or .bat: its program and launch arguments (Discord suggestion 1572174627155873842)
+tests/app/test_tool_lnk.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+node --no-warnings tests/app/test_launchfile.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 tests/app/test_tool_crashes.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 tests/app/test_tool_titles.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 tests/app/test_tool_shots.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1

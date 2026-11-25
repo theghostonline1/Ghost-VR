@@ -21,6 +21,8 @@ void render_size(const char *app, uint32_t *w, uint32_t *h);
 void render_probe_start(void);
 void render_learn_speed(const char *app, double app_gpu_ms, double comp_gpu_ms, double frame_ms, double refresh_ms);
 void render_probe_frame(uint64_t frames);
+#include <stdbool.h>
+bool probe_loop_alive(uint64_t now, uint64_t last_end_out);
 
 static int failures;
 #define CHECK(c, ...)                                                                                                \
@@ -77,6 +79,9 @@ int main(void)
     put("memgame\t0.0000\t0.6000\t0.6000\t0\t1\n");
     put("plaingame\t0.0000\t0.6000\t0.6000\t0\t0\n");
     put("oldgame\t0.0000\t0.6000\t0.6000\t0\n"); /* written by 1.0.9 */
+    /* Titanic 421: rendered at 3182x3245 (0.936), ran out at 3289x3355 (0.967) after 3400x3468: no more tries between */
+    put("titanic\t0.9360\t0.9670\t0.9670\t0\t1\n");
+    put("titanic-silent\t0.9360\t0.9670\t0.9670\t0\t0\n");
     uint32_t w, h;
     render_size("memgame", &w, &h);
     CHECK(w < 2000 && w >= 1440, "memory failure near the floor: next size %ux%u, below 2000x2040, not below 1440", w, h);
@@ -84,6 +89,16 @@ int main(void)
     CHECK(w == 2000 && h == 2040, "failure without memory: stays at 2000x2040 (%ux%u)", w, h);
     render_size("oldgame", &w, &h);
     CHECK(w == 2000 && h == 2040, "a five-column record reads as no memory failure (%ux%u)", w, h);
+    render_size("titanic", &w, &h);
+    CHECK(w == 3182 && (h == 3245 || h == 3246), "after memory ran out: the largest that rendered, 3182x3245 (%ux%u)", w, h);
+    render_size("titanic-silent", &w, &h);
+    CHECK(w > 3182 && w < 3289, "a stop without memory running out still tries between (%ux%u)", w, h);
+
+    /* HL:A 424: its level load ended frames with no layers for 34 s; only a loop that stopped ending frames counts */
+    CHECK(probe_loop_alive(50000000, 49500000), "xrEndFrame 0.5 s ago: the loop runs (a loading screen)");
+    CHECK(probe_loop_alive(50000000, 50000100), "xrEndFrame returned just after now was read: the loop runs");
+    CHECK(!probe_loop_alive(50000000, 29600000), "xrEndFrame 20.4 s ago: the frames really stopped");
+    CHECK(!probe_loop_alive(50000000, 0), "no xrEndFrame yet: not running");
 
     /* A launch at the target, then the console's memory runs out while it renders */
     g_null.dmem_largest = 0;

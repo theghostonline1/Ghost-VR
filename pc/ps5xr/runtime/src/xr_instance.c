@@ -701,23 +701,46 @@ static void output_path(char *out, size_t n)
     snprintf(out, n, "%.*s/ps5xr-output.txt", slash ? (int)(slash - host_config_path) : 1, slash ? host_config_path : ".");
 }
 
-static float output_read(const char *app)
+/* One line per app in ps5xr-output.txt: "name<TAB>scale" and, once refresh_learn has a verdict, "<TAB>hz". */
+static float output_read_both(const char *app, int *hz)
 {
     char path[300], line[512];
     output_path(path, sizeof path);
+    if (hz)
+        *hz = 0;
     FILE *f = fopen(path, "r");
     if (!f)
         return 0.0f;
     float scale = 0.0f;
+    int h = 0;
     const size_t len = strlen(app);
     while (fgets(line, sizeof line, f))
-        if (!strncmp(line, app, len) && line[len] == '\t' && sscanf(line + len + 1, "%f", &scale) == 1)
+        if (!strncmp(line, app, len) && line[len] == '\t' && sscanf(line + len + 1, "%f\t%d", &scale, &h) >= 1)
             break;
     fclose(f);
+    if (hz)
+        *hz = h == 90 || h == 120 ? h : 0;
     return scale;
 }
 
+static float output_read(const char *app) { return output_read_both(app, NULL); }
+
+int refresh_for(const char *app)
+{
+    int hz = 0;
+    output_read_both(app, &hz);
+    return hz;
+}
+
+static void output_write_both(const char *app, float scale, int hz);
 static void output_write(const char *app, float scale)
+{
+    int hz = 0;
+    output_read_both(app, &hz);
+    output_write_both(app, scale, hz);
+}
+
+static void output_write_both(const char *app, float scale, int hz)
 {
     char path[300], line[512], *keep = NULL;
     size_t keep_len = 0;
@@ -742,7 +765,10 @@ static void output_write(const char *app, float scale)
     if (f) {
         if (keep_len)
             fwrite(keep, 1, keep_len, f);
-        fprintf(f, "%s\t%.2f\n", app, (double)scale);
+        if (hz)
+            fprintf(f, "%s\t%.2f\t%d\n", app, (double)scale, hz);
+        else
+            fprintf(f, "%s\t%.2f\n", app, (double)scale);
         fclose(f);
     }
     free(keep);
@@ -803,6 +829,49 @@ void output_learn(const char *app, float scale, double app_ms, double comp_ms, d
           app, (double)next, (double)scale, app_ms, comp_ms, frame_ms, refresh_ms, now, best);
 }
 
+/* The headset's refresh for a game's next launch, from this one's means (out_cost's frames): its own time a frame
+ * (the pacer's busy estimate and peak), how many of its frames were locked on two refreshes or more, and its GPU time
+ * with ours at the next launch's output scale (ours goes with the scale's square). 0 = keep what it ran at.
+ * At 120 Hz a game that can't make 8.3 ms is shown on two refreshes, 60 frames a second with Hmd2 filling the
+ * others, and that judders as the player moves: I Am Cat (429, "screen stutters when moving"): "pace: locked (game
+ * 9.8 ms a frame, peak 10.5)", GPU 7.7 ms + ours 4.0-7.6, locked on 2 for the whole run; at 1.0x output ours is
+ * about 1.4 ms, and 90 Hz gives it 11.1 ms a frame, every frame its own. So: locked most of a 120 Hz launch, and
+ * both its frame (mean + 0.3 ms within 95% of a 90 Hz refresh, peak within one) and the GPU work (within 95%)
+ * fit 90 Hz -> 90. At 90 Hz, a game that fits 120 (peak + 0.3 ms and the GPU work within 95% of 8.3 ms) goes back,
+ * and one that was locked at 90 anyway (45 frames a second) goes back to 120's 60. */
+int refresh_next(float hz, double busy_ms, double peak_ms, double locked, double app_gpu_ms, double comp_gpu_ms,
+                 float scale, float next_scale)
+{
+    if (busy_ms <= 0.0 || scale <= 0.0f)
+        return 0;
+    const double r = (double)next_scale / (double)scale, gpu = app_gpu_ms + comp_gpu_ms * r * r;
+    const double p120 = 1001.0 / 120.0, p90 = 1001.0 / 90.0;
+    const int fits120 = peak_ms + 0.3 <= 0.95 * p120 && gpu <= 0.95 * p120;
+    if (hz > 100.0f) {
+        /* one that fits 120 at the next output scale (The Lab stepping down from 1.7x) stays */
+        if (locked < 0.5 || fits120)
+            return 0;
+        return busy_ms + 0.3 <= 0.95 * p90 && peak_ms <= p90 && gpu <= 0.95 * p90 ? 90 : 0;
+    }
+    if (locked >= 0.5)
+        return 120;
+    return fits120 ? 120 : 0;
+}
+
+void refresh_learn(const char *app, float hz, double busy_ms, double peak_ms, double locked, double app_gpu_ms,
+                   double comp_gpu_ms, float scale, float next_scale)
+{
+    const int next = refresh_next(hz, busy_ms, peak_ms, locked, app_gpu_ms, comp_gpu_ms, scale, next_scale);
+    int had = 0;
+    const float stored = output_read_both(app, &had);
+    if (next && next != had)
+        output_write_both(app, stored > 0.0f ? stored : next_scale, next);
+    XRLOG("refresh for \"%s\": %s (this one %.0f Hz: game %.1f ms a frame, peak %.1f, %.0f%% locked on 2+ refreshes; "
+          "GPU %.1f + ours %.1f ms at %.2fx, %.2fx next)", app,
+          next == 90 ? "90 Hz next launch" : next == 120 ? "120 Hz next launch" : "as it is", (double)hz, busy_ms,
+          peak_ms, locked * 100.0, app_gpu_ms, comp_gpu_ms, (double)scale, (double)next_scale);
+}
+
 /* -- render size ---------------------------------------------------------------- */
 /* How far the output picture is spread evenly over angle (warp.h): 0 = rectilinear, 1 = even;
  * above 1 the middle gets more than an even share (one-to-one up to 2.9). 1.3 by default: it
@@ -852,6 +921,7 @@ static struct {
     uint64_t frames, frames_at, at_us;
     bool watching;
     bool told_off;      /* the headset-off stop below is logged once per stop */
+    bool told_empty;    /* a stop with the app still ending frames (no picture) is logged once per stop */
     bool stop;          /* probe_watch returns: the instance is going, and PS5XR may be unloaded */
     uint64_t mem_least; /* the smallest largest-free direct memory block seen this launch */
     int mem_low_s;      /* seconds in a row it has been under PROBE_MEM_LOW */
@@ -965,6 +1035,11 @@ void render_size(const char *app, uint32_t *w, uint32_t *h)
         } else if (hi <= lo * 1.03f) {
             f = lo;
             why = "settled: the largest it renders";
+        } else if (r.mem && r.ok > 0.0f) {
+            /* After memory ran out, a size between is another crash minutes into play (Titanic 421: rendered at
+             * 3182x3245, failed at 3400x3468, then ran out at 3289x3355 in between 73 s in): the largest that rendered */
+            f = lo;
+            why = "settled after running out of memory: the largest it renders";
         } else {
             f = sqrtf(lo * hi);
             why = "trying between what rendered and what didn't";
@@ -1117,6 +1192,8 @@ static void probe_calls_line(uint64_t now)
             break;
         if (probe_calls[k].inside)
             n += (size_t)snprintf(line + n, sizeof line - n, "inside one for %.1f s", (double)(now - in) / 1e6);
+        else if (out > now) /* returned on another thread after `now` was read */
+            n += (size_t)snprintf(line + n, sizeof line - n, "last returned %d just now", probe_calls[k].rc);
         else if (out)
             n += (size_t)snprintf(line + n, sizeof line - n, "last returned %d %.1f s ago", probe_calls[k].rc,
                                   (double)(now - out) / 1e6);
@@ -1126,8 +1203,16 @@ static void probe_calls_line(uint64_t now)
     XRLOG("render: where the app was when its frames stopped: %s; headset %s", line, psvr2_worn() ? "worn" : "off");
 }
 
+/* The app's frame loop still runs: xrEndFrame returned within the last 2 s (or just now, on another thread).
+ * Half-Life: Alyx (424) loads a level behind an interstitial: 34 s of frames with no layers ("53 had none"),
+ * xrWaitFrame/BeginFrame/EndFrame going on, only its swapchain calls stopped; that cost it a smaller size each time. */
+bool probe_loop_alive(uint64_t now, uint64_t last_end_out)
+{
+    return last_end_out && (last_end_out > now || now - last_end_out < 2000000u);
+}
+
 /* Frames that stop for 20 s with the headset worn at any point of the launch, or none in the first 60 s
- * of the session: this size failed
+ * of the session, while the app has stopped ending frames: this size failed
  * (the game hangs; the player closes it, and the next launch tries smaller). */
 static void *probe_watch(void *arg)
 {
@@ -1171,6 +1256,17 @@ static void *probe_watch(void *arg)
             probe.frames_at = probe.frames;
             probe.at_us = now;
             probe.told_off = false;
+            probe.told_empty = false;
+        } else if (probe.watch && probe.at_us && now - probe.at_us >= (probe.frames ? 20000000u : 60000000u) &&
+                   probe_loop_alive(now, probe_calls[2].out_us)) {
+            /* no picture, but the app goes on ending frames: a loading screen, not a size it can't render */
+            if (!probe.told_empty) {
+                probe.told_empty = true;
+                XRLOG("render: \"%s\" showed no picture for %.0f s at %ux%u while it kept ending frames (frame %lu): a "
+                      "loading screen, not counted against this size", probe.app, (double)(now - probe.at_us) / 1e6,
+                      probe.w, probe.h, (unsigned long)probe.frames);
+                probe_calls_line(now);
+            }
         } else if (probe.watch && probe.at_us && now - probe.at_us >= (probe.frames ? 20000000u : 60000000u) &&
                    !psvr2_worn() && !probe.told_off) {
             /* The same stop with the headset off counts against nothing (the player may just have put it

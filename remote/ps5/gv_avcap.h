@@ -83,6 +83,7 @@ typedef struct {
   uint64_t v0, a0, vanchor, aanchor;
   uint32_t open_rc, start_rc, last_step_rc;
   const char *failed_step;
+  int shift;                   /* the record layout the open used (avc_shift_for) */
 } avc_t;
 
 /* ---- library binding -------------------------------------------------------- */
@@ -240,17 +241,47 @@ static int avc_ra_acquire(int res) {
 
 #define AVC_RECORD_CAP 0x300
 
-/* Where fields from 0x198 on sit, relative to 13.00's record. */
-static uint32_t avc_fw_version(void) {
+/* The version the system reports, as 0xMMmmpppp. Many consoles report a newer one than they run
+ * (10.01 says 12.09, 9.00 says 11.59, 13.60 says 13.59: reports 416-434), so it only stands in
+ * when the kernel's own isn't there. */
+static uint32_t avc_system_version(void) {
   /* SceKernelSwVersion: size, 0x1c bytes of text, then the version as 0xMMmmpppp */
   uint8_t v[0x28];
   memset(v, 0, sizeof v);
   avc_put64(v, 0, sizeof v);
   return sceKernelGetSystemSwVersion(v) == 0 ? avc_get32(v, 0x24) : 0;
 }
-static int avc_record_shift(void) {
-  uint32_t fw = avc_fw_version() & 0xffff0000u;
+#ifdef GV_AVCAP_KERNEL_FW
+/* gv-capture.elf is a payload: the payload SDK reads the firmware from the kernel, as gv-tool's does. */
+extern uint32_t kernel_get_fw_version(void);
+#endif
+static int avc_fw_from_kernel; /* 1: avc_fw_version() is the kernel's */
+static uint32_t avc_fw_version(void) {
+#ifdef GV_AVCAP_KERNEL_FW
+  const uint32_t k = kernel_get_fw_version();
+  if (k) { avc_fw_from_kernel = 1; return k; }
+#endif
+  avc_fw_from_kernel = 0;
+  return avc_system_version();
+}
+
+/* Where the record's fields from 0x198 on sit, relative to 13.00's 0x2e0-byte record. The encoder
+ * block at 0xb8 grows with the firmware and everything after it moves with it. Sizes measured on
+ * consoles and published by other capture projects (facts only): 9.60 0x2c0 (-0x20), 10.20 and
+ * 10.40 0x2c8 (-0x18), 12.40 to 13.00 0x2e0, 13.40 and 13.60 0x2e8 (+8). Below 9.60 the record of
+ * 9.60 is a guess; 11.x and 13.01 to 13.39 aren't measured (0). A record of the wrong size gets
+ * 0x81950008 (10.01 here, reports 425/426, every size from 4K to 720p) or 0x81950001 at OpenVideo. */
+static int avc_shift_for(uint32_t fw) {
+  fw &= 0xffff0000u;
+  if (!fw) return 0;
+  if (fw < 0x10000000u) return -0x20;
+  if (fw < 0x11000000u) return -0x18;
   return fw >= 0x13400000u && fw < 0x14000000u ? 8 : 0;
+}
+static int avc_shift_found = 1000; /* a layout that opened in this process (avc_open's probe); 1000 = none */
+static int avc_trying_shift = 1000; /* the layout avc_open's probe asks avc_open_at for; 1000 = the usual */
+static int avc_record_shift(void) {
+  return avc_shift_found != 1000 ? avc_shift_found : avc_shift_for(avc_fw_version());
 }
 
 /* The picture the service captures (record 0x2a4), picked from the video out mode
@@ -264,11 +295,17 @@ static int avc_no_ui; /* 1: the same pictures without the system UI (1, 5, 7) */
 /* Console test only (gv_avcap.c reads /data/ghostvr/remote/capture-test.ini): OpenVideo above this
  * res answers "resource" without asking the service, as a smaller TV's console does. 0 = off. */
 static int avc_test_refuse_above;
-static int avc_source_for_mode(int output) {
-  if (output & 1) return 6 - avc_no_ui;
-  if (output & 2) return 8 - avc_no_ui;
-  return 2 - avc_no_ui;
+static int avc_source_for(int output, int no_ui) {
+  if (output & 1) return 6 - no_ui;
+  if (output & 2) return 8 - no_ui;
+  return 2 - no_ui;
 }
+/* The pictures without the system UI were found in 13.x's web remote viewer; a short record
+ * (below 11.00) is only known to open with the composited screen, so it gets that one. */
+static int avc_record_source(int output, int shift) {
+  return avc_source_for(output, shift < 0 ? 0 : avc_no_ui);
+}
+static int avc_source_for_mode(int output) { return avc_record_source(output, avc_record_shift()); }
 
 static void avc_build_record(uint8_t *p, const avc_cfg_t *c, int resource, int output, int shift) {
   static const struct { uint16_t at, size; } blocks[] = {
@@ -280,6 +317,8 @@ static void avc_build_record(uint8_t *p, const avc_cfg_t *c, int resource, int o
   for (size_t i = 0; i < sizeof blocks / sizeof blocks[0]; i++) {
     size_t at = blocks[i].at;
     uint64_t size = blocks[i].size;
+    /* The short record (below 11.00) has none of 13.00's sub-blocks inside the encoder block. */
+    if (shift < 0 && at > 0xb8 && at < 0x198) continue;
     if (at == 0 || at == 0xb8) size += shift;  /* the two blocks that grew */
     avc_put64(p, at >= 0x198 ? at + shift : at, size);
   }
@@ -292,14 +331,19 @@ static void avc_build_record(uint8_t *p, const avc_cfg_t *c, int resource, int o
   avc_put32(p, 0x24, c->hevc ? 1 : 0);
   avc_put32(p, 0x28, (uint32_t)resource);
   avc_put32(p, 0x94, (uint32_t)(fps * 2)); /* periodic IDR, a safety net: viewers ask for one */
-  avc_put32(p, 0xc8, (uint32_t)avg);
-  avc_put32(p, 0xcc, (uint32_t)peak);
-  avc_put32(p, 0xd0, (uint32_t)(peak * 1001 / (fps * 1000)));
+  if (shift >= 0) {
+    /* Rate fields. In the short record these offsets are other encoder fields (Start refuses), and
+     * the encoder keeps its own rate there. */
+    avc_put32(p, 0xc8, (uint32_t)avg);
+    avc_put32(p, 0xcc, (uint32_t)peak);
+    avc_put32(p, 0xd0, (uint32_t)(peak * 1001 / (fps * 1000)));
+  }
   avc_put32(p, 0x2a0 + shift, (uint32_t)output);
-  avc_put32(p, 0x2a4 + shift, (uint32_t)avc_source_for_mode(output));
+  avc_put32(p, 0x2a4 + shift, (uint32_t)avc_record_source(output, shift));
   avc_put32(p, 0x2b0 + shift, 1);
   p[0x2b4 + shift] = 1;
-  if (c->hevc) {
+  /* Short record: HEVC starts with 0x24 alone (measured on 10.20); Remote Play's set below is 13.x's. */
+  if (c->hevc && shift >= 0) {
     /* HEVC starts only with Remote Play's full encoder set; with fewer fields
      * Start answers 0x80c78000. */
     static const uint32_t budgets[] = {0, 0x20000, 0x20000, 0x40000, 0x60000, 0xc0000, 0x100000};
@@ -409,12 +453,13 @@ static int avc_open_at(avc_t *a, const avc_cfg_t *cfg, int retries) {
     if (output) break;
     usleep(20000);
   }
-  AVC_LOG("avcap: video out mode %#x source %d", output, avc_source_for_mode(output));
+  const int shift = avc_trying_shift != 1000 ? avc_trying_shift : avc_record_shift();
+  AVC_LOG("avcap: video out mode %#x source %d", output, avc_record_source(output, shift));
   a->out_mode = output;
+  a->shift = shift;
   uint8_t rec[AVC_RECORD_CAP];
-  int shift = avc_record_shift();
   avc_build_record(rec, cfg, a->resource, output, shift);
-  if (cfg->hevc) {
+  if (cfg->hevc && shift >= 0) {
     /* Remote Play reserves the encoder's memory itself for HEVC (memory mode 1). */
     a->failed_step = "encoder memory";
     if (!g_avc.ReserveMemory || !g_avc.FreeMemory) { r = -1; goto fail; }
@@ -439,10 +484,10 @@ static int avc_open_at(avc_t *a, const avc_cfg_t *cfg, int retries) {
     usleep(40000);
     int now = 0;
     if (g_avc.GetVideoOutMode(&now) == 0 && now && now != output) {
-      AVC_LOG("avcap: video out mode now %#x source %d", now, avc_source_for_mode(now));
+      AVC_LOG("avcap: video out mode now %#x source %d", now, avc_record_source(now, shift));
       output = now;
       avc_put32(rec, 0x2a0 + shift, (uint32_t)output);
-      avc_put32(rec, 0x2a4 + shift, (uint32_t)avc_source_for_mode(output));
+      avc_put32(rec, 0x2a4 + shift, (uint32_t)avc_record_source(output, shift));
     }
   }
   a->out_mode = output;
@@ -488,15 +533,62 @@ fail:
  * our 4K TV's 0x13c takes it). Each smaller size is a whole new open with the resource grant for
  * its size (180 up to 1080p, 182 above), at no more than the title's own bitrate for it.
  * a->cfg.res, a->width and a->height are then the capture's; a->asked_res what was asked. */
+/* OpenVideo turned the record down: the size (0x81950008, a smaller TV) or the record's layout
+ * (0x81950008 / 0x81950001 below 11.00, 0x80c70010 on 13.40 with 13.00's record). */
+static int avc_refused_record(const avc_t *a, int r) {
+  return a->failed_step && !strcmp(a->failed_step, "OpenVideo") &&
+         (r == AVC_ERR_RESOURCE || r == AVC_ERR_INVALID || r == (int)0x80c70010);
+}
+
+/* Steps down from cfg->res while OpenVideo refuses the size (see below). */
+static int avc_open_down(avc_t *a, const avc_cfg_t *cfg, avc_cfg_t *c, int retries) {
+  int r = avc_open_at(a, c, retries);
+  while (r == AVC_ERR_RESOURCE && a->failed_step && !strcmp(a->failed_step, "OpenVideo") && c->res > AVC_RES_720P) {
+    const int was = c->res;
+    c->res--;
+    c->kbps = gv_avcap_kbps_below(c->res, cfg->kbps);
+    AVC_LOG("avcap: res %d refused at OpenVideo (%#x): trying res %d at %u kbps", was, (unsigned)r, c->res, c->kbps);
+    r = avc_open_at(a, c, 5);
+  }
+  return r;
+}
+
 static int avc_open(avc_t *a, const avc_cfg_t *cfg) {
   avc_cfg_t c = *cfg;
-  int r = avc_open_at(a, &c, 25);
-  while (r == AVC_ERR_RESOURCE && a->failed_step && !strcmp(a->failed_step, "OpenVideo") && c.res > AVC_RES_720P) {
-    const int was = c.res;
-    c.res--;
-    c.kbps = gv_avcap_kbps_below(c.res, cfg->kbps);
-    AVC_LOG("avcap: res %d refused at OpenVideo (%#x): trying res %d at %u kbps", was, (unsigned)r, c.res, c.kbps);
-    r = avc_open_at(a, &c, 5);
+  const uint32_t fw = avc_fw_version(), sys = avc_system_version();
+  if (avc_shift_found == 1000)
+    AVC_LOG("avcap: firmware %x.%02x (%s), system says %x.%02x: record %#x bytes", fw >> 24, (fw >> 16) & 0xff,
+            avc_fw_from_kernel ? "kernel" : "system", sys >> 24, (sys >> 16) & 0xff, 0x2e0 + avc_shift_for(fw));
+  int r = avc_open_down(a, cfg, &c, 25);
+  if (r && avc_shift_found == 1000 && avc_refused_record(a, r)) {
+    /* Every size refused with this firmware's layout. The layout may not be the one the firmware
+     * uses (a firmware no one has measured, or the system's version standing in for the kernel's):
+     * each other known layout gets one open at 1080p (or the asked size below it), which every
+     * measured firmware takes; the one that opens is kept for this process. */
+    static const int shifts[] = {8, 0, -0x18, -0x20};
+    const int tried = avc_record_shift();
+    for (size_t i = 0; r && i < sizeof shifts / sizeof shifts[0]; i++) {
+      if (shifts[i] == tried) continue;
+      avc_cfg_t p = *cfg;
+      p.res = cfg->res < AVC_RES_1080P ? cfg->res : AVC_RES_1080P;
+      p.kbps = gv_avcap_kbps_below(p.res, cfg->kbps);
+      AVC_LOG("avcap: record of %#x bytes refused at every size: trying %#x bytes at res %d", 0x2e0 + tried,
+              0x2e0 + shifts[i], p.res);
+      avc_trying_shift = shifts[i];
+      int pr = avc_open_at(a, &p, 5);
+      avc_trying_shift = 1000;
+      if (pr) continue;
+      avc_shift_found = shifts[i];
+      AVC_LOG("avcap: the %#x-byte record opens on this console (firmware %x.%02x); kept", 0x2e0 + shifts[i],
+              fw >> 24, (fw >> 16) & 0xff);
+      if (p.res == cfg->res) { c = p; r = 0; break; }
+      /* Bigger asked: start again from it with the layout that works. */
+      avc_close(a);
+      c = *cfg;
+      r = avc_open_down(a, cfg, &c, 5);
+    }
+  } else if (!r && avc_shift_found == 1000) {
+    avc_shift_found = a->shift;
   }
   a->asked_res = cfg->res;
   if (r == 0 && c.res != cfg->res)

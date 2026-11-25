@@ -9,9 +9,11 @@ import {liveFix} from './fixes.js';
 
 /* Wine's own lines in every PC game's log: errors, the DLLs it loads, and each dialog's caption and
  * text (+dialog, and a message box's text: +msgbox). A game that stops at a small window of its own (Borderlands 2 VR 258x108, PAYDAY 2
- * 318x114, reports 37, 42, 50) is at a dialog nobody can press, and the log didn't say which. */
-export const WINEDEBUG = 'err+all,+loaddll,+dialog,+msgbox';
-export const OLD_WINEDEBUG = ['err+all,+loaddll'];
+ * 318x114, reports 37, 42, 50) is at a dialog nobody can press, and the log didn't say which. warn+module adds the DLLs a
+ * game asked for and didn't get ("Failed to load module"): Borderlands 2 VR 334/431 said no VR device was there without
+ * one call into OpenComposite, and +loaddll lists only what loaded, so what it looked for instead wasn't in the log. */
+export const WINEDEBUG = 'err+all,warn+module,+loaddll,+dialog,+msgbox';
+export const OLD_WINEDEBUG = ['err+all,+loaddll', 'err+all,+loaddll,+dialog,+msgbox'];
 
 // vulkan-1 from Wine, never a copy beside the game: an old Windows Vulkan loader there was picked first
 // (the program's folder) and can't reach the console's driver; SUPERHOT VR's 2017 one crashed at its
@@ -143,7 +145,8 @@ export function makeEntry(game, found, runtimes = '/data/ghostvr/runtime') {
     method: found.method,
     runtime: data.runtime || RUNTIME[found.method] || RUNTIME.default,
     overrides,
-    args: quest ? questArgs(found) : data.args || found.args || '',
+    // the player's own (custom_args: a picked shortcut or .bat, or the game page's Launch arguments) after Ghost VR's
+    args: quest ? questArgs(found) : [data.args || found.args || '', found.custom_args].filter(Boolean).join(' '),
     graphics: data.graphics || found.graphics || '',
     winedebug: WINEDEBUG,
     steam_appid: !quest && game.i?.steam ? String(game.i.steam) : '',

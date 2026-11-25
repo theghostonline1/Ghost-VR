@@ -6,6 +6,7 @@
 #include "xr_jump.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -332,7 +333,14 @@ static XrResult XRAPI_CALL x_CreateSession(XrInstance instance, const XrSessionC
     s->grip_offset[0] = cfg_float("grip_x", 0.0f);
     s->grip_offset[1] = cfg_float("grip_y", 0.0f);
     s->grip_offset[2] = cfg_float("grip_z", 0.0f);
-    const char *refresh = cfg_str("refresh", "90");
+    /* a game's own PW_PS5XR_REFRESH wins, then what its launches taught (refresh_learn), then ps5xr.ini */
+    const int learned = getenv("PW_PS5XR_REFRESH") ? 0 : refresh_for(inst->app_name);
+    char learned_s[8];
+    snprintf(learned_s, sizeof learned_s, "%d", learned);
+    const char *refresh = learned ? learned_s : cfg_str("refresh", "90");
+    if (learned)
+        XRLOG("refresh: %d Hz for \"%s\", as its last launch found it holds best (ps5xr-output.txt)", learned,
+              inst->app_name);
     s->mode = !strcmp(refresh, "120") ? PSVR2_MODE_120 : !strcmp(refresh, "60") || !strcmp(refresh, "120half")
                                                           ? PSVR2_MODE_120_HALF : PSVR2_MODE_90;
     /* lock = auto|off|<fps>: frames paced on whole headset refreshes (see sess_cadence) */
@@ -369,6 +377,12 @@ static XrResult XRAPI_CALL x_DestroySession(XrSession session)
         const double n = (double)s->out_cost.n;
         output_learn(s->inst->app_name, s->out_scale, s->out_cost.app_ms / n, s->out_cost.comp_ms / n,
                      s->out_cost.frame_ms / n, 1000.0 / psvr2_refresh_hz());
+    }
+    if (s->out_cost.n >= 300 && !getenv("PW_PS5XR_REFRESH")) {
+        const double n = (double)s->out_cost.n;
+        refresh_learn(s->inst->app_name, psvr2_refresh_hz(), s->hz_cost.busy_ms / n, s->hz_cost.peak_ms / n,
+                      (double)s->hz_cost.locked / n, s->out_cost.app_ms / n, s->out_cost.comp_ms / n, s->out_scale,
+                      output_scale_for(s->inst->app_name));
     }
     if (s->out_cost.n >= 300)
         render_learn_speed(s->inst->app_name, s->out_cost.app_ms / (double)s->out_cost.n,
@@ -1056,6 +1070,14 @@ static XrResult x_EndFrame_body(XrSession session, const XrFrameEndInfo *info)
               1000.0 / s->tm_last[3], (double)s->tm_last[3], (double)s->tm_last[0], (double)pc[0], (double)pc[1],
               s->tm_nap / n / 1000.0, (double)s->tm_last[1], (double)s->tm_last[2], (double)pc[2], (double)pc[3],
               s->busy_est_us / 1000.0, s->lock_n, s->lock_late);
+        /* every minute, the title's libc heap beside the console's direct memory (psvr2_libc_heap: Earth 416) */
+        if (s->tm_reports++ % 12 == 0) {
+            uint64_t in_use = 0, most = 0, system = 0;
+            if (psvr2_libc_heap(&in_use, &most, &system) == 0)
+                XRLOG("memory: libc heap %.1f MB in use (most %.1f), %.1f MB from the system; direct memory's largest "
+                      "free block %llu MB", in_use / 1048576.0, most / 1048576.0, system / 1048576.0,
+                      (unsigned long long)(psvr2_direct_largest_free() >> 20));
+        }
         if (s->lay_changed || s->lay_empty || s->lay_refused)
             XRLOG("frame layers: %u frames changed their layers from the frame before, %u had none (the last picture "
                   "repeated), %u refused; last %u layers", s->lay_changed, s->lay_empty, s->lay_refused, s->lay_prev);
@@ -1143,6 +1165,9 @@ static XrResult end_frame(ps5xr_session *s, const XrFrameEndInfo *info)
         s->out_cost.comp_ms += s->perf.comp_gpu_ms;
         s->out_cost.frame_ms += (double)(now_us - s->out_cost.last) / 1000.0;
         s->out_cost.n++;
+        s->hz_cost.busy_ms += s->busy_est_us / 1000.0;
+        s->hz_cost.peak_ms += s->busy_peak_us / 1000.0;
+        s->hz_cost.locked += s->lock_n > 1;
     }
     s->out_cost.last = now_us;
     return XR_SUCCESS;

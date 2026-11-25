@@ -21,6 +21,13 @@ let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
 const has = (ini, line) => ini.split('\n').includes(line);
 const entry = (game, method, exe) => makeEntry(game, {dir: '/data/pcvr/Game', exe, method, tile: 'FAKE79003'});
+// the player's own launch arguments go after Ghost VR's (Discord suggestion 1572174627155873842)
+{
+  const own = makeEntry({k: 'steam:1', n: 'Game', i: {}}, {dir: '/data/pcvr/Game', exe: 'Game.exe', method: 'openvr', tile: 'FAKE79003', args: '-vr', custom_args: '-dx11'});
+  const none = makeEntry({k: 'steam:1', n: 'Game', i: {}}, {dir: '/data/pcvr/Game', exe: 'Game.exe', method: 'openvr', tile: 'FAKE79003', custom_args: '-dx11'});
+  if (own.args !== '-vr -dx11' || none.args !== '-dx11') { console.log(`FAIL custom args: [${own.args}] [${none.args}]`); process.exitCode = 1; }
+  else console.log('ok   the player\'s launch arguments after Ghost VR\'s');
+}
 
 const re7 = entry({k: 'steam:418370', n: 'Resident Evil 7 Biohazard', i: {steam: 418370}}, 'refw', 're7.exe');
 const ini7 = entryIni(re7);

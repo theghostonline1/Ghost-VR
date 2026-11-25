@@ -303,6 +303,23 @@ function newestIn(root, sub, pattern) {
   return best?.path || null;
 }
 
+/** The newest Unreal Engine 3 Launch.log two folders below root (<game>/<Name>Game/Logs), or null. */
+function newestUe3Log(root) {
+  let best = null;
+  for (const game of list(root)) {
+    if (!game.isDirectory) continue;
+    for (const sub of list(`${root}/${game.name}`)) {
+      if (!sub.isDirectory) continue;
+      for (const file of list(`${root}/${game.name}/${sub.name}/Logs`)) {
+        if (/^Launch\.log$/i.test(file.name) && (!best || (file.modified || 0) > best.modified)) {
+          best = {path: `${root}/${game.name}/${sub.name}/Logs/${file.name}`, modified: file.modified || 0};
+        }
+      }
+    }
+  }
+  return best?.path || null;
+}
+
 /** REFramework's VR, OpenXR, error and warning lines, the first time each says something (a repeat only counts). */
 export function refwVrLines(path, bytes = 64 * 1024) {
   let text;
@@ -406,6 +423,10 @@ function pcLogs(entry) {
     add('opencomposite.log', `${user}/AppData/Local/OpenComposite/logs/opencomposite.log`);
     if (!logs['opencomposite.log']) add('opencomposite.log', `${exeDir}/opencomposite.log`);
     add('unreal.log', newestIn(`${user}/AppData/Local`, 'Saved/Logs', /\.log$/i));
+    // Unreal Engine 3 keeps its log under Documents/My Games/<game>/<Name>Game/Logs/Launch.log (Borderlands 2 VR:
+    // Borderlands 2 VR/WillowGame): its device checks are there, and 334/431 ended on a "no VR device" box with no
+    // OpenComposite call to show what it had looked for.
+    if (!logs['unreal.log']) add('unreal.log', newestUe3Log(`${user}/Documents/My Games`));
   }
   // Steam online (G3, steamonline.js): Ghost VR's steam.exe logs each step in the game's bottle (handoff read, client
   // checked, sign-in, ownership, ready; never a token, account or SteamID) and the title keeps the second process's

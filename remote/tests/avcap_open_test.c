@@ -11,6 +11,7 @@
  *   cc -Wall -I remote/ps5 -o build/avcap_open_test remote/tests/avcap_open_test.c && ./build/avcap_open_test
  *   (remote/tests/run_avcap_open_test.sh)
  */
+#define GV_AVCAP_KERNEL_FW 1 /* as gv-capture.elf builds it; kernel_fw = 0 stands for a title's build */
 #include "gv_avcap.h"
 
 #include <stdarg.h>
@@ -20,13 +21,23 @@
 
 static int tv_res = 6;     /* the largest capture the fake service opens */
 static int tv_mode = 0x13c;
-static int opens, open_refused, ra_running[2], last_res, last_ra, last_kbps;
+static int opens, open_refused, ra_running[2], last_res, last_ra, last_kbps, last_source, last_size;
 static int dummy_handle;
 static void (*ra_cb)(int, int, void *);
+/* The console's firmware: what the kernel says (0 = a title's build, no kernel read), what the
+ * system reports (spoofed on many consoles), the record layout its service takes, and the error a
+ * record of another layout gets (0x81950008 on 10.01 and 8.40, 0x81950001 on 9.60, 0x80c70010 on 13.40). */
+static uint32_t kernel_fw = 0x13600000u, system_fw = 0x13600000u;
+static int layout = 8, layout_err = (int)0x80c70010;
 
+uint32_t kernel_get_fw_version(void) { return kernel_fw; }
 int sceKernelGetSystemSwVersion(void *info) {
-  avc_put32(info, 0x24, 0x13600000u);
+  avc_put32(info, 0x24, system_fw);
   return 0;
+}
+static void console(uint32_t kernel, uint32_t sys, int shift, int err) {
+  kernel_fw = kernel; system_fw = sys; layout = shift; layout_err = err;
+  avc_shift_found = 1000;
 }
 
 static int f_ok(void) { return 0; }
@@ -37,7 +48,15 @@ static int f_open(void **h, const void *rec, int flags) {
   opens++;
   last_res = (int)avc_get32(rec, 0x18);
   last_ra = (int)avc_get32(rec, 0x28);
+  last_size = (int)avc_get64(rec, 0);
+  /* the service's validator: the record and its encoder block are this firmware's sizes; the short
+   * record (below 11.00) has no sub-block headers inside the encoder block and no rate fields */
+  const int b8 = (int)avc_get64(rec, 0xb8);
+  const int inner = avc_get64(rec, 0xc0) != 0 || avc_get64(rec, 0xe0) != 0;
+  if (last_size != 0x2e0 + layout || b8 != 0xe0 + layout || inner != (layout >= 0)) { open_refused++; return layout_err; }
   last_kbps = (int)(avc_get32(rec, 0xc8) / 1000);
+  if (layout < 0 && last_kbps) { open_refused++; return layout_err; }
+  last_source = (int)avc_get32(rec, 0x2a4 + layout);
   if (last_res > tv_res) { open_refused++; return AVC_ERR_RESOURCE; }
   *h = &dummy_handle;
   return 0;
@@ -74,7 +93,7 @@ static void loud(const char *fmt, ...) {
 
 static void setup(int tv, int mode) {
   tv_res = tv; tv_mode = mode;
-  opens = open_refused = last_res = last_ra = last_kbps = 0;
+  opens = open_refused = last_res = last_ra = last_kbps = last_source = last_size = 0;
   ra_running[0] = ra_running[1] = 0;
   memset(&g_avc, 0, sizeof g_avc);
   g_avc.loaded = 1;
@@ -106,16 +125,19 @@ static void open_case(const char *name, int tv, int mode, int hevc, int res, uns
     CHECK(a.width == (int)w && a.height == (int)h, "%s: size %dx%d, want %ux%u", name, a.width, a.height, w, h);
     CHECK(a.asked_res == res, "%s: asked_res %d, want %d", name, a.asked_res, res);
     CHECK(last_ra == want_ra, "%s: the open that worked had grant %#x, want %#x", name, last_ra, want_ra);
-    CHECK((unsigned)last_kbps == want_kbps, "%s: %d kbps, want %u", name, last_kbps, want_kbps);
+    CHECK((unsigned)last_kbps == (layout < 0 ? 0 : want_kbps), "%s: %d kbps, want %u", name, last_kbps,
+          layout < 0 ? 0 : want_kbps);
+    CHECK(a.shift == layout, "%s: opened with the %#x-byte record, the console takes %#x", name, 0x2e0 + a.shift,
+          0x2e0 + layout);
     CHECK(g_avc.ra_owned == want_ra, "%s: holds grant %#x, want %#x", name, g_avc.ra_owned, want_ra);
   } else {
-    CHECK(rc == AVC_ERR_RESOURCE, "%s: rc=%#x, want the resource error", name, (unsigned)rc);
+    CHECK(rc == AVC_ERR_RESOURCE || rc == layout_err, "%s: rc=%#x, want a refusal", name, (unsigned)rc);
     CHECK(g_avc.ra_owned == 0, "%s: still holds grant %#x after failing", name, g_avc.ra_owned);
   }
   CHECK(cycles <= max_cycles, "%s: %d grant cycles, want at most %d", name, cycles, max_cycles);
-  printf("%-46s -> %s res %d %dx%d, grant %#x, %d kbps; %d opens (%d refused), %d grant cycles\n", name,
-         rc ? "FAILED" : "open", rc ? 0 : a.cfg.res, rc ? 0 : a.width, rc ? 0 : a.height, last_ra, last_kbps, opens,
-         open_refused, cycles);
+  printf("%-46s -> %s res %d %dx%d, grant %#x, %d kbps, record %#x source %d; %d opens (%d refused), %d grant cycles\n",
+         name, rc ? "FAILED" : "open", rc ? 0 : a.cfg.res, rc ? 0 : a.width, rc ? 0 : a.height, last_ra, last_kbps,
+         rc ? 0 : 0x2e0 + a.shift, rc ? 0 : last_source, opens, open_refused, cycles);
   if (!rc) avc_close(&a);
   CHECK(g_avc.ra_owned == 0, "%s: grant %#x kept after close", name, g_avc.ra_owned);
 }
@@ -137,6 +159,41 @@ int main(void) {
   avc_test_refuse_above = 4;
   open_case("4K TV, test switch refuse_above=4", 6, 0x13c, 0, 6, 100000, 4, AVC_RA_SMALL, 50000, 3);
   avc_test_refuse_above = 0;
+
+  /* Reports 425/426 (Quest 3 on 10.01, which says 12.09): 13.00's record refused at every size from
+   * 4K to 720p with 0x81950008. The helper reads the kernel's 10.01: the short record opens at once. */
+  avc_no_ui = 1;
+  console(0x10010000u, 0x12090001u, -0x18, AVC_ERR_RESOURCE);
+  open_case("10.01 (says 12.09), 4K TV 0x138, 4K asked", 6, 0x138, 0, 6, 100000, 6, AVC_RA_LARGE, 100000, 1);
+  CHECK(last_source == 2, "10.01: source %d, want 2 (the short record's known picture, with the system UI)", last_source);
+  console(0x10010000u, 0x12090001u, -0x18, AVC_ERR_RESOURCE);
+  open_case("10.01, 1080p TV, 4K asked", 4, 0x10, 0, 6, 100000, 4, AVC_RA_SMALL, 50000, 3);
+  console(0x10010000u, 0x12090001u, -0x18, AVC_ERR_RESOURCE);
+  open_case("10.01, 4K HEVC asked (0x24 only, no memory)", 6, 0x138, 1, 6, 80000, 6, AVC_RA_LARGE, 80000, 1);
+  /* 9.00 says 11.59: 9.60's record */
+  console(0x09000000u, 0x11590001u, -0x20, AVC_ERR_INVALID);
+  open_case("9.00 (says 11.59), 4K asked", 6, 0x34, 0, 6, 100000, 6, AVC_RA_LARGE, 100000, 1);
+  /* 13.60 says 13.59 and 12.40 says 13.09: unchanged */
+  console(0x13600000u, 0x13590001u, 8, (int)0x80c70010);
+  open_case("13.60 (says 13.59), 1080p TV", 4, 0x10, 0, 6, 100000, 4, AVC_RA_SMALL, 50000, 3);
+  CHECK(last_source == 1, "13.60: source %d, want 1 (no system UI)", last_source);
+  console(0x12400000u, 0x13090001u, 0, AVC_ERR_RESOURCE);
+  open_case("12.40 (says 13.09), 4K asked", 6, 0x13c, 0, 6, 100000, 6, AVC_RA_LARGE, 100000, 1);
+  /* A build without the kernel's version (a title): 10.01's spoofed 12.09 picks 13.00's record, every size is
+   * refused, then the probe finds the short one at 1080p and opens the asked 4K with it */
+  console(0, 0x12090001u, -0x18, AVC_ERR_RESOURCE);
+  open_case("title build on 10.01 (says 12.09): probe", 6, 0x138, 0, 6, 100000, 6, AVC_RA_LARGE, 100000, 8);
+  CHECK(avc_shift_found == -0x18, "probe kept %d, want -0x18", avc_shift_found);
+  open_case("  ...the next open uses the kept record", 6, 0x138, 0, 6, 100000, 6, AVC_RA_LARGE, 100000, 1);
+  /* unmeasured 13.20 that turns out to take 13.40's record */
+  console(0x13200000u, 0x13590001u, 8, (int)0x80c70010);
+  avc_shift_found = 1000;
+  kernel_fw = 0x13200000u;
+  open_case("13.20 taking 13.40's record: probe", 6, 0x13c, 0, 4, 50000, 4, AVC_RA_SMALL, 50000, 2);
+  /* a TV that takes nothing still fails, every grant given back */
+  console(0x10010000u, 0x12090001u, -0x18, AVC_ERR_RESOURCE);
+  open_case("10.01, no size opens", 2, 0x10, 0, 6, 100000, 0, 0, 0, 8);
+  avc_no_ui = 0;
 
   printf(fails ? "\n%d FAILED\n" : "\nall passed\n", fails);
   return fails != 0;

@@ -390,3 +390,16 @@ void psvr2_direct_memory(uint64_t * pool, uint64_t * allocated, uint64_t * large
 {
 	*pool = *allocated = *largest_free = 0;
 }
+
+/* The console's memory, which a Mac stand-in hasn't got: PS5XR's size learner reads plenty (c950d5b) and its
+ * memory line has no libc heap to show (70d1757). */
+uint64_t psvr2_direct_largest_free(void)
+{
+	return UINT64_MAX;
+}
+
+int psvr2_libc_heap(uint64_t *in_use, uint64_t *most, uint64_t *system)
+{
+	(void)in_use, (void)most, (void)system;
+	return -1;
+}

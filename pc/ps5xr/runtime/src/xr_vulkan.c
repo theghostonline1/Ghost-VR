@@ -671,10 +671,11 @@ static XrResult XRAPI_CALL x_CreateSwapchain(XrSession session, const XrSwapchai
         return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
     if (info->sampleCount > 1)
         return XR_ERROR_FEATURE_UNSUPPORTED;
-    /* The GPU takes 2D images up to 16384. A game that renders both eyes side by side (Half-Life: Alyx
-     * through OpenComposite: 4884x2521) asks for more than 4096 across. */
-    if (!info->width || !info->height || info->width > PS5XR_MAX_SWAPCHAIN_SIZE ||
-        info->height > PS5XR_MAX_SWAPCHAIN_SIZE || !info->arraySize ||
+    /* The GPU takes 2D images up to 16384. A game that renders both eyes side by side asks for more than one eye's
+     * size across (Half-Life: Alyx through OpenComposite: 4884x2521; Batman: Arkham VR 423: 8258x4129, refused here
+     * with XR_ERROR_VALIDATION_FAILURE while the limit was the 8192 apps are told). */
+    if (!info->width || !info->height || info->width > PS5XR_MAX_IMAGE_SIZE ||
+        info->height > PS5XR_MAX_IMAGE_SIZE || !info->arraySize ||
         (info->faceCount != 1 && info->faceCount != 6))
         return XR_ERROR_VALIDATION_FAILURE;
     ps5xr_swapchain *sc = calloc(1, sizeof *sc);

@@ -673,6 +673,14 @@ s32 h_sceVideoOutConfigureOutputMode_(s32 h, u32 a1, const void *mode, const voi
   if (m && m[6] != 0xff && m[6] != 0) {
     LOG("videoout: ConfigureOutputMode(0x%x, %u) colorimetry 0x%x (HDR): kept SDR for VR", h, a1,
         m[6]);
+    /* Leaving VR mode for its HDR TV mode is back to 2D all the same. GT Sport (427) does that after its VR session
+     * (hmd Close, then this): its vblank event stayed on the 119.88 Hz VR refresh and its 2D game, paced on 60 Hz
+     * vblanks, ran at twice its speed (11083 vblank events handed in the 92 s out of VR). */
+    if (h == g_vr.vr_mode_vo && !is_vr_refresh(m[8])) {
+      g_vr.vr_mode_vo = 0;
+      vbl_follow_vr(h, 0);
+      LOG("videoout: port 0x%x back to 2D (its vblank event the TV's again)", h);
+    }
     return 0;
   }
   s32 rc = CALL_ORIG(s32(*)(s32, u32, const void *, const void *), sceVideoOutConfigureOutputMode_,

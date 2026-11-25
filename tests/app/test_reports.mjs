@@ -162,6 +162,16 @@ rmSync(join(root, 'mnt/ext1/tmm/TMMSteam/Saved/Logs'), {recursive: true});
 put('mnt/ext1/tmm/TMMSteam/Saved/Crashes/UECC-Windows-1/TheMarvellousMachine.log', 'LogWindows: Error: crash copy tmm');
 const tmm2 = collectLogs({k: 'steam:1000510', t: 'openvr'}).logs || {};
 expect('PC: no Saved/Logs: the log copy in the crash folder (395)', tmm2['unreal.log']?.includes('crash copy tmm'));
+// Borderlands 2 VR 334/431 (Unreal Engine 3): its log is Documents/My Games/<game>/<Name>Game/Logs/Launch.log
+put('data/ghostvr/games/FAKE79008/entry.ini', '[game]\nprofile = fake79008\ndir = /mnt/ext1/ghostvr/pc/steam-991260\nexe = Binaries/Win64/Borderlands2VR.exe\n');
+// (its run after Moss's in slot 6, a later run of that boot: the slots go 0 to 7)
+put('data/prospero-win/logs/session-6.log', line(5, 70, 'PW_WINE64 tile entry: /data/ghostvr/games/FAKE79006/entry.ini profile=fake79006 dir=/mnt/ext1/moss exe=Moss/Binaries/Win64/Moss-Win64-Shipping.exe launcher=') + '\n' + line(6, 71, 'gvr: moss') + '\n' +
+  line(7, 2000, 'PW_WINE64 tile entry: /data/ghostvr/games/FAKE79008/entry.ini profile=fake79008 dir=/mnt/ext1/ghostvr/pc/steam-991260 exe=Binaries/Win64/Borderlands2VR.exe launcher=') + '\n' + line(8, 2001, 'gvr: bl2'));
+put('mnt/ext1/ghostvr/pc/steam-991260/Binaries/Win64/Borderlands2VR.exe', 'MZ');
+put('data/prospero-win/prefixes/fake79008/drive_c/users/prospero/Documents/My Games/Borderlands 2 VR/WillowGame/Logs/Launch.log', 'Log: Init: HMD device: none found');
+globalThis.__gvInstalled['steam:991260'] = {tile: 'FAKE79008'};
+const bl2 = collectLogs({k: 'steam:991260', t: 'openvr'}).logs || {};
+expect('PC: Unreal Engine 3\'s Launch.log under Documents/My Games (431)', bl2['unreal.log']?.includes('HMD device: none found'));
 // How the tile's newest run ended (tiles.js refreshWinedebug traces exceptions after an unhandled one, DOOM VFR 408)
 expect('run end: no exit line yet, nothing said', lastRunEnd('FAKE79007') === null);
 put('data/prospero-win/logs/session-7.log', [line(5, 70, 'PW_WINE64 tile entry: /data/ghostvr/games/FAKE79007/entry.ini profile=fake79007 dir=/mnt/ext1/tmm exe=TMMSteam/Binaries/Win64/TheMarvellousMachine-Win64-Shipping.exe launcher='),

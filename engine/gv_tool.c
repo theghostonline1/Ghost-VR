@@ -1804,6 +1804,90 @@ static int do_meta(void) {
 }
 #endif
 
+// --- shortcuts ----------------------------------------------------------------------------------
+// A Windows shortcut (.lnk, [MS-SHLLINK]) in a game's folder, made on a PC to start the game with arguments (-vr,
+// -force-d3d11): read, never run. Players asked to pick one in Add from a folder (Discord suggestion
+// 1572174627155873842, impurfect): the app maps its target into the folder (data/launchfile.js).
+// ok {"target":..,"relative":..,"workdir":..,"args":..}: LinkInfo's local base path + common path suffix (the
+// Unicode ones when the header has them), and the RELATIVE_PATH, WORKING_DIR and COMMAND_LINE_ARGUMENTS strings.
+
+// a NUL-ended string at `at` (ANSI, or UTF-16 when wide) into UTF-8 `out`
+static void lnk_cstr(const unsigned char *b, size_t size, size_t at, int wide, char *out, size_t capacity) {
+  size_t n = 0;
+  out[0] = 0;
+  while (at + (wide ? 1u : 0u) < size && n + 4 < capacity) {
+    unsigned c = wide ? le16(b + at) : b[at];
+    if (!c) break;
+    at += wide ? 2 : 1;
+    if (c < 0x80) out[n++] = (char)c;
+    else if (c < 0x800) { out[n++] = (char)(0xc0 | c >> 6); out[n++] = (char)(0x80 | (c & 0x3f)); }
+    else { out[n++] = (char)(0xe0 | c >> 12); out[n++] = (char)(0x80 | ((c >> 6) & 0x3f)); out[n++] = (char)(0x80 | (c & 0x3f)); }
+  }
+  out[n] = 0;
+}
+
+static int do_lnk(void) {
+  const char *path = arg("path");
+  FILE *f = fopen(path, "rb");
+  if (!f) return fail("lnk: %s: %s", path, strerror(errno));
+  static unsigned char b[1 << 20];
+  const size_t size = fread(b, 1, sizeof b, f);
+  fclose(f);
+  static const unsigned char clsid[16] = {0x01, 0x14, 0x02, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46};
+  if (size < 0x4c || le32(b) != 0x4c || memcmp(b + 4, clsid, 16)) return fail("lnk: %s isn't a Windows shortcut", path);
+  const uint32_t flags = le32(b + 0x14);
+  const int wide = (flags & 0x80) != 0;
+  size_t at = 0x4c;
+  if (flags & 0x1) {   // HasLinkTargetIDList: a shell item list, skipped (LinkInfo says the path in text)
+    if (at + 2 > size) return fail("lnk: %s ends in its item list", path);
+    at += 2 + le16(b + at);
+  }
+  char base[1024] = "", suffix[512] = "", target[1600] = "";
+  if (flags & 0x2) {   // HasLinkInfo
+    if (at + 0x1c > size) return fail("lnk: %s ends in its link info", path);
+    const size_t info = at, info_size = le32(b + at), header = le32(b + at + 4), info_flags = le32(b + at + 8);
+    if (info_size < 0x1c || info + info_size > size) return fail("lnk: %s has a link info of %zu bytes", path, info_size);
+    const size_t base_at = le32(b + at + 0x10), suffix_at = le32(b + at + 0x18);
+    const int unicode = header >= 0x24;
+    const size_t base_w = unicode ? le32(b + at + 0x1c) : 0, suffix_w = unicode ? le32(b + at + 0x20) : 0;
+    if (info_flags & 1) {  // VolumeIDAndLocalBasePath
+      if (base_w && base_w < info_size) lnk_cstr(b, info + info_size, info + base_w, 1, base, sizeof base);
+      else if (base_at < info_size) lnk_cstr(b, info + info_size, info + base_at, 0, base, sizeof base);
+    }
+    if (suffix_w && suffix_w < info_size) lnk_cstr(b, info + info_size, info + suffix_w, 1, suffix, sizeof suffix);
+    else if (suffix_at && suffix_at < info_size) lnk_cstr(b, info + info_size, info + suffix_at, 0, suffix, sizeof suffix);
+    snprintf(target, sizeof target, "%s%s", base, suffix);
+    at = info + info_size;
+  }
+  // StringData, in this order, each a count of characters and the characters (no NUL)
+  static const uint32_t order[] = {0x4, 0x8, 0x10, 0x20, 0x40};
+  char text[5][2048] = {"", "", "", "", ""};
+  for (int k = 0; k < 5; k++) {
+    if (!(flags & order[k])) continue;
+    if (at + 2 > size) return fail("lnk: %s ends in its strings", path);
+    const size_t count = le16(b + at), bytes = count * (wide ? 2 : 1);
+    at += 2;
+    if (at + bytes > size) return fail("lnk: %s ends in a string", path);
+    static unsigned char one[1 << 16];
+    memcpy(one, b + at, bytes);
+    one[bytes] = 0;
+    if (wide) one[bytes + 1] = 0;
+    lnk_cstr(one, bytes + 2, 0, wide, text[k], sizeof text[k]);
+    at += bytes;
+  }
+  char j_target[3300], j_rel[4200], j_dir[4200], j_args[4200];
+  json_text(j_target, sizeof j_target, target);
+  json_text(j_rel, sizeof j_rel, text[1]);
+  json_text(j_dir, sizeof j_dir, text[2]);
+  json_text(j_args, sizeof j_args, text[3]);
+  // longer than say()'s line can be: written whole
+  static char answer[16400];
+  const int n = snprintf(answer, sizeof answer, "ok {\"target\":\"%s\",\"relative\":\"%s\",\"workdir\":\"%s\",\"args\":\"%s\"}\n",
+                         j_target, j_rel, j_dir, j_args);
+  if (n <= 0 || n >= (int)sizeof answer || write(STDOUT_FILENO, answer, (size_t)n) != n) return 1;
+  return 0;
+}
+
 int main(void) {
   signal(SIGPIPE, SIG_IGN);
   char line[PATH_MAX * 2 + 64], verb[32];
@@ -1819,7 +1903,7 @@ int main(void) {
   static const struct { const char *name; int (*run)(void); } verbs[] = {
     {"art", do_art}, {"copy", do_copy}, {"allow", do_allow}, {"remove", do_remove}, {"rmtree", do_rmtree}, {"launch", do_launch},
     {"api", do_api}, {"exports", do_exports}, {"clips", do_clips}, {"shots", do_shots}, {"shot", do_shot}, {"crashes", do_crashes}, {"titles", do_titles},
-    {"apk", do_apk}, {"meta", do_meta}, {"unbind", do_unbind},
+    {"apk", do_apk}, {"meta", do_meta}, {"unbind", do_unbind}, {"lnk", do_lnk},
   };
   for (size_t i = 0; i < sizeof verbs / sizeof verbs[0]; i++)
     if (!strcmp(verb, verbs[i].name)) return verbs[i].run();

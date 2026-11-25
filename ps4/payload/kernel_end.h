@@ -16,6 +16,8 @@ int kernel_end_lines(char *text, size_t size, long pid, const char *title, int m
  * say("kernel: ..."), or one line saying it holds nothing about the pid. Returns the count, -1 when
  * the buffer can't be read. */
 int kernel_end_say(long pid, const char *title);
+/* The same; *crashed = 1 when a line says the game crashed (a fatal-signal block, App Crash), not an exit. */
+int kernel_end_say_crash(long pid, const char *title, int *crashed);
 
 /* The kernel log's lines about the SISR segment set up as process `pid` launched (from shortly before its
  * `new pid=0x<pid>` line to the next launch), at most `max` handed to `emit`; *base = the offset in its

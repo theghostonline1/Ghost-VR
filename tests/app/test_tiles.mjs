@@ -49,8 +49,9 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {DATA_DIR, note, prefs} from './state.js';", "const DATA_DIR = '/data/ghostvr', note = text => globalThis.__gv.notes.push(text), prefs = {};")
   .replace("import {isOnline, sweepOnline} from './steamonline.js';", 'const isOnline = () => false, sweepOnline = () => [];')
   .replace("import {lastRunEnd} from './reports.js';", 'const lastRunEnd = tile => globalThis.__gv.runEnd?.[tile] ?? null;')
+  .replace("import {cleanArgs} from './launchfile.js';", "const cleanArgs = text => String(text ?? '').replace(/[\\u0000-\\u001f]+/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 500);")
   .replace("import {makeEntry, entryIni, paramJson, withSteamOnline, gameData, programHome, addonFor, addonLines, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,\n  DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV} from './entry.js';",
-    programHomeSrc + addonSrc + "const makeEntry = null, entryIni = null, paramJson = null, withSteamOnline = entry => entry, gameData = key => globalThis.__gv.gamedata?.[key] || {}, OLD_WINEDEBUG = ['err+all,+loaddll'], WINEDEBUG = 'err+all,+loaddll,+dialog,+msgbox', OVERRIDES_ADDED = ['vulkan-1=b'], SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']}, RUNTIME = {refw: 'pw020', quest: 'kit012', default: 'kit020'}, VENTURE = 'venture-0201', VENTURE_EXE = 'venture-runtime.exe', DXVK_CONF = 'dxvk.allowMemoryOvercommit = True\\ndxgi.maxDeviceMemory = 4096\\n', DXVK_ENV = 'DXVK_CONFIG_FILE=Z:/data/ghostvr/dxvk.conf', OLD_DXVK_ENV = 'DXVK_CONFIG=dxvk.allowMemoryOvercommit=True';")
+    programHomeSrc + addonSrc + "const makeEntry = null, entryIni = null, paramJson = null, withSteamOnline = entry => entry, gameData = key => globalThis.__gv.gamedata?.[key] || {}, OLD_WINEDEBUG = ['err+all,+loaddll', 'err+all,+loaddll,+dialog,+msgbox'], WINEDEBUG = 'err+all,warn+module,+loaddll,+dialog,+msgbox', OVERRIDES_ADDED = ['vulkan-1=b'], SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']}, RUNTIME = {refw: 'pw020', quest: 'kit012', default: 'kit020'}, VENTURE = 'venture-0201', VENTURE_EXE = 'venture-runtime.exe', DXVK_CONF = 'dxvk.allowMemoryOvercommit = True\\ndxgi.maxDeviceMemory = 4096\\n', DXVK_ENV = 'DXVK_CONFIG_FILE=Z:/data/ghostvr/dxvk.conf', OLD_DXVK_ENV = 'DXVK_CONFIG=dxvk.allowMemoryOvercommit=True';")
   .replace("import {tool} from './engine.js';", 'const tool = async (name, args) => { globalThis.__gv.tools.push([name, args]); };')
   .replace("import {gameBySteam, gameByKey} from '../catalog/index.js';", 'const gameBySteam = () => null; const gameByKey = () => null;')
   .replace("import {UEVR_PROFILE, withTopSettings} from './uevr.js';", "const UEVR_PROFILE = 'uevr-profile', withTopSettings = x => x;")
@@ -58,7 +59,7 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {pictureScale, withPictureScale} from './picture.js';", 'const pictureScale = () => null, withPictureScale = x => x;')
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {runtimes: {kit020: [], pw020: []}};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {SHADOWMOUNT_DOWN, UNIX_FIXES, registration, freeTitle, listTilesInIndex, refreshWinedebug, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, refreshProgramHome, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, placeCaptureHelper, CAPTURE_DIR} = await import(join(temp, 'tiles.mjs'));
+const {SHADOWMOUNT_DOWN, UNIX_FIXES, registration, freeTitle, listTilesInIndex, refreshWinedebug, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, placeCaptureHelper, CAPTURE_DIR} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -99,22 +100,29 @@ expect('a second start adds nothing', listTilesInIndex().length === 0);
 files.set('/data/ghostvr/games/FAKE79000/entry.ini', '[game]\nprofile = fake79000\nwinedebug = err+all,+loaddll\nargs = \n');
 files.set('/data/ghostvr/games/FAKE79001/entry.ini', '[game]\nprofile = hla\nwinedebug = err+all,+loaddll,+relay\n');
 expect('old class winedebug refreshed, a hand-set one kept', refreshWinedebug().join() === 'FAKE79000' &&
-  files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes('winedebug = err+all,+loaddll,+dialog,+msgbox\nargs') &&
+  files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes('winedebug = err+all,warn+module,+loaddll,+dialog,+msgbox\nargs') &&
   files.get('/data/ghostvr/games/FAKE79001/entry.ini').includes('+relay'));
 expect('and only once', refreshWinedebug().length === 0);
 // DOOM VFR 408: Wine ended the last run on an unhandled exception: the next launch carries Wine's exception trace;
 // a hand-set winedebug is never touched; a clean run after it takes the trace off.
 globalThis.__gv.runEnd = {FAKE79000: 'unhandled', FAKE79001: 'unhandled'};
 expect('unhandled exception: the next launch traces exceptions, a hand-set one kept', refreshWinedebug().join() === 'FAKE79000' &&
-  files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes(`winedebug = err+all,+loaddll,+dialog,+msgbox${SEH_TRACE}\n`) &&
+  files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes(`winedebug = err+all,warn+module,+loaddll,+dialog,+msgbox${SEH_TRACE}\n`) &&
   files.get('/data/ghostvr/games/FAKE79001/entry.ini').includes('winedebug = err+all,+loaddll,+relay\n'));
 expect('still unhandled: left as it is', refreshWinedebug().length === 0);
 globalThis.__gv.runEnd = {FAKE79000: null};
 expect('no finished run: left as it is', refreshWinedebug().length === 0);
 globalThis.__gv.runEnd = {FAKE79000: 'clean'};
 expect('a clean run: the trace comes off', refreshWinedebug().join() === 'FAKE79000' &&
-  files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes('winedebug = err+all,+loaddll,+dialog,+msgbox\n'));
+  files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes('winedebug = err+all,warn+module,+loaddll,+dialog,+msgbox\n'));
 globalThis.__gv.runEnd = {};
+// Borderlands 2 VR 334/431: tiles on the 1.0.12 default (with or without the trace) get warn+module, the trace kept
+files.set('/data/ghostvr/games/FAKE79000/entry.ini', '[game]\nwinedebug = err+all,+loaddll,+dialog,+msgbox\n');
+files.set('/data/ghostvr/games/FAKE79002/entry.ini', `[game]\nwinedebug = err+all,+loaddll,+dialog,+msgbox${SEH_TRACE}\n`);
+expect('1.0.12 default -> failed DLL loads logged too, its trace kept', refreshWinedebug(['FAKE79000', 'FAKE79002']).join() === 'FAKE79000,FAKE79002' &&
+  files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes('winedebug = err+all,warn+module,+loaddll,+dialog,+msgbox\n') &&
+  files.get('/data/ghostvr/games/FAKE79002/entry.ini').includes(`winedebug = err+all,warn+module,+loaddll,+dialog,+msgbox${SEH_TRACE}\n`));
+files.delete('/data/ghostvr/games/FAKE79002/entry.ini');
 
 // Reports 189/192 (HL:A out of memory on kit020): DXVK's options come from dxvk.conf, with the card named 4 GB;
 // old tiles' DXVK_CONFIG line is swapped for the file's, a hand-set DXVK line stays.
@@ -188,6 +196,34 @@ expect('Unity VR switch: OpenVR first, no plugin, no boot.config, already there 
   files.get('/data/ghostvr/games/FAKE79105/entry.ini').includes('args = -vrmode openvr\n') &&
   files.get('/data/ghostvr/games/FAKE79106/entry.ini').includes('args = \n'));
 expect('Unity VR switch: only once', refreshLaunchArgs(unityTitles, () => null).length === 0);
+// Into the Radius 434: Steam's VR entry "-hmd=SteamVr" on an OpenXR install: Unreal started SteamVR, no OpenXR at all
+expect('-hmd=SteamVr on OpenXR -> OpenXRHMD', hmdArgFor('openxr', '-hmd=SteamVr -vr') === '-hmd=OpenXRHMD -vr');
+expect('-hmd=OpenXR on OpenVR -> SteamVR', hmdArgFor('openvr', '-vr -hmd=OpenXR') === '-vr -hmd=SteamVR');
+expect('the right one, another plugin, no -hmd, or another method: left as it is',
+  hmdArgFor('openxr', '-hmd=OpenXRHMD') === '-hmd=OpenXRHMD' && hmdArgFor('openxr', '-hmd=OculusHMD') === '-hmd=OculusHMD' &&
+  hmdArgFor('openxr', '-vr') === '-vr' && hmdArgFor('uevr', '-hmd=SteamVR') === '-hmd=SteamVR' && hmdArgFor('openxr', '') === '');
+files.set('/data/ghostvr/games/FAKE79028/entry.ini', '[game]\nexe = IntoTheRadius/Binaries/Win64/IntoTheRadius-Win64-Shipping.exe\nmethod = openxr\nargs = -hmd=SteamVr -vr\nsteam_appid = 1012790\n');
+expect('an existing tile gets the plugin its install serves', refreshLaunchArgs(['FAKE79028'], () => null).join() === 'FAKE79028 (-hmd=OpenXRHMD -vr)' &&
+  files.get('/data/ghostvr/games/FAKE79028/entry.ini').includes('args = -hmd=OpenXRHMD -vr\n'));
+expect('  ...once', refreshLaunchArgs(['FAKE79028'], () => null).length === 0);
+// Discord suggestion 1572174627155873842 (impurfect): the player's own launch arguments, after Ghost VR's, in both records
+files.set('/data/ghostvr/games/FAKE79029/game.json', JSON.stringify({key: 'steam:1', dir: '/mnt/ext1/kayak', exe: 'Kayak.exe', tile: 'FAKE79029'}));
+files.set('/mnt/ext1/kayak/ghostvr.json', JSON.stringify({key: 'steam:1', dir: '/mnt/ext1/kayak', exe: 'Kayak.exe', tile: 'FAKE79029'}));
+files.set('/data/ghostvr/games/FAKE79029/entry.ini', '[game]\nexe = Kayak.exe\nmethod = openvr\nargs = -vr\n');
+expect('launch arguments: set, after Ghost VR\'s own, in both records', setCustomArgs('FAKE79029', '  -force-d3d11\n  -windowed ') &&
+  files.get('/data/ghostvr/games/FAKE79029/entry.ini').includes('args = -vr -force-d3d11 -windowed\n') &&
+  customArgsOf('FAKE79029') === '-force-d3d11 -windowed' &&
+  JSON.parse(files.get('/mnt/ext1/kayak/ghostvr.json')).custom_args === '-force-d3d11 -windowed');
+expect('launch arguments: changed, Ghost VR\'s own kept', setCustomArgs('FAKE79029', '-dx11') &&
+  files.get('/data/ghostvr/games/FAKE79029/entry.ini').includes('args = -vr -dx11\n'));
+expect('launch arguments: taken off', setCustomArgs('FAKE79029', '') && files.get('/data/ghostvr/games/FAKE79029/entry.ini').includes('args = -vr\n') &&
+  customArgsOf('FAKE79029') === '' && !('custom_args' in JSON.parse(files.get('/mnt/ext1/kayak/ghostvr.json'))));
+expect('no record: nothing set', setCustomArgs('FAKE79099', '-vr') === false);
+// a player's own -hmd= isn't turned to the install's
+setCustomArgs('FAKE79029', '-hmd=SteamVR');
+files.set('/data/ghostvr/games/FAKE79029/entry.ini', '[game]\nexe = Kayak.exe\nmethod = openxr\nargs = -vr -hmd=SteamVR\n');
+expect('the player\'s own -hmd= stays', refreshLaunchArgs(['FAKE79029'], () => null).length === 0 &&
+  files.get('/data/ghostvr/games/FAKE79029/entry.ini').includes('args = -vr -hmd=SteamVR\n'));
 // 0.9.10: the shell loads Wine from its runtime's folder, so a tile on the kit's shell drops its copy;
 // a tile on an older shell, or whose runtime has no Wine, keeps it.
 for (const t of ['FAKE79000', 'FAKE79001', 'FAKE79002']) dirs.set(`/data/homebrew/${t}/win`, []);

@@ -171,11 +171,18 @@ int kernel_sisr_lines(char *text, size_t size, long pid, unsigned long long *bas
 }
 
 static void say_line(const char *line, void *ctx) {
-  (void)ctx;
   say("kernel: %.480s", line);
+  /* a crash, not an exit or a Kill App (core/unity_learn.h reads this) */
+  if (ctx && (strstr(line, "# A user thread receives a fatal signal") || strstr(line, "App Crash :") ||
+              strstr(line, "AppCrash:")))
+    *(int *)ctx = 1;
 }
 
-int kernel_end_say(long pid, const char *title) {
+int kernel_end_say(long pid, const char *title) { return kernel_end_say_crash(pid, title, NULL); }
+
+int kernel_end_say_crash(long pid, const char *title, int *crashed) {
+  if (crashed)
+    *crashed = 0;
   size_t length = 0;
   if (sysctlbyname("kern.msgbuf", NULL, &length, NULL, 0) != 0 || !length) {
     say("kernel: the kernel log can't be read here");
@@ -190,7 +197,7 @@ int kernel_end_say(long pid, const char *title) {
     return -1;
   }
   text[length] = 0;
-  int said = kernel_end_lines(text, length, pid, title, 300, say_line, NULL);
+  int said = kernel_end_lines(text, length, pid, title, 300, say_line, crashed);
   free(text);
   if (!said)
     say("kernel: nothing about pid %ld in the kernel log (no crash block, no exit() call, no App Crash)", pid);

@@ -35,7 +35,7 @@ import {showToast} from '../app/events.js';
 import {CLIENT_NAME, ensurePin, setStreams, streams} from '../data/remote.js';
 import {nextPictureSize, pictureLabel, pictureScale, pictureSize} from '../data/picture.js';
 import {entryTextOf, isOnline, onlineBlocker, onlineFeature, setOnline} from '../data/steamonline.js';
-import {placeCaptureHelper} from '../data/tiles.js';
+import {customArgsOf, placeCaptureHelper, setCustomArgs} from '../data/tiles.js';
 import {factsOf} from './home.jsx';
 import {ShowcasePanel} from './showcase.jsx';
 import {NOTE_MIN, SHOTS_MAX, listEvidence, noteEnough, pick, sendEvidence} from '../data/evidence.js';
@@ -611,6 +611,16 @@ export function GameScreen({params, hide, covered}) {
     buttons.push(<Button key="play" focusKey="act-play" primary color={type.color} icon="play" label={game.t === 'psvr' ? 'Play in VR' : 'Play'} onPress={play} autoFocus />);
     if (pc) {
       buttons.push(<Button key="vr" focusKey="act-vr" icon="refresh" label="Reinstall VR" onPress={() => enqueue(game, 'vr', {path: info.path})} />);
+      // The player's own launch arguments, after Ghost VR's (Discord suggestion 1572174627155873842, impurfect)
+      if (info.tile && game.t !== 'quest') {
+        buttons.push(<Button key="args" focusKey="act-args" icon="sliders" label="Launch arguments" onPress={async () => {
+          const text = await askText(nav, {title: `Launch arguments for ${game.n}`, value: customArgsOf(info.tile), placeholder: '-vr -force-d3d11'});
+          if (text == null) return;
+          if (!setCustomArgs(info.tile, text)) { showToast('This game’s tile has no record yet: reinstall its VR first'); return; }
+          const now = customArgsOf(info.tile);
+          showToast(now ? `${game.n} starts with ${now}` : `${game.n} starts with Ghost VR’s arguments only`);
+        }} />);
+      }
       buttons.push(<Button key="remove" focusKey="act-remove" icon="close" label={sure ? 'Press again to remove' : 'Remove'}
         onPress={() => {
           if (!sure) { setSure(true); return; }

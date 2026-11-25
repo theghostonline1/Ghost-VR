@@ -1902,6 +1902,43 @@ void psvr2_direct_memory(uint64_t *pool, uint64_t *allocated, uint64_t *largest_
         *largest_free = size;
 }
 
+/* SceLibcMallocManagedSize (malloc_stats_fast's record): size and version 1, then four sizes. Sony's libraries in the
+ * title and Wine's unix side (GnuTLS) take memory from this heap. Google Earth VR on 12.40: Discord, "ScePthread
+ * Internal Memory is running out" and "GnuTLS error: Internal error in memory allocation" after ~3 min; report 416,
+ * textures stopped loading and libSceVrTracker2's SceVrtIrWorkerThr ended in "terminate is called" 7.7 min in, with
+ * no memory line that said which heap. */
+typedef struct {
+    uint16_t size, version;
+    uint32_t reserved;
+    size_t max_system, current_system, max_inuse, current_inuse;
+} libc_malloc_size_t;
+
+int psvr2_libc_heap(uint64_t *in_use, uint64_t *most, uint64_t *system)
+{
+    static int (*stats)(libc_malloc_size_t *);
+    static int looked;
+    if (!looked) {
+        looked = 1;
+        const int h = loaded_module("libSceLibcInternal.sprx");
+        void *fn = NULL;
+        const int rc = h >= 0 ? sceKernelDlsym(h, "malloc_stats_fast", &fn) : -1;
+        stats = rc == 0 ? (int (*)(libc_malloc_size_t *))fn : NULL;
+        XRLOG("memory: libc heap stats %s (handle 0x%x, rc 0x%x)", stats ? "found" : "not there", h, (unsigned)rc);
+    }
+    if (!stats)
+        return -1;
+    libc_malloc_size_t m;
+    memset(&m, 0, sizeof m);
+    m.size = sizeof m;
+    m.version = 1;
+    if (stats(&m) != 0)
+        return -1;
+    *in_use = m.current_inuse;
+    *most = m.max_inuse;
+    *system = m.current_system;
+    return 0;
+}
+
 uint64_t psvr2_direct_largest_free(void)
 {
     int64_t start = 0;

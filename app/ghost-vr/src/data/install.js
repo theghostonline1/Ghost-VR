@@ -17,7 +17,8 @@ import {REAL_VR_DLL, matchRealVr, realVrRules, realVrSection} from './realvr.js'
 import {gameData} from './entry.js';
 import {UEVR_BUILD, UEVR_PROFILE, isUevrProfile, profileUrl, uevrPack, withTopSettings} from './uevr.js';
 import {isArchive, keeps, modRecipe, pickAsset, recipeExe, takes} from './mods.js';
-import {publishTile, removeTile, unityVrArg} from './tiles.js';
+import {publishTile, removeTile, unityVrArg, hmdArgFor} from './tiles.js';
+import {cleanArgs} from './launchfile.js';
 import {tool} from './engine.js';
 import {downloadApp, steamState, verifiedOwned} from './steam.js';
 
@@ -919,6 +920,9 @@ export async function runInstall(job, game, report) {
   // a reinstall or update keeps it.
   let picked = [job.detail.exe, earlier?.picked_exe].find(path => path && FileSystem.exists(`${root}/${path}`)) || null;
   if (picked) note(`install ${game.k}: the player's own pick ${picked}`);
+  // The player's own launch arguments (a picked shortcut or .bat, or the game page's): kept like the pick.
+  const customArgs = cleanArgs(job.detail.args != null ? job.detail.args : earlier?.custom_args || '');
+  if (customArgs) note(`install ${game.k}: the player's own launch arguments ${customArgs}`);
   // ...except Unreal's small launcher, which only starts the Shipping program under its folder, and a
   // tile can't start a second program (Subside, report 130: "Couldn't start ... CreateProcess() returned
   // 32"): its Shipping program, the same game, goes instead.
@@ -961,10 +965,10 @@ export async function runInstall(job, game, report) {
   // re-reads the file, so a stripped copy no longer records steamstub and the game page drops the notice.
   // Not for a Quest APK (Android) and not for a method whose program isn't a Windows .exe.
   const unwrapped = found.method !== 'quest' ? await unwrapSteamStub(job, game, root, exe, placed, before) : null;
-  const record = {key: game.k, name: game.n, exe, picked_exe: picked || undefined, method: found.method, source: before?.source || job.source, dir: root,
+  const record = {key: game.k, name: game.n, exe, picked_exe: picked || undefined, custom_args: customArgs || undefined, method: found.method, source: before?.source || job.source, dir: root,
     steam_dir: chooseSteamDir(found.scan, exe),
-    args: [recipe?.args, launch?.args, unrealVr(found.method, exe, launch?.args || '') && '-vr',
-      unityVrArg(root, exe, found.method, [recipe?.args, launch?.args].filter(Boolean).join(' '))].filter(Boolean).join(' '),
+    args: hmdArgFor(found.method, [recipe?.args, launch?.args, unrealVr(found.method, exe, launch?.args || '') && '-vr',
+      unityVrArg(root, exe, found.method, [recipe?.args, launch?.args].filter(Boolean).join(' '))].filter(Boolean).join(' ')),
     overrides: recipe?.overrides || undefined,
     ...await programOf(root, exe),
     eac: found.scan.eac || undefined,

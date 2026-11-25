@@ -178,6 +178,16 @@ other PC game.
 If Ghost VR starts the wrong program in a game's folder, use **Add from a folder**, open the game's
 folder and pick **Pick the .exe**. Your pick stays when you reinstall or update the game.
 
+The list also shows shortcuts (.lnk) and batch files (.bat, .cmd). Pick the one you'd start the game
+with on a PC and Ghost VR reads the program and its launch arguments out of it (it never runs the file
+itself), then starts that program with them.
+
+### Launch arguments
+
+Some games need an argument to start in VR or to run properly, like `-vr` or `-force-d3d11`. On an
+installed PC game's page, **Launch arguments** opens the keyboard: type them and they go after the ones
+Ghost VR already uses. They stay when you reinstall or update the game. Clear the text to take them off.
+
 ### Steam
 
 Games from your own Steam account start without the Steam client: Ghost VR puts a Steam emulator in

@@ -6,10 +6,10 @@ else
 endif
 CFLAGS := -O2 -Wall
 SRCS := main.c pt.c prepare.c selfpager.c fself.c rdna2gcn.c eboot_keep.c kernel_end.c
-HDRS := pt.h prepare.h eboot_keep.h kernel_end.h selfpager.h fself.h rdna2gcn.h rdna2gcn_tables.h ../../core/engine_scan.h
+HDRS := ../../core/unity_learn.h pt.h prepare.h eboot_keep.h kernel_end.h selfpager.h fself.h rdna2gcn.h rdna2gcn_tables.h ../../core/engine_scan.h
 
 tgovr.elf: $(SRCS) $(HDRS) ../agent/build/agent.elf
-	$(CC) $(CFLAGS) -o $@ $(SRCS) -lkernel_sys
+	$(CC) $(CFLAGS) -o $@ $(SRCS) -lkernel_sys -lpthread
 
 ../agent/build/agent.elf: FORCE
 	$(MAKE) -C ../agent

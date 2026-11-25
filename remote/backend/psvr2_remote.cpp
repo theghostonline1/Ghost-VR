@@ -1357,6 +1357,14 @@ uint64_t psvr2_direct_largest_free(void)
 	return size;
 }
 
+// The title's libc heap (psvr2.c psvr2_libc_heap: Google Earth VR 416): the same process with a streamed headset, so
+// PS5XR's own reader, when the build has it (the prx links psvr2.c as hmd_*; the Mac's remote builds don't).
+extern "C" int hmd_psvr2_libc_heap(uint64_t * in_use, uint64_t * most, uint64_t * system) __attribute__((weak));
+int psvr2_libc_heap(uint64_t * in_use, uint64_t * most, uint64_t * system)
+{
+	return hmd_psvr2_libc_heap ? hmd_psvr2_libc_heap(in_use, most, system) : -1;
+}
+
 void psvr2_tv_mode(uint32_t w, uint32_t h)
 {
 	auto & b = B();

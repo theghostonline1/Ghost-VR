@@ -23,6 +23,7 @@ import {pictureScale, withPictureScale} from './picture.js';
 import RELEASE from './runtimes.json';
 import {isOnline, sweepOnline} from './steamonline.js';
 import {lastRunEnd} from './reports.js';
+import {cleanArgs} from './launchfile.js';
 
 const ON_CONSOLE = Platform.OS === 'ps5';
 export const HOMEBREW = ON_CONSOLE ? '/data/homebrew' : `${DATA_DIR}/homebrew`;
@@ -212,7 +213,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '1.0.11-1';
+const FIX = '1.0.13-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 // The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
 // a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
@@ -540,6 +541,55 @@ export function unityVrArg(dir, exe, method, args = '') {
   return on && first === 'openvr' ? '' : '-vrmode OpenVR';
 }
 
+/** Unreal's -hmd= (which VR plugin it starts) turned to the one the install serves: Steam's VR entry for Into the
+ * Radius (report 434) is "-hmd=SteamVr", Ghost VR installed the OpenXR runtime for it, and Unreal started its SteamVR
+ * plugin with no OpenVR there, never loaded openxr_loader.dll and stayed on its loading screen. OpenXRHMD is the
+ * OpenXR plugin's module name, SteamVR the SteamVR plugin's. Anything else is left as it is. */
+const HMD_ARG = /(^|\s)-hmd=(\S+)/i;
+const HMD_FOR = {openxr: 'OpenXRHMD', openvr: 'SteamVR'};
+export function hmdArgFor(method, args = '') {
+  const want = HMD_FOR[method];
+  const have = HMD_ARG.exec(args || '')?.[2];
+  if (!want || !have || !/^(steamvr|openxr|openxrhmd)$/i.test(have) || have.toLowerCase() === want.toLowerCase()) return args;
+  return args.replace(HMD_ARG, `$1-hmd=${want}`);
+}
+
+/** A tile's own launch arguments: its record's custom_args (a picked shortcut or .bat, or the game page). */
+export function customArgsOf(title) {
+  return readJson(`${GAMES}/${title}/game.json`)?.custom_args || '';
+}
+
+/** The game page's Launch arguments (Discord suggestion 1572174627155873842, impurfect): the player's own arguments
+ * in both records (kept through a reinstall, as the picked program is) and on the tile's args line after Ghost VR's
+ * own, which stay as they are; '' takes them off. True when the tile has a record. */
+export function setCustomArgs(title, text) {
+  const home = `${GAMES}/${title}`;
+  const record = readJson(`${home}/game.json`);
+  if (!record) return false;
+  const was = record.custom_args || '', now = cleanArgs(text);
+  if (now === was) return true;
+  const next = {...record, custom_args: now || undefined};
+  FileSystem.writeFile(`${home}/game.json`, `${JSON.stringify(next)}\n`, {sync: true});
+  // the copy in the game's folder (install.js GAME_FILE), which a reinstall reads
+  const beside = record.dir ? `${record.dir}/ghostvr.json` : null;
+  if (beside && FileSystem.exists(beside)) {
+    const {tile, ...rest} = next;
+    FileSystem.writeFile(beside, `${JSON.stringify({...rest, tile: tile || title}, null, 2)}\n`, {sync: true});
+  }
+  for (const path of [`${home}/entry.ini`, `${HOMEBREW}/${title}/entry.ini`]) {
+    const ini = textOf(path);
+    if (!ini) continue;
+    const changed = ini.replace(/^args[ \t]*=[ \t]*(.*)$/m, (line, value) => {
+      let base = value.trim();
+      if (was && (base === was || base.endsWith(` ${was}`))) base = base.slice(0, base.length - was.length).trim();
+      return `args = ${[base, now].filter(Boolean).join(' ')}`;
+    });
+    if (changed !== ini) FileSystem.writeFile(path, changed, {sync: true});
+  }
+  note(`launch arguments ${title}: ${now || '(none)'}${was ? ` (were ${was})` : ''}`);
+  return true;
+}
+
 /** Steam's VR entry arguments (the catalog's `l`) on a tile made without them: before 0.9.10 a folder of
  * the player's own got none without a Steam sign-in (Paper Beast, report 80, needs -store steam). Only a
  * tile with an empty args line that starts the same program. Then Unity's VR switch for a game that
@@ -561,6 +611,17 @@ export function refreshLaunchArgs(titles = gameTitles(), lookup = gameBySteam) {
     }
   }
   if (done.length) note(`Steam launch arguments: ${done.join(', ')}`);
+  for (const title of titles) {
+    const path = `${GAMES}/${title}/entry.ini`;
+    const text = textOf(path);
+    const field = name => new RegExp(`^${name}[ \\t]*=[ \\t]*(.*)$`, 'm').exec(text)?.[1]?.trim() || '';
+    if (/(^|\s)-hmd=/i.test(customArgsOf(title))) continue;  // the player's own -hmd= stays theirs
+    const args = hmdArgFor(field('method'), field('args'));
+    if (args === field('args')) continue;
+    FileSystem.writeFile(path, text.replace(/^args[ \t]*=.*$/m, `args = ${args}`), {sync: true});
+    note(`Unreal's VR plugin for ${field('method')}: ${title} (${args})`);
+    done.push(`${title} (${args})`);
+  }
   for (const title of titles) {
     const path = `${GAMES}/${title}/entry.ini`;
     const text = textOf(path);
@@ -636,7 +697,10 @@ export function refreshWinedebug(titles = gameTitles(), runEnd = lastRunEnd) {
     let end;
     try { end = runEnd(title); } catch { end = null; }
     const next = text.replace(/^winedebug\s*=\s*(.*)$/m, (line, value) => {
-      const now = OLD_WINEDEBUG.includes(value.trim()) ? WINEDEBUG : value.trim();
+      const was = value.trim();
+      /* an old default, or an old default with the exception trace, is the current one (with it) */
+      const now = OLD_WINEDEBUG.includes(was) ? WINEDEBUG
+        : OLD_WINEDEBUG.some(old => was === `${old}${SEH_TRACE}`) ? `${WINEDEBUG}${SEH_TRACE}` : was;
       if (end === 'unhandled' && now === WINEDEBUG) return `winedebug = ${WINEDEBUG}${SEH_TRACE}`;
       if (end === 'clean' && now === `${WINEDEBUG}${SEH_TRACE}`) return `winedebug = ${WINEDEBUG}`;
       return now === value.trim() ? line : `winedebug = ${now}`;

@@ -333,3 +333,16 @@ int psvr2_gaze(psvr2_pose *out) { (void)out; return 0; }
 int psvr2_hands_supported(void) { return 0; }
 void psvr2_hands_enable(int on) { (void)on; }
 int psvr2_hand_joints(int side, uint64_t time_us, psvr2_hand *out) { (void)side, (void)time_us, (void)out; return 0; }
+
+/* The console's memory, which a Mac stand-in hasn't got: PS5XR's size learner reads plenty (c950d5b) and its
+ * memory line has no libc heap to show (70d1757). */
+uint64_t psvr2_direct_largest_free(void)
+{
+	return UINT64_MAX;
+}
+
+int psvr2_libc_heap(uint64_t *in_use, uint64_t *most, uint64_t *system)
+{
+	(void)in_use, (void)most, (void)system;
+	return -1;
+}

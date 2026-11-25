@@ -27,6 +27,8 @@ void eye_size(uint32_t *w, uint32_t *h); /* xr_instance.c */
 
 static int failures;
 /* xr_instance.c: next launch's output scale from this one's costs */
+int refresh_next(float hz, double busy_ms, double peak_ms, double locked, double app_gpu_ms, double comp_gpu_ms,
+                 float scale, float next_scale); /* xr_instance.c */
 float output_next(float scale, double app_ms, double comp_ms, double frame_ms, double refresh_ms, int *holds,
                   int *could);
 #define CHECK(c, ...)                                                                                                \
@@ -989,6 +991,45 @@ int main(void)
         }
     }
 
+    /* 14b. Both eyes side by side in one swapchain wider than 8192, as OpenComposite makes it at the game's own
+     * texture size: Batman: Arkham VR 423 submitted 8258x4129 (`Texture desc format: 90`, B8G8R8A8_TYPELESS, made
+     * as B8G8R8A8), and PS5XR's create refused it with XR_ERROR_VALIDATION_FAILURE (`Cannot create DX texture
+     * swap chain: err -1`, then OpenComposite's Abort and no second frame). The GPU's 2D images go to 16384. */
+    {
+        const uint32_t ww = 8258, wh = 4129;
+        XrSwapchainCreateInfo probe = {XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        probe.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+        probe.format = VK_FORMAT_B8G8R8A8_UNORM, probe.sampleCount = 1, probe.width = 16385, probe.height = 64;
+        probe.faceCount = 1, probe.arraySize = 1, probe.mipCount = 1;
+        XrSwapchain too_wide = XR_NULL_HANDLE;
+        CHECK(xrCreateSwapchain(ss, &probe, &too_wide) == XR_ERROR_VALIDATION_FAILURE, "16385 across still refused");
+        swapchain wide = make_swapchain(VK_FORMAT_B8G8R8A8_UNORM, ww, wh, 1, 0);
+        CHECK(wide.h != XR_NULL_HANDLE, "Batman's 8258x4129 swapchain made");
+        if (wide.h != XR_NULL_HANDLE) {
+            begin(stage_space);
+            const texture halves = {{{40, 80, 120, 255}, {200, 100, 50, 255}, {40, 80, 120, 255}, {200, 100, 50, 255}}, 1};
+            draw(&wide, &halves, VK_FORMAT_B8G8R8A8_UNORM);
+            layer_proj = (XrCompositionLayerProjection){XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+            layer_proj.space = stage_space;
+            layer_proj.viewCount = 2;
+            layer_proj.views = pv;
+            for (int e = 0; e < 2; e++) {
+                pv[e] = (XrCompositionLayerProjectionView){XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+                pv[e].pose = views_in[e].pose;
+                pv[e].fov = views_in[e].fov;
+                pv[e].subImage = (XrSwapchainSubImage){wide.h, {{e ? (int32_t)(ww / 2) : 0, 0}, {(int32_t)(ww / 2), (int32_t)wh}}, 0};
+            }
+            L[0] = (void *)&layer_proj;
+            out = end(L, 1);
+            CHECK(out && !memcmp(pixel(out, 0, eye_w / 2, eye_h / 2), (uint8_t[]){40, 80, 120, 255}, 4),
+                  "8258 wide: left eye from the left half");
+            CHECK(out && !memcmp(pixel(out, 1, eye_w / 2, eye_h / 2), (uint8_t[]){200, 100, 50, 255}, 4),
+                  "8258 wide: right eye from the right half");
+            printf("8258x4129 side by side: %s\n", out ? "shown" : "no frame");
+            XR(xrDestroySwapchain(wide.h));
+        }
+    }
+
     /* 16. The resolution debug view (the app's /data/ghostvr/osd; PW_PS5XR_OSD here): two lines of text on a
      * darkened box in the lower middle of both eyes, the picture elsewhere as it was. */
     {
@@ -1106,6 +1147,28 @@ int main(void)
             printf("%-34s %s (next %.2fx, holds 1 in %d, could 1 in %d)\n", c[i].name, ok ? "ok" : "FAIL", (double)next,
                    holds, could);
             failures += !ok;
+        }
+    }
+
+    /* The headset's refresh next launch (refresh_next). I Am Cat 429 ("screen stutters when moving"): "pace: locked
+     * (game 9.8 ms a frame, peak 10.5)", on 2 refreshes the whole run, GPU 7.7 + ours ~5.5 at 1.7x (1.0x next). */
+    {
+        struct { const char *name; float hz; double busy, peak, locked, app, comp; float scale, next; int want; } c[] = {
+            {"I Am Cat 429 at 120, locked: 90 Hz", 120, 9.8, 10.5, 1.0, 7.7, 5.5, 1.7f, 1.0f, 90},
+            {"The Lab at 120, fits 120 at 1.0x: stays", 120, 6.0, 7.0, 1.0, 7.4, 1.5, 1.7f, 1.0f, 0},
+            {"Earth at 120, GPU over 90's: stays at 60", 120, 9.0, 10.0, 1.0, 10.5, 2.0, 1.7f, 2.0f, 0},
+            {"RE7 at 40: stays", 120, 18.0, 21.0, 1.0, 18.0, 2.0, 1.7f, 1.7f, 0},
+            {"a game holding 120: stays", 120, 5.0, 6.0, 0.05, 5.0, 1.5, 1.7f, 1.7f, 0},
+            {"peak over a 90 Hz refresh: stays", 120, 9.8, 11.5, 1.0, 7.7, 2.0, 1.0f, 1.0f, 0},
+            {"at 90, locked at 45: back to 120's 60", 90, 12.0, 14.0, 0.9, 9.0, 2.0, 1.0f, 1.0f, 120},
+            {"at 90, fits 120 now: back to 120", 90, 5.0, 6.5, 0.0, 6.0, 1.4, 1.0f, 1.0f, 120},
+            {"at 90, holds 90 only: stays", 90, 9.8, 10.5, 0.0, 7.7, 1.9, 1.0f, 1.0f, 0},
+        };
+        for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+            const int got = refresh_next(c[i].hz, c[i].busy, c[i].peak, c[i].locked, c[i].app, c[i].comp, c[i].scale,
+                                         c[i].next);
+            printf("%-40s %s (next %d)\n", c[i].name, got == c[i].want ? "ok" : "FAIL", got);
+            failures += got != c[i].want;
         }
     }
 

@@ -13,5 +13,5 @@ mkdir -p "$OUT"
 GV=$(cd "$HERE/../.." && pwd)
 "$CC" -std=gnu11 -O2 -Wall -Wno-unused-function -ffile-prefix-map="$GV/=" -I"$SDK/target/include" \
 	"$HERE/gv_capture_main.c" "$HERE/gv_capture_server.c" "$HERE/../ps5/gv_avcap.c" \
-	-lkernel_sys -lpthread -o "$OUT/gv-capture.elf"
+	-DGV_AVCAP_KERNEL_FW -lkernel_sys -lpthread -o "$OUT/gv-capture.elf"
 echo "built $OUT/gv-capture.elf ($(wc -c <"$OUT/gv-capture.elf" | tr -d ' ') bytes)"

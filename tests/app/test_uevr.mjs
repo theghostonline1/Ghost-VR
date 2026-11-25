@@ -77,7 +77,8 @@ const url = name => pathToFileURL(join(stubs, name)).href;
 writeFileSync(join(stubs, 'core.mjs'), `export const FileSystem = globalThis.__gvFs, Archives = globalThis.__gvArchives,
   Downloads = globalThis.__gvDownloads, Http = globalThis.__gvHttp, Platform = {OS: 'test'};`);
 writeFileSync(join(stubs, 'state.mjs'), 'export const DATA_DIR = globalThis.__gvData, note = text => globalThis.__gvNotes.push(text);');
-writeFileSync(join(stubs, 'tiles.mjs'), "export const unityVrArg = () => '', publishTile = async () => 'FAKE79009', removeTile = async () => {};");
+writeFileSync(join(stubs, 'tiles.mjs'), "export const unityVrArg = () => '', hmdArgFor = (method, args) => args, publishTile = async () => 'FAKE79009', removeTile = async () => {};");
+writeFileSync(join(stubs, 'launchfile.mjs'), "export const cleanArgs = text => String(text ?? '').replace(/[\\u0000-\\u001f\\u007f]+/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 500);");
 writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = async () => ({});');
 writeFileSync(join(stubs, 'entry.mjs'), 'export const gameData = () => ({});');
 writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false}), ownsApp = () => true, verifiedOwned = async () => globalThis.__gvOwned ?? null;');
@@ -89,6 +90,7 @@ writeFileSync(join(stubs, 'install.mjs'), text(join(source, 'install.js'))
   .replace("'@ps5-react/core'", `'${url('core.mjs')}'`)
   .replace("'./state.js'", `'${url('state.mjs')}'`)
   .replace("'./tiles.js'", `'${url('tiles.mjs')}'`)
+  .replace("'./launchfile.js'", `'${url('launchfile.mjs')}'`)
   .replace("'./engine.js'", `'${url('engine.mjs')}'`)
   .replace("'./entry.js'", `'${url('entry.mjs')}'`)
   .replace("'./steam.js'", `'${url('steam.mjs')}'`)
@@ -167,6 +169,12 @@ expect('no pack build means the nightly', asked.some(u => u.endsWith('/repos/pra
     && !existsSync(join(path, bin, 'openxr_loader.dll')) && existsSync(join(path, 'game/Engine/Binaries/ThirdParty/OpenXR/win64/openxr_loader.dll')));
   expect('Roboquest: the record lists none of them, no UEVR version', !rec.files.some(file => /version\.dll|uevr|openxr_loader/.test(file.path)) && !rec.version);
   expect('Roboquest: the game stays', existsSync(join(path, bin, 'RoboQuest-Win64-Shipping.exe')));
+  // Discord suggestion 1572174627155873842: a picked shortcut's arguments are the record's, kept through a reinstall
+  const picked = await runInstall({source: 'folder', state: 'running', detail: {path, exe: `${bin}/RoboQuest-Win64-Shipping.exe`, args: ' -dx11 \n -windowed '}},
+    {k: 'steam:1286680', n: 'Roboquest VR', t: 'openxr', i: {}}, () => {});
+  expect('a shortcut\'s arguments: the record\'s own, apart from Ghost VR\'s', picked.custom_args === '-dx11 -windowed' && !/-dx11/.test(picked.args || ''));
+  const again = await runInstall({source: 'folder', state: 'running', detail: {path}}, {k: 'steam:1286680', n: 'Roboquest VR', t: 'openxr', i: {}}, () => {});
+  expect('a reinstall keeps them, as it keeps the pick', again.custom_args === '-dx11 -windowed' && again.picked_exe === `${bin}/RoboQuest-Win64-Shipping.exe`);
 }
 
 // No pack at all.

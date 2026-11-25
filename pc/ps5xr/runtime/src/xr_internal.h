@@ -56,6 +56,9 @@ int host_release_display(void);
 #define MAX_PROFILES 24   /* suggested profiles kept; one each of kProfiles (xr_input.c) fits */
 #define MAX_SWAPCHAIN_IMAGES 3
 #define PS5XR_MAX_SWAPCHAIN_SIZE 8192   /* per side; the GPU takes 2D images up to 16384 */
+/* What xrCreateSwapchain takes: the GPU's 2D image limit. 8192 above is only what apps are told; OpenComposite makes
+ * the swapchain at the game's own texture size, both eyes side by side (Batman: Arkham VR 423: 8258x4129). */
+#define PS5XR_MAX_IMAGE_SIZE 16384
 #define OUT_BUFFERS 3
 #define MAX_LAYERS 16            /* XrSystemGraphicsProperties.maxLayerCount */
 #define MAX_LAYER_PASSES (2 * MAX_LAYERS) /* layer pass dispatches a frame: one per layer and eye */
@@ -279,6 +282,8 @@ typedef struct ps5xr_session {
     int grid_deg;                /* debug: angle lines every grid_deg degrees (ps5xr.ini grid), -1 = test pattern */
     float out_scale;             /* the output eye's scale this session (output_scale_for) */
     struct { double app_ms, comp_ms, frame_ms; uint64_t n, t0, last; } out_cost; /* for output_learn */
+    struct { double busy_ms, peak_ms; uint64_t locked; } hz_cost; /* for refresh_learn, over out_cost's frames */
+    uint32_t tm_reports; /* frame timing lines so far (the memory line goes with every 12th) */
     bool out_started;
     /* the resolution debug view (/data/ghostvr/osd, or ps5xr.ini osd = 1): the game's eye image and
      * the frame rate, drawn into both eyes after the compositor's fence */
@@ -443,6 +448,14 @@ void eye_size_at(float scale, uint32_t *w, uint32_t *h);
 float output_scale(void);
 float output_scale_for(const char *app);
 void output_learn(const char *app, float scale, double app_ms, double comp_ms, double frame_ms, double refresh_ms);
+/* the headset refresh a game's launches taught (90 or 120; 0 = none yet) and how a launch teaches it (xr_instance.c) */
+/* the app still ends frames (a loading screen with no picture is not a render failure: xr_instance.c) */
+bool probe_loop_alive(uint64_t now, uint64_t last_end_out);
+int refresh_for(const char *app);
+int refresh_next(float hz, double busy_ms, double peak_ms, double locked, double app_gpu_ms, double comp_gpu_ms,
+                 float scale, float next_scale);
+void refresh_learn(const char *app, float hz, double busy_ms, double peak_ms, double locked, double app_gpu_ms,
+                   double comp_gpu_ms, float scale, float next_scale);
 float output_next(float scale, double app_ms, double comp_ms, double frame_ms, double refresh_ms, int *holds,
                   int *could);
 /* xr_instance.c: the output warp's strength, and the size apps are told to render: the largest

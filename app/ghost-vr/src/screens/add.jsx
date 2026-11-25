@@ -22,6 +22,7 @@ import {pollQrSignIn, startQrSignIn, stopQrSignIn} from '../data/steam.js';
 import {signInMeta} from '../data/meta.js';
 import {showToast} from '../app/events.js';
 import {askText} from './keyboard.jsx';
+import {LAUNCH_FILE, readLaunchFile} from '../data/launchfile.js';
 
 const LEFT = 56;
 
@@ -169,8 +170,9 @@ function folders(path) {
   }
 }
 
-/** Every .exe under `root` (paths relative to it), shallow ones first, for the player's own pick. */
-function programs(root) {
+/** Every .exe under `root` (paths relative to it), shallow ones first, for the player's own pick; with `launchers`,
+ * the shortcuts and batch files too (launchfile.js reads the program and arguments out of them). */
+function programs(root, launchers = false) {
   const found = [];
   const walk = (dir, depth) => {
     let entries = [];
@@ -180,7 +182,7 @@ function programs(root) {
       const path = dir ? `${dir}/${entry.name}` : entry.name;
       if (entry.isDirectory) {
         if (depth < 5) walk(path, depth + 1);
-      } else if (/\.exe$/i.test(entry.name)) {
+      } else if (/\.exe$/i.test(entry.name) || (launchers && LAUNCH_FILE.test(entry.name))) {
         found.push(path);
       }
     }
@@ -207,12 +209,24 @@ function FolderPicker({game, onPicked}) {
   const [path, setPath] = useState(null);
   const [choosing, setChoosing] = useState(false);   // the list of programs, to pick the one to start
   const names = useMemo(() => (path ? folders(path) : []), [path]);
-  const exes = useMemo(() => (choosing && path ? programs(path) : []), [choosing, path]);
-  const pick = useCallback((exe = null) => {
+  const exes = useMemo(() => (choosing && path ? programs(path, true) : []), [choosing, path]);
+  const pick = useCallback(async (exe = null) => {
+    // A shortcut or .bat: the program and arguments in it (Discord suggestion 1572174627155873842)
+    if (exe && LAUNCH_FILE.test(exe)) {
+      const read = await readLaunchFile(path, exe, exes.filter(item => /\.exe$/i.test(item)));
+      if (!read.exe) {
+        showToast(read.error);
+        return;
+      }
+      enqueue(game, 'folder', {path, exe: read.exe, args: read.args});
+      showToast(`Adding ${game.n} with ${read.exe.slice(read.exe.lastIndexOf('/') + 1)}${read.args ? ` ${read.args}` : ''}`);
+      onPicked();
+      return;
+    }
     enqueue(game, 'folder', exe ? {path, exe} : {path});
     showToast(exe ? `Adding ${game.n} with ${exe.slice(exe.lastIndexOf('/') + 1)}` : `Adding ${game.n} from ${path}`);
     onPicked();
-  }, [game, path, onPicked]);
+  }, [game, path, onPicked, exes]);
   const up = useCallback(() => {
     if (choosing) {
       setChoosing(false);
@@ -228,7 +242,7 @@ function FolderPicker({game, onPicked}) {
       <View className="gap-[12px]">
         <Text className="font-heavy text-[26px] text-snow">{choosing ? 'Pick the program' : 'Add from a folder'}</Text>
         <Text className="font-inter text-[16px] leading-[24px] text-soft w-[760px]">
-          {choosing ? `The .exe Ghost VR starts for ${game.n}. Its VR files go in beside it.`
+          {choosing ? `The .exe Ghost VR starts for ${game.n}. Its VR files go in beside it. A shortcut or .bat gives its program and launch arguments.`
             : path && game.t === 'quest' ? `Open the folder that holds ${game.n}’s .apk and its OBB files, then pick Use this folder.`
             : path ? `Open the folder that holds ${game.n}’s .exe, then pick Use this folder. To choose the program yourself, pick Pick the .exe.`
               : 'Copy the game’s folder to the console or a drive first, by FTP or from a PC. Then find it here.'}
@@ -251,7 +265,7 @@ function FolderPicker({game, onPicked}) {
             )) : places.map((place, i) => (
               <FolderRow key={place.path} name={place.label} index={i} autoFocus={i === 0} onPress={() => setPath(place.path)} />
             ))}
-            {choosing && !exes.length ? <Text className="font-mid text-[15px] text-muted">No .exe in this folder</Text> : null}
+            {choosing && !exes.length ? <Text className="font-mid text-[15px] text-muted">No .exe, shortcut or .bat in this folder</Text> : null}
             {path && !choosing && !names.length ? <Text className="font-mid text-[15px] text-muted">No folders in here</Text> : null}
           </View>
         </ScrollView>

@@ -112,6 +112,9 @@ void psvr2_direct_memory(uint64_t *pool, uint64_t *allocated, uint64_t *largest_
 /* The largest free block of the process's direct memory, in one call (psvr2_direct_memory walks every
  * allocation). UINT64_MAX when it can't be read. */
 uint64_t psvr2_direct_largest_free(void);
+/* The title's libc heap (libSceLibcInternal malloc_stats_fast): bytes in use now and at most, and taken from the
+ * system now. 0 = read, -1 = not there (looked up once). */
+int psvr2_libc_heap(uint64_t *in_use, uint64_t *most, uint64_t *system);
 void psvr2_output_stop(void);
 int psvr2_output_mode(void);
 int psvr2_output_set_mode(int mode);
