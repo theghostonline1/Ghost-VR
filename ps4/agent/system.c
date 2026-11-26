@@ -19,6 +19,14 @@ static int social_port(s32 vo);
 static volatile u64 g_social_flip_udata;
 static volatile u32 g_fl_ours, g_fl_main, g_fl_social;
 static volatile u32 g_mirror_flips_dropped; /* the console's flip events for the mirror's flips (WaitEqueue) */
+/* The TV mirror (mirror.c) flips the game's main port with each frame the game hands over, so it holds that port
+ * only while the game is in VR: once the game has ended its reprojection (ReprojectionStop / Finalize clear
+ * vr_active, and no frame comes for the mirror to flip) the port is the game's again, its flips go there and their
+ * events and status are the console's. Squadrons 436 (CUSA15089 01.00): Stop, Finalize and a blank flip 20 ms after
+ * the mirror's last flip; that blank kept off the TV, with the event and status TGOVR made up for it, left Job1 in
+ * WaitEqueue [flip] for good, where the same blank sent to the port after Finalize (twice in that log, before the
+ * mirror ran) let it go on within 23 ms. */
+static int mirror_holds_main_port(void) { return g_vr.vr_active && now_us() - g_vr.mirror_flip_us < 300000; }
 
 #define EVFILT_USER_ (-11)
 #define EVFILT_VIDEO_OUT_ (-13)
@@ -377,8 +385,7 @@ s32 h_sceKernelWaitEqueue(void *eq, u8 *ev, s32 num, s32 *out, u32 *timo) {
   for (int round = 0;; round++) {
     rc = CALL_ORIG(s32(*)(void *, u8 *, s32, s32 *, u32 *), sceKernelWaitEqueue, eq, ev, num, out,
                    timo ? &left : 0);
-    if (rc != 0 || !ev || !out || eq != g_vr.flip_eq || !g_vr.vr_active || g_vr.flip_vo != g_main_port ||
-        now_us() - g_vr.mirror_flip_us > 300000)
+    if (rc != 0 || !ev || !out || eq != g_vr.flip_eq || g_vr.flip_vo != g_main_port || !mirror_holds_main_port())
       break;
     s32 kept = 0;
     for (s32 i = 0; i < *out; i++) {
@@ -611,8 +618,8 @@ s32 h_sceVideoOutSubmitFlip(s32 vo, s32 index, u32 mode, s64 arg) {
    * the headset (Finalize) and waits for that flip's event before anything else, so a flip that
    * never happens stopped it there (reports 33, 35, 36, 45, 48, 56, 68: Job1 in WaitEqueue [flip]
    * from the Finalize on, then its Heartbeat watchdog). The event is owed as the flip would have
-   * raised it. */
-  if (vo == g_main_port && index < 0 && now_us() - g_vr.mirror_flip_us < 300000) {
+   * raised it. Only while the game is in VR: out of it the blank goes to the port (mirror_holds_main_port). */
+  if (vo == g_main_port && index < 0 && mirror_holds_main_port()) {
     g_vr.owed_flip_arg = arg;
     g_vr.last_flip_dropped = 1;
     __atomic_store_n(&g_vr.owed_flip, 1, __ATOMIC_RELEASE);
@@ -623,9 +630,16 @@ s32 h_sceVideoOutSubmitFlip(s32 vo, s32 index, u32 mode, s64 arg) {
               "the mirror runs; its flip event raised (0x%x)", vo, mode, (long)arg, t);
     return 0;
   }
+  u64 since_mirror = now_us() - g_vr.mirror_flip_us;
+  int left_vr = vo == g_main_port && index < 0 && since_mirror < 300000; /* VR just ended: the mirror let go */
   if (vo == g_main_port)
     g_vr.last_flip_dropped = 0;
   s32 rc = CALL_ORIG(s32(*)(s32, s32, u32, s64), sceVideoOutSubmitFlip, vo, index, mode, arg);
+  if (left_vr) {
+    static u32 ln;
+    LOG_FIRST(ln, 8, "videoout: game flip(port 0x%x, blank, mode %u, arg %ld) out of VR: to the port, the mirror's "
+              "last flip %lu ms before -> 0x%x", vo, mode, (long)arg, (unsigned long)(since_mirror / 1000), rc);
+  }
   if (vo == g_main_port && g_vr.refresh_code)
     hmd_distortion_flipped(arg);
   static u32 n;
