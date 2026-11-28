@@ -217,6 +217,34 @@ static int load_sysmodule(uint32_t id, const char *name)
     return h;
 }
 
+static uintptr_t module_base(int h, const char *file, module_info_t *mi);
+
+/* libScePad's handle. The module list a Wine title gets can leave it out: on a 13.60 console every Beat Saber and
+ * SUPERHOT VR session logged "libScePad.sprx not in the module list (17 modules: eboot.bin, libc.prx, ntdll.prx...)",
+ * so no Sense ever rumbled, though the title's pad calls worked. sceKernelLoadStartModule on the sandbox's own path
+ * hands back the loaded module's handle (winebus finds it so, 0x72 in the same title; load_sysmodule gets Hmd2's
+ * the same way after the /data grant), so that is the fallback. The handle is used only if it names libScePad. */
+static int pad_module(void)
+{
+    static int cached = -2;
+    if (cached != -2)
+        return cached;
+    int h = loaded_module("libScePad.sprx");
+    if (h < 0) {
+        char path[128];
+        int res = 0;
+        snprintf(path, sizeof path, "/%s/common/lib/libScePad.sprx", sceKernelGetFsSandboxRandomWord());
+        h = sceKernelLoadStartModule(path, 0, NULL, 0, NULL, &res);
+        module_info_t mi;
+        const int named = h >= 0 && module_base(h, "libScePad.sprx", &mi) != 0;
+        XRLOG("psvr2: libScePad by its sandbox path -> 0x%x (%s)", (unsigned)h, named ? "libScePad" : "not it");
+        if (!named)
+            h = -1;
+    }
+    cached = h;
+    return h;
+}
+
 static uintptr_t module_base(int h, const char *file, module_info_t *mi)
 {
     memset(mi, 0, sizeof *mi);
@@ -1109,7 +1137,7 @@ static void bind_vr_vibration(void)
     bound = 1;
     int rc_mode = -1, rc_vib = -1;
     uintptr_t base = 0;
-    const int pad = loaded_module("libScePad.sprx");
+    const int pad = pad_module();
     const int found = pad >= 0;
     if (found) {
         vr_vib_mode = pad_vr_export(pad, "scePadVrControllerSetVibrationMode", "Wf6-PNCyY20", 0x100b0, &rc_mode, &base);
@@ -1228,7 +1256,7 @@ static int bind_trigger_effects(void)
     if (bound)
         return set_vr_trigger_effects ? 0 : -1;
     bound = 1;
-    const int pad = loaded_module("libScePad.sprx");
+    const int pad = pad_module();
     /* By name, or else at its 13.60 or 12.40 offset once a string of that firmware's
      * libScePad is where it should be (its code is execute-only: never read it), or
      * else from gv-tool's exports file on other firmware. 12.40's offset and anchor are
