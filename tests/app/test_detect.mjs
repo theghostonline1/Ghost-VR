@@ -107,6 +107,19 @@ for (const [what, hint, spec, method, exe] of [
   ['native OpenVR, no DLL', 'openvr', {'Game/Binaries/Win64/Game-Win64-Shipping.exe': 1, 'Engine/Content/x.pak': 1}, null, null],
   ['flat Unreal, no catalog type', null, {'Game/Binaries/Win64/Game-Win64-Shipping.exe': 1, 'Engine/Content/x.pak': 1}, 'uevr',
     'Game/Binaries/Win64/Game-Win64-Shipping.exe'],
+  // 439 Assetto Corsa Rally (UEVR in the catalog): its Unreal program is acr.exe, no -Shipping; an OpenVR mod's DLL in
+  // acr/ACR-AFW-v0.1.0 chose OpenComposite there and the game ran flat (loading circle in the headset)
+  ['report 439 Assetto Corsa Rally', 'uevr', {'acr/Binaries/Win64/acr.exe': 198984800, 'acr/Binaries/Win64/tbb12.dll': 321024,
+    'acr/ACR-AFW-v0.1.0/openvr_api.dll': 600000, 'Engine/Binaries/Win64/CrashReportClient.exe': 1, 'Engine/Content/x.pak': 1,
+    'steam_api64.dll': 1}, 'uevr', 'acr/Binaries/Win64/acr.exe'],
+  ['Unreal program without -Shipping, no catalog type', null, {'acr/Binaries/Win64/acr.exe': 1, 'Engine/Content/x.pak': 1}, 'uevr',
+    'acr/Binaries/Win64/acr.exe'],
+  // a real Shipping program still wins over another program in Binaries/Win64
+  ['Shipping before a tool beside it', 'uevr', {'G/Binaries/Win64/G-Win64-Shipping.exe': 1, 'G/Binaries/Win64/Ed.exe': 1,
+    'Engine/Content/x.pak': 1}, 'uevr', 'G/Binaries/Win64/G-Win64-Shipping.exe'],
+  // Source 2's game/bin/win64 isn't Unreal's Binaries/Win64 (case and no Engine folder)
+  ['HL:A layout stays OpenVR', null, {'game/bin/win64/hlvr.exe': 1, 'game/bin/win64/openvr_api.dll': 1}, 'openvr',
+    'game/bin/win64/hlvr.exe'],
 ]) {
   const found = await detectGame('', tree(spec), hint, null, null, what);
   const ok = found.method === method && found.exe === exe;

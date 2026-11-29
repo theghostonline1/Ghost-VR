@@ -110,6 +110,11 @@ expect('unhandled exception: the next launch traces exceptions, a hand-set one k
   files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes(`winedebug = err+all,warn+module,+loaddll,+dialog,+msgbox${SEH_TRACE}\n`) &&
   files.get('/data/ghostvr/games/FAKE79001/entry.ini').includes('winedebug = err+all,+loaddll,+relay\n'));
 expect('still unhandled: left as it is', refreshWinedebug().length === 0);
+globalThis.__gv.runEnd = {FAKE79000: 'clean'};
+refreshWinedebug();
+globalThis.__gv.runEnd = {FAKE79000: 'early'};
+expect('Wine ended before VR loaded (UnLoop 457): the next launch traces exceptions too', refreshWinedebug().join() === 'FAKE79000' &&
+  files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes(`+msgbox${SEH_TRACE}\n`));
 globalThis.__gv.runEnd = {FAKE79000: null};
 expect('no finished run: left as it is', refreshWinedebug().length === 0);
 globalThis.__gv.runEnd = {FAKE79000: 'clean'};

@@ -31,7 +31,7 @@ import {BetaScreen} from './src/screens/beta.jsx';
 import {StreamScreen} from './src/screens/stream.jsx';
 import {VERSION} from './src/version.js';
 import {refreshFixes} from './src/data/fixes.js';
-import {saveCrashes} from './src/data/reports.js';
+import {resumeEboot, saveCrashes} from './src/data/reports.js';
 import {writeTgovrProfiles, applyAutoloadDefault, settleSwapDefaults, tgovrStale, TGOVR_STALE} from './src/data/tgovr.js';
 import {applyRuntimeFix, refreshAddon} from './src/data/tiles.js';
 import {updateInBackground} from './src/data/update.js';
@@ -156,6 +156,8 @@ function Shell() {
   useEffect(() => { saveCrashes().then(applyRuntimeFix); refreshInstalled(); restoreSteam(); watchWorks(); try { settleSwapDefaults(); } catch {} writeTgovrProfiles(); try { applyAutoloadDefault(); } catch {} refreshFixes().then(() => writeTgovrProfiles()); }, []);
   // The app updates itself out of the way, a little after start (data/update.js).
   useEffect(() => { const id = setTimeout(updateInBackground, 6000); return () => clearTimeout(id); }, []);
+  // an eboot.bin a report began sending before the app was closed carries on (reports.js resumeEboot)
+  useEffect(() => { const id = setTimeout(resumeEboot, 20000); return () => clearTimeout(id); }, []);
   useEffect(() => appEvents.on('toast', ({message, error}) => showToast(message, {error})), [showToast]);
   const chrome = useCallback((tab, select) => <TopBar tab={tab} onSelect={select} />, []);
   return (

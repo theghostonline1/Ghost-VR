@@ -134,14 +134,72 @@ s32 h_sceVrTrackerGetTime(u64 *t) {
   return 0;
 }
 
+/* Where the headset is in the PS Camera's view, as Sony's libSceVrTracker (PS4 module, 13.60, +0x13470)
+ * works it out from the headset's place in camera space (x right, y up, z away from the camera): the
+ * camera sees 0.4521 rad above and below its pitch and 0.777 m to each side per metre away, from 0.6 to
+ * 3.0 m. Inside (0.2 m in from top and bottom, 0.05 m from the sides, |x| / (z - 0.0515) <= 0.6958,
+ * |x| <= 0.9525) the distance data is valid: vertical = the nearer of top and bottom, horizontal = the
+ * nearest of z - 0.6, 3.0 - z and the side. TGOVR's camera is level (camera_orientation is identity in
+ * every GetResult), so the pitch is 0 and tan(0.4521) a constant.
+ * PS VR2 has no camera view to leave; its own boundary warns the player. So where Sony's would say "out",
+ * this stays inside with valid data at the edge (distances down to 0). Hatsune Miku VR Future Live (447)
+ * rates its camera screen from these (eboot +0x2d3f10): with is_distance_data_valid 0 the rating was
+ * "no data" and X did nothing (+0x2de4bb). */
+#define PA_TAN_V 0.48565455f /* tan(0.45210553): Sony's tanf(0.4521055288383065 - pitch), pitch 0 */
+#define PA_TAN_H 0.777047281473766
+struct play_area {
+  u8 valid, edge; /* edge: Sony's would say out of the play area here */
+  float vertical, horizontal;
+};
+static void play_area_at(const float p[3], struct play_area *a) {
+  float x = p[0], y = p[1], z = p[2];
+  float top = z * PA_TAN_V, bottom = -z * PA_TAN_V;
+  float right = (float)(z * PA_TAN_H), left = (float)(-1.0f * z * PA_TAN_H);
+  float ax = x < 0 ? -x : x, ratio = x / (z - 0.05147f);
+  if (ratio < 0)
+    ratio = -ratio;
+  a->valid = 1;
+  a->edge = 0.2f + bottom > y || y > top - 0.2f || 0.05f + left > x || x > right - 0.05f || ratio > 0.69581401f ||
+            ax > 0.9525f || 0.6f > z || z > 3.0f;
+  if (y > top || bottom > y)
+    a->vertical = 0;
+  else
+    a->vertical = y - bottom > top - y ? top - y : y - bottom;
+  float d[3] = {z - 0.6f, 3.0f - z, 0}, t = 0.69581401f * (z - 0.05147f);
+  d[2] = (0.9525f > t ? t : 0.9525f) - ax;
+  float h = 100000.0f;
+  for (int i = 0; i < 3; i++)
+    if (h > d[i])
+      h = d[i];
+  a->horizontal = h < 0 ? 0 : h;
+}
+
 s32 h_sceVrTrackerGetPlayAreaWarningInfo(struct vrt_play_area_warning *w) {
   if (!w)
     return VRT_ERR_ARGUMENT_INVALID;
   u32 size = w->size;
   memset(w, 0, sizeof *w);
   w->size = size;
-  static u32 n;
-  LOG_FIRST(n, 1, "vrt: GetPlayAreaWarningInfo -> inside the play area (the game asks; always inside)");
+  struct tracked dev;
+  vr_device_pose(VRT_DEVICE_HMD, g_vr.hmd_tracker_handle ? g_vr.hmd_tracker_handle : 0x0f000000, 0, &dev);
+  struct play_area a = {0};
+  if (dev.status != VRT_STATUS_CALIBRATING) /* Sony's: no data while not started or calibrating */
+    play_area_at(dev.pose.pos, &a);
+  w->is_distance_data_valid = a.valid;
+  w->distance_from_vertical_boundary = a.vertical;
+  w->distance_from_horizontal_boundary = a.horizontal;
+  /* the first answer, then each time it goes to or from the edge */
+  static u32 said;
+  static s32 last = -1;
+  s32 now = a.valid ? a.edge : 2;
+  if (now != last && said < 12) {
+    said++;
+    LOG("vrt: GetPlayAreaWarningInfo -> inside, distance data %s: %.2f m from top/bottom, %.2f m from the sides "
+        "or near/far, head at %.2f %.2f %.2f in camera space%s",
+        a.valid ? "valid" : "not valid (calibrating)", a.vertical, a.horizontal, dev.pose.pos[0], dev.pose.pos[1],
+        dev.pose.pos[2], a.edge ? " (out of the PS Camera's view by Sony's rule: kept in, PS VR2 has its own boundary)" : "");
+  }
+  last = now;
   return 0;
 }
 

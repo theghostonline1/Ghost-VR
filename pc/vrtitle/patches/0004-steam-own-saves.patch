@@ -1,0 +1,42 @@
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index fae474d..1835ce7 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2092,6 +2092,9 @@ static int tile_has_file(const char *dir, int depth)
+ 
+ /* Saves of the game under dir: a "<app id>/remote" folder with a file in it,
+  * which is where Steam emulators keep them. */
++/* Where the saves that keep the game's own Steam API were found (the log says it). */
++static char tile_saves_at[PATH_MAX];
++
+ static int tile_has_saves(const char *dir, int depth)
+ {
+     char path[PATH_MAX];
+@@ -2103,11 +2106,18 @@ static int tile_has_saves(const char *dir, int depth)
+     if (depth > 8 || !(d = opendir(dir))) return 0;
+     while (!found && (item = readdir(d)) != NULL) {
+         if (!strcmp(item->d_name, ".") || !strcmp(item->d_name, "..")) continue;
++        /* gbe_fork's own (%appdata%/GSE Saves): the emulator this tile puts in reads them again, so they never keep
++         * the game's own API. Half-Life: Alyx 470/471 (Get from Steam) had Valve's steam_api64.dll back, our saves
++         * kept it ("tile steam: state=0"), no Steam client answered, and Source 2 stopped at "Encountered error". */
++        if (!strcmp(item->d_name, "GSE Saves")) continue;
+         snprintf(path, sizeof(path), "%s/%s", dir, item->d_name);
+         if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+         if (!strcmp(item->d_name, entry.steam_appid)) {
+             snprintf(path, sizeof(path), "%s/%s/remote", dir, item->d_name);
+-            if (tile_has_file(path, 0)) found = 1;
++            if (tile_has_file(path, 0)) {
++                found = 1;
++                snprintf(tile_saves_at, sizeof(tile_saves_at), "%s", path);
++            }
+             snprintf(path, sizeof(path), "%s/%s", dir, item->d_name);
+         }
+         if (!found) found = tile_has_saves(path, depth + 1);
+@@ -2173,6 +2183,7 @@ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsig
+     } else {
+         snprintf(path, sizeof(path), "%s/drive_c/users", prefix);
+         if (tile_has_saves(path, 0)) {
++            PS5LOG_LOG("PW_WINE64 tile steam: the game's own steam_api64.dll kept: saves at %s", tile_saves_at);
+             *state = 0;
+             return 0;
+         }

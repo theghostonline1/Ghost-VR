@@ -213,7 +213,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '1.0.13-1';
+const FIX = '1.0.15-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 // The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
 // a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
@@ -701,7 +701,7 @@ export function refreshWinedebug(titles = gameTitles(), runEnd = lastRunEnd) {
       /* an old default, or an old default with the exception trace, is the current one (with it) */
       const now = OLD_WINEDEBUG.includes(was) ? WINEDEBUG
         : OLD_WINEDEBUG.some(old => was === `${old}${SEH_TRACE}`) ? `${WINEDEBUG}${SEH_TRACE}` : was;
-      if (end === 'unhandled' && now === WINEDEBUG) return `winedebug = ${WINEDEBUG}${SEH_TRACE}`;
+      if ((end === 'unhandled' || end === 'early') && now === WINEDEBUG) return `winedebug = ${WINEDEBUG}${SEH_TRACE}`;
       if (end === 'clean' && now === `${WINEDEBUG}${SEH_TRACE}`) return `winedebug = ${WINEDEBUG}`;
       return now === value.trim() ? line : `winedebug = ${now}`;
     });

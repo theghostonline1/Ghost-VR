@@ -182,6 +182,13 @@ put('data/prospero-win/logs/session-7.log', [line(5, 70, 'PW_WINE64 tile entry: 
   line(7, 90, 'PW_WINE64 vr shutdown why=wine-exit loaded=1')].join('\n'));
 expect('run end: any other end is clean', lastRunEnd('FAKE79007') === 'clean');
 expect('run end: a tile with no run', lastRunEnd('FAKE79099') === null);
+// UnLoop 457 (Unreal 5): Wine ended before the game loaded VR, no message box: early (trace on next launch)
+put('data/prospero-win/logs/session-7.log', [line(5, 70, 'PW_WINE64 tile entry: /data/ghostvr/games/FAKE79007/entry.ini profile=fake79007 dir=/mnt/ext1/tmm exe=TMMSteam/Binaries/Win64/TheMarvellousMachine-Win64-Shipping.exe launcher='),
+  line(6, 71, 'PW_WINE64 exit sink_calls=216'), line(7, 71, 'PW_WINE64 vr shutdown why=wine-exit loaded=0')].join('\n'));
+expect('run end: Wine ended before VR loaded, no message box: early', lastRunEnd('FAKE79007') === 'early');
+put('data/prospero-win/logs/session-7.log', [line(5, 70, 'PW_WINE64 tile entry: /data/ghostvr/games/FAKE79007/entry.ini profile=fake79007 dir=/mnt/ext1/tmm exe=TMMSteam/Binaries/Win64/TheMarvellousMachine-Win64-Shipping.exe launcher='),
+  line(6, 71, 'WINE 0024:trace:msgbox:MSGBOX_OnInit L"No VR devices"'), line(7, 72, 'PW_WINE64 vr shutdown why=wine-exit loaded=0')].join('\n'));
+expect('run end: a message box said why: clean', lastRunEnd('FAKE79007') === 'clean');
 // A native game's folder keeping UEVR's loader log from an older install (Subside 357) doesn't send it;
 // a R.E.A.L. VR game sends R.E.A.L. VR's own log (FINAL FANTASY VII REBIRTH 339).
 put('mnt/ext1/moss/Moss/Binaries/Win64/uevr_loader.log', 'an old install');
@@ -280,6 +287,39 @@ put('data/ghostvr/games/FAKE79005/entry.ini', '[game]\nprofile = fake79005\ndir 
 const online = collectLogs({k: 'steam:5', t: 'openvr'}).logs || {};
 expect('Steam online: the helper\'s Wine log goes with a game set to online', online['helper-wine.log']?.includes('wine started headless'));
 expect('Steam online: nothing from another bottle', !('steam-host.log' in (collectLogs({k: 'steam:450390', t: 'openvr'}).logs || {})));
+
+// An eboot.bin a report began sending carries on at the app's next start (resumeEboot): from 11-24 players closed
+// the app seconds after reporting and most eboots stopped part way (435-477). A copy of the module with a native side.
+Object.assign(globalThis.__gvFs, {
+  writeFile: (path, text) => put(path, text),
+  exists: path => { try { statSync(join(root, path)); return true; } catch { return false; } },
+  remove: path => rmSync(join(root, path), {force: true}),
+});
+const calls = [];
+let pollDone = false;
+globalThis.__ghostvr = {tail: () => '', call: (name, args) => {
+  calls.push([name, JSON.parse(args)]);
+  return name === 'eboot.upload.poll' ? JSON.stringify(pollDone ? {done: true} : {done: false, sent: 0, total: 1}) : '{}';
+}};
+const live = await import(url('reports.mjs') + '?engine');
+const pendingPath = 'data/ghostvr/eboot-pending.json';
+const pending = {id: 468, title: 'CUSA09760', bytes: 41943040, sha256: 'ab'.repeat(32), url: 'https://x/gvr/v1/eboots/abab/data', token: 't0k', chunk: 2097152};
+put(pendingPath, JSON.stringify(pending));
+live.resumeEboot();
+const start = calls.find(([name]) => name === 'eboot.upload.start')?.[1];
+expect('resume: the kept build carries on from 0 with the saved token', start && start.offset === 0 && start.token === 't0k'
+  && start.path === '/data/tgovr/eboot/CUSA09760.bin' && start.bytes === 41943040 && live.ebootSendingNow());
+pollDone = true;
+await new Promise(resolve => setTimeout(resolve, 2300));
+expect('resume: once sent, nothing is left to carry on', !globalThis.__gvFs.exists(pendingPath) && !live.ebootSendingNow());
+calls.length = 0;
+put(pendingPath, JSON.stringify({...pending, sha256: 'cd'.repeat(32)}));
+live.resumeEboot();
+expect('resume: TGOVR keeps another build of the game now: not sent, forgotten',
+  !calls.some(([name]) => name === 'eboot.upload.start') && !globalThis.__gvFs.exists(pendingPath));
+put(pendingPath, JSON.stringify({...pending, title: 'CUSA00001'}));
+live.resumeEboot();
+expect('resume: its copy taken out (TGOVR keeps the newest 4): forgotten', !calls.length && !globalThis.__gvFs.exists(pendingPath));
 
 rmSync(temp, {recursive: true, force: true});
 console.log(failed ? `reports: ${failed} failed` : 'reports: all passed');

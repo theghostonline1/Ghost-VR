@@ -539,17 +539,30 @@ static XrResult XRAPI_CALL x_DestroyInstance(XrInstance instance)
     return XR_SUCCESS;
 }
 
+/* The runtime's name as a game reads it. PC games are made against SteamVR's OpenXR runtime and some take no
+ * other: VR Kanojo (389, 440, screenshot) asks the name and shows "OpenXR runtime must be set to SteamVR"
+ * over a running session. A game asking for itself gets SteamVR's name; Ghost VR's own layers in between
+ * (OpenComposite_<game>, UEVR_<game>) keep PS5XR's, which they were made with. ps5xr.ini runtime_name = ps5xr
+ * gives every app PS5XR's. */
+#define STEAMVR_RUNTIME_NAME "SteamVR/OpenXR"
+static const char *runtime_name_for(const char *app)
+{
+    if (!strncmp(app, "OpenComposite_", 14) || !strncmp(app, "UEVR_", 5))
+        return PS5XR_RUNTIME_NAME;
+    return strcmp(cfg_str("runtime_name", "steamvr"), "ps5xr") ? STEAMVR_RUNTIME_NAME : PS5XR_RUNTIME_NAME;
+}
+
 static XrResult XRAPI_CALL x_GetInstanceProperties(XrInstance instance, XrInstanceProperties *props)
 {
-    if (!inst_get(instance))
+    ps5xr_instance *inst = inst_get(instance);
+    if (!inst)
         return XR_ERROR_HANDLE_INVALID;
+    const char *name = runtime_name_for(inst->app_name);
     props->runtimeVersion = PS5XR_RUNTIME_VERSION;
-    snprintf(props->runtimeName, sizeof props->runtimeName, "%s", PS5XR_RUNTIME_NAME);
-    /* VR Kanojo 389 shows its own "SteamVR setting is required, open SteamVR to change to OpenXR" over a running
-     * session (no message box, no Player.log): a game that looks at the runtime's name says so here */
+    snprintf(props->runtimeName, sizeof props->runtimeName, "%s", name);
     static int asked;
     if (asked++ < 2)
-        XRLOG("instance: the app asked the runtime's name and version (\"%s\")", PS5XR_RUNTIME_NAME);
+        XRLOG("instance: the app asked the runtime's name and version (\"%s\")", name);
     return XR_SUCCESS;
 }
 
@@ -925,6 +938,7 @@ static struct {
     bool stop;          /* probe_watch returns: the instance is going, and PS5XR may be unloaded */
     uint64_t mem_least; /* the smallest largest-free direct memory block seen this launch */
     int mem_low_s;      /* seconds in a row it has been under PROBE_MEM_LOW */
+    int vk_low_s;       /* seconds in a row the game's Vulkan device-local heap was within PROBE_MEM_LOW of its budget */
     pthread_t thread;
 } probe = {.lock = PTHREAD_MUTEX_INITIALIZER, .mem_least = UINT64_MAX};
 
@@ -1068,6 +1082,7 @@ void render_size(const char *app, uint32_t *w, uint32_t *h)
     probe.at_us = 0;
     probe.mem_least = UINT64_MAX;
     probe.mem_low_s = 0;
+    probe.vk_low_s = 0;
     pthread_mutex_unlock(&probe.lock);
     uint32_t ew, eh, okw = 0, okh = 0, fw = 0, fh = 0;
     eye_size_at(output_scale_for(app), &ew, &eh);
@@ -1233,8 +1248,12 @@ static void *probe_watch(void *arg)
         if (largest < probe.mem_least)
             probe.mem_least = largest;
         probe.mem_low_s = largest < PROBE_MEM_LOW ? probe.mem_low_s + 1 : 0;
+        /* the game's own Vulkan budget too: DXVK fails there first (Ghostrunner 461) */
+        uint64_t vk_used = 0, vk_budget = 0;
+        const int vk_full = vk_device_local_budget(&vk_used, &vk_budget) && vk_used + PROBE_MEM_LOW > vk_budget;
+        probe.vk_low_s = vk_full ? probe.vk_low_s + 1 : 0;
         /* two seconds in a row: a dip while a level loads that frees itself again doesn't cost the size */
-        if (probe.watch && psvr2_worn() && probe.mem_low_s >= 2) {
+        if (probe.watch && psvr2_worn() && (probe.mem_low_s >= 2 || probe.vk_low_s >= 2)) {
             /* The console's direct memory ran out while the game renders at this size: count it against the
              * size whether or not frames stop (Titanic 372/373 went on drawing a black picture) */
             probe.watch = probe.open = false;
@@ -1247,9 +1266,11 @@ static void *probe_watch(void *arg)
             r.pending = 0;
             r.mem = 1;
             probe_write(probe.app, &r);
-            XRLOG("render: \"%s\" ran the console's direct memory out at %ux%u (largest free block %llu MB, frame %lu): "
-                  "the next launch tries smaller",
-                  probe.app, probe.w, probe.h, (unsigned long long)(largest >> 20), (unsigned long)probe.frames);
+            XRLOG("render: \"%s\" ran %s out at %ux%u (largest free block %llu MB; graphics heap %llu of %llu MB; "
+                  "frame %lu): the next launch tries smaller",
+                  probe.app, probe.mem_low_s >= 2 ? "the console's direct memory" : "its graphics memory budget", probe.w,
+                  probe.h, (unsigned long long)(largest >> 20), (unsigned long long)(vk_used >> 20),
+                  (unsigned long long)(vk_budget >> 20), (unsigned long)probe.frames);
             probe_tell("This game ran out of console memory. Close it and start it again: Ghost VR gives it a smaller "
                        "picture size next time. Lower texture settings in the game's own options help too.");
         } else if (probe.watch && probe.frames != probe.frames_at) {

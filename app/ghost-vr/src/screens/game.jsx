@@ -30,7 +30,7 @@ import {metaState, subscribeMeta} from '../data/meta.js';
 import {sendWorks, sentWorks, subscribeWorks} from '../data/works.js';
 import {answered} from '../data/confirm.js';
 import {drives, preferredDrive} from '../data/drives.js';
-import {ALWAYS_SENT, INSTALL_PROBLEM, LOG_ABOUT, PROBLEMS, REPORTS_PAGE, collectLogs, deleteReport, ebootInfo, lastRun, sendReport} from '../data/reports.js';
+import {ALWAYS_SENT, INSTALL_PROBLEM, LOG_ABOUT, PROBLEMS, REPORTS_PAGE, collectLogs, deleteReport, ebootInfo, ebootSendingNow, lastRun, sendReport} from '../data/reports.js';
 import {showToast} from '../app/events.js';
 import {CLIENT_NAME, ensurePin, setStreams, streams} from '../data/remote.js';
 import {nextPictureSize, pictureLabel, pictureScale, pictureSize} from '../data/picture.js';
@@ -232,7 +232,8 @@ function ReportDialog({game, failed, color, onClose}) {
         });
       }
       showToast(`Report sent${shots ? ` with ${shots === 1 ? 'a screenshot' : `${shots} screenshots`}` : ''}${clip
-        ? `${shots ? ',' : ''} the clip is on its way` : ''}. It’s on ${REPORTS_PAGE}.`);
+        ? `${shots ? ',' : ''} the clip is on its way` : ''}. It’s on ${REPORTS_PAGE}.${ebootSendingNow()
+        ? ' Keep Ghost VR open a minute: the game’s eboot.bin is still sending (it carries on next time you open Ghost VR).' : ''}`);
       onClose();
     } catch (error) {
       setSending(false);

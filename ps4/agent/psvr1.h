@@ -202,11 +202,16 @@ struct vrt_result {
 };
 
 struct vrt_play_area_warning {
-  u32 size;
+  u32 size; /* 0x40 */
   u32 reserved0[3];
   u8 is_out_of_play_area;
   u8 reserved1[3];
-  u32 reserved2[11];
+  u32 reserved2[3];
+  u8 is_distance_data_valid; /* +0x20 */
+  u8 reserved3[3];
+  float distance_from_vertical_boundary;   /* +0x24, m */
+  float distance_from_horizontal_boundary; /* +0x28, m */
+  u32 reserved4[5];
 };
 
 /* --- libSceMove --- */

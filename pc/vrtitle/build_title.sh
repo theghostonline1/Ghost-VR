@@ -32,6 +32,8 @@ else
     git -C "$root" apply "$here/patches/0001-prospero-win-vr-title.patch"
     # Steam online (G3): steam = online and the [helper] from entry.ini (needs prospero-win's [helper], 1011-1015).
     [[ ! -f $root/native/pw_helper_child.c ]] || git -C "$root" apply "$here/patches/0003-steam-online.patch"
+    # our own emulator's saves (GSE Saves) never keep the game's own Steam API (Half-Life: Alyx 470/471)
+    git -C "$root" apply "$here/patches/0004-steam-own-saves.patch"
 fi
 foundation=$pcvr/refs/boilerplate-9c0b994
 export PS5_PAYLOAD_SDK=$pcvr/refs/sdk/ps5-payload-sdk

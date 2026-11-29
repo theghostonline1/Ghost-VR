@@ -42,8 +42,17 @@ s32 h_sceHmdInitialize(const void *param) {
   return 0;
 }
 
+/* No Heroes Allowed (450) called it 347 times, every ~22 ms, until it hung: the first ones say from where,
+ * then a count, so a game that keeps calling it doesn't fill the log. */
 s32 h_sceHmdInitialize315(const void *param) {
-  LOG("hmd: Initialize315(%p)", param);
+  static u32 n;
+  n++;
+  if (n <= 4 || !(n % 200)) {
+    const char *mod;
+    u64 from = (u64)__builtin_return_address(0), base = vr2_module_of(from, &mod);
+    LOG("hmd: Initialize315(%p) from %s+0x%lx%s, call %u%s", param, mod, from - base,
+        g_hmd.initialized ? " (already initialized)" : "", n, n == 4 ? "; next lines every 200th" : "");
+  }
   g_hmd.initialized = 1;
   return 0;
 }

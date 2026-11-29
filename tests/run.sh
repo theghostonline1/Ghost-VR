@@ -86,6 +86,11 @@ cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_repr
 sed -n '/^static volatile u32 g_setup_status/,/^\/\* -* VR service dialog/p' $a/hmd.c | sed '$d' > "$out/setup_dialog_src.inc"
 cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_setup_dialog" tests/ps4/test_setup_dialog.c && \
     "$out/test_setup_dialog" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# the play-area answer as Sony's camera geometry (Hatsune Miku 447 rated "no data" with all zeros)
+{ sed -n '/^#define PA_TAN_V/,/^#define PA_TAN_H/p' $a/vrtracker.c; awk '/^struct play_area \{/,/^};/' $a/vrtracker.c
+  awk '/^static void play_area_at\(/,/^}/' $a/vrtracker.c; } > "$out/play_area_src.inc"
+cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_play_area" tests/ps4/test_play_area.c && \
+    "$out/test_play_area" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # GetResolutionStatus in VR mode: PS VR's 1920x1080 at the VR rate, not the TV's 4K (Space Junkies 177)
 awk '/^s32 h_sceVideoOutGetResolutionStatus\(/,/^}/' $a/system.c > "$out/resolution_src.inc"
 cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_resolution_status" tests/ps4/test_resolution_status.c && \
@@ -120,6 +125,11 @@ cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -Icore -DRUMBLE_FI
 sed -n '/^static float sense_trigger(/,/^}/p' pc/ps5xr/runtime/src/psvr2.c > "$out/sense_trigger.inc"
 cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_sense_trigger" \
     tests/pc/test_sense_trigger.c && "$out/test_sense_trigger" || fail=1
+# the OpenXR runtime's name a game reads: SteamVR's (VR Kanojo 389/440), PS5XR's for Ghost VR's own layers
+{ grep '^#define STEAMVR_RUNTIME_NAME' pc/ps5xr/runtime/src/xr_instance.c
+  awk '/^static const char \*runtime_name_for\(/,/^}/' pc/ps5xr/runtime/src/xr_instance.c; } > "$out/runtime_name_src.inc"
+cc -std=gnu11 -O1 -g -Wall -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_runtime_name" tests/pc/test_runtime_name.c && \
+    "$out/test_runtime_name" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # PS5XR's PS VR2 start-up (psvr2.c, built for the Mac) on a simulated console failing at each step: the
 # player is told once, with the step and its code (ivmreg's idea, HLA-PSVR2 pull request 12)
 rt=pc/ps5xr/runtime/src

@@ -475,6 +475,7 @@ void render_probe_start(void);
 /* config (/app0/ps5xr.ini) */
 float cfg_float(const char *key, float def);
 const char *cfg_str(const char *key, const char *def);
+int vk_device_local_budget(uint64_t *used, uint64_t *budget);
 
 /* debug server */
 void debug_start(void);

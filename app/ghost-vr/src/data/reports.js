@@ -109,6 +109,10 @@ export function lastRunEnd(tile) {
   const run = sessionRun(tile);
   if (!run) return null;
   if (/Unhandled .* no debugger, ending the process/.test(run)) return 'unhandled';
+  // Wine ended before the game ever loaded VR, with no message box: UnLoop 457 (Unreal 5) left only its D3D12
+  // start-up and "vr shutdown why=wine-exit loaded=0"; an Unreal crash starts its crash reporter as a second
+  // process, which Wine here can't, so nothing else says why
+  if (/vr shutdown why=wine-exit loaded=0/.test(run) && !/msgbox:MSGBOX_OnInit/.test(run)) return 'early';
   return / (?:tile exit reason|vr shutdown why)=/.test(run) ? 'clean' : null;
 }
 
@@ -589,9 +593,24 @@ export function ebootInfo(text) {
 }
 
 let ebootSending = false;
+// The eboot.bin still on its way, so the next start of the app carries on with it. Players go back to their
+// game right after a report, which closes the app: from 11-24 nearly every eboot stopped 5-50 s after its
+// report (the server kept 2-50 MB of 18-248 MB, "the part was cut off" as the app went), and only the next
+// report of the same game carried on, so most never arrived (reports 435-477).
+const PENDING = `${DATA_DIR}/eboot-pending.json`;
+const readPending = () => { try { return JSON.parse(FileSystem.readFile(PENDING)); } catch { return null; } };
+function writePending(value) {
+  try {
+    if (value) FileSystem.writeFile(PENDING, JSON.stringify(value), {sync: true});
+    else if (FileSystem.exists(PENDING)) FileSystem.remove(PENDING);
+  } catch (error) { note(`eboot: ${error.message}`); }
+}
+/** Whether an eboot.bin is sending now (the report's toast asks the player to keep the app open a minute). */
+export const ebootSendingNow = () => ebootSending;
+
 /** The eboot.bin the server asked for, in parts by the app's native side, while the player goes on: it is
- * only for reading a crash, so a stop just waits for the next report of this game, which carries on from
- * what the server has. */
+ * only for reading a crash. A stop carries on at the app's next start (resumeEboot), or with the next report
+ * of this game, from what the server has. */
 async function sendEboot(info, ask, id) {
   const mb = bytes => `${Math.round(bytes / 1048576)} MB`;
   if (!info || !engine?.call || ebootSending) {
@@ -599,6 +618,7 @@ async function sendEboot(info, ask, id) {
     return;
   }
   ebootSending = true;
+  writePending({id, ...info, url: ask.url, token: ask.token, chunk: ask.chunk});
   try {
     const started = JSON.parse(engine.call('eboot.upload.start', JSON.stringify({path: `${EBOOTS}/${info.title}.bin`, url: ask.url,
       token: ask.token, offset: ask.received || 0, bytes: info.bytes, chunk: ask.chunk})));
@@ -611,9 +631,30 @@ async function sendEboot(info, ask, id) {
       if (state.done) break;
     }
     note(`eboot: report ${id}: ${info.title}'s eboot.bin sent`);
+    writePending(null);
   } catch (error) {
     note(`eboot: report ${id}: stopped: ${error.message}`);
+    // the server said no (its upload is gone, the file isn't the one named) or the copy here changed: nothing
+    // to carry on with; a network stop is tried again at the next start
+    if (/refused|Can't read|changed or got shorter|isn't an eboot/.test(error.message)) writePending(null);
   } finally {
     ebootSending = false;
   }
+}
+
+/** At the app's start: carries on with an eboot.bin a report began sending, while TGOVR still keeps the same
+ * build (its <TITLEID>.txt names the sha256). It starts from 0: the server answers a part it has with how
+ * much it has, and the sending goes on from there. */
+export function resumeEboot() {
+  const pending = readPending();
+  if (!pending) return;
+  let kept = null;
+  try { kept = ebootInfo(FileSystem.readFile(`${EBOOTS}/${pending.title}.txt`)); } catch { /* taken out */ }
+  if (!kept || kept.sha256 !== pending.sha256 || kept.bytes !== pending.bytes) {
+    note(`eboot: report ${pending.id}: ${pending.title}'s eboot.bin isn't kept any more, not carried on`);
+    writePending(null);
+    return;
+  }
+  note(`eboot: report ${pending.id}: carrying on with ${pending.title}'s eboot.bin`);
+  sendEboot(kept, {url: pending.url, token: pending.token, received: 0, chunk: pending.chunk}, pending.id);
 }

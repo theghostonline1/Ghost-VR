@@ -1435,10 +1435,13 @@ static void game_loop(void) {
       seen_lf = lf;
       refreshes_at_lf = gen1_refreshes();
     }
-    if (g_vr_mode && g_vr.vr_active && t > lf && t - lf > 4000000u && early_for != lf) {
+    /* Not only in VR mode: No Heroes Allowed (450) handed its frames from 2.8 s before PS VR2 came up, then not
+     * one more, and hung; VR mode waits for a frame here, so neither list ran and nothing said where it was. */
+    if (g_vr.vr_active && lf && t > lf && t - lf > 4000000u && early_for != lf) {
       early_for = lf;
       u32 since = gen1_refreshes() - refreshes_at_lf; /* ~360-480 in 4 s while the headset refreshes */
-      LOG("vr2: no frame from the game for 4 s; the headset refreshed %u times since (%s)", since,
+      LOG("vr2: no frame from the game for 4 s%s; the headset refreshed %u times since (%s)",
+          g_vr_mode ? "" : " (none since PS VR2 started)", since,
           since > 100 ? "it still runs: the game stopped" : "it stopped too: the GPU or the headset's output");
       waitprof_stalls(500000, "no frame from the game for 4 s");
     }

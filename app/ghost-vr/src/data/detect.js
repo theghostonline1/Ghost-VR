@@ -4,7 +4,7 @@
 // returns {name, isDirectory, size} entries, so the same rules run on the console and in tests.
 //   openvr_api.dll                       OpenVR, through our OpenComposite
 //   openxr_loader.dll                    OpenXR
-//   *-Win64-Shipping.exe + Engine/       Unreal, through UEVR
+//   *-Win64-Shipping.exe + Engine/       Unreal, through UEVR (or any program in <Project>/Binaries/Win64)
 //   re_chunk_000.pak                     RE Engine, through REFramework
 //   a R.E.A.L. VR folder                 R.E.A.L. VR
 //   a program R.E.A.L. VR's installer    R.E.A.L. VR, with a build in <data>/mods/realvr (realvr.js)
@@ -33,6 +33,11 @@ const NOT_GAME_DIR = /^(_?redist|_?commonredist|directx|__installer|installers?|
 const REAL_VR_DIR = /^r\.?e\.?a\.?l\.?[ _-]?vr$/i;
 const REAL_VR_FILE = /^realvr(64)?\.(dll|ini)$/i;
 export const SHIPPING = /-Win(64|GDK)-Shipping\.exe$/i;
+// An Unreal program not named <Project>-Win64-Shipping.exe (Assetto Corsa Rally's acr/Binaries/Win64/acr.exe,
+// report 439): Unreal's own layout, <Project>/Binaries/Win64 beside the Engine folder, says it all the same.
+// Without it the catalog's UEVR wasn't found and an OpenVR DLL in a mod's folder chose OpenComposite.
+const UNREAL_BIN = /(^|\/)([^/]+)\/Binaries\/Win(64|GDK)$/;
+const unrealProgram = (dir, name) => { const m = UNREAL_BIN.exec(dir); return Boolean(m) && m[2] !== 'Engine' && !HELPER_EXE.test(name); };
 const HELPER_EXE = /^(unins|uninst|setup|install|vc_?redist|dxsetup|dxwebsetup|dotnet|ndp\d|crashpad|crashreport|crashhandler|unitycrashhandler|ue\dprereq|uecrash|easyanticheat|eaanticheat|eac_|steamerrorreporter|steamservice|vrcompositor|reframework|uevrinjector|quicksfv|7z|oalinst|ffmpeg|ffprobe|winedbg)/i;
 
 const lower = name => name.toLowerCase();
@@ -83,7 +88,7 @@ export async function scanFolder(root, list, pause = null, realvr = null) {
       else if (file.endsWith('.apk')) scan.apks.push({path, dir, size: entry.size || 0});
       else if (file.endsWith('.obb')) scan.obbs.push({path, dir, size: entry.size || 0});
       else if (file.endsWith('.exe')) {
-        if (SHIPPING.test(name)) scan.shipping.push(path);
+        if (SHIPPING.test(name) || unrealProgram(dir, name)) scan.shipping.push(path);
         if (!HELPER_EXE.test(name)) {
           const unity = dataDirs.has(lower(name.slice(0, -4))) ? join(dir, `${name.slice(0, -4)}_Data`) : null;
           // A .NET program (its <name>.exe.config beside it) is a launcher that starts the game as a second
@@ -157,7 +162,9 @@ function namedFor(exes, name) {
 export function chooseExe(scan, method, name = null) {
   if (method === 'realvr' && scan.realvrGame) return scan.realvrGame.exe;
   if (method === 'quest') return questApk(scan);
-  const shipping = namedFor(scan.shipping.map(path => ({path})), name).map(exe => exe.path);
+  const found = namedFor(scan.shipping.map(path => ({path})), name).map(exe => exe.path);
+  // a real <Project>-Win64-Shipping.exe before another program in Binaries/Win64 (acr.exe has no Shipping beside it)
+  const shipping = found.some(path => SHIPPING.test(path)) ? found.filter(path => SHIPPING.test(path)) : found;
   if (method !== 'refw' && shipping.length) return [...shipping].sort((a, b) => a.length - b.length)[0];
   const home = method === 'refw' ? [scan.rechunk]
     : method === 'openvr' ? scan.openvr

@@ -235,6 +235,68 @@ static void timing_init(ps5xr_session *s)
     XRLOG("vulkan: GPU timestamps on (%.2f ns a tick, %u bits)", s->ts_ns, bits);
 }
 
+/* The game's Vulkan device-local heap against its budget (VK_EXT_memory_budget), for the size learner's memory
+ * watch (xr_instance.c probe_watch). DXVK in the same process keeps to that budget: Ghostrunner 461 rendered its
+ * menu at 3400x3468 and died at New Game on "DxvkMemoryAllocator: Memory allocation failed" (heap 1: 8243 MiB
+ * allocated, budget 8192) while the console's direct memory had room, so the size was never counted. */
+static struct {
+    PFN_vkGetPhysicalDeviceMemoryProperties2 get;
+    VkPhysicalDevice phys;
+} vk_budget;
+
+static void vk_budget_init(PFN_vkGetInstanceProcAddr gipa, VkInstance inst, VkPhysicalDevice phys)
+{
+    vk_budget.get = NULL;
+    PFN_vkEnumerateDeviceExtensionProperties list =
+        (PFN_vkEnumerateDeviceExtensionProperties)gipa(inst, "vkEnumerateDeviceExtensionProperties");
+    PFN_vkGetPhysicalDeviceMemoryProperties2 get =
+        (PFN_vkGetPhysicalDeviceMemoryProperties2)gipa(inst, "vkGetPhysicalDeviceMemoryProperties2");
+    if (!get)
+        get = (PFN_vkGetPhysicalDeviceMemoryProperties2)gipa(inst, "vkGetPhysicalDeviceMemoryProperties2KHR");
+    if (!list || !get)
+        return;
+    uint32_t n = 0;
+    if (list(phys, NULL, &n, NULL) != VK_SUCCESS || !n)
+        return;
+    VkExtensionProperties *e = calloc(n, sizeof *e);
+    if (!e)
+        return;
+    int has = 0;
+    if (list(phys, NULL, &n, e) == VK_SUCCESS)
+        for (uint32_t i = 0; i < n && !has; i++)
+            has = !strcmp(e[i].extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    free(e);
+    if (!has)
+        return;
+    vk_budget.phys = phys;
+    vk_budget.get = get;
+}
+
+/* The fullest device-local heap: its use and budget in bytes. 0 when the device can't say. */
+int vk_device_local_budget(uint64_t *used, uint64_t *budget)
+{
+    if (!vk_budget.get)
+        return 0;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT b = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 p = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+    p.pNext = &b;
+    vk_budget.get(vk_budget.phys, &p);
+    int found = 0;
+    uint64_t best_room = UINT64_MAX;
+    for (uint32_t i = 0; i < p.memoryProperties.memoryHeapCount; i++) {
+        if (!(p.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) || !b.heapBudget[i])
+            continue;
+        const uint64_t room = b.heapUsage[i] < b.heapBudget[i] ? b.heapBudget[i] - b.heapUsage[i] : 0;
+        if (room < best_room) {
+            best_room = room;
+            *used = b.heapUsage[i];
+            *budget = b.heapBudget[i];
+            found = 1;
+        }
+    }
+    return found;
+}
+
 void vk_frame_begin(ps5xr_session *s)
 {
     if (!s->ts_pool || !s->out_started)
@@ -312,6 +374,7 @@ XrResult vk_session_init(ps5xr_session *s, const XrGraphicsBindingVulkanKHR *b)
     LOAD_DEV(GetQueryPoolResults);
     s->vk.GetDeviceQueue(s->vk_device, s->queue_family, s->queue_index, &s->queue);
     s->vk.GetPhysicalDeviceMemoryProperties(s->vk_phys, &s->memprops);
+    vk_budget_init(gipa, s->vk_instance, s->vk_phys);
     VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     pi.queueFamilyIndex = s->queue_family;
@@ -560,6 +623,7 @@ static void layer_pass_free(ps5xr_session *s);
 
 void vk_session_destroy(ps5xr_session *s)
 {
+    vk_budget.get = NULL; /* the size watch stops asking this device */
     if (!s->vk_device || !s->vk.DeviceWaitIdle)
         return;
     s->vk.DeviceWaitIdle(s->vk_device);

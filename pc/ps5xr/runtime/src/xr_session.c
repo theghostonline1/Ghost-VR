@@ -1168,6 +1168,13 @@ static XrResult end_frame(ps5xr_session *s, const XrFrameEndInfo *info)
         s->hz_cost.busy_ms += s->busy_est_us / 1000.0;
         s->hz_cost.peak_ms += s->busy_peak_us / 1000.0;
         s->hz_cost.locked += s->lock_n > 1;
+        /* the speed learner while the game runs (at 600 counted frames, then every 3000), not only at a clean
+         * xrDestroySession: players close a game from the system, which never ends its session, so Moss II (441:
+         * 33-41 fps, 29 ms a frame at 3400x3468) launched at the same size every time and nothing was learned */
+        if (s->out_cost.n == 600 || (s->out_cost.n > 600 && !(s->out_cost.n % 3000)))
+            render_learn_speed(s->inst->app_name, s->out_cost.app_ms / (double)s->out_cost.n,
+                               s->out_cost.comp_ms / (double)s->out_cost.n, s->out_cost.frame_ms / (double)s->out_cost.n,
+                               psvr2_refresh_hz() > 0.0f ? 1000.0 / psvr2_refresh_hz() : 0.0);
     }
     s->out_cost.last = now_us;
     return XR_SUCCESS;
