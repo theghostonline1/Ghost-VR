@@ -94,6 +94,16 @@ fi
 if ! grep -q oc_xr_reattach_action_sets refs/OpenComposite/DrvOpenXR/XrBackend.h; then
     git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0006-reattach-action-sets.patch"
 fi
+# 0007: a Touch binding written with the other hand's face buttons (right x/y, left a/b) goes to the button in the
+# same place on this hand instead of being dropped (/gvr 444 452 456 458: "Built invalid input path ... skipping")
+if ! grep -q SameFaceButtonOnThisHand refs/OpenComposite/OpenOVR/Reimpl/BaseInput.cpp; then
+    git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0007-touch-face-buttons.patch"
+fi
+# 0008: VR_RuntimePath answers instead of aborting, and VR_GetRuntimePath (Valve's DLL since SDK 1.8) is there: both
+# give the runtime openvrpaths.vrpath names, as Valve's DLL does
+if ! grep -q VR_GetRuntimePath refs/OpenComposite/OCOVR/openvr_api.cpp; then
+    git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0008-runtime-path.patch"
+fi
 
 # The Wine runtime of Playden's kit 0.12 (prospero-win f729534, github.com/leolobato/prospero-win):
 # v0.2.0's plus the memory fixes a game this size needs (patches 0603 and 0982). Its lib/ and share/ only.

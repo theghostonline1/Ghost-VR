@@ -16,6 +16,16 @@ function usage(path) {
   }
 }
 
+const megabytes = bytes => `${Math.ceil(bytes / (1024 * 1024))} MB`;
+
+/** Throws the player's words when the drive holding `path` has less than `bytes` free (a full drive left a download
+ * or an unpack half written, with an error that said nothing about space); unknown free space passes. */
+export function needSpace(path, bytes, what) {
+  const have = usage(path)?.free;
+  if (have == null || have >= bytes) return;
+  throw new Error(`Not enough free space for ${what}: it needs about ${megabytes(bytes)} and ${megabytes(have)} is free. Free some space and try again.`);
+}
+
 /** The drives a game can go to now, with their free space. The console's own storage is always first. */
 export function drives() {
   const list = [{key: 'data', label: 'Console storage', base: DATA_DIR, ...usage(ON_CONSOLE ? '/data' : DATA_DIR)}];

@@ -84,6 +84,24 @@ int main()
 	char buf[256];
 	setvbuf(stdout, nullptr, _IONBF, 0);
 
+	// Asked before VR_Init: upstream OpenComposite aborted in VR_RuntimePath (a dialog, then the game ended) and had no
+	// VR_GetRuntimePath, which Valve's DLL exports since SDK 1.8 (a game importing it didn't load)
+	{
+		typedef const char*(__cdecl * RuntimePathFn)();
+		typedef bool(__cdecl * GetRuntimePathFn)(char*, uint32_t, uint32_t*);
+		HMODULE api = GetModuleHandleA("openvr_api.dll");
+		RuntimePathFn runtime_path = api ? (RuntimePathFn)GetProcAddress(api, "VR_RuntimePath") : nullptr;
+		GetRuntimePathFn get_runtime_path = api ? (GetRuntimePathFn)GetProcAddress(api, "VR_GetRuntimePath") : nullptr;
+		const char* old_way = runtime_path ? runtime_path() : nullptr;
+		char path[MAX_PATH] = "";
+		uint32_t need = 0;
+		const bool got = get_runtime_path && get_runtime_path(path, sizeof(path), &need);
+		printf("RUNTIME PATH %s\n", got ? path : "(none)");
+		snprintf(buf, sizeof(buf), "'%s' / '%s' (%u bytes)", old_way ? old_way : "(none)", got ? path : "(none)", need);
+		check(old_way && *old_way && got && need == strlen(path) + 1 && !strcmp(old_way, path),
+		    "VR_RuntimePath and VR_GetRuntimePath answer before VR_Init", buf);
+	}
+
 	vr::EVRInitError err = vr::VRInitError_None;
 	vr::IVRSystem* sys = vr::VR_Init(&err, vr::VRApplication_Scene);
 	printf("SDK header: %s, %s\n", vr::IVRSystem_Version, vr::IVRCompositor_Version);

@@ -18,6 +18,7 @@
 #include "psvr2_null.h"
 
 void render_size(const char *app, uint32_t *w, uint32_t *h);
+void render_size_asked(const char *game, uint32_t ask_w, uint32_t ask_h, uint32_t *w, uint32_t *h);
 void render_probe_start(void);
 void render_learn_speed(const char *app, double app_gpu_ms, double comp_gpu_ms, double frame_ms, double refresh_ms);
 void render_probe_frame(uint64_t frames);
@@ -179,6 +180,33 @@ int main(void)
     render_size("cpugame", &w, &h);
     render_probe_frame(300);
     CHECK(w == 3400, "not GPU bound: the size stays (%ux%u)", w, h);
+
+    /* MADiSON 472: a streamed Quest 3 asks 2476x2594 per eye; the learner starts there, its memory watch runs, and what
+     * it learns stays apart from the same game's PS VR2 record */
+    g_null.dmem_largest = 0;
+    render_size_asked("streamgame", 2476, 2594, &w, &h);
+    render_probe_start();
+    CHECK(w == 2476 && h == 2594, "a streamed headset's first launch: the size it asks (%ux%u)", w, h);
+    g_null.dmem_largest = 100ull << 20;
+    usleep(2600000);
+    CHECK(record("streamgame@stream", &fail, &mem) && mem == 1 && fail <= 1.0f,
+          "streamed: 100 MB largest free counts against the asked size (fail %.3f, mem %d)", fail, mem);
+    g_null.dmem_largest = 0;
+    render_size("othergame", &w, &h);
+    render_probe_frame(300);
+    render_size_asked("streamgame", 2476, 2594, &w, &h);
+    CHECK(w < 2476 && h < 2594 && w >= 1000, "streamed: after memory ran out the next launch is smaller (%ux%u)", w, h);
+    render_size("othergame", &w, &h);
+    render_size("streamgame", &w, &h);
+    CHECK(w == 3400, "the same game on PS VR2 keeps its own record (%ux%u)", w, h);
+    render_size("othergame", &w, &h);
+    render_size_asked("streamgame", 2476, 2594, &w, &h);
+    render_probe_frame(300);
+    render_learn_speed("streamgame", 30.0, 1.6, 33.4, 8.34);
+    const uint32_t before_speed = w;
+    render_size("othergame", &w, &h);
+    render_size_asked("streamgame", 2476, 2594, &w, &h);
+    CHECK(w < before_speed, "streamed: the speed learner reads the same record (%u after %u)", w, before_speed);
 
     printf(failures ? "mem learn: %d failure(s)\n"
                     : "mem learn: ok (memory run out counts against the size and lets it go below 2000x2040; slow GPU work caps it)\n",

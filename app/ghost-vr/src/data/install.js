@@ -17,7 +17,7 @@ import {REAL_VR_DLL, matchRealVr, realVrRules, realVrSection} from './realvr.js'
 import {gameData} from './entry.js';
 import {UEVR_BUILD, UEVR_PROFILE, isUevrProfile, profileUrl, uevrPack, withTopSettings} from './uevr.js';
 import {isArchive, keeps, modRecipe, pickAsset, recipeExe, takes} from './mods.js';
-import {publishTile, removeTile, unityVrArg, hmdArgFor} from './tiles.js';
+import {publishTile, removeTile, unityVrArg, hmdArgFor, uevrDpadOnce, writeUevrScripts} from './tiles.js';
 import {cleanArgs} from './launchfile.js';
 import {tool} from './engine.js';
 import {downloadApp, steamState, verifiedOwned} from './steam.js';
@@ -986,6 +986,10 @@ export async function runInstall(job, game, report) {
     files: [...(before?.files || []).filter(file => !placed.some(item => item.path === file.path)), ...placed]};
   report('tile', 0);
   record.tile = await publishTile(game, record, progress => report('tile', progress));
+  // a reinstall keeps the player's graphics choice (putUevrTopSettings wrote ours; tiles.js setOwnGraphics)
+  if (before?.tile && found.method === 'uevr') writeUevrScripts(record.tile, record);
+  // the head-gesture d-pad (tiles.js uevrDpadOnce): a new UEVR tile gets it before its first start
+  if (record.tile && found.method === 'uevr') uevrDpadOnce(record.tile, record);
   FileSystem.writeFile(`${root}/${GAME_FILE}`, `${JSON.stringify(record, null, 2)}\n`, {sync: true});
   FileSystem.chmod(`${root}/${GAME_FILE}`, 0o666);
   return record;

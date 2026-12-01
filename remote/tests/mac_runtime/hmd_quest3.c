@@ -60,6 +60,18 @@ static uint64_t period_us(void) { return (uint64_t)(1000000.0f / q3.hz + 0.5f); 
 
 int sceKernelUsleep(unsigned usec) { return usleep(usec); }
 
+/* The console's direct memory on the Mac: a 12 GiB pool whose largest free block is GV_SIM_DMEM_FREE_MB (all of it when
+ * unset), so a streamed session's memory reads and PS5XR's size learner can be driven here (MADiSON 472). */
+size_t sceKernelGetDirectMemorySize(void) { return (size_t)12 << 30; }
+int sceKernelAvailableDirectMemorySize(int64_t start, int64_t end, size_t align, int64_t *start_out, size_t *size_out)
+{
+	const char *mb = getenv("GV_SIM_DMEM_FREE_MB");
+	(void)align;
+	*start_out = start;
+	*size_out = mb ? (size_t)strtoull(mb, NULL, 10) << 20 : (size_t)(end - start);
+	return 0;
+}
+
 int sceKernelSendNotificationRequest(int device, void * request, size_t size, int flags)
 {
 	(void)device, (void)size, (void)flags;

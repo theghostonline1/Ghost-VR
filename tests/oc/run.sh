@@ -162,5 +162,51 @@ for way in reattach restart; do
         fi
     done
 done
+# Valve's own openvr_api.dll anywhere in a game reaches OpenComposite through the prefix's openvrpaths.vrpath, as
+# SteamVR's install would point it (the app writes it into OpenVR tiles' prefixes, tiles.js placeOpenVrRuntime):
+# our DLL is the runtime's bin/vrclient_x64.dll. The game folder here holds Valve's DLL, not ours.
+valve=${OC_VALVE_DLL:-$pc/refs/praydog_REFramework/dependencies/openvr/bin/win64/openvr_api.dll}
+if [ -f "$valve" ] && [ -z "${OC_TEST_ONLY:-}" ] && [ -f "$out/client-1.0.10.exe" ]; then
+    vr="$out/vrpath"
+    rm -rf "$vr"; mkdir -p "$vr/game" "$vr/runtime/bin"
+    cp "$out/client-1.0.10.exe" "$out/d3d11.dll" "$out/d3d10core.dll" "$out/gvr_stub_openxr.dll" "$vr/game/"
+    cp "$valve" "$vr/game/openvr_api.dll"
+    cp "$out/openvr_api.dll" "$vr/runtime/bin/vrclient_x64.dll"
+    vrpath="$user_dir/AppData/Local/openvr/openvrpaths.vrpath"
+    mkdir -p "$(dirname "$vrpath")"
+    [ -f "$vrpath" ] && cp "$vrpath" "$vr/vrpath.before"
+    python3 -I -c 'import json,sys; json.dump({"config": ["C:\\ghostvr\\openvr\\config"], "external_drivers": None, "jsonid": "vrpathreg",
+        "log": ["C:\\ghostvr\\openvr\\logs"], "runtime": [sys.argv[1]], "version": 1}, open(sys.argv[2], "w"))' \
+        "Z:$(echo "$vr/runtime" | tr / '\\')" "$vrpath"
+    rm -f "$oclog"
+    set +e
+    (cd "$vr/game" && GVR_STUB_LOG="Z:$vr/gvr_stub_openxr.log" WINEDEBUG=-all WINEDLLOVERRIDES="d3d11,d3d10core=n,b" \
+        timeout 120 "$wine_root/bin/wine" client-1.0.10.exe > "$vr/client.txt" 2> "$vr/wine.txt")
+    "$wine_root/bin/wineserver" -k 2> /dev/null
+    # the same prefix with our DLL in the game's folder: the runtime path it answers is Valve's DLL's
+    mkdir -p "$vr/ours"
+    cp "$vr/game/client-1.0.10.exe" "$vr/game/d3d11.dll" "$vr/game/d3d10core.dll" "$vr/game/gvr_stub_openxr.dll" "$vr/ours/"
+    cp "$out/openvr_api.dll" "$vr/ours/openvr_api.dll"
+    (cd "$vr/ours" && GVR_STUB_LOG="Z:$vr/gvr_stub_ours.log" WINEDEBUG=-all WINEDLLOVERRIDES="d3d11,d3d10core=n,b" \
+        timeout 120 "$wine_root/bin/wine" client-1.0.10.exe > "$vr/ours.txt" 2> "$vr/wine-ours.txt")
+    "$wine_root/bin/wineserver" -k 2> /dev/null
+    set -e
+    if [ -f "$vr/vrpath.before" ]; then cp "$vr/vrpath.before" "$vrpath"; else rm -f "$vrpath"; fi
+    valve_path=$(grep -m1 '^RUNTIME PATH' "$vr/client.txt" | cut -c14- | tr -d '\r' || true)
+    our_path=$(grep -m1 '^RUNTIME PATH' "$vr/ours.txt" | cut -c14- | tr -d '\r' || true)
+    if [ -n "$valve_path" ] && [ "$valve_path" != "(none)" ] && [ "$our_path" = "$valve_path" ] && grep -q "^CLIENT PASS" "$vr/ours.txt"; then
+        echo "CHECK ok   OpenComposite answers the runtime path Valve's DLL answers ($our_path)"
+    else
+        echo "CHECK FAIL runtime path: Valve's '$valve_path', ours '$our_path' $(grep -E '^CHECK FAIL' "$vr/ours.txt" | head -2)"
+        fail=1
+    fi
+    l=$(grep "view 0 .*centre pixel" "$vr/gvr_stub_openxr.log" 2>/dev/null | tail -1 || true)
+    if grep -q "^CLIENT PASS" "$vr/client.txt" && [[ "$l" == *"rgba ff 00 00"* ]]; then
+        echo "CHECK ok   Valve's openvr_api.dll reached OpenComposite through openvrpaths.vrpath, frames to the runtime"
+    else
+        echo "CHECK FAIL Valve's openvr_api.dll through openvrpaths.vrpath: $(grep -E '^CHECK FAIL|^CLIENT' "$vr/client.txt" | head -3)"
+        fail=1
+    fi
+fi
 [ $fail = 0 ] && echo "OC TEST PASS (OpenVR 2.15.6, 2.5.1, 1.0.10, Unity legacy input)" || echo "OC TEST FAIL (files in $out)"
 exit $fail

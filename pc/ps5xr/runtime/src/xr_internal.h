@@ -294,6 +294,11 @@ typedef struct ps5xr_session {
     VkBuffer out_buf[OUT_BUFFERS];
     VkDeviceMemory out_mem[OUT_BUFFERS];
     void *out_ptr[OUT_BUFFERS];
+    /* the picture check (vk_compose): a 16x16 grid of each eye of the game's image, copied here */
+    VkBuffer pic_buf;
+    VkDeviceMemory pic_mem;
+    void *pic_ptr;
+    uint64_t pic_at_us;
     VkDeviceSize out_bytes;    /* each output buffer's size (a TV output's: 64 KiB pages, xr_tv imports them) */
     VkCommandPool cmd_pool;
     VkCommandBuffer cmd[OUT_BUFFERS];
@@ -462,6 +467,7 @@ float output_next(float scale, double app_ms, double comp_ms, double frame_ms, d
  * each game renders, found over its launches (render_probe_*) */
 float warp_strength(void);
 void render_size(const char *app, uint32_t *w, uint32_t *h);
+void render_size_asked(const char *game, uint32_t ask_w, uint32_t ask_h, uint32_t *w, uint32_t *h);
 void render_probe_frame(uint64_t frames);
 /* the app's frame-loop calls (in = 0 on entry, 1 on return with rc), for the line when its frames stop */
 /* the app's calls the frame-stop line reports (render_probe_call); the swapchain ones because Batman: Arkham VR
@@ -474,6 +480,21 @@ void render_probe_start(void);
 
 /* config (/app0/ps5xr.ini) */
 float cfg_float(const char *key, float def);
+/* The picture check: every picture_check seconds (ps5xr.ini, 10; 0 = every frame) the compositor logs the mean and
+ * brightest luma (0-255) of a 16x16 grid of what each eye of the game drew and of what PS5XR sent. A black headset
+ * then says whether the game drew black or the picture was lost on the way (78 reports said only "black"). */
+#define PIC_GRID 16
+typedef struct {
+    uint64_t frame;
+    float out_mean[2], src_mean[2];
+    uint8_t out_max[2], src_max[2];
+    int src_read; /* 0: the game's format or sample count can't be read this way */
+} picture_check;
+extern picture_check g_picture;
+/* luma of one pixel of a format the check reads, 0-255 (sRGB-encoded); -1 for a format it doesn't */
+int pic_luma(VkFormat f, const uint8_t *px);
+/* bytes a pixel of that format takes in the check's buffer, 0 when it isn't read */
+uint32_t pic_bytes(VkFormat f);
 const char *cfg_str(const char *key, const char *def);
 int vk_device_local_budget(uint64_t *used, uint64_t *budget);
 

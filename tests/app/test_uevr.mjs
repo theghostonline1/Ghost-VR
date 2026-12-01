@@ -77,7 +77,7 @@ const url = name => pathToFileURL(join(stubs, name)).href;
 writeFileSync(join(stubs, 'core.mjs'), `export const FileSystem = globalThis.__gvFs, Archives = globalThis.__gvArchives,
   Downloads = globalThis.__gvDownloads, Http = globalThis.__gvHttp, Platform = {OS: 'test'};`);
 writeFileSync(join(stubs, 'state.mjs'), 'export const DATA_DIR = globalThis.__gvData, note = text => globalThis.__gvNotes.push(text);');
-writeFileSync(join(stubs, 'tiles.mjs'), "export const unityVrArg = () => '', hmdArgFor = (method, args) => args, publishTile = async () => 'FAKE79009', removeTile = async () => {};");
+writeFileSync(join(stubs, 'tiles.mjs'), "export const writeUevrScripts = () => 0, uevrDpadOnce = () => false, unityVrArg = () => '', hmdArgFor = (method, args) => args, publishTile = async () => 'FAKE79009', removeTile = async () => {};");
 writeFileSync(join(stubs, 'launchfile.mjs'), "export const cleanArgs = text => String(text ?? '').replace(/[\\u0000-\\u001f\\u007f]+/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 500);");
 writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = async () => ({});');
 writeFileSync(join(stubs, 'entry.mjs'), 'export const gameData = () => ({});');
@@ -192,11 +192,15 @@ expect('a failed profile download costs only the profile', existsSync(join(home,
 
 // Highest settings for every Unreal game: our block first in user_script.txt, the profile's own after.
 expect('user_script.txt made where no profile has one', text(join(home, 'uevr-profile/user_script.txt')).startsWith('# Ghost VR: highest settings\nsg.ViewDistanceQuality 3'));
-const {withTopSettings, UEVR_TOP_SETTINGS} = await import(url('uevr.mjs'));
+const {withTopSettings, withoutTopSettings, UEVR_TOP_SETTINGS} = await import(url('uevr.mjs'));
 const theirs = 'r.SomeProfileFix 1\n';
 const merged = withTopSettings(theirs);
 expect('profile lines kept after ours', merged.endsWith(theirs) && merged.startsWith(UEVR_TOP_SETTINGS[0]));
 expect('our block not repeated', withTopSettings(merged) === merged);
+// 487: the game's own graphics (the game page's switch): our block out, the profile's own lines kept, and back again
+const own = withoutTopSettings(merged);
+expect('487: the game\'s own graphics: no block of ours, theirs kept', !own.includes(UEVR_TOP_SETTINGS[1]) && own === withoutTopSettings(theirs) && own.trim() === theirs.trim());
+expect('487: back to highest gives the same script as before', withTopSettings(own) === merged);
 
 rmSync(temp, {recursive: true, force: true});
 {

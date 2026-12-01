@@ -117,8 +117,10 @@ if [ ! -f "$o" ] || [ "$HERE/capture/gv_capture_server.c" -nt "$o" ] || [ "$HERE
 	echo "  CC gv_capture_server.c"
 	cc -std=gnu11 -O1 -g -Wall -DGV_CAPTURE_SIM=1 -c "$HERE/capture/gv_capture_server.c" -o "$o"
 fi
+# the remote backend's weak hooks into PS5XR's own PS VR2 backend (none in this build: NULL, as in the Mac's dispatch-less
+# prx): macOS's linker wants them named
 $CXX "$B/remote/"*.o "$B/tests/enc_vt.o" "$B/session/"*.o "$B/server/"*.o "$B/common/"*.o -L"$O/lib" -lcrypto \
-	-L"$VK/lib" -lvulkan -Wl,-rpath,"$VK/lib" \
+	-L"$VK/lib" -lvulkan -Wl,-rpath,"$VK/lib" -Wl,-U,_hmd_psvr2_libc_heap -Wl,-U,_hmd_psvr2_direct_memory \
 	-framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreFoundation -o "$B/tests/xr_pattern" 2>&1 |
 	grep -v "ld: warning" || true
 [ -x "$B/tests/xr_pattern" ]

@@ -17,7 +17,8 @@ import {makeEntry, entryIni, paramJson, withSteamOnline, gameData, programHome, 
   DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV} from './entry.js';
 import {tool} from './engine.js';
 import {gameBySteam, gameByKey} from '../catalog/index.js';
-import {UEVR_PROFILE, withTopSettings} from './uevr.js';
+import {UEVR_PROFILE, withTopSettings, withoutTopSettings} from './uevr.js';
+import {needSpace} from './drives.js';
 import {STREAM_ENV, streams, streamingGames} from './remote.js';
 import {pictureScale, withPictureScale} from './picture.js';
 import RELEASE from './runtimes.json';
@@ -213,7 +214,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '1.0.16-1';
+const FIX = '1.0.18-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 // The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
 // a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
@@ -232,6 +233,24 @@ const FIX_MARK = '.ghostvr-fix';
 const OPENVR_DLL = /(^|\/)openvr_api\.dll$/i;
 
 const readJson = path => { try { return JSON.parse(FileSystem.readFile(path)); } catch { return null; } };
+
+/** The cache's unpacked kits from an earlier fix level (each is named <part>-<level>): the runtime fix alone is about
+ * 10 MB a level and nothing took them away. Showcase thumbnails (clips) and anything not named so stay. */
+export const staleStages = (names, fix = FIX) => names.filter(name => /-\d+\.\d+\.\d+-\d+$/.test(name) && !name.endsWith(`-${fix}`));
+
+/** Removes the cache's stale unpacked kits; their names. */
+export function pruneStages() {
+  const stale = staleStages(names(`${DATA_DIR}/cache`));
+  for (const name of stale) {
+    try {
+      FileSystem.removeTree(`${DATA_DIR}/cache/${name}`);
+    } catch (error) {
+      note(`cache: ${name}: ${error?.message || error}`);
+    }
+  }
+  if (stale.length) note(`cache: took away ${stale.join(', ')} (earlier fix levels)`);
+  return stale;
+}
 
 /** The kit zip unpacked once into the cache. */
 async function staged(zip, name, maxBytes = 64 * 1024 * 1024) {
@@ -331,9 +350,85 @@ function behind() {
     // a level down too (RE2 #115: the program under RESIDENT EVIL 2 DX12/, REFramework beside it)
     const refw = paths.find(path => path === REFW_SETTINGS || path.endsWith(`/${REFW_SETTINGS}`)) || null;
     const uevr = paths.filter(path => UEVR_DIR.test(path)).map(path => path.replace(UEVR_DIR, '').replace(/\/$/, ''));
-    return {title, dir: record?.dir, dlls, refw, uevr};
+    return {title, dir: record?.dir, dlls, refw, uevr, own: ownGraphics(title)};
   }).filter(game => game.dlls.length || game.refw || game.uevr.length);
   return {runtimes, games};
+}
+
+// The game's own graphics settings for a UEVR game instead of its highest (user 11-08: highest for every Unreal game,
+// the default): Assetto Corsa Rally 487 set its graphics to low in the game and still ran 22 fps, as our block in
+// user_script.txt runs after the game's own settings at every start. A mark in the tile's folder says the player
+// picked the game's own; its user_script.txt files then have no block of ours.
+const OWN_GRAPHICS = 'graphics-own';
+export const ownGraphics = title => Boolean(title) && FileSystem.exists(`${GAMES}/${title}/${OWN_GRAPHICS}`);
+
+/** The folders above each uevr folder Ghost VR placed for a game (its record's files), '' for the game's top. */
+export const uevrHomes = record => (record?.files || []).map(file => file.path)
+  .filter(path => UEVR_DIR.test(path) && FileSystem.exists(`${record.dir}/${path}`))
+  .map(path => path.replace(UEVR_DIR, '').replace(/\/$/, ''));
+
+/** The folder UEVR reads a tile's files from: UnrealVRMod/<program> in its prefix, which the shell fills from the
+ * game's uevr-profile only where a file is missing (pc/vrtitle 0001 tile_uevr_profile), so a later change of ours
+ * goes there too. null when the tile names no program. */
+export function uevrPersistentDir(title) {
+  const text = textOf(`${GAMES}/${title}/entry.ini`);
+  const value = key => new RegExp(`^${key}[ \\t]*=[ \\t]*(.*)$`, 'm').exec(text)?.[1]?.trim() || '';
+  const program = value('exe').split(/[\\/]/).pop().replace(/\.[^.]*$/, '');
+  return program ? `${PREFIXES}/${value('profile') || title.toLowerCase()}/drive_c/users/prospero/AppData/Roaming/UnrealVRMod/${program}` : null;
+}
+
+/** Writes every UEVR profile's user_script.txt of a tile's game as its choice says, and the copy UEVR reads once the
+ * game has started; how many it wrote. */
+export function writeUevrScripts(title, record = readJson(`${GAMES}/${title}/game.json`)) {
+  const own = ownGraphics(title);
+  const homes = record ? uevrHomes(record) : [];
+  const folders = homes.map(home => `${record.dir}/${home ? `${home}/` : ''}${UEVR_PROFILE}`);
+  const persistent = homes.length ? uevrPersistentDir(title) : null;
+  if (persistent && FileSystem.exists(persistent)) folders.push(persistent);
+  for (const folder of folders) {
+    FileSystem.mkdir(folder, {recursive: true});
+    const file = `${folder}/user_script.txt`;
+    const text = FileSystem.exists(file) ? FileSystem.readFile(file) : '';
+    FileSystem.writeFile(file, own ? withoutTopSettings(text) : withTopSettings(text), {sync: true});
+  }
+  return folders.length;
+}
+
+// PS VR2's Sense controllers have no thumbrest, which UEVR's d-pad needs by default ("Right Thumbrest + Left Joystick";
+// PS5XR answers thumbrest touch false): Pacific Drive 489 had no d-pad. UEVR's method for controllers without one is
+// the head gesture: the left controller held by the left side of the head (a pulse says so), the left stick is the
+// d-pad. Set once per tile (a mark), in the game's profile and in the copy UEVR reads, so a later pick in UEVR's own
+// menu stays.
+const DPAD_MARK = '.ghostvr-uevr-dpad';
+export const UEVR_DPAD = 'VR_DPadShiftingMethod=4';
+export const withHeadDpad = text => (/^VR_DPadShiftingMethod=.*$/m.test(text || '') ? text.replace(/^VR_DPadShiftingMethod=.*$/m, UEVR_DPAD)
+  : `${text || ''}${text && !text.endsWith('\n') ? '\n' : ''}${UEVR_DPAD}\n`);
+
+/** The head-gesture d-pad in a UEVR tile's config.txt files, once; true when it wrote them now. */
+export function uevrDpadOnce(title, record = readJson(`${GAMES}/${title}/game.json`)) {
+  const mark = `${GAMES}/${title}/${DPAD_MARK}`;
+  const homes = record ? uevrHomes(record) : [];
+  if (!homes.length || FileSystem.exists(mark)) return false;
+  const folders = homes.map(home => `${record.dir}/${home ? `${home}/` : ''}${UEVR_PROFILE}`);
+  const persistent = uevrPersistentDir(title);
+  if (persistent && FileSystem.exists(persistent)) folders.push(persistent);
+  for (const folder of folders) {
+    FileSystem.mkdir(folder, {recursive: true});
+    const file = `${folder}/config.txt`;
+    FileSystem.writeFile(file, withHeadDpad(FileSystem.exists(file) ? FileSystem.readFile(file) : ''), {sync: true});
+  }
+  FileSystem.writeFile(mark, `${UEVR_DPAD}\n`, {sync: true});
+  return true;
+}
+
+/** The game page's switch: the game's own graphics settings (true) or its highest (false), from its next start. */
+export function setOwnGraphics(title, own) {
+  const mark = `${GAMES}/${title}/${OWN_GRAPHICS}`;
+  if (own) FileSystem.writeFile(mark, 'own\n', {sync: true});
+  else if (FileSystem.exists(mark)) FileSystem.remove(mark);
+  const wrote = writeUevrScripts(title);
+  note(`graphics: ${title} ${own ? 'the game\u2019s own settings' : 'highest'} (${wrote} UEVR script${wrote === 1 ? '' : 's'})`);
+  return own;
 }
 
 /** The folders where install.js put our UEVR loader (version.dll beside the game's program, the uevr folder's parent):
@@ -341,6 +436,37 @@ function behind() {
  * Returnal 374). */
 export function uevrLoaderDirs(game) {
   return (game?.uevr || []).map(home => `${game.dir}${home ? `/${home}` : ''}`).filter(dir => FileSystem.exists(`${dir}/version.dll`));
+}
+
+// Valve's own openvr_api.dll anywhere in an OpenVR game (a plugin's, a mod's, a copy in a folder install.js
+// didn't swap) reaches our OpenComposite as it reaches SteamVR on a PC: the tile's prefix has SteamVR's
+// openvrpaths.vrpath naming a runtime folder whose bin/vrclient_x64.dll is OpenComposite (tests/oc/run.sh:
+// Valve's DLL, the path, frames to the runtime). OpenVR games only: in a UEVR or OpenXR game the engine's own
+// SteamVR plugin would find a runtime too and start a second VR session beside the game's.
+const OPENVR_METHODS = new Set(['openvr', 'realvr', 'mod']);
+const OPENVR_RUNTIME = 'drive_c/ghostvr/openvr';
+const OPENVR_PATHS = 'drive_c/users/prospero/AppData/Local/openvr';
+export const OPENVR_PATHS_JSON = `${JSON.stringify({config: ['C:\\ghostvr\\openvr\\config'], external_drivers: null,
+  jsonid: 'vrpathreg', log: ['C:\\ghostvr\\openvr\\logs'], runtime: ['C:\\ghostvr\\openvr'], version: 1}, null, 2)}\n`;
+
+/** Puts OpenComposite (the staged kit folder `oc`) in an OpenVR tile's prefix as its OpenVR runtime; false for
+ * other methods. The game's own opencomposite.ini goes with it (OpenComposite reads it beside its DLL). */
+export async function placeOpenVrRuntime(game, oc) {
+  const text = textOf(`${GAMES}/${game.title}/entry.ini`);
+  const value = key => new RegExp(`^${key}[ \\t]*=[ \\t]*(.*)$`, 'm').exec(text)?.[1]?.trim() || '';
+  if (!OPENVR_METHODS.has(value('method'))) return false;
+  const prefix = `${PREFIXES}/${value('profile') || game.title.toLowerCase()}`;
+  const bin = `${prefix}/${OPENVR_RUNTIME}/bin`;
+  FileSystem.mkdir(bin, {recursive: true});
+  await tool('copy', {from: oc, to: bin});   // gv-tool copies a folder into a folder
+  if (FileSystem.exists(`${bin}/vrclient_x64.dll`)) FileSystem.remove(`${bin}/vrclient_x64.dll`);
+  FileSystem.rename(`${bin}/openvr_api.dll`, `${bin}/vrclient_x64.dll`);
+  const dll = game.dlls[0] || '';
+  const ini = `${game.dir}/${dll.includes('/') ? `${dll.slice(0, dll.lastIndexOf('/'))}/` : ''}opencomposite.ini`;
+  if (FileSystem.exists(ini)) FileSystem.writeFile(`${bin}/opencomposite.ini`, FileSystem.readFile(ini), {sync: true});
+  FileSystem.mkdir(`${prefix}/${OPENVR_PATHS}`, {recursive: true});
+  FileSystem.writeFile(`${prefix}/${OPENVR_PATHS}/openvrpaths.vrpath`, OPENVR_PATHS_JSON, {sync: true});
+  return true;
 }
 
 /** Brings every runtime, tile and OpenVR game up to FIX; run as the app starts and before a tile is made. */
@@ -880,6 +1006,11 @@ export async function applyRuntimeFix() {
     note(`runtime files: ${error?.message || error}`);
   }
   try {
+    pruneStages();
+  } catch (error) {
+    note(`cache: ${error?.message || error}`);
+  }
+  try {
     await applyWininetFix();
   } catch (error) {
     note(`wininet fix: ${error?.message || error}`);
@@ -940,16 +1071,14 @@ export async function applyRuntimeFix() {
           await tool('copy', {from: oc, to: dir ? `${game.dir}/${dir}` : game.dir});
           parts.push('OpenComposite');
         }
+        if (oc && game.dlls.length && await placeOpenVrRuntime(game, oc)) parts.push('OpenVR runtime path');
         if (refw && game.refw) {
           FileSystem.writeFile(`${game.dir}/${game.refw}`, FileSystem.readFile(`${refw}/ps5vr_settings.lua`), {sync: true});
           parts.push('settings script');
         }
-        for (const home of game.uevr) {
-          const folder = `${game.dir}/${home ? `${home}/` : ''}${UEVR_PROFILE}`;
-          FileSystem.mkdir(folder, {recursive: true});
-          const file = `${folder}/user_script.txt`;
-          FileSystem.writeFile(file, withTopSettings(FileSystem.exists(file) ? FileSystem.readFile(file) : ''), {sync: true});
-          parts.push('UEVR settings');
+        if (game.uevr.length) {
+          if (writeUevrScripts(game.title)) parts.push(game.own ? 'UEVR settings (the game\u2019s own graphics)' : 'UEVR settings');
+          if (uevrDpadOnce(game.title)) parts.push('UEVR d-pad by the head');
         }
         for (const dir of loader ? uevrLoaderDirs(game) : []) {
           await tool('copy', {from: loader, to: dir});
@@ -991,6 +1120,8 @@ async function fetchRuntime(name, progress, probe) {
   const folder = `${DATA_DIR}/downloads`;
   FileSystem.mkdir(folder, {recursive: true});
   const total = files.reduce((sum, file) => sum + file.bytes, 0);
+  // the zips, and the runtime unpacked beside its place (about twice the zips)
+  needSpace(DATA_DIR, total * 3, `Ghost VR\u2019s ${probe === 'win' ? 'PC runtime' : 'Quest runtime'}`);
   let before = 0;
   const zips = [];
   for (const file of files) {

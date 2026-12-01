@@ -1,0 +1,56 @@
+diff --git a/OpenOVR/Reimpl/BaseInput.cpp b/OpenOVR/Reimpl/BaseInput.cpp
+index 7626272..cbabbdb 100644
+--- a/OpenOVR/Reimpl/BaseInput.cpp
++++ b/OpenOVR/Reimpl/BaseInput.cpp
+@@ -36,6 +36,26 @@
+ 
+ using namespace vr;
+ 
++// The face button in the same place on this hand of a Touch controller (lower: x left, a right; upper: y left, b
++// right), for a binding written with the other hand's letters; "" when the path names no such button.
++static std::string SameFaceButtonOnThisHand(const std::string& path)
++{
++	static const struct {
++		const char *from, *to;
++	} kSwaps[] = {
++		{ "/user/hand/right/input/x/", "/user/hand/right/input/a/" },
++		{ "/user/hand/right/input/y/", "/user/hand/right/input/b/" },
++		{ "/user/hand/left/input/a/", "/user/hand/left/input/x/" },
++		{ "/user/hand/left/input/b/", "/user/hand/left/input/y/" },
++	};
++	for (const auto& swap : kSwaps) {
++		const size_t n = strlen(swap.from);
++		if (path.compare(0, n, swap.from) == 0)
++			return swap.to + path.substr(n);
++	}
++	return "";
++}
++
+ #include "../DrvOpenXR/XrBackend.h"
+ 
+ // On Android, the application must supply a function to load the contents of a file
+@@ -945,9 +965,21 @@ void BaseInput::LoadBindingsSet(const InteractionProfile& profile, const std::st
+ 				}
+ 
+ 				if (!profile.IsInputPathValid(pathStr)) {
+-					OOVR_LOGF("WARNING: Built invalid input path %s for profile %s from action %s, skipping",
+-					    pathStr.c_str(), profile.GetPath().c_str(), actionName.c_str());
+-					continue;
++					// A Touch binding naming the other hand's face button (Budget Cuts' inventory and tool select on
++					// the right hand's x and y, Space Channel 5 and Vertigo Remastered the same: /gvr 458, 444, 456,
++					// 452): a Touch controller has a lower and an upper face button on each hand (x, y on the left,
++					// a, b on the right), so the button the binding's author pressed is the one in the same place on
++					// this hand. Without it the action had no button at all.
++					std::string same = SameFaceButtonOnThisHand(pathStr);
++					if (!same.empty() && profile.IsInputPathValid(same)) {
++						OOVR_LOGF("Input path %s for action %s: the same button on this hand is %s",
++						    pathStr.c_str(), actionName.c_str(), same.c_str());
++						pathStr = same;
++					} else {
++						OOVR_LOGF("WARNING: Built invalid input path %s for profile %s from action %s, skipping",
++						    pathStr.c_str(), profile.GetPath().c_str(), actionName.c_str());
++						continue;
++					}
+ 				}
+ 
+ 				XrPath path;

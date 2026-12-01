@@ -12,6 +12,7 @@ writeFileSync(join(temp, 'update.mjs'), readFileSync(join(here, '../../app/ghost
   .replace("import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';", "const Platform = {OS: 'mac'};")
   .replace("import {DATA_DIR, note} from './state.js';", "const DATA_DIR = '/x', note = () => {};")
   .replace("import {showToast} from '../app/events.js';", 'const showToast = () => {};')
+  .replace("import {needSpace} from './drives.js';", "const needSpace = () => {};")
   .replace("import {VERSION} from '../version.js';", "const VERSION = '0.9.0';"));
 const {isNewer, parseSums} = await import(join(temp, 'update.mjs'));
 let failed = 0;

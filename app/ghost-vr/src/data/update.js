@@ -9,6 +9,7 @@
 // says so once; a failure is only logged and tried again at the next start.
 import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';
 import {DATA_DIR, note} from './state.js';
+import {needSpace} from './drives.js';
 import {showToast} from '../app/events.js';
 import {VERSION} from '../version.js';
 
@@ -57,6 +58,8 @@ async function newest() {
 }
 
 async function fetchFile(asset, destination) {
+  // the file, and what is unpacked or copied from it
+  if (asset.size) needSpace(destination.slice(0, destination.lastIndexOf('/')) || DATA_DIR, asset.size * 2, 'the Ghost VR update');
   await Downloads.enqueue({url: asset.url, destination, sha256: asset.sha256, expectedBytes: asset.size, rejectHtml: true}).done;
 }
 

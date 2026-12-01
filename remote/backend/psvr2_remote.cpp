@@ -1387,9 +1387,20 @@ int psvr2_set_warp(const warp_axis[2][2], uint32_t, uint32_t)
 	return -1; // the stream stays rectilinear: the client reprojects it
 }
 
+// The same process's direct memory as with PS VR2 (psvr2.c walks it; the prx links that as hmd_*): MADiSON 472's
+// streamed session logged "0 MB allocated of 0 MB" and then ran the memory out with nothing in the log to show it.
+extern "C" void hmd_psvr2_direct_memory(uint64_t * pool, uint64_t * allocated, uint64_t * largest_free) __attribute__((weak));
 void psvr2_direct_memory(uint64_t * pool, uint64_t * allocated, uint64_t * largest_free)
 {
 	*pool = *allocated = *largest_free = 0;
+	if (hmd_psvr2_direct_memory) {
+		hmd_psvr2_direct_memory(pool, allocated, largest_free);
+		return;
+	}
+	*pool = sceKernelGetDirectMemorySize();
+	const uint64_t free_now = psvr2_direct_largest_free();
+	if (free_now != UINT64_MAX)
+		*largest_free = free_now;
 }
 
 void psvr2_output_stop(void)

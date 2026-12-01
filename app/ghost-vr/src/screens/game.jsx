@@ -35,7 +35,7 @@ import {showToast} from '../app/events.js';
 import {CLIENT_NAME, ensurePin, setStreams, streams} from '../data/remote.js';
 import {nextPictureSize, pictureLabel, pictureScale, pictureSize} from '../data/picture.js';
 import {entryTextOf, isOnline, onlineBlocker, onlineFeature, setOnline} from '../data/steamonline.js';
-import {customArgsOf, placeCaptureHelper, setCustomArgs} from '../data/tiles.js';
+import {customArgsOf, ownGraphics, placeCaptureHelper, setCustomArgs, setOwnGraphics} from '../data/tiles.js';
 import {factsOf} from './home.jsx';
 import {ShowcasePanel} from './showcase.jsx';
 import {NOTE_MIN, SHOTS_MAX, listEvidence, noteEnough, pick, sendEvidence} from '../data/evidence.js';
@@ -673,6 +673,20 @@ export function GameScreen({params, hide, covered}) {
           const next = nextPictureSize(info.tile);
           setStreamTick(tick => tick + 1);
           showToast(next ? `${game.n} renders ${pictureSize(next)} per eye from its next start` : `Ghost VR picks ${game.n}’s picture size again from its next start`);
+        } catch (error) {
+          showToast(error.message, {error: true});
+        }
+      }} />);
+  }
+  // A UEVR game's graphics: its highest (Ghost VR's default) or what the player sets in the game (data/tiles.js).
+  if (info?.tile && !job && pc && info?.method === 'uevr') {
+    const own = streamTick >= 0 && ownGraphics(info.tile);
+    buttons.push(<Button key="graphics" focusKey="act-graphics" icon="sliders" label={own ? 'Graphics: game\u2019s own' : 'Graphics: highest'}
+      onPress={() => {
+        try {
+          setOwnGraphics(info.tile, !own);
+          setStreamTick(tick => tick + 1);
+          showToast(own ? `${game.n} starts at its highest graphics settings again` : `${game.n} keeps the graphics settings you pick in the game from its next start`);
         } catch (error) {
           showToast(error.message, {error: true});
         }

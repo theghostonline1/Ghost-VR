@@ -106,6 +106,9 @@ static int restore_game_tsharp(u32 *t) {
 }
 
 /* Hmd2's constant data for one dispatch: A (0x100 bytes, shared) and B (0x478, per eye) */
+static u32 g_last_a[0x100 / 4], g_last_b[0x478 / 4];
+static u64 g_last_a_at, g_last_b_at;
+
 static void convert_descriptors(u32 *a, u32 *b) {
   u32 *bufs[2] = {a, b}, sizes[2] = {0x100 / 4, 0x478 / 4};
   for (int k = 0; k < 2; k++) {
@@ -115,6 +118,15 @@ static void convert_descriptors(u32 *a, u32 *b) {
       if (restore_game_tsharp(bufs[k] + i) || (is_gfx10_tsharp(bufs[k] + i) &&
                                                (tsharp_to_gcn(bufs[k] + i), 1)))
         i += 7;
+  }
+  /* as they went to the GPU, for gen1_log_last */
+  if (a) {
+    memcpy(g_last_a, a, sizeof g_last_a);
+    g_last_a_at = (u64)a;
+  }
+  if (b) {
+    memcpy(g_last_b, b, sizeof g_last_b);
+    g_last_b_at = (u64)b;
   }
 }
 
@@ -131,6 +143,24 @@ static u8 g_op_seen[256];
 static u8 g_last_ops[48];
 static u32 g_last_nops, g_last_ndw;
 
+/* The last buffer as it went to the GPU and its two constant buffers after conversion, said in full when a pass of ours
+ * times out behind it: Blood & Truth 491 stopped on a buffer of the same 214 dwords and 29 packets as games that run
+ * (Minecraft 469, Dreams 480, Deracine 486), so what was wrong is in the values, and only the opcodes were kept. */
+static u32 g_last_dw[256];
+static u64 g_last_at;
+
+static void gen1_dump(const char *what, u64 at, const u32 *dw, u32 n) {
+  LOG("gen1: %s at 0x%lx, %u dwords:", what, (unsigned long)at, n);
+  for (u32 i = 0; i < n; i += 8) {
+    char row[8 * 9 + 1];
+    u32 k = 0;
+    for (u32 j = i; j < n && j < i + 8; j++)
+      k += (u32)agent_snprintf(row + k, sizeof row - k, "%08x ", dw[j]);
+    row[k ? k - 1 : 0] = 0;
+    LOG("gen1:   +%03x %s", i, row);
+  }
+}
+
 /* Hmd2's queue: the label its last pass writes and the value waited for (vr2_say_where) */
 void gen1_label(u64 *have, u64 *want) {
   volatile u64 *label = g_wait_label;
@@ -145,6 +175,14 @@ void gen1_log_last(const char *why) {
     n += (u32)agent_snprintf(line + n, sizeof line - n, "%02x ", g_last_ops[k]);
   line[n ? n - 1 : 0] = 0;
   LOG("gen1: %s: Hmd2's last buffer (%u dwords, %u packets): %s", why, g_last_ndw, g_last_nops, n ? line : "none");
+  static u32 dumps;
+  if (g_last_at && dumps++ < 2) {
+    gen1_dump("Hmd2's last buffer", g_last_at, g_last_dw, g_last_ndw < 256 ? g_last_ndw : 256);
+    if (g_last_a_at)
+      gen1_dump("its constants A", g_last_a_at, g_last_a, 0x100 / 4);
+    if (g_last_b_at)
+      gen1_dump("its constants B", g_last_b_at, g_last_b, 0x478 / 4);
+  }
 }
 
 /* 1 when every header in the buffer is a packet the rewrite can walk (type 2 fillers, type 3 packets that end
@@ -167,7 +205,15 @@ static int buffer_valid(const u32 *cb, u32 ndw, u32 *bad) {
   return 1;
 }
 
+static void convert_walk(u32 *cb, u32 ndw);
+
 static void convert_buffer(u32 *cb, u32 ndw) {
+  convert_walk(cb, ndw);
+  memcpy(g_last_dw, cb, (ndw < 256 ? ndw : 256) * sizeof(u32));
+  g_last_at = (u64)cb;
+}
+
+static void convert_walk(u32 *cb, u32 ndw) {
   u32 i = 0;
   g_last_nops = 0, g_last_ndw = ndw;
   while (i < ndw) {

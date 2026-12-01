@@ -254,10 +254,15 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out"
 sed -n '/^+static int tile_steam_api_copies(/,/^+}/p' pc/vrtitle/patches/0006-steam-api-every-copy.patch | grep '^+' | sed 's/^+//' > "$out/steam_copies.inc"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_steam_copies" tests/pc/test_steam_copies.c &&
     "$out/test_steam_copies" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# OpenComposite patch 0007: Touch bindings with the other hand's face button letters (Budget Cuts 458)
+sed -n '/^+static std::string SameFaceButtonOnThisHand(/,/^+}/p' pc/opencomposite/patches/0007-touch-face-buttons.patch | grep '^+' | sed 's/^+//' > "$out/face_buttons.inc"
+c++ -std=c++17 -O1 -g -Wall -Werror -I"$out" -o "$out/test_face_buttons" tests/oc/test_face_buttons.cpp &&
+    "$out/test_face_buttons" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # Media Foundation movies on FFmpeg in winedmo.dll (pc/winedmo) under the Mac's Wine 11; skipped without it
 GVR_REG_TOOL="$out/test_reg_ensure" bash tests/winedmo/run.sh "$out" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # TGOVR's check of Hmd2's buffers before the gen1 rewrite (gen1.c buffer_valid): Blood & Truth 479's zero header
 awk '/^static int buffer_valid\(/,/^}/' ps4/agent/gen1.c > "$out/convert_valid.inc"
+awk '/^static void gen1_dump\(/,/^}/' ps4/agent/gen1.c > "$out/gen1_dump.inc"
 cc -std=gnu11 -O1 -g -Wall -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_convert_buffer" tests/ps4/test_convert_buffer.c &&
     "$out/test_convert_buffer" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # How a PC game's tile ended, kept by TGOVR's payload while the kernel remembers it (ps4/payload/tile_ends.c)
@@ -383,6 +388,7 @@ fi
 python3 tests/app/test_catalog.py || fail=1
 node --no-warnings tests/app/test_detect.mjs || fail=1
 node --no-warnings tests/app/test_tiles.mjs || fail=1
+node --no-warnings tests/app/test_space.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_picture.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_titlesettings.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_entry.mjs || fail=1

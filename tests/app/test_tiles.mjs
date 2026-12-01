@@ -23,6 +23,7 @@ globalThis.__gv = {
     chmod: (path, mode) => { globalThis.__gv.chmods.push([path, mode]); },
     mkdir: path => { if (!dirs.has(path)) dirs.set(path, []); },
     stat: path => (files.has(path) ? {size: files.get(path).length} : dirs.has(path) ? {size: 0} : null),
+    rename: (from, to) => { if (!files.has(from)) throw new Error(`rename: no ${from}`); files.set(to, files.get(from)); files.delete(from); },
   },
   chmods: [],
   Http: {request: async () => ({json: () => ({status: 0, games})})},
@@ -52,14 +53,15 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {cleanArgs} from './launchfile.js';", "const cleanArgs = text => String(text ?? '').replace(/[\\u0000-\\u001f]+/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 500);")
   .replace("import {makeEntry, entryIni, paramJson, withSteamOnline, gameData, programHome, addonFor, addonLines, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,\n  DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV} from './entry.js';",
     programHomeSrc + addonSrc + "const makeEntry = null, entryIni = null, paramJson = null, withSteamOnline = entry => entry, gameData = key => globalThis.__gv.gamedata?.[key] || {}, OLD_WINEDEBUG = ['err+all,+loaddll', 'err+all,+loaddll,+dialog,+msgbox'], WINEDEBUG = 'err+all,warn+module,+loaddll,+dialog,+msgbox', OVERRIDES_ADDED = ['vulkan-1=b'], SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']}, RUNTIME = {refw: 'pw020', quest: 'kit012', default: 'kit020'}, VENTURE = 'venture-0201', VENTURE_EXE = 'venture-runtime.exe', DXVK_CONF = 'dxvk.allowMemoryOvercommit = True\\ndxgi.maxDeviceMemory = 4096\\n', DXVK_ENV = 'DXVK_CONFIG_FILE=Z:/data/ghostvr/dxvk.conf', OLD_DXVK_ENV = 'DXVK_CONFIG=dxvk.allowMemoryOvercommit=True';")
-  .replace("import {tool} from './engine.js';", 'const tool = async (name, args) => { globalThis.__gv.tools.push([name, args]); };')
+  .replace("import {needSpace} from './drives.js';", "const needSpace = (path, bytes, what) => globalThis.__gv.needSpace?.(path, bytes, what);")
+  .replace("import {tool} from './engine.js';", 'const tool = async (name, args) => { globalThis.__gv.tools.push([name, args]); globalThis.__gv.onTool?.(name, args); };')
   .replace("import {gameBySteam, gameByKey} from '../catalog/index.js';", 'const gameBySteam = () => null; const gameByKey = () => null;')
-  .replace("import {UEVR_PROFILE, withTopSettings} from './uevr.js';", "const UEVR_PROFILE = 'uevr-profile', withTopSettings = x => x;")
+  .replace("import {UEVR_PROFILE, withTopSettings, withoutTopSettings} from './uevr.js';", "const UEVR_PROFILE = 'uevr-profile', withTopSettings = x => `TOP\\n${x.replace(/^TOP\\n/, '')}`, withoutTopSettings = x => x.replace(/^TOP\\n/, '');")
   .replace("import {STREAM_ENV, streams, streamingGames} from './remote.js';", "const STREAM_ENV = 'PW_GV_REMOTE=1', streams = () => false, streamingGames = () => globalThis.__gv.streaming;")
   .replace("import {pictureScale, withPictureScale} from './picture.js';", 'const pictureScale = () => null, withPictureScale = x => x;')
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {runtimes: {kit020: [], pw020: []}};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {SHADOWMOUNT_DOWN, UNIX_FIXES, registration, freeTitle, listTilesInIndex, refreshWinedebug, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, placeCaptureHelper, CAPTURE_DIR} = await import(join(temp, 'tiles.mjs'));
+const {SHADOWMOUNT_DOWN, UNIX_FIXES, registration, freeTitle, listTilesInIndex, refreshWinedebug, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, withHeadDpad, UEVR_DPAD, staleStages} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -442,5 +444,68 @@ expect('UEVR loader: no version.dll there, nothing laid', uevrLoaderDirs({dir: '
   expect('ShadowMount+ not running: the player is told to load it', said === SHADOWMOUNT_DOWN && said.includes('Payload Manager'));
   globalThis.__gv.Http.request = before;
 }
+// U9: Valve's own openvr_api.dll anywhere in an OpenVR game reaches OpenComposite through the prefix's
+// openvrpaths.vrpath (tests/oc/run.sh proves the path on Wine); a UEVR game's prefix gets no runtime
+{
+  globalThis.__gv.onTool = (name, args) => {
+    if (name !== 'copy') return;
+    for (const [path, text] of [...files]) if (path.startsWith(`${args.from}/`)) files.set(`${args.to}/${path.slice(args.from.length + 1)}`, text);
+  };
+  const oc = '/data/ghostvr/cache/opencomposite-1.0.17-1';
+  files.set(`${oc}/openvr_api.dll`, 'opencomposite');
+  files.set('/data/ghostvr/games/FAKE79010/entry.ini', 'method = openvr\nprofile = fake79010\n');
+  files.set('/mnt/usb1/Borderlands2VR/Binaries/Win64/opencomposite.ini', 'haptics = on\n');
+  files.set('/data/ghostvr/games/FAKE79011/entry.ini', 'method = uevr\nprofile = fake79011\n');
+  const placed = await placeOpenVrRuntime({title: 'FAKE79010', dir: '/mnt/usb1/Borderlands2VR', dlls: ['Binaries/Win64/openvr_api.dll']}, oc);
+  const pre = '/data/prospero-win/prefixes/fake79010/drive_c';
+  const paths = JSON.parse(files.get(`${pre}/users/prospero/AppData/Local/openvr/openvrpaths.vrpath`) || 'null');
+  expect('U9: an OpenVR tile gets OpenComposite as its prefix\'s OpenVR runtime', placed
+    && files.get(`${pre}/ghostvr/openvr/bin/vrclient_x64.dll`) === 'opencomposite' && !files.has(`${pre}/ghostvr/openvr/bin/openvr_api.dll`)
+    && files.get(`${pre}/ghostvr/openvr/bin/opencomposite.ini`) === 'haptics = on\n'
+    && paths?.runtime?.join() === 'C:\\ghostvr\\openvr' && paths.jsonid === 'vrpathreg' && paths.version === 1);
+  expect('U9: again over an older copy', await placeOpenVrRuntime({title: 'FAKE79010', dir: '/mnt/usb1/Borderlands2VR', dlls: ['Binaries/Win64/openvr_api.dll']}, oc)
+    && files.get(`${pre}/ghostvr/openvr/bin/vrclient_x64.dll`) === 'opencomposite');
+  const uevr = await placeOpenVrRuntime({title: 'FAKE79011', dir: '/mnt/usb1/Kayak', dlls: ['openvr_api.dll']}, oc);
+  expect('U9: a UEVR tile gets no OpenVR runtime (its engine\'s SteamVR plugin would start a second session)', !uevr
+    && ![...files.keys()].some(path => path.startsWith('/data/prospero-win/prefixes/fake79011/')));
+  expect('U9: the vrpath is SteamVR\'s JSON', OPENVR_PATHS_JSON.endsWith('\n') && JSON.parse(OPENVR_PATHS_JSON).log[0] === 'C:\\ghostvr\\openvr\\logs');
+  delete globalThis.__gv.onTool;
+}
+// 487: a UEVR game's own graphics settings instead of its highest (the game page's switch); a reinstall keeps it
+{
+  const record = {dir: '/mnt/usb1/ACR', files: [{path: 'acr/Binaries/Win64/uevr'}, {path: 'acr/Binaries/Win64/version.dll'}]};
+  files.set('/data/ghostvr/games/FAKE79020/game.json', JSON.stringify(record));
+  dirs.set('/mnt/usb1/ACR/acr/Binaries/Win64/uevr', []);
+  const script = '/mnt/usb1/ACR/acr/Binaries/Win64/uevr-profile/user_script.txt';
+  files.set(script, 'TOP\nr.theirs 1');
+  expect('487: highest is the default', !ownGraphics('FAKE79020'));
+  setOwnGraphics('FAKE79020', true);
+  expect('487: the game\'s own: the mark, and the script without our block', ownGraphics('FAKE79020') && files.get(script) === 'r.theirs 1');
+  files.set(script, 'TOP\nr.theirs 1');   // what install.js's putUevrTopSettings writes on a reinstall
+  expect('487: a reinstall keeps the choice', writeUevrScripts('FAKE79020', record) === 1 && files.get(script) === 'r.theirs 1');
+  setOwnGraphics('FAKE79020', false);
+  expect('487: back to highest', !ownGraphics('FAKE79020') && files.get(script) === 'TOP\nr.theirs 1');
+  // after the first start UEVR reads the prefix's copy, which the shell never replaces: the switch writes it too
+  files.set('/data/ghostvr/games/FAKE79020/entry.ini', 'method = uevr\nprofile = fake79020\nexe = acr/Binaries/Win64/acr-Win64-Shipping.exe\n');
+  const persistent = '/data/prospero-win/prefixes/fake79020/drive_c/users/prospero/AppData/Roaming/UnrealVRMod/acr-Win64-Shipping';
+  dirs.set(persistent, []);
+  files.set(`${persistent}/user_script.txt`, 'TOP\nr.theirs 1');
+  setOwnGraphics('FAKE79020', true);
+  expect('487: the copy UEVR reads follows the switch', files.get(`${persistent}/user_script.txt`) === 'r.theirs 1' && files.get(script) === 'r.theirs 1');
+  setOwnGraphics('FAKE79020', false);
+  // 489: Sense controllers have no thumbrest; the head-gesture d-pad, once, in both config.txt files
+  files.set(`${persistent}/config.txt`, 'VR_DPadShiftingMethod=0\nVR_SnapTurn=true\n');
+  expect('489: the head-gesture d-pad written once', uevrDpadOnce('FAKE79020') === true
+    && files.get(`${persistent}/config.txt`) === 'VR_DPadShiftingMethod=4\nVR_SnapTurn=true\n'
+    && files.get('/mnt/usb1/ACR/acr/Binaries/Win64/uevr-profile/config.txt') === `${UEVR_DPAD}\n`);
+  files.set(`${persistent}/config.txt`, 'VR_DPadShiftingMethod=1\n');   // the player's own pick later, in UEVR's menu
+  expect('489: a later pick in UEVR stays', uevrDpadOnce('FAKE79020') === false && files.get(`${persistent}/config.txt`) === 'VR_DPadShiftingMethod=1\n');
+  expect('489: a config.txt with no d-pad line gets one', withHeadDpad('VR_A=1') === 'VR_A=1\nVR_DPadShiftingMethod=4\n' && withHeadDpad('') === 'VR_DPadShiftingMethod=4\n');
+  expect('489: a game with no UEVR gets none', uevrDpadOnce('FAKE79010') === false);
+}
+// U12: unpacked kits of earlier fix levels leave the cache; showcase thumbnails and the current level stay
+expect('U12: stale unpacked kits go, clips and this level stay',
+  staleStages(['clips', 'runtime-fix-1.0.15-1', 'runtime-fix-1.0.16-1', 'opencomposite-1.0.9-2', 'sfpc-0.9.17-3-1.0.14-1', 'sfpc-0.9.17-3-1.0.16-1', 'notes'], '1.0.16-1').join() ===
+  'runtime-fix-1.0.15-1,opencomposite-1.0.9-2,sfpc-0.9.17-3-1.0.14-1');
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

@@ -999,21 +999,46 @@ static void probe_write(const char *app, const probe_rec *r)
     free(keep);
 }
 
+/* What size 1.0 stands for: PS VR2's 2000x2040 times render_target, or the size a streamed headset asks for (the
+ * Quest 3 asks 2476x2594 through WiVRn). MADiSON 472 rendered at the Quest 3's size with nothing learning (the
+ * learner and its memory watch only ran for PS VR2) and ran the console's direct memory out. */
+static uint32_t asked_w, asked_h;
+
 static void probe_size(float f, uint32_t *w, uint32_t *h)
 {
     const float target = cfg_float("render_target", 1.7f);
-    *w = (uint32_t)(2000.0f * target * f + 0.5f);
-    *h = (uint32_t)(2040.0f * target * f + 0.5f);
+    const float tw = asked_w && asked_h ? (float)asked_w : 2000.0f * target;
+    const float th = asked_w && asked_h ? (float)asked_h : 2040.0f * target;
+    *w = (uint32_t)(tw * f + 0.5f);
+    *h = (uint32_t)(th * f + 0.5f);
     if (*w > PS5XR_MAX_SWAPCHAIN_SIZE)
         *w = PS5XR_MAX_SWAPCHAIN_SIZE;
     if (*h > PS5XR_MAX_SWAPCHAIN_SIZE)
         *h = PS5XR_MAX_SWAPCHAIN_SIZE;
 }
 
-/* Decided once per launch (apps ask more than once). */
-void render_size(const char *app, uint32_t *w, uint32_t *h)
+void render_size(const char *app, uint32_t *w, uint32_t *h) { render_size_asked(app, 0, 0, w, h); }
+
+/* The game's record: its name, with "@stream" while a streamed headset asks its own size. */
+static void probe_key(const char *game, char *key, size_t n)
 {
+    if (asked_w && asked_h)
+        snprintf(key, n, "%.*s@stream", (int)(n > 8 ? n - 8 : 0), game);
+    else
+        snprintf(key, n, "%s", game);
+}
+
+/* Decided once per launch (apps ask more than once). A streamed headset's asked size (ask_w x ask_h, 0 for PS VR2) is
+ * the size the learner starts from, with a record of its own ("<app>@stream"): what a game renders on PS VR2 and what
+ * it renders for a headset asking another size are learned apart. */
+void render_size_asked(const char *game, uint32_t ask_w, uint32_t ask_h, uint32_t *w, uint32_t *h)
+{
+    char key[XR_MAX_APPLICATION_NAME_SIZE];
     pthread_mutex_lock(&probe.lock);
+    asked_w = ask_w;
+    asked_h = ask_h;
+    probe_key(game, key, sizeof key);
+    const char *app = key;
     if (probe.decided && !strcmp(probe.app, app)) {
         *w = probe.w;
         *h = probe.h;
@@ -1085,7 +1110,7 @@ void render_size(const char *app, uint32_t *w, uint32_t *h)
     probe.vk_low_s = 0;
     pthread_mutex_unlock(&probe.lock);
     uint32_t ew, eh, okw = 0, okh = 0, fw = 0, fh = 0;
-    eye_size_at(output_scale_for(app), &ew, &eh);
+    eye_size_at(output_scale_for(game), &ew, &eh);
     if (r.ok > 0.0f)
         probe_size(r.ok, &okw, &okh);
     if (r.fail <= 1.0f)
@@ -1119,9 +1144,12 @@ void render_probe_frame(uint64_t frames)
  * renders. A frame held to 3 refreshes by GPU work that only just misses 2 counts too: THRASHER 386 ran 40 fps with
  * 15.65 ms of its own and 1.62 ms of ours, 17.3 ms against 16.7 for 60 fps, and its 25 ms frames hid it from the 75%
  * rule; its work then aims to fit 2 refreshes with ours beside it. refresh_ms 0: not known, that rule is off. */
-void render_learn_speed(const char *app, double app_gpu_ms, double comp_gpu_ms, double frame_ms, double refresh_ms)
+void render_learn_speed(const char *game, double app_gpu_ms, double comp_gpu_ms, double frame_ms, double refresh_ms)
 {
+    char key[XR_MAX_APPLICATION_NAME_SIZE];
     pthread_mutex_lock(&probe.lock);
+    probe_key(game, key, sizeof key);
+    const char *app = key;
     const bool ours = probe.decided && probe.watch && !strcmp(probe.app, app);
     const float f = probe.f;
     const uint32_t w = probe.w, h = probe.h;
@@ -1378,12 +1406,7 @@ static XrResult XRAPI_CALL x_EnumerateViewConfigurationViews(XrInstance instance
     uint32_t w, h;
     psvr2_info hmd;
     psvr2_get_info(&hmd);
-    if (hmd.render_w && hmd.render_h) {
-        w = hmd.render_w;
-        h = hmd.render_h;
-    } else {
-        render_size(inst_get(instance)->app_name, &w, &h);
-    }
+    render_size_asked(inst_get(instance)->app_name, hmd.render_w, hmd.render_h, &w, &h);
     for (int i = 0; i < 2; i++) {
         views[i].recommendedImageRectWidth = w;
         views[i].recommendedImageRectHeight = h;

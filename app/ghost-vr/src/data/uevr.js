@@ -23,6 +23,9 @@ export const UEVR_TOP_SETTINGS = [
   '# Ghost VR: end',
 ];
 
+/** A user_script.txt with no block of ours: the game keeps the graphics settings the player picks in it. */
+export const withoutTopSettings = own => withTopSettings(own).split('\n').slice(UEVR_TOP_SETTINGS.length).join('\n');
+
 /** A user_script.txt with our block first (an earlier block of ours replaced) and the profile's own lines after. */
 export function withTopSettings(own) {
   const first = UEVR_TOP_SETTINGS[0], last = UEVR_TOP_SETTINGS.at(-1);

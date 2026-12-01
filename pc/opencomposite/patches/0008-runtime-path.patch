@@ -1,0 +1,102 @@
+diff --git a/OCOVR/openvr_api.cpp b/OCOVR/openvr_api.cpp
+index 5822ec1..4b86ea3 100644
+--- a/OCOVR/openvr_api.cpp
++++ b/OCOVR/openvr_api.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "plat.h"
+ 
++#include "Reimpl/BaseClientCore.h"
+ #include "Reimpl/Interfaces.h"
+ 
+ // Needed for the system-wide usage of this DLL (when renamed to vrclient[_x64].dll)
+@@ -389,7 +390,24 @@ VR_INTERFACE bool VR_CALLTYPE VR_IsRuntimeInstalled()
+ 
+ VR_INTERFACE const char* VR_CALLTYPE VR_RuntimePath()
+ {
+-	OOVR_ABORT("Stub");
++	static std::string path = BaseClientCore::GetRuntimePath();
++	return path.c_str();
++}
++
++// Valve's openvr_api.dll exports this since SDK 1.8: a game that imports it doesn't load without it.
++VR_INTERFACE bool VR_CALLTYPE VR_GetRuntimePath(char* pchPathBuffer, uint32_t unBufferSize, uint32_t* punRequiredBufferSize)
++{
++	const std::string path = BaseClientCore::GetRuntimePath();
++	if (punRequiredBufferSize)
++		*punRequiredBufferSize = (uint32_t)path.size() + 1;
++	if (!pchPathBuffer || !unBufferSize)
++		return true;
++	if (path.size() >= unBufferSize) {
++		*pchPathBuffer = '\0';
++	} else {
++		memcpy(pchPathBuffer, path.c_str(), path.size() + 1);
++	}
++	return true;
+ }
+ 
+ VR_INTERFACE void VR_CALLTYPE VR_ShutdownInternal()
+diff --git a/OpenOVR/Reimpl/BaseClientCore.cpp b/OpenOVR/Reimpl/BaseClientCore.cpp
+index 1a6eeae..91747f4 100644
+--- a/OpenOVR/Reimpl/BaseClientCore.cpp
++++ b/OpenOVR/Reimpl/BaseClientCore.cpp
+@@ -222,6 +222,34 @@ string BaseClientCore::GetAlternativeRuntimePath()
+ 	OOVR_ABORT("Could not find a usable SteamVR intallation");
+ }
+ 
++// The runtime openvrpaths.vrpath names first, as Valve's openvr_api.dll answers (Ghost VR's prefixes name
++// C:\ghostvr\openvr, whose bin\vrclient_x64.dll is this DLL), else the folder this DLL is in. Never an abort:
++// games ask before VR_Init, and a dialog there ends the game.
++string BaseClientCore::GetRuntimePath()
++{
++	Json::Value root;
++	try {
++		if (ReadJson(GetOpenVRConfigPath() + L"/openvrpaths.vrpath", root) && root["runtime"].isArray()) {
++			for (const Json::Value& entry : root["runtime"]) {
++				if (!entry.isString())
++					continue;
++				string path = entry.asString();
++				if (path.empty())
++					continue;
++				TrimPath(path);
++				if (!path.empty())
++					return path;
++			}
++		}
++	} catch (const std::exception& e) {
++		OOVR_LOGF("openvrpaths.vrpath unreadable (%s): answering with this DLL's folder", e.what());
++	}
++	string dir = CHAR_CONV.to_bytes(GetDllDir());
++	if (!dir.empty())
++		TrimPath(dir);
++	return dir;
++}
++
+ EVRInitError BaseClientCore::Init(vr::EVRApplicationType eApplicationType, const char* pStartupInfo)
+ {
+ 	EVRInitError err;
+diff --git a/OpenOVR/Reimpl/BaseClientCore.h b/OpenOVR/Reimpl/BaseClientCore.h
+index cbe4ab3..a6e2dda 100644
+--- a/OpenOVR/Reimpl/BaseClientCore.h
++++ b/OpenOVR/Reimpl/BaseClientCore.h
+@@ -7,6 +7,8 @@ class BaseClientCore {
+ public:
+ 	static bool CheckAppEnabled();
+ 	static std::string GetAlternativeRuntimePath();
++	/** What VR_RuntimePath and VR_GetRuntimePath answer */
++	static std::string GetRuntimePath();
+ 	void SetManifestPath(std::string filename);
+ 	static inline vr::EVRApplicationType appType = vr::VRApplication_Max;
+ 
+diff --git a/OpenOVR/steamvr_abi.h b/OpenOVR/steamvr_abi.h
+index 2583eeb..080bc90 100644
+--- a/OpenOVR/steamvr_abi.h
++++ b/OpenOVR/steamvr_abi.h
+@@ -44,6 +44,7 @@ VR_INTERFACE bool VR_CALLTYPE VR_IsRuntimeInstalled();
+ 
+ /** Returns where the OpenVR runtime is installed. */
+ VR_INTERFACE const char* VR_CALLTYPE VR_RuntimePath();
++VR_INTERFACE bool VR_CALLTYPE VR_GetRuntimePath(char* pchPathBuffer, uint32_t unBufferSize, uint32_t* punRequiredBufferSize);
+ 
+ // In openvr.h, but missing any documentation
+ VR_INTERFACE void VR_CALLTYPE VR_ShutdownInternal();

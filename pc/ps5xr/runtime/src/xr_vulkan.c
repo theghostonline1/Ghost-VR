@@ -642,6 +642,10 @@ void vk_session_destroy(ps5xr_session *s)
         s->vk.DestroyImage(s->vk_device, s->scratch, NULL);
         s->vk.FreeMemory(s->vk_device, s->scratch_mem, NULL);
     }
+    if (s->pic_buf)
+        s->vk.DestroyBuffer(s->vk_device, s->pic_buf, NULL);
+    if (s->pic_mem)
+        s->vk.FreeMemory(s->vk_device, s->pic_mem, NULL);
     if (s->ts_pool)
         s->vk.DestroyQueryPool(s->vk_device, s->ts_pool, NULL);
     if (s->cmd_pool)
@@ -1492,6 +1496,168 @@ static void record_layer_jobs(ps5xr_session *s, VkCommandBuffer cb, int buf, con
 
 static void osd_draw(ps5xr_session *s, int buf);
 void osd_spot(ps5xr_session *s, int e, uint32_t *cx, uint32_t *y);
+
+/* -- the picture check (xr_internal.h picture_check) ------------------------------ */
+picture_check g_picture;
+
+uint32_t pic_bytes(VkFormat f)
+{
+    switch (f) {
+    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB: case VK_FORMAT_B8G8R8A8_UNORM:
+    case VK_FORMAT_B8G8R8A8_SRGB: case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+        return 4;
+    case VK_FORMAT_R16G16B16A16_SFLOAT:
+        return 8;
+    default:
+        return 0;
+    }
+}
+
+static float half_to_float(uint16_t h)
+{
+    const uint32_t e = (h >> 10) & 31, m = h & 1023;
+    const float v = e == 0 ? ldexpf((float)m, -24) : e == 31 ? 65504.0f : ldexpf((float)(m | 1024), (int)e - 25);
+    return h & 0x8000 ? -v : v;
+}
+
+static int srgb_byte(float linear)
+{
+    const float x = linear <= 0.0f ? 0.0f : linear >= 1.0f ? 1.0f : linear;
+    const float v = x <= 0.0031308f ? 12.92f * x : 1.055f * powf(x, 1.0f / 2.4f) - 0.055f;
+    return (int)(v * 255.0f + 0.5f);
+}
+
+int pic_luma(VkFormat f, const uint8_t *px)
+{
+    int r, g, b;
+    switch (f) {
+    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB:
+        r = px[0], g = px[1], b = px[2];
+        break;
+    case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_B8G8R8A8_SRGB:
+        r = px[2], g = px[1], b = px[0];
+        break;
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32: {
+        uint32_t v;
+        memcpy(&v, px, 4);
+        r = (int)((v & 1023) * 255 / 1023), g = (int)(((v >> 10) & 1023) * 255 / 1023), b = (int)(((v >> 20) & 1023) * 255 / 1023);
+        break;
+    }
+    case VK_FORMAT_R16G16B16A16_SFLOAT: { /* linear light: encoded as the headset gets it */
+        uint16_t c[3];
+        memcpy(c, px, 6);
+        r = srgb_byte(half_to_float(c[0])), g = srgb_byte(half_to_float(c[1])), b = srgb_byte(half_to_float(c[2]));
+        break;
+    }
+    default:
+        return -1;
+    }
+    return (54 * r + 183 * g + 19 * b + 128) >> 8; /* Rec. 709 weights */
+}
+
+static bool pic_buffer(ps5xr_session *s)
+{
+    if (s->pic_ptr)
+        return true;
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = 2 * PIC_GRID * PIC_GRID * 8;
+    bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (s->vk.CreateBuffer(s->vk_device, &bi, NULL, &s->pic_buf) != VK_SUCCESS)
+        return false;
+    VkMemoryRequirements mr;
+    s->vk.GetBufferMemoryRequirements(s->vk_device, s->pic_buf, &mr);
+    const int32_t type = memory_type(s, mr.memoryTypeBits,
+                                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
+    VkMemoryAllocateInfo ma = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ma.allocationSize = mr.size;
+    ma.memoryTypeIndex = (uint32_t)type;
+    if (type < 0 || s->vk.AllocateMemory(s->vk_device, &ma, NULL, &s->pic_mem) != VK_SUCCESS ||
+        s->vk.BindBufferMemory(s->vk_device, s->pic_buf, s->pic_mem, 0) != VK_SUCCESS ||
+        s->vk.MapMemory(s->vk_device, s->pic_mem, 0, VK_WHOLE_SIZE, 0, &s->pic_ptr) != VK_SUCCESS) {
+        if (s->pic_mem)
+            s->vk.FreeMemory(s->vk_device, s->pic_mem, NULL);
+        s->vk.DestroyBuffer(s->vk_device, s->pic_buf, NULL);
+        s->pic_buf = VK_NULL_HANDLE, s->pic_mem = VK_NULL_HANDLE, s->pic_ptr = NULL;
+        return false;
+    }
+    return true;
+}
+
+/* 256 one-pixel copies per eye from the game's eye image into the check's buffer */
+static void pic_record(ps5xr_session *s, VkCommandBuffer cb, ps5xr_swapchain *const src[2],
+                       const XrCompositionLayerProjection *proj)
+{
+    for (int e = 0; e < 2; e++) {
+        const XrSwapchainSubImage *si = &proj->views[e].subImage;
+        ps5xr_swapchain *sc = src[e];
+        VkImage img = sc->images[sc->last_released];
+        VkBufferImageCopy regions[PIC_GRID * PIC_GRID];
+        const int32_t w = si->imageRect.extent.width, h = abs(si->imageRect.extent.height);
+        for (int y = 0; y < PIC_GRID; y++)
+            for (int x = 0; x < PIC_GRID; x++) {
+                VkBufferImageCopy *r = &regions[y * PIC_GRID + x];
+                memset(r, 0, sizeof *r);
+                r->bufferOffset = (VkDeviceSize)(e * PIC_GRID * PIC_GRID + y * PIC_GRID + x) * 8;
+                r->imageSubresource = (VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT, 0, si->imageArrayIndex, 1};
+                r->imageOffset = (VkOffset3D){si->imageRect.offset.x + (int32_t)((2 * x + 1) * w / (2 * PIC_GRID)),
+                                              si->imageRect.offset.y + (int32_t)((2 * y + 1) * h / (2 * PIC_GRID)), 0};
+                r->imageExtent = (VkExtent3D){1, 1, 1};
+            }
+        image_barrier(s, cb, img, si->imageArrayIndex, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                      VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        s->vk.CmdCopyImageToBuffer(cb, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s->pic_buf, PIC_GRID * PIC_GRID, regions);
+        image_barrier(s, cb, img, si->imageArrayIndex, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT,
+                      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    }
+}
+
+/* What was sent (the output, RGBA bytes, both eyes side by side) and what the game drew, after the fence. */
+static void pic_report(ps5xr_session *s, int buf, ps5xr_swapchain *const src[2], bool read_src, uint32_t layers,
+                       bool projection, uint64_t frame)
+{
+    picture_check p;
+    memset(&p, 0, sizeof p);
+    p.frame = frame;
+    p.src_read = read_src;
+    const uint8_t *out = (const uint8_t *)s->out_ptr[buf];
+    const size_t row = (size_t)s->eye_w * 2 * 4;
+    for (int e = 0; e < 2; e++) {
+        unsigned sum = 0, ssum = 0;
+        for (int y = 0; y < PIC_GRID; y++)
+            for (int x = 0; x < PIC_GRID; x++) {
+                const uint32_t px = (uint32_t)e * s->eye_w + (2u * x + 1) * s->eye_w / (2 * PIC_GRID);
+                const uint32_t py = (2u * y + 1) * s->eye_h / (2 * PIC_GRID);
+                const int l = pic_luma(VK_FORMAT_R8G8B8A8_UNORM, out + py * row + px * 4);
+                sum += (unsigned)l;
+                if (l > p.out_max[e])
+                    p.out_max[e] = (uint8_t)l;
+                if (read_src) {
+                    const uint8_t *in = (const uint8_t *)s->pic_ptr + (size_t)(e * PIC_GRID * PIC_GRID + y * PIC_GRID + x) * 8;
+                    const int m = pic_luma(src[e]->format, in);
+                    ssum += (unsigned)(m < 0 ? 0 : m);
+                    if (m > p.src_max[e])
+                        p.src_max[e] = (uint8_t)m;
+                }
+            }
+        p.out_mean[e] = (float)sum / (PIC_GRID * PIC_GRID);
+        p.src_mean[e] = (float)ssum / (PIC_GRID * PIC_GRID);
+    }
+    g_picture = p;
+    char game[96];
+    if (!projection)
+        snprintf(game, sizeof game, "no projection layer (%u layers)", layers);
+    else if (!read_src)
+        snprintf(game, sizeof game, "game's image not read (format %d, %u samples)", (int)src[0]->format, src[0]->samples);
+    else
+        snprintf(game, sizeof game, "game drew %.0f/%u and %.0f/%u", (double)p.src_mean[0], p.src_max[0],
+                 (double)p.src_mean[1], p.src_max[1]);
+    XRLOG("picture: frame %lu, sent %.0f/%u and %.0f/%u (mean/brightest of 255, left and right), %s, %u layers",
+          (unsigned long)frame, (double)p.out_mean[0], p.out_max[0], (double)p.out_mean[1], p.out_max[1], game, layers);
+}
 XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, float tan_l[4], float tan_r[4],
                     xpose view_pose[2], XrSpace *view_space)
 {
@@ -1664,6 +1830,14 @@ XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, 
     }
     if (!copy_base)
         s->vk.CmdFillBuffer(cb, s->out_buf[buf], 0, VK_WHOLE_SIZE, 0);
+    /* the picture check (xr_internal.h): due every picture_check seconds */
+    const uint64_t pic_now = psvr2_now_us();
+    const float pic_every = cfg_float("picture_check", 10.0f);
+    const bool pic_due = pic_every >= 0.0f && (!s->pic_at_us || pic_now - s->pic_at_us >= (uint64_t)(pic_every * 1e6f));
+    const bool pic_src = pic_due && proj && src[0]->samples == 1 && src[1]->samples == 1 && pic_bytes(src[0]->format) &&
+                         pic_bytes(src[1]->format) && pic_buffer(s);
+    if (pic_src)
+        pic_record(s, cb, src, proj);
     if (njobs)
         record_layer_jobs(s, cb, buf, jobs, njobs);
     VkBufferMemoryBarrier bb = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
@@ -1672,9 +1846,11 @@ XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, 
     bb.srcQueueFamilyIndex = bb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     bb.buffer = s->out_buf[buf];
     bb.size = VK_WHOLE_SIZE;
+    VkBufferMemoryBarrier bbs[2] = {bb, bb};
+    bbs[1].buffer = s->pic_buf;
     s->vk.CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 1, &bb, 0,
-                             NULL);
+                             VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, pic_src ? 2 : 1,
+                             bbs, 0, NULL);
     if (timed)
         s->vk.CmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s->ts_pool, s->ts_slot * 3 + 2);
     s->vk.EndCommandBuffer(cb);
@@ -1705,6 +1881,10 @@ XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, 
     if (r != VK_SUCCESS) {
         XRLOG("compositor: fence -> %d", r);
         return r == VK_ERROR_DEVICE_LOST ? XR_ERROR_SESSION_LOST : XR_SUCCESS;
+    }
+    if (pic_due) {
+        s->pic_at_us = pic_now;
+        pic_report(s, buf, src, pic_src, info->layerCount, proj != NULL, (uint64_t)n);
     }
     osd_draw(s, buf);
     *buf_out = buf;

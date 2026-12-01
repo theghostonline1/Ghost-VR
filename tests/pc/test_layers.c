@@ -691,6 +691,7 @@ static XrPosef pose_at(double x, double y, double z, double yaw_deg, double pitc
 
 int main(void)
 {
+    setenv("PW_PS5XR_PICTURE_CHECK", "0", 1); /* the picture check on every frame */
     vk_init();
     xr_init();
     printf("eye %ux%u, output buffers at %p\n", eye_w, eye_h, g_null.buffers[0]);
@@ -1025,6 +1026,20 @@ int main(void)
                   "8258 wide: left eye from the left half");
             CHECK(out && !memcmp(pixel(out, 1, eye_w / 2, eye_h / 2), (uint8_t[]){200, 100, 50, 255}, 4),
                   "8258 wide: right eye from the right half");
+            /* the picture check (every frame here): what the game drew in each eye and what was sent, 0-255 luma of
+             * (40, 80, 120) = 75 and (200, 100, 50) = 117, read from a B8G8R8A8 swapchain */
+            CHECK(g_picture.src_read && g_picture.src_max[0] == 75 && g_picture.src_max[1] == 117 &&
+                      fabsf(g_picture.src_mean[0] - 75.0f) < 0.01f && fabsf(g_picture.src_mean[1] - 117.0f) < 0.01f,
+                  "picture check, game: %.1f/%u %.1f/%u", (double)g_picture.src_mean[0], g_picture.src_max[0],
+                  (double)g_picture.src_mean[1], g_picture.src_max[1]);
+            CHECK(g_picture.out_max[0] == 75 && g_picture.out_max[1] == 117 && g_picture.out_mean[0] > 30.0f,
+                  "picture check, sent: %.1f/%u %.1f/%u", (double)g_picture.out_mean[0], g_picture.out_max[0],
+                  (double)g_picture.out_mean[1], g_picture.out_max[1]);
+            CHECK(pic_luma(VK_FORMAT_R16G16B16A16_SFLOAT, (const uint8_t *)(const uint16_t[]){0x3c00, 0x3c00, 0x3c00, 0x3c00}) == 255 &&
+                      pic_luma(VK_FORMAT_R16G16B16A16_SFLOAT, (const uint8_t *)(const uint16_t[]){0, 0, 0, 0x3c00}) == 0 &&
+                      pic_luma(VK_FORMAT_A2B10G10R10_UNORM_PACK32, (const uint8_t *)(const uint32_t[]){0x3fffffff}) == 255 &&
+                      pic_luma(VK_FORMAT_R32_SFLOAT, (const uint8_t *)(const uint32_t[]){0}) == -1,
+                  "picture check decodes: float 1.0 white, 0 black, 10-bit white, an unread format said");
             printf("8258x4129 side by side: %s\n", out ? "shown" : "no frame");
             XR(xrDestroySwapchain(wide.h));
         }
