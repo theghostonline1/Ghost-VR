@@ -165,6 +165,12 @@ export function chooseExe(scan, method, name = null) {
   const found = namedFor(scan.shipping.map(path => ({path})), name).map(exe => exe.path);
   // a real <Project>-Win64-Shipping.exe before another program in Binaries/Win64 (acr.exe has no Shipping beside it)
   const shipping = found.some(path => SHIPPING.test(path)) ? found.filter(path => SHIPPING.test(path)) : found;
+  // Unreal's own program sits in <Project>/Binaries/Win64; a program of the same name above it is Unreal's
+  // bootstrap, which starts the real one as a second process: Chorus (482) ships a 266 KB root
+  // Chorus-Win64-Shipping.exe that failed with "Couldn't start ... SpacePrototype\Binaries\Win64\
+  // Chorus-Win64-Shipping.exe ... CreateProcess() returned 32".
+  const inBinaries = shipping.filter(path => /(^|\/)Binaries\/Win(64|GDK)\/[^/]+$/i.test(path));
+  if (method !== 'refw' && inBinaries.length) return [...inBinaries].sort((a, b) => a.length - b.length)[0];
   if (method !== 'refw' && shipping.length) return [...shipping].sort((a, b) => a.length - b.length)[0];
   const home = method === 'refw' ? [scan.rechunk]
     : method === 'openvr' ? scan.openvr

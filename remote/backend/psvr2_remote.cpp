@@ -336,9 +336,14 @@ struct backend
 	}
 };
 
+// Never destroyed. A function-local static's destructor is registered when it is first built, which is after
+// the title's own exit report (wine64_main.c atexit on_exit_report), so exit() destroyed the backend first;
+// the report's VR shutdown then reached psvr2_output_stop and locked the destroyed mutexes
+// ("libc++abi: terminating ... mutex lock failed: Invalid argument", then Wine's seh "Exception frame is not
+// in stack limits": MADiSON VR 472 and DOOM VFR 408, both streaming). The process's end frees it.
 backend & B()
 {
-	static backend b;
+	static backend & b = *new backend;
 	return b;
 }
 

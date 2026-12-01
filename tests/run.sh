@@ -162,7 +162,9 @@ cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$
 # extra segment (reproduced), now a slot stays in its range and the log names the holder
 awk '/^#define RESERVE_SIZE/,/^\/\* A7, Tetris Effect/' $a/vr2.c | sed '$d' > "$out/dmem_new.inc"
 git show 2379bb1:ps4/agent/vr2.c | awk '/^#define RESERVE_SIZE/,/^\/\* A7, Tetris Effect/' | sed '$d' > "$out/dmem_old.inc"
-for m in OLD NEW; do
+# 1.0.15's (7383377): RE7 484 (hands on) fails its last block, 485/460 take the PS VR2 hold (reproduced as PREV)
+git show 7383377:ps4/agent/vr2.c | awk '/^#define RESERVE_SIZE/,/^\/\* A7, Tetris Effect/' | sed '$d' > "$out/dmem_prev.inc"
+for m in OLD PREV NEW; do
   cc -arch x86_64 -std=gnu11 -O1 -g -w -D$m -fsanitize=address,undefined -I"$out" -o "$out/test_dmem_slot_$m" \
       tests/ps4/test_dmem_slot.c && "$out/test_dmem_slot_$m" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 done
@@ -178,12 +180,20 @@ done
 # (205); 1.0 left it there (reproduced), now it moves to another queue of pipe 5
 cq_extract() { sed -n '/^#define CQ_PIPES/,/^static u8 g_cq_used/p'; }
 cq_fn() { awk '/^static int cq_psvr2\(/{f=1} f{print; if (/}$/) exit}' "$1"; }   # one line in 1.0, three now
-{ cq_extract < $a/system.c; cq_fn $a/system.c; awk '/^static s32 cq_map\(/,/^}/' $a/system.c
-  awk '/^s32 h_sceGnmMapComputeQueue\(/,/^}/' $a/system.c; awk '/^s32 h_sceGnmMapComputeQueueWithPriority\(/,/^}/' $a/system.c; } > "$out/cq_new.inc"
+cq_new() { cq_extract < "$1"; cq_fn "$1"; awk '/^static s32 cq_map_at\(/,/^}/' "$1"; awk '/^static s32 cq_map\(/,/^}/' "$1"
+  awk '/^static void cq_unmapped\(u32 vqid\) {/,/^}/' "$1"
+  awk '/^s32 h_sceGnmMapComputeQueue\(/,/^}/' "$1"; awk '/^s32 h_sceGnmMapComputeQueueWithPriority\(/,/^}/' "$1"
+  awk '/^s32 h_sceGnmUnmapComputeQueue\(/,/^}/' "$1"; }
+cq_new $a/system.c > "$out/cq_new.inc"
+# 1.0.15's (released from 7383377): Dreams 480's pipe-5 queue went to another pipe (reproduced as PREV)
+git show 7383377:ps4/agent/system.c > "$out/system_1015.c"
+{ cq_extract < "$out/system_1015.c"; cq_fn "$out/system_1015.c"; awk '/^static s32 cq_map\(/,/^}/' "$out/system_1015.c"
+  awk '/^s32 h_sceGnmMapComputeQueue\(/,/^}/' "$out/system_1015.c"; awk '/^s32 h_sceGnmMapComputeQueueWithPriority\(/,/^}/' "$out/system_1015.c"
+  echo 'static volatile int g_cq_hands_off;'; } > "$out/cq_prev.inc"
 git show ghostvr-1.0.0:ps4/agent/system.c > "$out/system_1.0.c"
 { cq_extract < "$out/system_1.0.c"; cq_fn "$out/system_1.0.c"; awk '/^static s32 cq_map\(/,/^}/' "$out/system_1.0.c"
   awk '/^s32 h_sceGnmMapComputeQueue\(/,/^}/' "$out/system_1.0.c"; } > "$out/cq_old.inc"
-for m in OLD NEW; do
+for m in OLD PREV NEW; do
   cc -arch x86_64 -std=gnu11 -O1 -g -w -D$m -fsanitize=address,undefined -I"$out" -o "$out/test_compute_queue_$m" \
       tests/ps4/test_compute_queue.c && "$out/test_compute_queue_$m" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 done
@@ -236,6 +246,24 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DFREE_A
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ips4/payload \
     -o "$out/test_kernel_end" tests/ps4/test_kernel_end.c ps4/payload/kernel_end.c &&
     "$out/test_kernel_end" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# The tile shell's registry step: keys a prefix lacks are added in Wine's format (pc/vrtitle/patches/0005)
+sed -n '/^+static int tile_reg_ensure/,/^+}/p' pc/vrtitle/patches/0005-prefix-registry.patch | sed 's/^+//' > "$out/reg_ensure.inc"
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_reg_ensure" tests/pc/test_reg_ensure.c &&
+    "$out/test_reg_ensure" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# The tile shell's swap of every steam_api64.dll in a game's folder (pc/vrtitle/patches/0006, RoboCop 483)
+sed -n '/^+static int tile_steam_api_copies(/,/^+}/p' pc/vrtitle/patches/0006-steam-api-every-copy.patch | grep '^+' | sed 's/^+//' > "$out/steam_copies.inc"
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_steam_copies" tests/pc/test_steam_copies.c &&
+    "$out/test_steam_copies" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# Media Foundation movies on FFmpeg in winedmo.dll (pc/winedmo) under the Mac's Wine 11; skipped without it
+GVR_REG_TOOL="$out/test_reg_ensure" bash tests/winedmo/run.sh "$out" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# TGOVR's check of Hmd2's buffers before the gen1 rewrite (gen1.c buffer_valid): Blood & Truth 479's zero header
+awk '/^static int buffer_valid\(/,/^}/' ps4/agent/gen1.c > "$out/convert_valid.inc"
+cc -std=gnu11 -O1 -g -Wall -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_convert_buffer" tests/ps4/test_convert_buffer.c &&
+    "$out/test_convert_buffer" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# How a PC game's tile ended, kept by TGOVR's payload while the kernel remembers it (ps4/payload/tile_ends.c)
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ips4/payload \
+    -o "$out/test_tile_ends" tests/ps4/test_tile_ends.c ps4/payload/tile_ends.c ps4/payload/kernel_end.c &&
+    "$out/test_tile_ends" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # PS5XR's compositor on this Mac's GPU (MoltenVK) with a null headset (tests/pc); skipped without
 # Homebrew's vulkan-loader and molten-vk. GVR_VALIDATION=1 adds the Khronos validation layer
 # (vulkan-validationlayers; set VK_LAYER_PATH to its explicit_layer.d).

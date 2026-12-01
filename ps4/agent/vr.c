@@ -13,6 +13,10 @@ void vr_submit_frame(const struct vr_frame *src) {
   __atomic_store_n(&g_vr.frame_w, seq, __ATOMIC_RELEASE);
 }
 
+/* The Move poses' extra turn about the controller's own x the player set for this game (its page in Ghost VR,
+ * handangle.txt; Creed 477's gloves 5-8 degrees low), written by the payload as a quaternion. Identity unless set. */
+__attribute__((used)) volatile float g_move_tilt[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+
 static float fsqrt(float x) {
   float r;
   __asm__("sqrtss %1, %0" : "=x"(r) : "x"(x));
@@ -774,6 +778,12 @@ void vr_move_pose(int side, u64 time, struct tracked *out) {
     static const float up[4] = {0.27563736f, 0.0f, 0.0f, 0.96126170f};
     float turned[4];
     qmul(q, up, turned);
+    memcpy(q, turned, sizeof q);
+  }
+  if (g_move_tilt[3] < 0.999999f) {
+    /* the player's angle for this game (its page: handangle.txt; the payload's move_settings) */
+    float turned[4];
+    qmul(q, (const float *)g_move_tilt, turned);
     memcpy(q, turned, sizeof q);
   }
   qnorm(q);

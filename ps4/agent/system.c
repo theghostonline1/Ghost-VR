@@ -80,6 +80,8 @@ static void *vblank_thread(void *arg) {
   (void)arg;
   u64 next_ns = now_us() * 1000, last_sync = 0, last_report = now_us();
   u32 seen = gen1_refreshes(), locked = 0, switches = 0;
+  u64 clock_since = 0;
+  int said_again = 0;
   while (g_shared.cmd != CMD_QUIT) {
     u32 hz = g_vr.refresh_code == 0x23 ? 90 : 120;
     u64 period_ns = hz == 90 ? 1001000000ull / 90 : 1001000000ull / 120;
@@ -100,7 +102,19 @@ static void *vblank_thread(void *arg) {
       locked = synced;
       if (switches++ < 16)
         LOG("vblank: %s", locked ? "on the headset's refreshes" : "on the clock");
+      /* the headset stopped refreshing while in VR: say where the VR thread is, now and 3 s on */
+      if (!locked && g_vr.vr_active && switches < 16) {
+        vr2_say_where("the headset's refreshes stopped");
+        clock_since = now_us(), said_again = 0;
+      }
     }
+    if (!locked && clock_since && !said_again && now_us() - clock_since > 3000000) {
+      said_again = 1;
+      if (g_vr.vr_active)
+        vr2_say_where("still no refresh from the headset after 3 s");
+    }
+    if (locked)
+      clock_since = 0;
     if (synced) {
       last_sync = now_us();
       next_ns = last_sync * 1000;
@@ -745,6 +759,11 @@ s32 h_sceVideoOutGetResolutionStatus(s32 h, u32 *st) {
  * black headset. Such a queue is mapped on a free one instead; the game only sees the handle. */
 #define CQ_PIPES 7
 #define CQ_QUEUES 8
+/* the vqid each game queue got (0 none), so its unmap frees the place (cq_unmapped) */
+static s32 g_cq_vqid[CQ_PIPES][CQ_QUEUES];
+static void cq_unmapped(u32 vqid);
+/* set at VR start when the hand memory goes back to the game (vr2.c): VrHand never runs, its queue is free */
+volatile int g_cq_hands_off;
 static u8 g_cq_used[CQ_PIPES][CQ_QUEUES]; /* mapped by the game, where it asked or where it was moved */
 
 /* PS VR2's hardware queues: Hmd2's (pipe 1 queue 0), Videodec2's (pipe 2 queues 0-1) and, with hand
@@ -753,7 +772,7 @@ static u8 g_cq_used[CQ_PIPES][CQ_QUEUES]; /* mapped by the game, where it asked 
  * the hands (report 205: `gnm: MapComputeQueue(pipe 5, queue 0, ...)`, then `hand: submit on queue
  * 0x48 -> 0x8a6d0103`). The game gets another queue of the same pipe instead (cq_map). */
 static int cq_psvr2(u32 p, u32 q) {
-  return (p == 1 && q == 0) || (p == 2 && q < 2) || (p == 5 && q == 0 && tgovr_hdr.hands);
+  return (p == 1 && q == 0) || (p == 2 && q < 2) || (p == 5 && q == 0 && tgovr_hdr.hands && !g_cq_hands_off);
 }
 
 /* Once PS VR2's libraries are in the game the kernel refuses every new gen1 compute queue
@@ -822,10 +841,10 @@ void cq_spares_make(void) {
  * spare on pipe 6 for its pipe-5 camera tracker, the event it waited for never came and its main
  * thread waited in 10 ms rounds for ever (console 11-16: queue 909 timeouts / 10 s, Main in
  * WaitEqueue, 0 frames). Any free spare after that. */
-static int cq_lend(u32 pipe, void *ring, u32 dw, void *rptr) {
+static int cq_lend(u32 pipe, void *ring, u32 dw, void *rptr, int any) {
   if (!ring || !dw)
     return -1;
-  for (int pass = 0; pass < 2; pass++)
+  for (int pass = 0; pass < (any ? 2 : 1); pass++)
   for (int k = 0; k < CQ_SPARES; k++)
     if (g_cqs[k].vqid > 0 && (pass || g_cqs[k].pipe == pipe) &&
         !__atomic_exchange_n(&g_cqs[k].lent, 1, __ATOMIC_ACQ_REL)) {
@@ -899,42 +918,66 @@ s32 h_sceGnmDingDongForWorkload(u32 vqid, u32 next, u64 workload) {
 
 s32 h_sceGnmUnmapComputeQueue(u32 vqid) {
   int k = cq_lent(vqid);
-  if (k < 0)
-    return CALL_ORIG(s32(*)(u32), sceGnmUnmapComputeQueue, vqid);
+  if (k < 0) {
+    s32 rc = CALL_ORIG(s32(*)(u32), sceGnmUnmapComputeQueue, vqid);
+    if (rc >= 0)
+      cq_unmapped(vqid);
+    return rc;
+  }
   LOG("gnm: the game gave back lent queue %d (vqid 0x%x)", k, vqid);
   __atomic_store_n(&g_cqs[k].lent, 0, __ATOMIC_RELEASE); /* ours stays mapped for the next one */
   return 0;
 }
 
+static s32 cq_map_at(u32 p, u32 q, void *ring, u32 dw, void *rptr, u32 prio, int with_prio) {
+  return with_prio ? CALL_ORIG(s32(*)(u32, u32, void *, u32, void *, u32), sceGnmMapComputeQueueWithPriority, p, q,
+                               ring, dw, rptr, prio)
+                   : CALL_ORIG(s32(*)(u32, u32, void *, u32, void *), sceGnmMapComputeQueue, p, q, ring, dw, rptr);
+}
+
+/* A game's compute queue raises its own pipe's end-of-work event (sceGnmAddEqEvent compute 0-6), which the
+ * game waits on after each job, so a queue never leaves its pipe while the pipe has room: the request
+ * itself, else a free queue of the same pipe, else the spare of that pipe (cq_lend). Dreams 480 waited for
+ * ever on its third camera tracker (`MapComputeQueueWithPriority(pipe 5, ...): PS VR2 needs that queue,
+ * mapped on pipe 3 queue 1`, then `910 waits ... 910 timeouts`): the old order tried every other pipe
+ * before the pipe-5 spare that had just been given back. Only when the pipe has nothing left does a queue
+ * go to another pipe, and the log says its events won't come. */
 static s32 cq_map(const char *what, u32 pipe, u32 queue, void *ring, u32 dw, void *rptr, u32 prio,
                   int with_prio) {
-  u32 p = pipe, q = queue;
   s32 rc = -1;
-  /* The request first; if it's PS VR2's or taken, the free queues of the same pipe (its events stay
-   * the pipe's, see cq_lend), then any free queue, top down. */
-  for (int i = CQ_QUEUES + CQ_PIPES * CQ_QUEUES; i >= 0; i--) {
-    if (i < CQ_PIPES * CQ_QUEUES) {
-      p = (u32)i / CQ_QUEUES, q = (u32)i % CQ_QUEUES;
-      if (cq_psvr2(p, q) || g_cq_used[p][q])
-        continue;
-    } else if (i < CQ_QUEUES + CQ_PIPES * CQ_QUEUES) {
-      p = pipe, q = (u32)(i - CQ_PIPES * CQ_QUEUES);
-      if (pipe >= CQ_PIPES || cq_psvr2(p, q) || g_cq_used[p][q])
-        continue;
-    } else if (pipe < CQ_PIPES && queue < CQ_QUEUES && (cq_psvr2(pipe, queue) || g_cq_used[pipe][queue])) {
+  u32 p = pipe, q = queue;
+  int on_pipe = pipe < CQ_PIPES && queue < CQ_QUEUES;
+  if (!on_pipe || (!cq_psvr2(pipe, queue) && !g_cq_used[pipe][queue]))
+    rc = cq_map_at(pipe, queue, ring, dw, rptr, prio, with_prio);
+  for (int i = CQ_QUEUES - 1; rc < 0 && on_pipe && i >= 0; i--) {
+    q = (u32)i;
+    if (q == queue || cq_psvr2(p, q) || g_cq_used[p][q])
       continue;
-    }
-    rc = with_prio ? CALL_ORIG(s32(*)(u32, u32, void *, u32, void *, u32),
-                               sceGnmMapComputeQueueWithPriority, p, q, ring, dw, rptr, prio)
-                   : CALL_ORIG(s32(*)(u32, u32, void *, u32, void *), sceGnmMapComputeQueue, p, q,
-                               ring, dw, rptr);
-    if (rc >= 0 || i == CQ_QUEUES + CQ_PIPES * CQ_QUEUES)
-      break;
+    rc = cq_map_at(p, q, ring, dw, rptr, prio, with_prio);
   }
-  if (rc >= 0 && p < CQ_PIPES && q < CQ_QUEUES)
+  if (rc < 0 && on_pipe) {
+    int k = cq_lend(pipe, ring, dw, rptr, 0);
+    if (k >= 0) {
+      LOG("gnm: %s(pipe %u, queue %u, %u dwords): its pipe has no free queue: lent spare %d (pipe %u queue %u, "
+          "vqid 0x%x)", what, pipe, queue, dw, k, g_cqs[k].pipe, g_cqs[k].queue, g_cqs[k].vqid);
+      return g_cqs[k].vqid;
+    }
+  }
+  for (int i = CQ_PIPES * CQ_QUEUES - 1; rc < 0 && i >= 0; i--) {
+    p = (u32)i / CQ_QUEUES, q = (u32)i % CQ_QUEUES;
+    if (p == pipe || cq_psvr2(p, q) || g_cq_used[p][q])
+      continue;
+    rc = cq_map_at(p, q, ring, dw, rptr, prio, with_prio);
+    if (rc >= 0)
+      LOG("gnm: %s(pipe %u, queue %u): nothing left on pipe %u, mapped on pipe %u: the game's pipe-%u events "
+          "won't come from it", what, pipe, queue, pipe, p, pipe);
+  }
+  if (rc >= 0 && p < CQ_PIPES && q < CQ_QUEUES) {
     g_cq_used[p][q] = 1;
+    g_cq_vqid[p][q] = rc;
+  }
   if (rc < 0) {
-    int k = cq_lend(pipe, ring, dw, rptr);
+    int k = cq_lend(pipe, ring, dw, rptr, 1);
     if (k >= 0) {
       LOG("gnm: %s(pipe %u, queue %u, %u dwords) -> 0x%x, refused (PS VR2's libraries are in): "
           "lent spare %d (pipe %u queue %u, vqid 0x%x)", what, pipe, queue, dw, rc, k, g_cqs[k].pipe,
@@ -948,6 +991,17 @@ static s32 cq_map(const char *what, u32 pipe, u32 queue, void *ring, u32 dw, voi
     LOG("gnm: %s(pipe %u, queue %u, %u dwords): PS VR2 needs that queue, mapped on pipe %u queue %u "
         "-> 0x%x", what, pipe, queue, dw, p, q, rc);
   return rc;
+}
+
+/* The game unmapped one of its own queues: its place is free for the next map (Dreams maps and unmaps its
+ * camera tracker's queue each time the Moves come into use). */
+static void cq_unmapped(u32 vqid) {
+  for (u32 p = 0; p < CQ_PIPES; p++)
+    for (u32 q = 0; q < CQ_QUEUES; q++)
+      if (g_cq_vqid[p][q] == (s32)vqid && g_cq_used[p][q]) {
+        g_cq_used[p][q] = 0, g_cq_vqid[p][q] = 0;
+        return;
+      }
 }
 
 /* The GPU events a game waits on (compute pipes 0-6 end of work, graphics end of pipe): logged, so a

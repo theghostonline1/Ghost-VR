@@ -1,0 +1,64 @@
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index cd79286..6b8a352 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2452,6 +2452,51 @@ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsig
+ /* A UEVR game's community profile, which the app puts beside the program as uevr-profile: UEVR reads
+  * only %APPDATA%\UnrealVRMod\<program>, inside the prefix. Copied once per file, so what the player
+  * changes in UEVR's menu stays. */
++/* A key every Windows PC of the kind the game expects has, put into the prefix's registry file (user.reg) when
++ * the key is missing. Wine's server reads the file when it starts, after this. Prefixes are copied from the
++ * kit once, at a game's first start, so a key a later release adds reaches older prefixes only this way.
++ * 1 when added, 0 when it was there, -1 when the file can't be read or written. */
++static int tile_reg_ensure(const char *prefix, const char *file, const char *key, const char *values)
++{
++    char path[PATH_MAX], header[256], line[1024];
++    size_t length;
++    int found = 0;
++    FILE *f;
++
++    snprintf(path, sizeof(path), "%s/%s", prefix, file);
++    snprintf(header, sizeof(header), "[%s]", key);
++    length = strlen(header);
++    if (!(f = fopen(path, "r"))) return -1;
++    while (!found && fgets(line, sizeof(line), f))
++        found = !strncmp(line, header, length) && (line[length] == ' ' || line[length] == '\n' || line[length] == '\r');
++    fclose(f);
++    if (found) return 0;
++    if (!(f = fopen(path, "a"))) return -1;
++    const long long now = (long long)time(NULL);
++    fprintf(f, "\n%s %lld\n#time=%llx\n%s\n", header, now, (unsigned long long)(now + 11644473600ll) * 10000000ull, values);
++    return fclose(f) == 0 ? 1 : -1;
++}
++
++/* What every game's prefix needs whatever kit made it:
++ * - Wine's own media sources (mfsrcsnk, on winedmo.dll, which Ghost VR builds with FFmpeg) instead of
++ *   GStreamer, which the console doesn't have: with the default, every Media Foundation movie went to
++ *   {317df618-...} and failed (Space Channel 5 444/456 froze on its tutorial video).
++ * - Steam installed and not running, as on a PC with Steam: a program that reads Steam's keys (DAVIGO 473's
++ *   loader stopped on "RegOpenKeyExW failed ... 2") finds them. */
++static void tile_registry(const char *prefix)
++{
++    const int media = tile_reg_ensure(prefix, "user.reg", "Software\\\\Wine\\\\MediaFoundation",
++                                      "\"DisableGstByteStreamHandler\"=dword:00000001");
++    const int steam = tile_reg_ensure(prefix, "user.reg", "Software\\\\Valve\\\\Steam",
++                                      "\"Language\"=\"english\"\n"
++                                      "\"SteamExe\"=\"c:/program files (x86)/steam/steam.exe\"\n"
++                                      "\"SteamPath\"=\"c:/program files (x86)/steam\"");
++    const int active = tile_reg_ensure(prefix, "user.reg", "Software\\\\Valve\\\\Steam\\\\ActiveProcess",
++                                       "\"pid\"=dword:00000000\n\"ActiveUser\"=dword:00000000");
++    PS5LOG_LOG("PW_WINE64 tile registry: media=%d steam=%d active=%d (1 added, 0 there, -1 failed)", media, steam,
++               active);
++}
++
+ static int tile_uevr_profile(const char *dir, const char *prefix, unsigned *copied)
+ {
+     char src[PATH_MAX], dst[PATH_MAX], home[sizeof(entry.exe)], stem[sizeof(entry.exe)];
+@@ -2549,6 +2594,7 @@ static void tile_setup(void)
+     }
+     snprintf(src, sizeof(src), "%s/pcvr/prefix-update", tile_kit);
+     if (stat(src, &st) == 0 && tile_copy_tree(src, dst, 0, &prefix_copied, NULL) != 0) status = -1;
++    tile_registry(dst);
+     if (tile_uevr_profile(dir, dst, &prefix_copied) != 0) status = -1;
+     snprintf(src, sizeof(src), "%s/pcvr/ps5xr.ini", tile_kit);
+     if (tile_copy_file(src, PW_WINE64_ROOT_DATA "/ps5xr.ini", 1) < 0) status = -1;

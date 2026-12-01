@@ -34,6 +34,10 @@ else
     [[ ! -f $root/native/pw_helper_child.c ]] || git -C "$root" apply "$here/patches/0003-steam-online.patch"
     # our own emulator's saves (GSE Saves) never keep the game's own Steam API (Half-Life: Alyx 470/471)
     git -C "$root" apply "$here/patches/0004-steam-own-saves.patch"
+    # what every prefix needs whatever kit made it: Wine's own media sources (winedmo), Steam's keys (round 486)
+    git -C "$root" apply "$here/patches/0005-prefix-registry.patch"
+    # every steam_api64.dll in the game's folder gets the emulator, Unreal's Engine/.../Steamworks copy too (round 486)
+    git -C "$root" apply "$here/patches/0006-steam-api-every-copy.patch"
 fi
 foundation=$pcvr/refs/boilerplate-9c0b994
 export PS5_PAYLOAD_SDK=$pcvr/refs/sdk/ps5-payload-sdk
@@ -87,6 +91,16 @@ objects+=("$build/ps5log.o" "$build/ps5log_ps5_net.o" ${PW_EXTRA_OBJECTS:-})
 "${cc[@]}" -std=c11 -O2 -fPIC -c "$root/native/stubs/libSceAgcDriver.c" -o "$build/agc-driver-import.o"
 "$sdk/bin/prospero-lld" --shared -soname libSceAgcDriver.prx \
     -o "$build/import-stubs/libSceAgcDriver.so" "$build/agc-driver-import.o"
+# The microphone (kit029+ native/pw_audio_in_ps5.c): the payload SDK has no libSceAudioIn stub, so the revision's
+# own facade names its imports, linked --no-as-needed as its build_native.sh does (weak references alone are dropped).
+audio_in_link=() audio_in_stub=()
+if [[ -f $root/native/stubs/libSceAudioIn.c ]]; then
+    "${cc[@]}" -std=c11 -O2 -fPIC -c "$root/native/stubs/libSceAudioIn.c" -o "$build/audio-in-import.o"
+    "$sdk/bin/prospero-lld" --shared -soname libSceAudioIn.prx \
+        -o "$build/import-stubs/libSceAudioIn.so" "$build/audio-in-import.o"
+    audio_in_link=(--no-as-needed "$build/import-stubs/libSceAudioIn.so")
+    audio_in_stub=(--stub "$build/import-stubs/libSceAudioIn.so")
+fi
 
 # lld binds each import to the first library that defines it, and the SDK's
 # other libkernel stubs (libkernel_stub_weak.so is soname libkernel_web.sprx,
@@ -100,10 +114,11 @@ done
 "$sdk/bin/prospero-lld" -T "$layout" --eh-frame-hdr -e _start \
     -o "$build/llvm-pie.elf" "$build/app_crt.o" "${objects[@]}" \
     --as-needed "${sdk_libs[@]}" "$build/import-stubs/libSceAgc.so" \
-    "$build/import-stubs/libSceAgcDriver.so"
+    "$build/import-stubs/libSceAgcDriver.so" ${audio_in_link[@]+"${audio_in_link[@]}"}
 "$tool" link --in "$build/llvm-pie.elf" --out "$build/eboot.elf" \
     --stub-dir "$sdk/target/lib" --module-sdk 0x02000009 \
     --stub "$build/import-stubs/libSceAgc.so" --stub "$build/import-stubs/libSceAgcDriver.so" \
+    ${audio_in_stub[@]+"${audio_in_stub[@]}"} \
     --companion-sdk 0x08050001 --file-name eboot.elf
 "$tool" self --sign --in "$build/eboot.elf" --out "$out/eboot.bin" --magic 0x1D3D154F
 # The local process of a profile's [helper] (prospero-win native/pw_helper_child.c), as the revision's own

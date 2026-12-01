@@ -24,7 +24,7 @@ import {launch} from '../data/launch.js';
 import {isFavourite, note, prefs, setPref, subscribe, toggleFavourite, isSwapped, toggleSwapped, sentReports, rememberReport, forgetReport} from '../data/state.js';
 import {handsOn, setHands, writeGameProfiles} from '../data/tgovr.js';
 import {modSetFor, modState, setMods} from '../data/titlemods.js';
-import {ASTRO_EXTRAS, ASTRO_ID, ASTRO_OPTIONS, SHARPEN, SMOOTH, nextTitleSetting, settingLabel, titleSetting} from '../data/titlesettings.js';
+import {ASTRO_EXTRAS, ASTRO_ID, ASTRO_OPTIONS, HAND_ANGLE, SHARPEN, SMOOTH, nextTitleSetting, settingLabel, titleSetting} from '../data/titlesettings.js';
 import {steamState, subscribeSteam} from '../data/steam.js';
 import {metaState, subscribeMeta} from '../data/meta.js';
 import {sendWorks, sentWorks, subscribeWorks} from '../data/works.js';
@@ -726,7 +726,7 @@ export function GameScreen({params, hide, covered}) {
   }
   // The eye pictures' filter for every PS VR game (TGOVR filter.c, from AstroBotVR2): off unless set here.
   if (info && !job && game.t === 'psvr' && info.id) {
-    for (const [setting, key] of [[SHARPEN, 'sharpen'], [SMOOTH, 'smooth']]) {
+    for (const [setting, key] of [[SHARPEN, 'sharpen'], [SMOOTH, 'smooth'], [HAND_ANGLE, 'handangle']]) {
       const value = settingTick >= 0 ? titleSetting(info.id, setting) : null;
       buttons.push(<Button key={key} focusKey={`act-${key}`} icon="picture" label={settingLabel(setting, value)} lit={value ? type.color : null}
         onPress={() => {

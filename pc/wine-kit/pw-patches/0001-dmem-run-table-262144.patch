@@ -1,0 +1,19 @@
+Ghost VR: the direct-memory run table holds 262144 runs, not 32768.
+
+pw_wine_dmem keeps one entry per run of direct memory Wine has committed. A game
+that commits in many small pieces fills 32768 while most memory is still free and
+every commit after that fails: Half-Life: Alyx filled it at 1.7 GB, then its shader
+reflection and the game failed out of memory. Kits to 0.28 got the bigger table
+from pc/vrtitle/patch_ntdll_runs.py, a binary patch that finds no room left in
+kit 0.36's text segment; the build now makes it (6 MB of the title's bss).
+--- a/wine/ps5/pw_wine_dmem_ps5.c
++++ b/wine/ps5/pw_wine_dmem_ps5.c
+@@ -41,7 +41,7 @@
+     MEMORY_TYPE = 0x0c,       /* as ps5-xash3d's heap */
+     CPU_READ_WRITE = 0x03,
+     CPU_GPU_READ_WRITE = 0xf2,  /* what ps5-xash3d's heap maps with */
+-    RUNS = 32768,
++    RUNS = 262144,
+ };
+ 
+ /* WINE_PS5_WAIT_WATCHDOG: a direct-memory call slower than 50 ms is

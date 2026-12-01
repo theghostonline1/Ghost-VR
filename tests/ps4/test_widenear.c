@@ -147,6 +147,25 @@ int main(void) {
     EXPECT("near cell stays in the eye's near quarter",
            u0 >= (e ? 0.25f : 0.0f) - 1e-3f && u1 <= (e ? 0.5f : 0.25f) + 1e-3f && v0 >= -1e-3f && v1 <= 0.5f + 1e-3f);
   }
+  /* Minecraft 469: Start2dVr's screen layer is a 2D MSAA texture (`L base 0x400234880000 1920x1080 dfmt 10
+   * nfmt 0 tile 10 type 14`): read with image_load.2d it composed black; sampled (the mirror's read) it shows */
+  {
+    static struct vr_frame m;
+    m.nlayers = 1;
+    m.layer[0].kind = LAYER_SCREEN;
+    tsharp(m.layer[0].tsharp[0], 0x400234880000ull, 1920, 1080);
+    m.layer[0].tsharp[0][3] = (m.layer[0].tsharp[0][3] & 0x0fffffffu) | (14u << 28);
+    memcpy(m.layer[0].tsharp[1], m.layer[0].tsharp[0], 32);
+    struct cc_layer cl;
+    layer_consts(&cl, &m, 0, 0);
+    EXPECT("469: a 2D MSAA screen layer is sampled (filter 0), not loaded", cl.filter == 0);
+    m.layer[0].tsharp[0][3] = (m.layer[0].tsharp[0][3] & 0x0fffffffu) | (15u << 28);
+    layer_consts(&cl, &m, 0, 0);
+    EXPECT("an array of 2D MSAA textures (type 15) too", cl.filter == 0);
+    m.layer[0].tsharp[0][3] = (m.layer[0].tsharp[0][3] & 0x0fffffffu) | (9u << 28);
+    layer_consts(&cl, &m, 0, 0);
+    EXPECT("a plain 2D layer keeps the frame's upscale", cl.filter == g_c.filter && g_c.filter != 0);
+  }
   printf(fails ? "test_widenear: %d failed\n" : "test_widenear: all passed\n", fails);
   return fails != 0;
 }

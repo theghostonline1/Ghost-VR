@@ -357,6 +357,20 @@ static int keep_give(void) {
   return 1;
 }
 
+/* The hand tracking hold, the last thing the game can get back: RE7 EU 484 asked for all of its told memory
+ * in one block (3723264 KB), the PS VR2 hold came back and the block still didn't fit beside the 64 MB hand
+ * hold, then the game wrote into memory it never got (SIGSEGV in libc's memset). Hand tracking stays off for
+ * the run (its start then finds no memory), and VrHand's queue is the game's (system.c). */
+static int hand_give(void) {
+  if (!g_res.hand_keep)
+    return 0;
+  LOG("mem: the %lu MB held for hand tracking goes to the game (it needs the whole range): hand tracking is "
+      "off for this run -> 0x%x", HAND_HOLD >> 20, sceKernelReleaseDirectMemory(g_res.hand_keep, HAND_HOLD));
+  g_res.hand_keep = 0;
+  g_cq_hands_off = 1;
+  return 1;
+}
+
 /* A request that fails as invalid fails on any console, and no room makes it work: RESIDENT EVIL 7 (report 326) asked
  * for 0 KB (0x80020016, EINVAL), and the room-making below gave 96 MB of the reserve to the spare and the PS VR2 hold
  * to the game for it; the game then took that room and PS VR2 found 4 MB ("no room for PS VR2, the game is left
@@ -364,12 +378,18 @@ static int keep_give(void) {
 #define DMEM_EINVAL ((int)0x80020016)
 static int dmem_room_helps(int rc, size_t len) { return len != 0 && rc != DMEM_EINVAL; }
 
-/* the size a game is told for its direct memory */
+/* The size a game is told for its direct memory: what it can get. With the reserve in the extra segment the
+ * PS VR2 hold (and the hand tracking hold) sit at the top of the game's own range until VR starts, memory a
+ * PS4 never took from a game: PS VR's libraries had system memory of their own. Told the whole range, RE7
+ * (484, 485, 460) sized its last block from it and either crashed beside the holds or took the PS VR2 hold
+ * and left 4 MB ("no room for PS VR2"). So the holds are left out of the size, as long as they are held. */
 static size_t told_of(size_t real) {
   if (g_res.size && !g_res.hidden && real > g_res.size + RESERVE_HIDE)
     return reserve_reported();
-  if (g_res.hidden && g_res.took_back)
-    return real - RESERVE_HIDE;
+  if (g_res.hidden) {
+    size_t held = (g_res.keep ? RESERVE_HIDE : 0) + (g_res.hand_keep ? HAND_HOLD : 0);
+    return real > held ? real - held : real;
+  }
   return real;
 }
 
@@ -439,8 +459,18 @@ int h_sceKernelAllocateDirectMemory(s64 start, s64 end, size_t len, size_t align
               "(%lu MB of the reserve added to it, %lu MB left, %lu KB there in all) -> 0x%x at 0x%lx", len >> 10, start, end,
               type, align,
               (g_res.given - given0) >> 20, g_res.size >> 20, spilled >> 10, rc, rc == 0 && phys ? *phys : 0);
-    if (rc != 0 && keep_give())
+    int gave = 0;
+    if (rc != 0 && keep_give()) {
+      gave = 1;
       rc = CALL_ORIG(fn, sceKernelAllocateDirectMemory, start, end, len, align, type, phys);
+    }
+    if (rc != 0 && hand_give()) {
+      gave = 1;
+      rc = CALL_ORIG(fn, sceKernelAllocateDirectMemory, start, end, len, align, type, phys);
+    }
+    if (gave)
+      LOG("mem: the game's %lu KB allocation with the holds given back -> 0x%x at 0x%lx", len >> 10, rc,
+          rc == 0 && phys ? *phys : 0);
     return rc;
   }
   size_t given0 = g_res.given;
@@ -1270,6 +1300,21 @@ static void stats_line(u64 now) {
   t0 = now, r0 = r, s0 = s, a0 = a, h0 = g_stat.handed, e0 = g_stat.err, q0 = g_stat.qfull;
 }
 
+/* Where the VR thread is and since when, for the vblank thread when the headset's refreshes stop: Déraciné
+ * (459, 486, 380) froze 9 s after its TV mirror started with `vblank: on the clock` and no "no frame from the
+ * game" line, so this thread was stuck inside a call, and the log couldn't say which. */
+volatile const char *g_vr_at = "starting";
+volatile u64 g_vr_at_us;
+#define VR_AT(what) (g_vr_at = (what), g_vr_at_us = sceKernelGetProcessTime())
+
+void vr2_say_where(const char *why) {
+  u64 have = 0, want = 0, now = sceKernelGetProcessTime();
+  gen1_label(&have, &want);
+  LOG("vr2: %s: the VR thread is in %s for %lu ms; Hmd2's queue label 0x%lx, waited for 0x%lx", why,
+      (const char *)g_vr_at, g_vr_at_us && now > g_vr_at_us ? (unsigned long)((now - g_vr_at_us) / 1000) : 0ul,
+      (unsigned long)have, (unsigned long)want);
+}
+
 static int submit_frame(u64 frame, int b, const struct vr_frame *f, const struct eye_window w[2],
                         u32 tw[2], u32 th[2], int world_locked) {
   static u8 lps[2][0x148] __attribute__((aligned(16)));
@@ -1280,6 +1325,7 @@ static int submit_frame(u64 frame, int b, const struct vr_frame *f, const struct
     s32 count, pad;
     void *ext;
   } param = {lps, lens ? 2 : 1, 0, 0};
+  VR_AT("sceHmd2ReprojectionBeginFrame");
   int rc = sceHmd2ReprojectionBeginFrame(frame);
   for (int tries = 0; rc == VR_QUEUE_FULL && tries < 40; tries++) {
     g_stat.qfull++;
@@ -1331,6 +1377,7 @@ static int submit_frame(u64 frame, int b, const struct vr_frame *f, const struct
     m[0x9c] = 1;
     o[0xa0 / 4] = o[0xa4 / 4] = o[0xa8 / 4] = o[0xac / 4] = n;
   }
+  VR_AT("sceHmd2ReprojectionSetParam");
   int r1 = sceHmd2ReprojectionSetParam((u32)b, frame, &param, 0);
   if (r1 && lens) {
     LOG("vr2: frame %lu: Hmd2 refused the lens view layer (0x%x): pictures go without", frame, r1);
@@ -1338,7 +1385,9 @@ static int submit_frame(u64 frame, int b, const struct vr_frame *f, const struct
     param.count = 1;
     r1 = sceHmd2ReprojectionSetParam((u32)b, frame, &param, 0);
   }
+  VR_AT("sceVideoOutSubmitFlip");
   int r2 = sceVideoOutSubmitFlip(g_vh, b, 2, (s64)frame);
+  VR_AT("the wait for the game's next frame");
   static u32 errors;
   if ((rc || r1 || r2) && errors++ < 20)
     LOG("vr2: frame %lu: begin 0x%x, set 0x%x, flip 0x%x", frame, rc, r1, r2);
@@ -1471,11 +1520,14 @@ static void game_loop(void) {
       sceKernelUsleep(100000);
       continue;
     }
+    VR_AT("pacing");
     if (g_vr_mode)
       pace(now);
     if (tsharp_width(f.layer[0].tsharp[0]) < 64)
       continue; /* a 1x1 black "paused" picture: the headset keeps the last frame */
+    VR_AT("the wait for the game's GPU work (its frame label)");
     wait_label(&f);
+    VR_AT("the eye pictures' filter");
     { /* the eye pictures' filter (sharpen, FXAA: the game's page; filter.c), the part of them drawn */
       u32 vw = 0, vh = 0;
       for (int e = 0; e < 2; e++) {
@@ -1511,8 +1563,10 @@ static void game_loop(void) {
         compose_windows(&f, t, win);
         static u32 nb;
         LOG_FIRST(nb, 1, "vr2: no GPU queue yet: a blank frame first");
-      } else if (compose_frame(&f, t, win) != 0) {
-        continue;
+      } else {
+        VR_AT("compose");
+        if (compose_frame(&f, t, win) != 0)
+          continue;
       }
       b = COPY_FIRST + (int)g_copy.cur;
       g_copy.cur = (g_copy.cur + 1) % NCOPY;
@@ -1544,6 +1598,7 @@ static void *vr2_thread(void *arg) {
     LOG("mem: the %lu MB held for hand tracking goes to the game (no light-bar controller) -> 0x%x",
         HAND_HOLD >> 20, sceKernelReleaseDirectMemory(g_res.hand_keep, HAND_HOLD));
     g_res.hand_keep = 0;
+    g_cq_hands_off = 1; /* VrHand won't run: its queue (pipe 5 queue 0) is the game's (system.c cq_psvr2) */
   }
   s64 fs = 0;
   size_t free_sz = 0;

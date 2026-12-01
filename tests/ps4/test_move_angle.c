@@ -34,6 +34,20 @@ int main(void) {
   const float yaw[4] = {0, sinf((float)M_PI / 4), 0, cosf((float)M_PI / 4)};
   aim_of(yaw, aim);
   EXPECT("facing another way it still rises, and keeps its heading", near(aim[1], sinf(32 * (float)M_PI / 180)) && near(aim[0], -cosf(32 * (float)M_PI / 180)) && near(aim[2], 0));
+  /* the player's angle for one game (handangle.txt, Creed 477: gloves 5-8 degrees low): the payload's quaternion
+   * (sin, 0, 0, cos of half the angle) turns a level controller's aim up by exactly that many degrees, about the
+   * controller's own x, whatever way it faces */
+  {
+    const float deg = 8, half = deg * (float)M_PI / 360;
+    const float tilt[4] = {sinf(half), 0, 0, cosf(half)}, forward[3] = {0, 0, -1};
+    float q[4], v[3];
+    qmul(level, tilt, q);
+    qrot(q, forward, v);
+    EXPECT("handangle 8: a level controller aims 8 degrees up", near(v[1], sinf(8 * (float)M_PI / 180)) && near(v[2], -cosf(8 * (float)M_PI / 180)));
+    qmul(yaw, tilt, q);
+    qrot(q, forward, v);
+    EXPECT("handangle 8: facing another way, 8 degrees up on its own heading", near(v[1], sinf(8 * (float)M_PI / 180)) && near(v[0], -cosf(8 * (float)M_PI / 180)));
+  }
   printf(fails ? "move angle: %d FAILED\n" : "move angle: all passed\n", fails);
   return fails != 0;
 }

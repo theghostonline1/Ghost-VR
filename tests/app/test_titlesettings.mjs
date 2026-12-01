@@ -51,6 +51,12 @@ files.set('/data/tgovr/titles/CUSA12392/aniso.txt', '\n12\n');
 const aniso = m.ASTRO_OPTIONS.find(o => o.file === 'aniso.txt');
 expect('a file with a value the page doesn\'t offer reads as the default', m.titleSetting(m.ASTRO_ID, aniso) === null);
 expect('every option names a file astrobot.c reads', m.ASTRO_OPTIONS.every(o => readFileSync(join(here, '../../ps4/payload/astrobot.c'), 'utf8').includes(o.file)));
+// the Move hand angle the player sets (Creed 477): handangle.txt in degrees, as the payload's move_settings reads it
+expect('Move hand angle: the game\'s own by default', m.settingLabel(m.HAND_ANGLE, m.titleSetting('CUSA12801', m.HAND_ANGLE)) === 'Move hand angle: as the game has it');
+m.nextTitleSetting('CUSA12801', m.HAND_ANGLE); m.nextTitleSetting('CUSA12801', m.HAND_ANGLE);
+expect('Move hand angle 8 degrees up: handangle.txt 8, read by the payload\'s move_settings',
+  files.get('/data/tgovr/titles/CUSA12801/handangle.txt') === '8\n' && m.settingLabel(m.HAND_ANGLE, '8') === 'Move hand angle: 8° up'
+  && readFileSync(join(here, '../../ps4/payload/main.c'), 'utf8').includes('"handangle.txt"'));
 const before = files.size;
 expect('off the console (the preview): kept in memory, no file written', m.titleSetting('PREVIEW1', m.SHARPEN, null) === null
   && m.setTitleSetting('PREVIEW1', m.SHARPEN, '1', null) === '1' && m.titleSetting('PREVIEW1', m.SHARPEN, null) === '1' && files.size === before);

@@ -27,7 +27,7 @@ mkdirSync(stubs);
 writeFileSync(join(stubs, 'core.mjs'), 'export const FileSystem = globalThis.__gvFs, Http = {}, DeviceInfo = {get: () => ({firmware: "13.60", model: "CFI-1216A"})};');
 writeFileSync(join(stubs, 'console.mjs'), 'export const ON_CONSOLE = false, installInfo = game => globalThis.__gvInstalled[game.k] || null;');
 writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = async () => ({});');
-writeFileSync(join(stubs, 'state.mjs'), "export const note = () => {}; export const DATA_DIR = '/data/ghostvr';");
+writeFileSync(join(stubs, 'state.mjs'), "export const note = () => {}, rotateAppLog = () => {}; export const DATA_DIR = '/data/ghostvr';");
 writeFileSync(join(stubs, 'works.mjs'), "export const consoleId = () => '0'.repeat(32);");
 const url = name => pathToFileURL(join(stubs, name)).href;
 const code = readFileSync(join(source, 'reports.js'), 'utf8')
@@ -82,6 +82,11 @@ put('data/prospero-win/prefixes/fake79002/drive_c/users/prospero/AppData/Roaming
 put('data/prospero-win/prefixes/fake79002/drive_c/users/prospero/AppData/Local/Lab/Saved/Logs/Lab.log', 'unreal says hi');
 put('data/ghostvr/runtime/kit012/pcvr/ps5xr.ini', 'eye_scale = 1.0');
 put('data/ghostvr/runtime/kit012/.ghostvr-runtime', 'v0.9.0-beta');
+// How the tile's runs ended (TGOVR's payload, tile_ends.c) and what the runtime learned and was told
+put('data/ghostvr/ends/FAKE79002.txt', '== FAKE79002 pid 300 ended 2026-11-30T20:00:00Z\nended: closed by the system (Kill App, no crash)\n');
+put('data/prospero-win/ps5xr-probe.txt', 'TheLab 2776x2866 ok');
+put('data/ghostvr/dxvk.conf', 'dxgi.maxDeviceMemory = 4096');
+put('data/prospero-win/profiles/fake79002.profile', '[debug]\nenv = PW_VR_AUDIO=tv');
 put('data/tgovr/agent.log', 'x\ntgovr: firmware 13.60\ntgovr: resident, agent 1 bytes\nPS VR game: ASTRO BOT (CUSA12392, version 01.00)\nframes\nPS VR game: Moss (CUSA09760, version 01.00)\nmore\n');
 
 let failed = 0;
@@ -104,6 +109,9 @@ expect('PC: a long log keeps its start and its end', refw.startsWith('found TDB 
   && refw.includes('the middle left out') && refw.length <= 256 * 1024 + 64);
 expect('PC: the kernel\'s newest crash for the tile', lab.logs?.['kernel.txt']?.includes('0xa002030a'));
 expect('PC: every log name the server takes', Object.keys(lab.logs || {}).every(name => /^[\w.-]{1,40}$/.test(name)));
+expect('PC: how the tile\'s last runs ended (ends.txt)', lab.logs?.['ends.txt']?.includes('ended: closed by the system'));
+expect('PC: the size learner\'s record, dxvk.conf and the tile\'s profile', lab.logs?.['ps5xr-probe.txt'] === 'TheLab 2776x2866 ok'
+  && lab.logs['dxvk.conf']?.includes('maxDeviceMemory') && lab.logs['profile.txt']?.includes('PW_VR_AUDIO'));
 globalThis.__gvInstalled['steam:2'] = {tile: 'FAKE79003'};
 const boot = collectLogs({k: 'steam:2', t: 'openvr'}).logs?.['session.log'] || '';
 expect('PC: a run from the last boot left out', boot.includes('stats new') && !boot.includes('last boot'));

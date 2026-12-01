@@ -112,7 +112,25 @@ def main():
     shutil.copy(os.path.join(WXR, 'out-pe', 'wineopenxr.dll'), os.path.join(lib, 'x86_64-windows', 'wineopenxr.dll'))
     shutil.copy(os.path.join(WXR, 'out-unix', 'wineopenxr.prx'), os.path.join(lib, 'x86_64-unix', 'wineopenxr.prx'))
     if a.runtime:
-        # A direct-memory run table that a large game does not fill (patch_ntdll_runs.py).
+        # Ghost VR's own builds of Wine modules over the kit's: pc/wine-kit/build.sh (on the box, prospero-win's
+        # own build at the pin plus our patches: ntdll with a run table of 262144 and TLS for the hosted drivers'
+        # threads, user32's dialogs told to the player, wineserver's mapped files parked) and pc/winedmo
+        # (Media Foundation movies on FFmpeg). Each is checked against the kit's own module first (verify).
+        overlay = [(os.path.join(PCVR, 'wine-kit', 'out', where), arch, name)
+                   for where, arch, names in (('unix', 'x86_64-unix', ('ntdll.prx', 'wineserver.prx')),
+                                              ('x86_64-windows', 'x86_64-windows', ('ntdll.dll', 'user32.dll')),
+                                              ('i386-windows', 'i386-windows', ('ntdll.dll', 'user32.dll')))
+                   for name in names]
+        overlay.append((os.path.join(PCVR, 'winedmo', 'out'), 'x86_64-windows', 'winedmo.dll'))
+        for folder, arch, name in overlay:
+            src = os.path.join(folder, name)
+            if os.path.exists(src):
+                shutil.copy(src, os.path.join(lib, arch, name))
+                print('runtime: Ghost VR\'s', arch + '/' + name)
+            elif os.environ.get('GVR_REQUIRE_OVERLAY'):
+                sys.exit('runtime: %s is missing (pc/wine-kit/build.sh build, pc/winedmo/build.sh)' % src)
+        # A direct-memory run table that a large game does not fill (patch_ntdll_runs.py; our ntdll.prx above
+        # has it built in and is left as it is).
         subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'patch_ntdll_runs.py'),
                         os.path.join(lib, 'x86_64-unix', 'ntdll.prx'), TOOL], check=True)
         # An ending thread leaves the in-process server's table of 1024 (patch_ntdll_unregister.py). The

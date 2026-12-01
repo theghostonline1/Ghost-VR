@@ -17,6 +17,20 @@ export function note(text) {
   }
 }
 
+/** app.log stays under 2 MB: at the app's start a bigger one becomes app.log.1 (the older copy goes). The
+ * app, gv_bridge's sense lines and the start-up checks all append to it, and nothing ever trimmed it. */
+export function rotateAppLog() {
+  try {
+    const path = `${DATA_DIR}/app.log`;
+    if ((FileSystem.stat(path)?.size ?? 0) < 2 * 1024 * 1024) return;
+    try { FileSystem.remove(`${path}.1`); } catch {}
+    FileSystem.rename(path, `${path}.1`);
+    note('app.log: the older lines are in app.log.1');
+  } catch {
+    // never worth stopping for
+  }
+}
+
 const DEFAULTS = {
   favourites: [],
   recent: [],          // game keys, newest first

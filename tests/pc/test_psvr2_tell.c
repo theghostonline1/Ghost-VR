@@ -19,6 +19,8 @@
 typedef struct { uint64_t size, align; } SizeAlign;
 static const char *fault = "ok";
 static int told;
+/* the tracker's lifetime as the console saw it (psvr2_shutdown must undo what a start brought up) */
+static int tracker_inits, tracker_finals, tracker_regs, tracker_unregs;
 static char last_told[3075];
 
 /* ---- the headset's libraries: every function answers, the faulted one with an error ---- */
@@ -30,6 +32,10 @@ static void answer(const char *name, void *ret, size_t size)
         return;
     }
     int rc = 0;
+    if (!strcmp(name, "sceVrTracker2Initialize") && strcmp(fault, "tracker")) tracker_inits++;
+    if (!strcmp(name, "sceVrTracker2Finalize")) tracker_finals++;
+    if (!strcmp(name, "sceVrTracker2RegisterDevice")) tracker_regs++;
+    if (!strcmp(name, "sceVrTracker2UnregisterDevice")) tracker_unregs++;
     if (!strcmp(name, "sceHmd2Initialize") && !strcmp(fault, "init")) rc = (int)0x80d10001;
     if (!strcmp(name, "sceHmd2Open")) rc = !strcmp(fault, "open") ? (int)0x80d10003 : 7;
     if (!strcmp(name, "sceVrTracker2Initialize") && !strcmp(fault, "tracker")) rc = (int)0x80d20004;
@@ -153,8 +159,45 @@ static const struct { const char *fault, *want; } kCases[] = {
     {"reg", "PS VR2 didn't start (sceVideoOutRegisterBuffers2 0x80290002). Start the game again"},
 };
 
+/* The tracker's end, three ways: a start that stopped at reprojection (the tracker was up), a full start,
+ * and a process that exits with the headset still up and no shutdown call (the title's exit paths that
+ * never reached one). Each must leave every Initialize finalized and every RegisterDevice unregistered. */
+static void exit_check(void)
+{
+    const int ok = tracker_inits == 1 && tracker_finals == 1 && tracker_regs >= 1 && tracker_unregs == 1;
+    printf("case exit: tracker %d init %d final, %d reg %d unreg at exit: %s\n", tracker_inits, tracker_finals,
+           tracker_regs, tracker_unregs, ok ? "ok" : "FAIL");
+    fflush(stdout);
+    _exit(ok ? 0 : 1);
+}
+
+static int run_down(const char *which)
+{
+    static uint8_t eyes[3][2 * 64 * 64 * 4] __attribute__((aligned(256)));
+    void *bufs[3] = {eyes[0], eyes[1], eyes[2]};
+    if (!strcmp(which, "exit")) {
+        fault = "ok";
+        atexit(exit_check); /* made first, so it runs after PS5XR's own exit handler */
+        psvr2_init();
+        psvr2_init_output();
+        if (psvr2_output_start(64, 64, bufs, 3, PSVR2_MODE_90) == 0) { /* exit with the headset up */ }
+        exit(0);
+    }
+    fault = !strcmp(which, "reproj-down") ? "reproj" : "ok";
+    psvr2_init();
+    const int out = psvr2_init_output();
+    if (out == 0 && psvr2_output_start(64, 64, bufs, 3, PSVR2_MODE_90) == 0) psvr2_output_stop();
+    psvr2_shutdown();
+    psvr2_shutdown(); /* twice: the exit handler calls it again */
+    const int ok = tracker_inits == 1 && tracker_finals == 1 && tracker_regs == 1 && tracker_unregs == 1;
+    printf("case %s: output init %d; tracker %d init %d final, %d reg %d unreg: %s\n", which, out, tracker_inits,
+           tracker_finals, tracker_regs, tracker_unregs, ok ? "ok" : "FAIL");
+    return ok ? 0 : 1;
+}
+
 static int run_case(const char *which)
 {
+    if (strstr(which, "-down") || !strcmp(which, "exit")) return run_down(which);
     fault = which;
     const char *want = NULL;
     for (size_t i = 0; i < sizeof kCases / sizeof *kCases; i++)
@@ -188,6 +231,19 @@ int main(int argc, char **argv)
         if (pid == 0) {
             freopen("/dev/null", "w", stderr);
             execl(argv[0], argv[0], kCases[i].fault, (char *)NULL);
+            _exit(127);
+        }
+        int status = 0;
+        waitpid(pid, &status, 0);
+        if (!WIFEXITED(status) || WEXITSTATUS(status)) fail = 1;
+    }
+    static const char *downs[] = {"reproj-down", "ok-down", "exit"};
+    for (size_t i = 0; i < sizeof downs / sizeof *downs; i++) {
+        fflush(stdout);
+        const pid_t pid = fork();
+        if (pid == 0) {
+            freopen("/dev/null", "w", stderr);
+            execl(argv[0], argv[0], downs[i], (char *)NULL);
             _exit(127);
         }
         int status = 0;

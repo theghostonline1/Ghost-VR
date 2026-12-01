@@ -131,6 +131,13 @@ static u8 g_op_seen[256];
 static u8 g_last_ops[48];
 static u32 g_last_nops, g_last_ndw;
 
+/* Hmd2's queue: the label its last pass writes and the value waited for (vr2_say_where) */
+void gen1_label(u64 *have, u64 *want) {
+  volatile u64 *label = g_wait_label;
+  *have = label ? *label : 0;
+  *want = g_wait_value;
+}
+
 void gen1_log_last(const char *why) {
   char line[48 * 3 + 1];
   u32 n = 0;
@@ -138,6 +145,26 @@ void gen1_log_last(const char *why) {
     n += (u32)agent_snprintf(line + n, sizeof line - n, "%02x ", g_last_ops[k]);
   line[n ? n - 1 : 0] = 0;
   LOG("gen1: %s: Hmd2's last buffer (%u dwords, %u packets): %s", why, g_last_ndw, g_last_nops, n ? line : "none");
+}
+
+/* 1 when every header in the buffer is a packet the rewrite can walk (type 2 fillers, type 3 packets that end
+ * inside it); else 0 and *bad = the dword where it stops. Read only. */
+static int buffer_valid(const u32 *cb, u32 ndw, u32 *bad) {
+  u32 i = 0;
+  while (i < ndw) {
+    u32 h = cb[i], type = h >> 30;
+    if (type == 2) {
+      i++;
+      continue;
+    }
+    u32 len = ((h >> 16) & 0x3fff) + 2;
+    if (type != 3 || i + len > ndw) {
+      *bad = i;
+      return 0;
+    }
+    i += len;
+  }
+  return 1;
 }
 
 static void convert_buffer(u32 *cb, u32 ndw) {
@@ -217,7 +244,38 @@ static void convert(const u64 *addrs, const u32 *dwords, u32 count) {
 static volatile u32 g_q_ready, g_q, g_q_flags;
 static volatile u64 g_q_arg;
 
+/* Blood & Truth 479 died 11 s into VR with GPU_FAULT_BAD_COMMAND_ASYNC on Hmd2's pipe right after `gen1: Hmd2
+ * buffer: a type 0 header 0x00000000 at dword 6 of 214 (left as it is)`: the rewrite stopped there and the
+ * buffer went to the GPU with its other 208 dwords still in their PS5 form, which the gen1 context can't run
+ * (PS VR Worlds 169 and Blood & Truth 317/407 ended the same way). A buffer the rewrite can't walk is looked at
+ * once more after 0.5 ms (Hmd2 may still be writing it), and if it is still broken it isn't submitted: one
+ * reprojection pass is lost, and Hmd2's wait for it ends through our timed wait (wait_equeue), where a bad
+ * command takes the whole game down. Its address and the dwords around the break are logged. */
+static int buffer_submittable(const struct cb_desc *c) {
+  u32 bad = 0;
+  if (!c->addr || !c->dwords || c->dwords >= 0x100000 || buffer_valid((const u32 *)c->addr, c->dwords, &bad))
+    return 1;
+  sceKernelUsleep(500);
+  if (buffer_valid((const u32 *)c->addr, c->dwords, &bad))
+    return 1;
+  static u32 nlog;
+  if (nlog < 4) {
+    const u32 *cb = (const u32 *)c->addr;
+    u32 from = bad > 4 ? bad - 4 : 0, to = bad + 8 < c->dwords ? bad + 8 : c->dwords;
+    char line[16 * 9 + 1];
+    u32 n = 0;
+    for (u32 k = from; k < to; k++)
+      n += (u32)agent_snprintf(line + n, sizeof line - n, "%08x ", cb[k]);
+    line[n ? n - 1 : 0] = 0;
+    LOG_FIRST(nlog, 4, "gen1: Hmd2 buffer at %p (%u dwords) breaks at dword %u: not submitted. dwords %u-%u: %s",
+              (void *)c->addr, c->dwords, bad, from, to - 1, line);
+  }
+  return 0;
+}
+
 static int submit_f5(u32 q, const struct cb_desc *c, u64 arg) {
+  if (!buffer_submittable(c))
+    return 0;
   convert(&c->addr, &c->dwords, 1);
   if (!g_q_ready) {
     g_q = q, g_q_arg = arg, g_q_flags = c->flags;
@@ -237,10 +295,14 @@ int gen1_submit_acb(const u32 *cb, u32 ndw) {
   return sceAgcDriverSubmitAcbF5(g_q, &d, g_q_arg);
 }
 static int submit_dcb(const struct cb_desc *c) {
+  if (!buffer_submittable(c))
+    return 0;
   convert(&c->addr, &c->dwords, 1);
   return sceAgcDriverSubmitDcb ? sceAgcDriverSubmitDcb(c) : -1;
 }
 static int submit_acb(u32 q, const struct cb_desc *c) {
+  if (!buffer_submittable(c))
+    return 0;
   convert(&c->addr, &c->dwords, 1);
   return sceAgcDriverSubmitAcb ? sceAgcDriverSubmitAcb(q, c) : -1;
 }

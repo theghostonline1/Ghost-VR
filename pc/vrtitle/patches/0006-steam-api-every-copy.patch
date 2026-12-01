@@ -1,0 +1,90 @@
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 6b8a352..15f8c73 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2383,15 +2383,44 @@ static int tile_steam_online(const char *dir, int *state)
+     return status;
+ }
+ 
++static int tile_steam_settings(const char *dir, const char *api, unsigned *dlc);
++
++/* Every steam_api64.dll under root (down to 8 levels) but the one in skip: renamed .orig and replaced by ours,
++ * with the emulator's settings beside it. A copy that already is ours is left as it is. */
++static int tile_steam_api_copies(const char *root, const char *skip, const char *src, off_t ours, int depth,
++                                 unsigned *swapped)
++{
++    char path[PATH_MAX], orig[PATH_MAX + 8];
++    struct dirent *item;
++    struct stat st;
++    int status = 0;
++    DIR *d;
++
++    if (depth > 8 || !(d = opendir(root))) return 0;
++    while ((item = readdir(d)) != NULL) {
++        if (item->d_name[0] == '.' || strcasecmp(item->d_name, "steam_settings") == 0) continue;
++        snprintf(path, sizeof(path), "%s/%s", root, item->d_name);
++        if (lstat(path, &st) != 0) continue;
++        if (S_ISDIR(st.st_mode)) {
++            if (tile_steam_api_copies(path, skip, src, ours, depth + 1, swapped) != 0) status = -1;
++            continue;
++        }
++        if (!S_ISREG(st.st_mode) || strcasecmp(item->d_name, "steam_api64.dll") != 0 || strcmp(root, skip) == 0 ||
++            st.st_size == ours) continue;
++        snprintf(orig, sizeof(orig), "%s.orig", path);
++        if (stat(orig, &st) != 0 && rename(path, orig) != 0) { status = -1; continue; }
++        if (tile_copy_file(src, path, 0) < 0 || tile_steam_settings(root, root, NULL) != 0) { status = -1; continue; }
++        (*swapped)++;
++    }
++    closedir(d);
++    return status;
++}
++
+ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsigned *dlc)
+ {
+-    char src[PATH_MAX], dll[PATH_MAX], path[PATH_MAX], text[4096];
++    char src[PATH_MAX], dll[PATH_MAX], path[PATH_MAX];
+     struct stat ours, theirs;
+-    struct dirent *item;
+-    size_t used;
+-    unsigned id;
+     int status = 0;
+-    DIR *d;
+ 
+     *state = -1;
+     snprintf(src, sizeof(src), "%s/pcvr/steam/steam_api64.dll", tile_kit);
+@@ -2413,6 +2442,26 @@ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsig
+         if (tile_copy_file(src, dll, 0) < 0) return -1;
+         *state = 1;
+     }
++    status = tile_steam_settings(dir, api, dlc);
++    /* Every other copy of the Steam API in the game's folder: Unreal loads its own from
++     * Engine/Binaries/ThirdParty/Steamworks/Steamv<N>/Win64 by path, so RoboCop: Rogue City (483) ran Valve's
++     * there beside our emulator in Binaries/Win64, and stopped on a dialog right after it loaded. */
++    unsigned more = 0;
++    if (tile_steam_api_copies(dir, api, src, ours.st_size, 0, &more) != 0) status = -1;
++    if (more) PS5LOG_LOG("PW_WINE64 tile steam: %u more copies of steam_api64.dll swapped", more);
++    return status;
++}
++
++/* The emulator's settings beside one copy of it (it reads steam_settings next to its own DLL). */
++static int tile_steam_settings(const char *dir, const char *api, unsigned *dlc)
++{
++    char path[PATH_MAX], text[4096];
++    struct dirent *item;
++    size_t used;
++    unsigned id;
++    int status = 0;
++    DIR *d;
++
+     snprintf(path, sizeof(path), "%s/steam_settings", api);
+     (void)mkdir(path, 0777);
+     snprintf(path, sizeof(path), "%s/steam_settings/steam_appid.txt", api);
+@@ -2430,7 +2479,7 @@ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsig
+     /* DLC: the ones whose files are in the folder (dlc/<prefix><app id>.pak). */
+     used = (size_t)snprintf(text, sizeof(text), "[app::dlcs]\nunlock_all=0\n");
+     snprintf(path, sizeof(path), "%s/dlc", dir);
+-    if (entry.dlc_prefix[0] && (d = opendir(path))) {
++    if (entry.dlc_prefix[0] && dlc && (d = opendir(path))) {
+         while ((item = readdir(d)) != NULL && used + 32 < sizeof(text)) {
+             const size_t p = strlen(entry.dlc_prefix), length = strlen(item->d_name);
+             char *end;

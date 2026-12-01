@@ -384,6 +384,8 @@ static struct {
     /* Hosted (psvr2_set_defer_output): Hmd2 opened by xrGetSystem, the
      * tracker and reprojection started by the session. */
     int opened, output_failed, want_output;
+    /* What a start brought up, so a shutdown undoes exactly that, whichever step the start stopped at */
+    int tracker_on, hmd_registered, exit_hooked;
     uint64_t last_display_us; /* the last frame's predicted display time */
     uint64_t last_begin_us;   /* when the last frame began */
     int live;                 /* Hmd2 predicts display times ahead of now */
@@ -1504,8 +1506,17 @@ output:
     *(uint32_t *)(ip + 0x28) = qout[1];
     *(uint32_t *)(ip + 0x2c) = qout[2];
     rc = sceVrTracker2Initialize(ip);
+    H.tracker_on = rc == 0;
     int rc2 = rc == 0 ? sceVrTracker2RegisterDevice(0, H.hmd) : -1;
+    H.hmd_registered = rc2 == 0;
     XRLOG("psvr2: tracker init 0x%08x register 0x%08x", rc, rc2);
+    /* Sony's tracker runs threads of its own (SceVrtBoundaryMgrClientThr) that must stop before the
+     * process comes apart: left running, that thread faulted into Wine's ntdll at exit (rip 0x8011b972,
+     * 22 reports in 13 games, 442/461/470/471 on kit028) after the game had already ended. exit() runs
+     * atexit handlers newest first, so this one, made now, runs before the title's own exit report and
+     * before the system libraries' finalizers. psvr2_shutdown does nothing twice. */
+    if (H.tracker_on && !H.exit_hooked)
+        H.exit_hooked = atexit(psvr2_shutdown) == 0;
     if (rc != 0 || rc2 != 0) {
         psvr2_tell(rc ? "sceVrTracker2Initialize" : "sceVrTracker2RegisterDevice", rc ? rc : rc2, TELL_HEADSET);
         return -1;
@@ -2456,10 +2467,21 @@ void psvr2_shutdown(void)
 {
     psvr2_output_stop();
     if (!H.loaded) {
+        /* A start that stopped after the tracker came up (reprojection refused, its memory short) left
+         * the tracker and its threads running past Hmd2's end: undo what it brought up. */
+        int r1 = 0, r2 = 0;
+        if (H.hmd_registered) {
+            r1 = sceVrTracker2UnregisterDevice(H.hmd);
+            H.hmd_registered = 0;
+        }
+        if (H.tracker_on) {
+            r2 = sceVrTracker2Finalize();
+            H.tracker_on = 0;
+        }
         if (H.opened) {
             const int r4 = sceHmd2Close(H.hmd), r5 = sceHmd2Terminate();
             H.opened = 0;
-            XRLOG("psvr2: shut down before output (hmd 0x%08x 0x%08x)", r4, r5);
+            XRLOG("psvr2: shut down before output (tracker 0x%08x 0x%08x, hmd 0x%08x 0x%08x)", r1, r2, r4, r5);
         }
         return;
     }
@@ -2479,8 +2501,9 @@ void psvr2_shutdown(void)
     }
     P.next_open_try = 0;
     pthread_mutex_unlock(&pad_lock);
-    const int r1 = sceVrTracker2UnregisterDevice(H.hmd);
-    const int r2 = sceVrTracker2Finalize();
+    const int r1 = H.hmd_registered ? sceVrTracker2UnregisterDevice(H.hmd) : 0;
+    const int r2 = H.tracker_on ? sceVrTracker2Finalize() : 0;
+    H.hmd_registered = H.tracker_on = 0;
     /* Terminate refuses while the TV mirror is on (0x8a72001e, libSceHmd2 0x21e3d) and the next
      * ReprojectionInitialize then says already initialized (0x8a72000c). OpenComposite ends its
      * first session to start the real one, so that one never came up. */

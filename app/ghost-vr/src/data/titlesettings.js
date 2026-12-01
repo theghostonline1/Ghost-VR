@@ -19,6 +19,13 @@ export const SHARPEN = {file: 'sharpen.txt', label: 'Sharpen', values: [null, '0
   words: {null: 'off', '0.25': '25%', '0.5': '50%', '0.75': '75%', '1': '100%'}};
 export const SMOOTH = {file: 'fxaa.txt', label: 'Smooth edges', values: [null, '0.5', '1', '2'],
   words: {null: 'off', '0.5': 'light', '1': 'full', '2': 'high quality'}};
+// The Move controllers' angle in the hand, which the player sets for a game whose hands look tilted in the headset
+// (Creed: Rise to Glory 477: "while holding vertically it tilts down slightly, 5-8 degrees"). Degrees about the
+// controller's own side axis, up positive; TGOVR turns the Move poses by it (vr.c g_move_tilt). Off unless set.
+export const HAND_ANGLE = {file: 'handangle.txt', label: 'Move hand angle',
+  values: [null, '4', '8', '12', '16', '20', '-4', '-8', '-12'],
+  words: {null: 'as the game has it', '4': '4° up', '8': '8° up', '12': '12° up', '16': '16° up', '20': '20° up',
+    '-4': '4° down', '-8': '8° down', '-12': '12° down'}};
 export const ASTRO_EXTRAS = {file: 'extras.txt', label: 'Astro Bot extras', values: [null, 'on'], words: {null: 'off', on: 'on'}};
 export const ASTRO_OPTIONS = [
   {file: 'resolution.txt', label: 'Eyes', values: [null, '2000', '1728', 'off'],

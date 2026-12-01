@@ -114,6 +114,9 @@ int move_camera_spheres(struct cam_sphere *out, int max);
 /* sense.c: the Sense controllers' buttons for a Move game before PS VR2 starts */
 void sense_start_early(void);
 void cq_spares_make(void); /* system.c: compute queues to lend once PS VR2 is in */
+extern volatile int g_cq_hands_off;
+void vr2_say_where(const char *why); /* vr2.c: where the VR thread is, when the headset's refreshes stop */
+void gen1_label(u64 *have, u64 *want); /* gen1.c: Hmd2's queue label and the value waited for */ /* system.c: VrHand won't run, its queue is the game's */
 void sense_vr_thread_polls(void); /* vr2.c: the VR thread polls from here on */
 
 /* mirror.c: the TV */

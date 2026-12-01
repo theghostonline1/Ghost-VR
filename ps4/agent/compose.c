@@ -404,7 +404,15 @@ static void layer_consts(struct cc_layer *c, const struct vr_frame *f, u32 i, in
     if (c->x1 <= c->x0 || c->y1 <= c->y0)
       c->x0 = 0, c->y0 = 0, c->x1 = (float)tw, c->y1 = (float)th;
   }
-  c->filter = g_c.filter;
+  /* A 2D MSAA texture (T# type 14, an array of them 15) reads black through image_load.2d, which the Lanczos
+   * and EASU paths use: Minecraft 469's Start2dVr screen (`L base 0x400234880000 1920x1080 dfmt 10 nfmt 0 tile
+   * 10 type 14`) composed black with a pixel row while the TV mirror, which samples the same T#, showed it.
+   * Such a layer takes the sampling path (filter 0), the same read as the mirror. */
+  const u32 ttype = c->tsharp[3] >> 28;
+  c->filter = ttype == 14 || ttype == 15 ? 0 : g_c.filter;
+  static u32 nmsaa;
+  if (ttype == 14 || ttype == 15)
+    LOG_FIRST(nmsaa, 1, "compose: layer %u is a multisampled texture (T# type %u): sampled, not loaded", i, ttype);
 }
 
 /* 2D VR: the picture on a virtual screen; its field of view is the screen's */

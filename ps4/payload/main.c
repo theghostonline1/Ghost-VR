@@ -32,6 +32,7 @@
 #include <dirent.h>
 #include <strings.h>
 #include <time.h>
+#include <math.h>
 #include <machine/reg.h>
 #include <errno.h>
 #include <netinet/in.h>
@@ -51,6 +52,7 @@
 #include "prepare.h"
 #include "eboot_keep.h"
 #include "kernel_end.h"
+#include "tile_ends.h"
 
 static const struct fw_profile *g_fw; /* this console's firmware profile (core/fw/firmware.h) */
 static struct gcn_file g_gcn;
@@ -704,6 +706,7 @@ static double title_setting(const char *tid, const char *name) {
 #include "astrobot.c" /* Astro Bot 1.00's title module (AstroBotVR2's changes) */
 
 static void filter_settings(const char *tid, uint64_t lo);
+static void move_settings(const char *tid, uint64_t lo);
 static uint32_t profile_for(const char *tid);
 
 /* what engine_patch found in this game (research/06 5b) */
@@ -813,6 +816,7 @@ static int load_agent(pid_t pid) {
   memset(hdr->title_id, 0, sizeof hdr->title_id);
   memcpy(hdr->title_id, g_title, strlen(g_title) < 15 ? strlen(g_title) : 15);
   filter_settings(g_title, lo);
+  move_settings(g_title, lo);
   astro_settings(pid, g_title, lo);
   if (hdr->gcn && g_gcn.magic == GCN_MAGIC) {
     uint32_t *dst = (uint32_t *)G2M(hdr->gcn);
@@ -1425,6 +1429,82 @@ static int game_alive(pid_t pid, intptr_t proc) {
 #define AV_NSITES 2
 static pid_t g_av_pid = -1;
 static int g_av_patched;
+
+/* PC games' tiles (FAKE titles, the prospero-win shell): while no PS4 game runs, the running tiles are listed
+ * once a second, and when one goes, what the kernel said about its pid is kept in /data/ghostvr/ends/<TITLE>.txt
+ * for the app's reports (tile_ends.c): a tile the player closes from the system menu can't write its own end. */
+#define TILE_ENDS_DIR "/data/ghostvr/ends"
+static int list_tiles(TileSeen *out, int max) {
+  int mib[4] = {1, 14, 8, 0}, n = 0;
+  size_t size = 0;
+  if (sysctl(mib, 4, NULL, &size, NULL, 0) != 0)
+    return 0;
+  uint8_t *buf = malloc(size);
+  if (!buf || sysctl(mib, 4, buf, &size, NULL, 0) != 0) {
+    free(buf);
+    return 0;
+  }
+  for (uint8_t *p = buf; p < buf + size && n < max;) {
+    int structsize = *(int *)p;
+    pid_t pid = *(pid_t *)&p[72];
+    const char *name = (const char *)&p[447];
+    if (structsize <= 0)
+      break;
+    p += structsize;
+    if (strcmp(name, "eboot.bin") != 0)
+      continue;
+    uint8_t info[0x80];
+    memset(info, 0, sizeof info);
+    if (sceKernelGetAppInfo(pid, info) != 0 || memcmp(info + 0x10, "FAKE", 4) != 0)
+      continue;
+    out[n].pid = pid, out[n].since = time(NULL);
+    memcpy(out[n].title, info + 0x10, 9);
+    out[n].title[9] = 0;
+    n++;
+  }
+  free(buf);
+  return n;
+}
+
+static void tile_watch_tick(void) {
+  static TileWatch watch;
+  static time_t last;
+  time_t now = time(NULL);
+  if (now == last)
+    return;
+  last = now;
+  TileSeen running[TILE_WATCH_MAX], gone[TILE_WATCH_MAX];
+  int went = tile_watch_step(&watch, running, list_tiles(running, TILE_WATCH_MAX), gone, TILE_WATCH_MAX);
+  if (!went)
+    return;
+  usleep(500000); /* SysCore's App Crash / Kill App lines come a moment after the process goes */
+  size_t length = 0;
+  char *text = NULL;
+  if (sysctlbyname("kern.msgbuf", NULL, &length, NULL, 0) == 0 && length && (text = malloc(length + 1)) &&
+      sysctlbyname("kern.msgbuf", text, &length, NULL, 0) == 0)
+    text[length] = 0;
+  else
+    length = 0;
+  mkdir(TILE_ENDS_DIR, 0777);
+  for (int i = 0; i < went; i++) {
+    char when[32], path[128], *block = malloc(24576), *copy = length ? malloc(length + 1) : NULL;
+    struct tm tm;
+    time_t t = time(NULL);
+    gmtime_r(&t, &tm);
+    strftime(when, sizeof when, "%Y-%m-%dT%H:%M:%SZ", &tm);
+    if (copy)
+      memcpy(copy, text, length + 1);
+    if (block) {
+      tile_end_block(copy, copy ? length : 0, gone[i].pid, gone[i].title, when, block, 24576);
+      snprintf(path, sizeof path, TILE_ENDS_DIR "/%s.txt", gone[i].title);
+      if (tile_end_append(path, block, 32768) == 0)
+        chmod(path, 0666);
+    }
+    free(block);
+    free(copy);
+  }
+  free(text);
+}
 
 static pid_t find_proc(const char *name) {
   int mib[4] = {1, 14, 8, 0};
@@ -2709,6 +2789,7 @@ int main(void) {
   for (;;) {
     pid_t pid = find_game(done, tid);
     if (pid < 0) {
+      tile_watch_tick();
       if (ctl_quit_requested()) {
         say("a newer injector took over");
         return 0;
@@ -2776,6 +2857,19 @@ int main(void) {
     if (quit)
       return 0;
   }
+}
+
+/* The Move controllers' angle the player set on the game's page (handangle.txt, degrees up): a turn about the
+ * controller's own x for the agent's Move poses (vr.c g_move_tilt). */
+static void move_settings(const char *tid, uint64_t lo) {
+  uint64_t va = agent_sym("g_move_tilt");
+  if (!va)
+    return;
+  float *t = (float *)(g_mirror + va - lo);
+  double deg = clampd(title_setting(tid, "handangle.txt"), -30, 30), half = deg * 3.14159265358979 / 360.0;
+  t[0] = (float)sin(half), t[1] = 0.0f, t[2] = 0.0f, t[3] = (float)cos(half);
+  if (deg != 0)
+    say("Move controllers: turned %+d degrees in the hand (the game's page: handangle.txt)", (int)deg);
 }
 
 static void filter_settings(const char *tid, uint64_t lo) {

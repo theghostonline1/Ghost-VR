@@ -104,6 +104,9 @@ for (const [what, hint, spec, method, exe] of [
   ['report 255 Time Machine VR', 'openvr', {'game/Nautilus/Binaries/Win64/Nautilus-Win64-Shipping.exe': 44181504,
     'game/Engine/Binaries/ThirdParty/OpenVR/OpenVRv1_0_16/Win64/openvr_api.dll': 600000, 'steam_api64.dll': 1},
     'openvr', 'game/Nautilus/Binaries/Win64/Nautilus-Win64-Shipping.exe'],
+  // 482 Chorus: a 266 KB bootstrap with the Shipping name in the root starts the real one in SpacePrototype/Binaries/Win64
+  ['report 482 Chorus', 'uevr', {'Chorus-Win64-Shipping.exe': 266752, 'SpacePrototype/Binaries/Win64/Chorus-Win64-Shipping.exe': 80000000,
+    'Engine/Content/x.pak': 1}, 'uevr', 'SpacePrototype/Binaries/Win64/Chorus-Win64-Shipping.exe'],
   ['native OpenVR, no DLL', 'openvr', {'Game/Binaries/Win64/Game-Win64-Shipping.exe': 1, 'Engine/Content/x.pak': 1}, null, null],
   ['flat Unreal, no catalog type', null, {'Game/Binaries/Win64/Game-Win64-Shipping.exe': 1, 'Engine/Content/x.pak': 1}, 'uevr',
     'Game/Binaries/Win64/Game-Win64-Shipping.exe'],

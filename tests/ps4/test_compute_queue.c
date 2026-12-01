@@ -37,11 +37,29 @@ static s32 game_map_prio(u32 pipe, u32 queue, void *ring, u32 dw, void *rptr, u3
 }
 static void *orig_sceGnmMapComputeQueue = (void *)game_map;
 static void *orig_sceGnmMapComputeQueueWithPriority = (void *)game_map_prio;
-static struct { s32 vqid; u32 pipe, queue; } g_cqs[1];
-static int cq_lend(u32 pipe, void *ring, u32 dw, void *rptr) { return -1; }
+static struct { s32 vqid; u32 pipe, queue; volatile u32 lent; } g_cqs[1];
+/* the one spare the test has: on pipe lend_pipe, -1 for none */
+static int lend_pipe = -1, lent;
+static int cq_lend_impl(u32 pipe, int any) {
+  if (lend_pipe < 0 || lent || (!any && (u32)lend_pipe != pipe))
+    return -1;
+  lent = 1;
+  g_cqs[0].vqid = 0x70, g_cqs[0].pipe = (u32)lend_pipe, g_cqs[0].queue = 6;
+  return 0;
+}
+#if defined(OLD) || defined(PREV)
+#define cq_lend(p, r, d, rp) cq_lend_impl(p, 1)
+#else
+#define cq_lend(p, r, d, rp, any) cq_lend_impl(p, any)
+#endif
+static int cq_lent(u32 vqid) { return -1; }
+static s32 game_unmap(u32 vqid) { return 0; }
+static void *orig_sceGnmUnmapComputeQueue = (void *)game_unmap;
 
 #ifdef OLD
 #include "cq_old.inc"
+#elif defined(PREV)
+#include "cq_prev.inc"
 #else
 #include "cq_new.inc"
 #endif
@@ -50,7 +68,24 @@ static void reset(void) {
   memset(g_cq_used, 0, sizeof g_cq_used);
   g_log[0] = 0;
   last_pipe = last_queue = 99;
+  lend_pipe = -1, lent = 0;
 }
+
+#ifndef OLD
+/* Dreams 480: hand tracking on, every other queue of pipe 5 taken, pipe 5's spare free: its camera tracker's
+ * queue must take the spare, never another pipe (its pipe-5 end-of-work event would never come). */
+static int dreams_480(u32 *pipe_out) {
+  static u32 ring[64], rptr;
+  reset();
+  tgovr_hdr.hands = 1;
+  for (u32 q = 1; q < 8; q++)
+    g_cq_used[5][q] = 1;
+  lend_pipe = 5;
+  s32 id = h_sceGnmMapComputeQueueWithPriority(5, 0, ring, 64, &rptr, 1);
+  *pipe_out = last_pipe;
+  return id == 0x70 && last_pipe == 99;
+}
+#endif
 
 int main(void) {
   static u32 ring[64], rptr;
@@ -59,6 +94,13 @@ int main(void) {
   tgovr_hdr.hands = 1;
   s32 id = h_sceGnmMapComputeQueue(5, 0, ring, 64, &rptr);
   const int moved = last_pipe == 5 && last_queue != 0 && id == 0x20 + 8 * 5 + (s32)last_queue;
+#ifdef PREV
+  u32 prev_went = 99;
+  const int ok = dreams_480(&prev_went);
+  printf("%s: 1.0.15 maps Dreams' pipe-5 queue on pipe %u while pipe 5's spare is free (480)\n",
+         !ok && prev_went != 5 && prev_went != 99 ? "reproduced" : "NOT reproduced", prev_went);
+  return !ok && prev_went != 5 && prev_went != 99 ? 0 : 1;
+#else
 #ifdef OLD
   printf("%s: 1.0 maps Moss's queue on pipe %u queue %u (VrHand's 0x48: report 205)\n",
          !moved && last_pipe == 5 && last_queue == 0 ? "reproduced" : "NOT reproduced", last_pipe, last_queue);
@@ -83,7 +125,25 @@ int main(void) {
   EXPECT("Videodec2's pipe 2 queue 1 still moves", last_pipe == 2 && last_queue > 1);
   h_sceGnmMapComputeQueue(3, 4, ring, 64, &rptr);
   EXPECT("any other queue stays where asked", last_pipe == 3 && last_queue == 4);
+  /* 480 */
+  u32 went = 99;
+  EXPECT("480: pipe 5 full, its spare free: the spare, never another pipe", dreams_480(&went));
+  EXPECT("480: the log says the pipe's spare was lent", strstr(g_log, "its pipe has no free queue: lent spare") != 0);
+  /* the hand memory went back to the game at VR start: VrHand never runs, its queue is the game's */
+  reset();
+  tgovr_hdr.hands = 1;
+  g_cq_hands_off = 1;
+  h_sceGnmMapComputeQueue(5, 0, ring, 64, &rptr);
+  EXPECT("hands given back: pipe 5 queue 0 stays the game's", last_pipe == 5 && last_queue == 0);
+  g_cq_hands_off = 0;
+  /* an unmapped queue frees its place: the same request lands where it asked again */
+  reset();
+  s32 vq = h_sceGnmMapComputeQueue(3, 4, ring, 64, &rptr);
+  h_sceGnmUnmapComputeQueue((u32)vq);
+  h_sceGnmMapComputeQueue(3, 4, ring, 64, &rptr);
+  EXPECT("an unmapped queue's place is free again", last_pipe == 3 && last_queue == 4);
   printf("%s: compute queues %d failures\n", fails ? "FAIL" : "PASS", fails);
   return fails != 0;
+#endif
 #endif
 }

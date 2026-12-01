@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ghost VR <ghostvr@invalid>
+Date: Mon, 30 Nov 2026 21:30:00 +0000
+Subject: [PATCH] user32: Tell a PS5 title's player about a dialog they cannot see.
+
+The game's picture fills the screen or the headset, and a dialog it opens
+sits behind it: six of 23 Ghost VR reports in one round were a game
+waiting on a box nobody saw. A message box's caption and text and the
+module that opened it go out as a system notification (patch 1010), and
+L3+R3 presses its default button for two minutes; any other modal dialog
+is named the same way. Without such a title nothing changes.
+---
+diff --git a/dlls/user32/dialog.c b/dlls/user32/dialog.c
+--- a/dlls/user32/dialog.c
++++ b/dlls/user32/dialog.c
+@@ -772,6 +772,53 @@
+ }
+ 
+ 
++/* On a PS5 title (prospero-win) the game's picture fills the screen or the headset, and a dialog
++ * the game opens sits behind it where nobody sees it: six of 23 Ghost VR reports in one round were a
++ * game waiting on a box (a Steam emulator's message, a launcher's "Couldn't start", a fatal error).
++ * The title shows the text as a system notification (ProcessWineTitleNotify, patch 1010), and the
++ * session log names the module that opened it. Without such a title the call fails and nothing else
++ * changes. */
++static void dialog_caller( char *out, int size )
++{
++    static const WCHAR *skip[] = { L"user32.dll", L"win32u.dll", L"ntdll.dll", L"kernel32.dll",
++                                   L"kernelbase.dll", L"comctl32.dll" };
++    void *frames[32];
++    USHORT n = RtlCaptureStackBackTrace( 0, ARRAY_SIZE(frames), frames, NULL ), i, j;
++    WCHAR path[MAX_PATH], *name;
++    HMODULE module;
++
++    out[0] = 0;
++    for (i = 0; i < n; i++)
++    {
++        if (!GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                                 frames[i], &module )) continue;
++        if (!GetModuleFileNameW( module, path, ARRAY_SIZE(path) )) continue;
++        name = wcsrchr( path, '\\' ) ? wcsrchr( path, '\\' ) + 1 : path;
++        for (j = 0; j < ARRAY_SIZE(skip) && wcsicmp( name, skip[j] ); j++) ;
++        if (j < ARRAY_SIZE(skip)) continue;
++        WideCharToMultiByte( CP_UTF8, 0, name, -1, out, size, NULL, NULL );
++        return;
++    }
++}
++
++BOOL DIALOG_TellTitle( HWND hwnd, const WCHAR *text, const char *kind )
++{
++    struct { UINT32 version, reserved; char text[1024]; } note = { 1, 0 };
++    WCHAR caption[128];
++    char from[64], title[256], body[640];
++
++    caption[0] = 0;
++    GetWindowTextW( hwnd, caption, ARRAY_SIZE(caption) );
++    dialog_caller( from, sizeof(from) );
++    WideCharToMultiByte( CP_UTF8, 0, caption, -1, title, sizeof(title), NULL, NULL );
++    body[0] = 0;
++    if (text) WideCharToMultiByte( CP_UTF8, 0, text, -1, body, sizeof(body), NULL, NULL );
++    snprintf( note.text, sizeof(note.text), "The game opened a %s%s%s: %s%s%s", kind, from[0] ? " from " : "", from,
++              title[0] ? title : "(no title)", body[0] ? " - " : "", body );
++    MESSAGE( "gvr: %s\n", note.text );
++    return !NtSetInformationProcess( GetCurrentProcess(), ProcessWineTitleNotify, &note, sizeof(note) );
++}
++
+ /***********************************************************************
+  *           DIALOG_DoDialogBox
+  */
+@@ -783,6 +830,8 @@
+     BOOL bFirstEmpty;
+ 
+     if (!(dlgInfo = DIALOG_get_info( hwnd, FALSE ))) return -1;
++    /* a message box tells the title itself, with its text (msgbox.c) */
++    if (!(dlgInfo->flags & DF_END) && !GetPropA( hwnd, "WINE_GVR_MSGBOX" )) DIALOG_TellTitle( hwnd, NULL, "window" );
+ 
+     bFirstEmpty = TRUE;
+     if (!(dlgInfo->flags & DF_END)) /* was EndDialog called in WM_INITDIALOG ? */
+diff --git a/dlls/user32/msgbox.c b/dlls/user32/msgbox.c
+--- a/dlls/user32/msgbox.c
++++ b/dlls/user32/msgbox.c
+@@ -58,6 +58,39 @@
+    return TRUE;
+ }
+ 
++/* On a PS5 title nobody sees a message box (dialog.c DIALOG_TellTitle): its text goes out as a
++ * notification, and the title's L3+R3 question (ProcessWineTitleInvite, patch 1010) stands for its
++ * default button for two minutes. The timer reads the answer; the box closing withdraws it. */
++#define MSGBOX_TITLE_TIMER 0x4756
++struct msgbox_title_ask { UINT32 version, timeout_ms, answer, reserved; };
++
++static void MSGBOX_TellTitle(HWND hwnd, const WCHAR *text)
++{
++    struct msgbox_title_ask ask = { 1, 120000, 0, 0 };
++    WCHAR full[600];
++
++    if (!text) text = L"";
++    lstrcpynW(full, text, ARRAY_SIZE(full) - 40);
++    lstrcatW(full, L" (L3+R3 presses its default button)");
++    if (!DIALOG_TellTitle(hwnd, full, "message box")) return;
++    if (!NtSetInformationProcess(GetCurrentProcess(), ProcessWineTitleInvite, &ask, sizeof(ask)))
++        SetTimer(hwnd, MSGBOX_TITLE_TIMER, 250, NULL);
++}
++
++static void MSGBOX_ReadTitle(HWND hwnd)
++{
++    struct msgbox_title_ask ask = { 1, 0, 0, 0 };
++    WORD id;
++
++    if (NtQueryInformationProcess(GetCurrentProcess(), ProcessWineTitleInvite, &ask, sizeof(ask), NULL) ||
++        ask.answer == 0) return;
++    NtUserKillTimer(hwnd, MSGBOX_TITLE_TIMER);
++    if (ask.answer != 1) return;
++    id = LOWORD(SendMessageW(hwnd, DM_GETDEFID, 0, 0));
++    MESSAGE("gvr: L3+R3 pressed the message box's default button %u\n", id);
++    PostMessageW(hwnd, WM_COMMAND, MAKEWPARAM(id ? id : IDOK, BN_CLICKED), 0);
++}
++
+ static void MSGBOX_OnInit(HWND hwnd, LPMSGBOXPARAMSW lpmb)
+ {
+     HFONT hPrevFont;
+@@ -119,6 +151,8 @@
+ 
+     TRACE_(msgbox)("%s\n", debugstr_w(lpszText));
+     SetWindowTextW(GetDlgItem(hwnd, MSGBOX_IDTEXT), lpszText);
++    SetPropA(hwnd, "WINE_GVR_MSGBOX", (HANDLE)1);
++    MSGBOX_TellTitle(hwnd, lpszText);
+ 
+     /* Remove not selected buttons and assign the WS_GROUP style to the first button */
+     hItem = 0;
+@@ -339,6 +373,18 @@
+        break;
+    }
+ 
++   case WM_TIMER:
++    if (wParam == MSGBOX_TITLE_TIMER) MSGBOX_ReadTitle(hwnd);
++    break;
++
++   case WM_DESTROY:
++    if (NtUserKillTimer(hwnd, MSGBOX_TITLE_TIMER))
++    {
++        struct msgbox_title_ask forget = { 1, 0, 0, 0 };
++        NtSetInformationProcess(GetCurrentProcess(), ProcessWineTitleInvite, &forget, sizeof(forget));
++    }
++    break;
++
+    case WM_COMMAND:
+     switch (LOWORD(wParam))
+     {
+diff --git a/dlls/user32/user_private.h b/dlls/user32/user_private.h
+--- a/dlls/user32/user_private.h
++++ b/dlls/user32/user_private.h
+@@ -188,4 +188,7 @@
+     rect->right = width - tmp;
+ }
+ 
++/* dialog.c: tell a PS5 title's player about a dialog they can't see (Ghost VR) */
++extern BOOL DIALOG_TellTitle( HWND hwnd, const WCHAR *text, const char *kind );
++
+ #endif /* __WINE_USER_PRIVATE_H */

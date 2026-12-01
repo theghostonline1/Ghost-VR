@@ -1246,11 +1246,17 @@ __declspec(dllexport) XrResult XRAPI_CALL xrGetInstanceProcAddr(XrInstance insta
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
 {
-    (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
         self_module = instance;
         InitializeCriticalSection(&lock);
         DisableThreadLibraryCalls(instance);
     }
+    /* The game is ending (ExitProcess: reserved is set; a FreeLibrary between OpenComposite's probe instances
+     * leaves it NULL and the headset up). The headset goes down here, while the process is still whole,
+     * before any exit handler or library finalizer runs: Sony's tracker threads left live faulted into Wine at
+     * exit in 22 reports. The title's exit paths and PS5XR's atexit handler still do it when this never runs
+     * (a crash, a kill); a second shutdown does nothing. */
+    if (reason == DLL_PROCESS_DETACH && reserved && unix_ok)
+        ucall(WXR_SHUTDOWN, NULL);
     return TRUE;
 }

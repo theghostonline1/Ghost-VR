@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ghost VR <ghostvr@invalid>
+Date: Mon, 30 Nov 2026 21:00:00 +0000
+Subject: [PATCH] ntdll: Give a PS5 title's hosted driver threads their TLS data.
+
+Patch 0985 starts the hosted HID drivers' threads without thread attach,
+as Windows runs drivers on system threads. Those threads still run code
+that hooks the calls they make, and every thread of a Windows process has
+its modules' TLS data: REFramework's dinput8.dll read its TLS on the
+gamepad driver thread through a NULL vector (read of 0x18). The thread now
+gets its FLS slots and TLS vector; only the attach calls are skipped.
+---
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -4742,6 +4742,13 @@
+         {
+             TRACE( "hosted driver thread %04lx: no thread attach\n", GetCurrentThreadId() );
+             NtCurrentTeb()->SkipThreadAttach = 1;
++            /* Its modules' TLS data and FLS slots all the same, as every thread of the process has them:
++             * only the attach calls are left out. Code that hooks a call these threads make runs on them,
++             * and REFramework's dinput8.dll read its TLS there through a NULL vector (read of 0x18) on
++             * every kit since 0985, which kept RE Engine games on prospero-win 0.2. */
++            NtCurrentTeb()->FlsSlots = fls_alloc_data();
++            if ((status = alloc_thread_tls()) != STATUS_SUCCESS)
++                ERR( "hosted driver thread %04lx: TLS init failed, status %lx\n", GetCurrentThreadId(), status );
+         }
+         if (NtCurrentTeb()->SkipThreadAttach)
+         {

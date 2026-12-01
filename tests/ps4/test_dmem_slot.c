@@ -90,8 +90,11 @@ static struct { int hands; u32 sisr; u64 sisr_base; u32 hand_work; } tgovr_hdr =
 static unsigned long vr2_hand_work(void) { return tgovr_hdr.hand_work ? tgovr_hdr.hand_work : 0x3c00000ul; }
 static u64 vr2_module_of(u64 from, const char **mod) { *mod = "eboot.bin"; return 0; }
 
+volatile int g_cq_hands_off; /* system.c's: VrHand's queue is the game's */
 #ifdef OLD
 #include "dmem_old.inc"
+#elif defined(PREV)
+#include "dmem_prev.inc"
 #else
 #include "dmem_new.inc"
 #endif
@@ -103,7 +106,42 @@ static void setup(void) {
   vr2_reserve();
 }
 
+/* RESIDENT EVIL 7 (484 EU with hand tracking on, 485/460 US without): it asks its size, takes three blocks,
+ * then asks for everything it was told is left but ~7 MB, in one block over its whole range. rc of that block;
+ * *keep_out = the PS VR2 hold still held after it. */
+static int re7(int hands, int *keep_out, size_t *told_out) {
+  tgovr_hdr.hands = hands;
+  setup();
+  size_t told = h_sceKernelGetDirectMemorySize(), used = 0x400000; /* the slot holder setup() put at 0 */
+  s64 phys = 0;
+  static const size_t blocks[] = {257088ul << 10, 399360ul << 10, 856064ul << 10};
+  for (int i = 0; i < 3; i++) {
+    h_sceKernelAllocateDirectMemory(0, (s64)told, blocks[i], 0x200000, 3, &phys);
+    used += blocks[i];
+  }
+  size_t big = (told - used - 0x700000) & ~(size_t)0x1fffff;
+  g_log[0] = 0;
+  int rc = h_sceKernelAllocateDirectMemory(0, (s64)told, big, 0x200000, 3, &phys);
+  *keep_out = g_res.keep != 0;
+  *told_out = told;
+  tgovr_hdr.hands = 1;
+  return rc;
+}
+
 int main(void) {
+#ifdef PREV
+  {
+    int keep = 0;
+    size_t told = 0;
+    int rc484 = re7(1, &keep, &told);
+    int ok484 = rc484 != 0;
+    int rc485 = re7(0, &keep, &told);
+    int ok485 = rc485 == 0 && !keep;
+    printf("%s: 1.0.15 told RE7 %lu MB; with hands its last block fails (0x%x, 484), without it takes the PS VR2 "
+           "hold (485/460)\n", ok484 && ok485 ? "reproduced" : "NOT reproduced", told >> 20, rc484);
+    return ok484 && ok485 ? 0 : 1;
+  }
+#endif
   setup();
   EXPECT("reserve at the extra segment's top, as 265 logged", g_res.hidden && g_res.phys == 0x4161c00000l);
   EXPECT("PS VR2 hold at 0x153c00000, hand hold at 0x14fc00000", g_res.keep == 0x153c00000l && g_res.hand_keep == 0x14fc00000l);
@@ -182,6 +220,32 @@ int main(void) {
   setup();
   EXPECT("same place: reserve as 265 logged, no SISR line", g_res.phys == 0x4161c00000l && !strstr(g_log, "SISR"));
   tgovr_hdr.sisr = 0, tgovr_hdr.sisr_base = 0;
+
+  /* RE7 484/485/460: told what it can get, its last block fits beside the holds and PS VR2 keeps its hold */
+  {
+    int keep = 0;
+    size_t told = 0;
+    int rc = re7(1, &keep, &told);
+    EXPECT("RE7 with hand tracking (484): told the range minus both holds",
+           told == TOTAL - RESERVE_HIDE - HAND_HOLD);
+    EXPECT("RE7 with hand tracking (484): its last block fits, the PS VR2 hold stays", rc == 0 && keep);
+    rc = re7(0, &keep, &told);
+    EXPECT("RE7 without hand tracking (485/460): told the range minus the PS VR2 hold", told == TOTAL - RESERVE_HIDE);
+    EXPECT("RE7 without hand tracking (485/460): its last block fits, the PS VR2 hold stays", rc == 0 && keep);
+  }
+  /* a whole-range block that still can't fit: both holds go back, the hand hold last, and hand tracking is off */
+  setup();
+  {
+    s64 phys = 0;
+    g_cq_hands_off = 0;
+    g_used[g_n++] = (struct blk){0x400000, 0x100000000l, 0}; /* the game's memory below 4 GB in use */
+    g_log[0] = 0;
+    int rc = h_sceKernelAllocateDirectMemory(0, (s64)TOTAL, 0x155c00000l - 0x100000000l - 0x200000l, 0x200000, 3, &phys);
+    printf("whole range with the holds:\n%s", g_log);
+    EXPECT("both holds given back for a whole-range block, then it fits", rc == 0 && !g_res.keep && !g_res.hand_keep);
+    EXPECT("hand tracking off for the run, its queue the game's", g_cq_hands_off == 1 && strstr(g_log, "hand tracking is off"));
+    EXPECT("the retry's result is logged", strstr(g_log, "with the holds given back -> 0x0") != 0);
+  }
 
   printf("%s: dmem slot %d failures\n", fails ? "FAIL" : "PASS", fails);
   return fails != 0;

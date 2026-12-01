@@ -20,7 +20,7 @@ import {VERSION as APP_VERSION} from '../version.js';
 import {fixesVersion} from './fixes.js';
 import {ON_CONSOLE, installInfo} from './console.js';
 import {tool} from './engine.js';
-import {DATA_DIR, note} from './state.js';
+import {DATA_DIR, note, rotateAppLog} from './state.js';
 import {tgovrLine} from './tgovr.js';
 
 // The desktop preview can send to a local server with a file holding its address (as data/showcase.js).
@@ -236,6 +236,7 @@ function agentRunIn(lines, titleId) {
  * log is 128 KB and fills in minutes, and a game that crashed ends with the player back here. */
 export async function saveCrashes() {
   if (!ON_CONSOLE) return;
+  rotateAppLog();
   try {
     kernelFirmware = (await tool('crashes', {out: CRASHES})).firmware || null;
   } catch (error) {
@@ -350,6 +351,27 @@ function context(game, extra = []) {
     `game ${game.k} ${game.n} (${game.t})`, ...extra].join('\n');
 }
 
+// Each PC tile's ends (written by TGOVR's payload, ps4/payload/tile_ends.c)
+const ENDS = '/data/ghostvr/ends';
+
+/** Free space where the console keeps its data and where the game sits: a full drive stops a prefix, a cache
+ * or a save from being written, and no report said how much was left. */
+function freeSpace(dir) {
+  const free = path => {
+    try {
+      return Math.floor(FileSystem.diskUsage(path).free / (1024 * 1024));
+    } catch {
+      return null;
+    }
+  };
+  const lines = [];
+  const data = free('/data');
+  if (data != null) lines.push(`free /data ${data} MB`);
+  const drive = dir && /^\/mnt\/(ext\d|usb\d)/.exec(dir)?.[0];
+  if (drive && free(drive) != null) lines.push(`free ${drive} ${free(drive)} MB`);
+  return lines;
+}
+
 /** A PC game's logs beside its session log. */
 function pcLogs(entry) {
   const logs = {};
@@ -364,6 +386,11 @@ function pcLogs(entry) {
   const user = profile ? `${PREFIXES}/${profile}/drive_c/users/prospero` : null;
   const runtime = iniValue(entry, 'runtime');
   if (runtime) add('ps5xr.ini', `/data/ghostvr/runtime/${runtime}/pcvr/ps5xr.ini`, 64 * 1024);
+  // What PS5XR's size learner decided for each game (picture size, memory verdicts), the graphics memory DXVK is
+  // told (dxvk.conf) and the profile the shell wrote: a memory failure can't be judged without them.
+  add('ps5xr-probe.txt', '/data/prospero-win/ps5xr-probe.txt', 16 * 1024);
+  add('dxvk.conf', '/data/ghostvr/dxvk.conf', 4096);
+  if (profile) add('profile.txt', `/data/prospero-win/profiles/${profile}.profile`, 16 * 1024);
   if (dir) {
     add('reframework.log', `${exeDir}/re2_framework_log.txt`);
     // Every VR line of REFramework's whole log, each once with its count: reframework.log keeps only its head and
@@ -372,6 +399,11 @@ function pcLogs(entry) {
     const vr = refwVrLines(`${exeDir}/re2_framework_log.txt`);
     if (vr) logs['reframework-vr.txt'] = vr;
     add('bepinex.log', `${exeDir}/BepInEx/LogOutput.log`);
+    // The Steam emulator's own record of an interface version it doesn't serve, which it shows in a box and then
+    // ends the game on (Operation Warcade 474: "INTERFACE=STEAMUNIFIEDMESSAGES_INTERFACE_VERSION001, CALLER
+    // FN=Steam_Client::GetISteamController()"): written beside the program, or beside a Unity game's Plugins DLL.
+    add('emu-missing-interface.txt', `${exeDir}/EMU_MISSING_INTERFACE.txt`, 16 * 1024);
+    if (!logs['emu-missing-interface.txt'] && exe) add('emu-missing-interface.txt', `${exeDir}/${stemOf(exe)}_Data/Plugins/x86_64/EMU_MISSING_INTERFACE.txt`, 16 * 1024);
     // R.E.A.L. VR's own log beside the program (FINAL FANTASY VII REBIRTH 339 died inside its dxgi.dll with only
     // Wine's fault line to read; Dark Souls III 179 the same)
     if (iniValue(entry, 'method') === 'realvr') {
@@ -499,7 +531,13 @@ export function collectLogs(game, failed) {
   Object.assign(logs, pcLogs(entry));
   const kernel = kernelCrash([tile]);
   if (kernel) logs['kernel.txt'] = kernel;
+  // How the tile's last runs ended, from the kernel the moment each went (TGOVR's payload, tile_ends.c): 21 of
+  // round 435's 23 PC session logs stopped mid-run with no kernel.txt, a tile closed from the system menu can't
+  // write its own end, and gv-tool keeps only crash blocks still in the 128 KB buffer when the app next starts.
+  const ends = tail(`${ENDS}/${tile}.txt`, 16 * 1024);
+  if (ends) logs['ends.txt'] = ends;
   logs['context.txt'] = context(game, [`tile ${tile}`, `method ${iniValue(entry, 'method')}`, `runtime ${iniValue(entry, 'runtime')}`,
+    ...freeSpace(iniValue(entry, 'dir')),
     `runtime release ${tail(`/data/ghostvr/runtime/${iniValue(entry, 'runtime')}/.ghostvr-runtime`, 256) || 'dev'}`,
     ...(ended ? [`ended ${ended.text}`] : [])]);
   return {logs};
@@ -519,6 +557,11 @@ export const LOG_ABOUT = {
   'game-config.txt': 'The game’s own settings file (RE Engine games: texture quality, graphics API).',
   'install.json': 'What the install found and put beside the game.',
   'kernel.txt': 'The console’s crash record for the game.',
+  'ends.txt': 'How the game’s last runs ended, from the console’s own log: closed, crashed or exited.',
+  'emu-missing-interface.txt': 'Which Steam interface the game asked for that Ghost VR’s Steam emulator lacks.',
+  'ps5xr-probe.txt': 'The picture size and memory the VR runtime learned for each game.',
+  'dxvk.conf': 'The graphics memory games are told about.',
+  'profile.txt': 'The settings the game’s tile started it with.',
   'note.txt': 'What you wrote.',
   'eboot.txt': 'The game’s version, and its eboot.bin’s size and checksum.',
   'opencomposite.log': 'OpenComposite’s log (OpenVR games).',
