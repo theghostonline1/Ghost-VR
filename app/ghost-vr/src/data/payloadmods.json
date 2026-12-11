@@ -1,0 +1,57 @@
+{
+ "ps5:PPSA38500": {
+  "game": "Grand Theft Auto VI",
+  "ids": [
+   "PPSA38500",
+   "PPSA01547"
+  ],
+  "titles": [
+   "PPSA38500"
+  ],
+  "version": "01.002.001",
+  "firmware": [
+   "13.60"
+  ],
+  "year": 2026,
+  "art": [
+   "ap/rnd/202606/1818/2ebe6fa868c682fcd3d7c5bc866bc95697c02aa4c8f16dc2.jpg",
+   "ap/rnd/202606/1818/1c8e3e304f0bad2d99ffed828ad460ebe5949608cb82a5dd.png"
+  ],
+  "mod": "VIVR",
+  "by": "thenayr",
+  "page": "https://github.com/thenayr/vivr",
+  "repo": "thenayr/vivr",
+  "once": {
+   "asset": "vr-enable.elf",
+   "log": "/data/vivr/ps5-vi-vr/vr-enable.txt",
+   "undo": "/data/vivr/ps5-vi-vr/vr-disable",
+   "done": [
+    "nothing to do:",
+    "after:",
+    "could not",
+    "the update failed",
+    "is not in the database"
+   ],
+   "ok": [
+    "nothing to do: already",
+    "quick_check: ok"
+   ]
+  },
+  "resident": {
+   "asset": "ps5-vi-vr-auto.elf",
+   "log": "/data/vivr/ps5-fg-auto.txt",
+   "ready": "resident (payload",
+   "stop": "/data/vivr/ps5-fg-auto-stop",
+   "lock": "/data/vivr/ps5-fg-auto.pid",
+   "closed": "the game closed ("
+  },
+  "play": [
+   "Turn the PS VR2 on before you start the game. With it off, the game plays on the TV as usual.",
+   "The first time, accept VIVR’s notice with Cross. Hold the touchpad to open VIVR’s menu, and hold Options to recentre."
+  ],
+  "fix": [
+   "A notification says “no VR this time”: press Reinstall VR here, then start the game again."
+  ],
+  "checked": "2026-12-10, vr-v0.2.4: vr-enable.elf once with the game closed (sets PPSA38500's PS VR2 bit in appinfo.db, logs to ps5-vi-vr/vr-enable.txt, does nothing when already set), ps5-vi-vr-auto.elf resident (autoload or once per boot; a newer one takes over from a running one; logs 'resident (payload N bytes embedded)'; exits on ps5-fg-auto-stop when the lock isn't its own). Game PPSA38500 01.002.001 (EUR with the 13.60 backport), firmware 13.60, its README"
+ }
+}

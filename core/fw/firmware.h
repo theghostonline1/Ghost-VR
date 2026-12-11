@@ -148,6 +148,27 @@ static inline const struct fw_profile *fw_profile(unsigned version) {
       .av_record = 1,
     },
     {
+      /* From Slim Jack's dumps. Every library is 8.40's size and every site, shader and patch
+       * matches 8.40's byte for byte (only the build ids differ). */
+      .version = 0x860, .name = "8.60",
+      .libs = {
+        {"libSceAgcDriver",140720,"784d08251c1cd532f5fa16bcb4e807d785d5d094f7df344ad46ac623bfe97f6c"},
+        {"libSceAgc",306472,"975f425109885fa20e12272984835093911132c2f722e066109e8d0101e9af85"},
+        {"libSceHmd2",1854040,"d0fde03649d3df10f48f81cb8b1f85da4cd174811c88605d29d8e60e161c2e5c"},
+        {"libSceVrTracker2",1351916,"f7cdc90fe6f0822135bb0ea8a1fc38e10b3fe651f6e85237cf0fc4ddbe17029d"},
+        {"libSceVideoOut",243068,"c068fef14bdd18553197c672970ea8f7605edd71394fc408dd0d6ad1086505df"},
+      },
+      .hmd_sdk_plt = 0x117460, .hmd_shader_va = 0x195000,
+      .hmd_sdk_orig = {0xff,0x25,0xf2,0x70,0x07,0},
+      .shader_src_dwords = 3526, .shader_out_dwords = 3878,
+      .vo_layout = 0x35664, .vo_lookup = 0xfb50, .vo_release = 0xfb10,
+      .av = {
+        {0x4156cd,2,{0x74,0x2e},{0xeb,0x2e}},
+        {0x42c6e4,5,{0x4c,0x89,0xef,0x4c,0x89},{0x45,0x31,0xff,0xeb,0x16}},
+      },
+      .av_record = 1,
+    },
+    {
       /* From HAKIM's dumps. Hmd2 loads the same reprojection shader as 8.40 and 11.x (same
        * lengths). sceVideoOutEnhancedAttribute sets three globals here, two dwords and a byte, so
        * the byte is listed for all three byte slots. The AV service's checks are built as on 5.50:

@@ -1,0 +1,112 @@
+[
+ {
+  "tag_name": "vr-v0.2.4",
+  "name": "v0.2.4: VR start-up crash fixed beyond the base PS5",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-12-08T18:20:46Z",
+  "html_url": "https://github.com/thenayr/vivr/releases/tag/vr-v0.2.4",
+  "assets": [
+   {
+    "name": "ps5-vi-vr-auto.elf",
+    "size": 19914456,
+    "digest": "sha256:e78eafbdfbee6e2fa8f2270ccbaec3ebf6cd5918f1fa8d60402e418db602f818",
+    "browser_download_url": "https://github.com/thenayr/vivr/releases/download/vr-v0.2.4/ps5-vi-vr-auto.elf"
+   },
+   {
+    "name": "vr-enable.elf",
+    "size": 1405800,
+    "digest": "sha256:4029f3c4d5df7f56ef38b34f5d39a79f1f85b14764f217018b54acadd7aa5d56",
+    "browser_download_url": "https://github.com/thenayr/vivr/releases/download/vr-v0.2.4/vr-enable.elf"
+   }
+  ]
+ },
+ {
+  "tag_name": "vr-v0.2.3",
+  "name": "v0.2.3: base PS5 fixes",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-12-08T02:08:43Z",
+  "html_url": "https://github.com/thenayr/vivr/releases/tag/vr-v0.2.3",
+  "assets": [
+   {
+    "name": "ps5-vi-vr-auto.elf",
+    "size": 19914456,
+    "digest": "sha256:03d1a65a879445337388243e706ba0cdd9c13232699da31982e15ad900f53c3f",
+    "browser_download_url": "https://github.com/thenayr/vivr/releases/download/vr-v0.2.3/ps5-vi-vr-auto.elf"
+   },
+   {
+    "name": "vr-enable.elf",
+    "size": 1405800,
+    "digest": "sha256:4029f3c4d5df7f56ef38b34f5d39a79f1f85b14764f217018b54acadd7aa5d56",
+    "browser_download_url": "https://github.com/thenayr/vivr/releases/download/vr-v0.2.3/vr-enable.elf"
+   }
+  ]
+ },
+ {
+  "tag_name": "vr-v0.2.2",
+  "name": "v0.2.2: EXTREME preset, GPU frame copy-in, restart markers",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-12-07T22:53:52Z",
+  "html_url": "https://github.com/thenayr/vivr/releases/tag/vr-v0.2.2",
+  "assets": [
+   {
+    "name": "ps5-vi-vr-auto.elf",
+    "size": 19914456,
+    "digest": "sha256:a6ee5379179117ce0436492a1f30bf573c63329b986648f043303a431a9a1007",
+    "browser_download_url": "https://github.com/thenayr/vivr/releases/download/vr-v0.2.2/ps5-vi-vr-auto.elf"
+   },
+   {
+    "name": "vr-enable.elf",
+    "size": 1405800,
+    "digest": "sha256:b124742a1ab43df6674c965931c7e6ea2b6d7ff835a5c8c875ae3013c6981db2",
+    "browser_download_url": "https://github.com/thenayr/vivr/releases/download/vr-v0.2.2/vr-enable.elf"
+   }
+  ]
+ },
+ {
+  "tag_name": "vr-v0.2.1",
+  "name": "v0.2.1: radio station names built in",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-12-07T00:05:21Z",
+  "html_url": "https://github.com/thenayr/vivr/releases/tag/vr-v0.2.1",
+  "assets": [
+   {
+    "name": "ps5-vi-vr-auto.elf",
+    "size": 19865320,
+    "digest": "sha256:8f581ad2d9b739de91b03adf2415ed550a88bd5e5619a9f1d2ed75f02da7a8c5",
+    "browser_download_url": "https://github.com/thenayr/vivr/releases/download/vr-v0.2.1/ps5-vi-vr-auto.elf"
+   },
+   {
+    "name": "vr-enable.elf",
+    "size": 1405800,
+    "digest": "sha256:3f99f84a8f4f57417b043ef4c77b959d1996621049eb310f43380ade67ef935e",
+    "browser_download_url": "https://github.com/thenayr/vivr/releases/download/vr-v0.2.1/vr-enable.elf"
+   }
+  ]
+ },
+ {
+  "tag_name": "vr-v0.2.0",
+  "name": "Roam, fly and drive | step into Leonida for the first time",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-12-06T23:19:52Z",
+  "html_url": "https://github.com/thenayr/vivr/releases/tag/vr-v0.2.0",
+  "assets": [
+   {
+    "name": "ps5-vi-vr-auto.elf",
+    "size": 19865320,
+    "digest": "sha256:d3c7ec628d44b4b4a254d71f008152b7269ce4d11f29ea9e0c5cbe4f3854c555",
+    "browser_download_url": "https://github.com/thenayr/vivr/releases/download/vr-v0.2.0/ps5-vi-vr-auto.elf"
+   },
+   {
+    "name": "vr-enable.elf",
+    "size": 1405800,
+    "digest": "sha256:3f99f84a8f4f57417b043ef4c77b959d1996621049eb310f43380ade67ef935e",
+    "browser_download_url": "https://github.com/thenayr/vivr/releases/download/vr-v0.2.0/vr-enable.elf"
+   }
+  ]
+ }
+]

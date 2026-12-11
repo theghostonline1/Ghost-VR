@@ -30,7 +30,8 @@ import {metaState, subscribeMeta} from '../data/meta.js';
 import {sendWorks, sentWorks, subscribeWorks} from '../data/works.js';
 import {answered} from '../data/confirm.js';
 import {drives, preferredDrive} from '../data/drives.js';
-import {ALWAYS_SENT, INSTALL_PROBLEM, LOG_ABOUT, PROBLEMS, REPORTS_PAGE, collectLogs, deleteReport, ebootInfo, ebootSendingNow, lastRun, sendReport} from '../data/reports.js';
+import {ALWAYS_SENT, INSTALL_PROBLEM, LOG_ABOUT, PROBLEMS, REPORTS_PAGE, collectLogs, consoleFirmware, deleteReport, ebootInfo, ebootSendingNow, lastRun, sendReport} from '../data/reports.js';
+import {PM_MISSING, firmwareMismatch, lastSession, lookNewest, modStatus, newerThan, payloadMod, pmState, supports} from '../data/payloadmods.js';
 import {showToast} from '../app/events.js';
 import {CLIENT_NAME, ensurePin, setStreams, streams} from '../data/remote.js';
 import {nextPictureSize, pictureLabel, pictureScale, pictureSize} from '../data/picture.js';
@@ -112,12 +113,30 @@ const HANDS_PLAY = 'When the game shows the controller in VR, hold it in both ha
 // head and turns by its own motion sensors, whose heading drifts: Statik's player (report 393) recentred every
 // two minutes and called it "controller and head position quickly decalibrate".
 const HANDS_OFF = 'Hand tracking is off, so the controller stays in front of you and its heading drifts. Turn it on below. It starts off because a few other games crashed with it.';
-const guideFor = game => (GUIDE[game.t] && game.f?.includes('h')
+// A PS5 game with a payload mod (data/payloadmods.js): how its mod gets in, then the mod's own lines from its recipe.
+const logDir = path => path.slice(0, path.lastIndexOf('/'));
+function payloadGuide(recipe) {
+  const needs = [recipe.firmware?.length ? `firmware ${recipe.firmware.join(' or ')}` : '',
+    `the game’s ${recipe.titles.join(' or ')}${recipe.version ? ` version ${recipe.version}` : ''}`].filter(Boolean).join(' and ');
+  return {
+    play: [`Press Install VR once. Ghost VR gets ${recipe.mod}’s newest release from ${recipe.by}’s page, sets it up in Payload Manager and starts it. From then on it starts with the console.`,
+      ...(recipe.play || [])],
+    fix: [`The game stays flat in the headset: ${recipe.mod} didn’t start. It needs ${needs}.`, ...(recipe.fix || []),
+      `Update VR shows here when ${recipe.mod} has a newer release: press it, then start the game again.`,
+      `Still not right: ${recipe.mod} is ${recipe.by}’s mod. Its logs are in ${logDir(recipe.resident.log)}; report it on ${recipe.page.replace(/^https:\/\//, '')}.`],
+  };
+}
+const guideFor = game => (payloadMod(game) && game.t === 'ps5vr' ? payloadGuide(payloadMod(game)) : null) || (GUIDE[game.t] && game.f?.includes('h')
   ? {...GUIDE[game.t], play: [...GUIDE[game.t].play, HANDS_PLAY]}
   : GUIDE[game.t]) || (game.t === 'other' ? null
   : {play: PC_EXTRA[game.t] ? [...PC_PLAY, PC_EXTRA[game.t]] : PC_PLAY, fix: PC_FIX});
 
 const PLATFORM = {psvr: 'PS4', ps5vr: 'PS5', quest: 'Quest'};
+
+// What the toast says when a payload mod's Install VR or Remove VR ends (index.jsx JobWatch).
+const modInstalled = (recipe, game) => `${recipe.mod} is installed and running. Turn the PS VR2 on, then start ${game.n}.`;
+// The launcher's armed payload waits for the game's next start until the console restarts (payloadmods.js).
+const modRemoved = recipe => `${recipe.mod} is removed. Restart the console to end the copy that is still running.`;
 
 function useVersion(subscribeFn) {
   const [version, setVersion] = useState(0);
@@ -566,6 +585,15 @@ export function GameScreen({params, hide, covered}) {
   // A PS4 game's mod set (data/titlemods.js): its state, and whether it's downloading.
   const [modTick, setModTick] = useState(0);
   const [modBusy, setModBusy] = useState(false);
+  // A PS5 game's payload mod (data/payloadmods.js), as VIVR for GTA VI: its newest release, looked up when the page opens.
+  const recipe = game?.t === 'ps5vr' ? payloadMod(game) : null;
+  const [newest, setNewest] = useState(null);
+  useEffect(() => {
+    if (!recipe || covered) return undefined;
+    let live = true;
+    lookNewest(recipe).then(release => { if (live) setNewest(release); });
+    return () => { live = false; };
+  }, [recipe, covered]);
   useEffect(() => { if (game && !covered) lightFor(game); }, [game, covered]);
   useEffect(() => { note(`game page ${params.key}`); }, [params.key]);
 
@@ -609,7 +637,25 @@ export function GameScreen({params, hide, covered}) {
   if (job) {
     buttons.push(<Button key="cancel" focusKey="act-cancel" icon="close" label="Stop" onPress={() => cancel(job.id)} autoFocus />);
   } else if (info) {
-    buttons.push(<Button key="play" focusKey="act-play" primary color={type.color} icon="play" label={game.t === 'psvr' ? 'Play in VR' : 'Play'} onPress={play} autoFocus />);
+    // A payload mod not installed yet: Install VR comes first. Each press gets the mod's newest release (payloadmods.js).
+    const modOn = recipe && supports(recipe, info.id) ? modStatus(recipe) : null;
+    if (modOn && !modOn.installed) {
+      buttons.push(<Button key="pmod" focusKey="act-pmod" primary color={type.color} icon="download" label="Install VR" autoFocus
+        onPress={() => enqueue(game, 'payloadmod', {id: info.id, done: modInstalled(recipe, game)})} />);
+    }
+    const playFirst = !modOn || modOn.installed;
+    buttons.push(<Button key="play" focusKey="act-play" primary={playFirst} color={type.color} icon="play" label={game.t === 'psvr' ? 'Play in VR' : 'Play'} onPress={play} autoFocus={playFirst} />);
+    if (modOn?.installed) {
+      const update = newerThan(modOn, newest);
+      buttons.push(<Button key="pmod" focusKey="act-pmod" icon={update ? 'download' : 'refresh'} label={update ? `Update VR (${update.tag})` : 'Reinstall VR'}
+        lit={update ? type.color : null} onPress={() => enqueue(game, 'payloadmod', {id: info.id, done: modInstalled(recipe, game)})} />);
+      buttons.push(<Button key="pmod-remove" focusKey="act-pmod-remove" icon="close" label={sure ? 'Press again to remove' : 'Remove VR'}
+        onPress={() => {
+          if (!sure) { setSure(true); return; }
+          setSure(false);
+          enqueue(game, 'payloadmod-remove', {id: info.id, done: modRemoved(recipe)});
+        }} onBlur={() => setSure(false)} />);
+    }
     if (pc) {
       buttons.push(<Button key="vr" focusKey="act-vr" icon="refresh" label="Reinstall VR" onPress={() => enqueue(game, 'vr', {path: info.path})} />);
       // The player's own launch arguments, after Ghost VR's (Discord suggestion 1572174627155873842, impurfect)
@@ -802,9 +848,32 @@ export function GameScreen({params, hide, covered}) {
     buttons.push(<Button key="unreport" focusKey="act-unreport" icon="close" label={`Delete my report #${mine.id}`} onPress={() => setUnreporting(mine.id)} />);
   }
 
-  const how = game.t === 'other' ? OTHER_HOW[game.w] || HOW.other
+  const how = recipe ? `A PS5 game made for the TV. ${recipe.mod} by ${recipe.by}, a community mod, puts it in PS VR2. Ghost VR installs ${recipe.mod}, keeps it up to date and starts it with the console.`
+    : game.t === 'other' ? OTHER_HOW[game.w] || HOW.other
     : game.t === 'uevr' && uevrPack(game) ? `${HOW.uevr} This game’s profile comes with the install.` : HOW[game.t];
   const ids = game.i?.ps4 || game.i?.ps5 || [];
+  // What the payload mod needs and has here: [text, tone] (warn, lit or soft).
+  const modLines = [];
+  if (recipe && info && !job) {
+    const pm = pmState(recipe);
+    if (!supports(recipe, info.id)) {
+      modLines.push([`${recipe.mod} works with ${recipe.titles.join(', ')}${recipe.version ? ` version ${recipe.version}` : ''} only, and this console has ${info.id}.`, 'warn']);
+    } else {
+      const firmware = firmwareMismatch(recipe, consoleFirmware());
+      if (firmware) modLines.push([`${recipe.mod} is made for firmware ${recipe.firmware.join(' or ')}. This console is on ${firmware}, so ${recipe.mod} keeps VR off.`, 'warn']);
+      if (!pm.present) modLines.push([PM_MISSING, 'warn']);
+      const mod = modStatus(recipe);
+      if (mod.installed) {
+        const update = newerThan(mod, newest);
+        modLines.push([`${recipe.mod}${mod.tag ? ` ${mod.tag}` : ''} is installed${pm.autoload ? ' and starts with the console' : '. Start it from Payload Manager after each console start'}.`, 'lit']);
+        if (update) modLines.push([`${recipe.mod} ${update.tag} is out: press Update VR.`, 'lit']);
+        const last = lastSession(recipe);
+        if (last) modLines.push([`Last time with ${recipe.mod}: ${last}.`, 'soft']);
+      } else if (pm.present) {
+        modLines.push([`Install VR gets ${recipe.mod}${newest ? ` ${newest.tag}` : ''}, its newest release, and starts it.`, 'soft']);
+      }
+    }
+  }
   const where = !pc
     ? info ? `On this console as ${info.id}.` : `Not on this console. Install the ${game.t === 'ps5vr' ? 'PS5' : 'PS4'} game (${ids.slice(0, 3).join(', ') || 'found by its name'}) and it shows up here.`
     : info ? `On this console${info.tile ? ` with its own Home tile (${info.tile})` : ''}.` : null;
@@ -841,6 +910,10 @@ export function GameScreen({params, hide, covered}) {
             {game.x?.length ? <Text numberOfLines={2} className="font-mid text-[15px] text-soft">
               {`VR mod: ${game.x.map(([name, author]) => (author ? `${name} by ${author}` : name)).join(', ')}`}
             </Text> : null}
+            {modLines.map(([text, tone]) => (
+              <Text key={text} numberOfLines={3} className={tone === 'warn' ? 'font-mid text-[15px] text-warn' : tone === 'soft' ? 'font-mid text-[15px] text-soft' : 'font-semi text-[15px]'}
+                style={tone === 'lit' ? {color: type.color} : undefined}>{text}</Text>
+            ))}
             {game.f?.includes('h') ? <Text numberOfLines={3} className="font-semi text-[15px]" style={{color: type.color}}>{HANDS}</Text> : null}
             {game.f?.includes('h') && game.t === 'psvr' && !hands ? <Text numberOfLines={3} className="font-mid text-[15px] text-warn">{HANDS_OFF}</Text> : null}
             <View className="h-[6px]" />

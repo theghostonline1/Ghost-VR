@@ -49,7 +49,7 @@ what was built to make it possible. Use the menu on the left, or the buttons at 
 Ghost VR is made on **13.60**. PS4 games are set up for every firmware below. Players run PC games on
 9.00 and up as well; on another firmware, send a report either way.
 
-13.60, 13.42, 13.40, 13.20, 13.00, 12.70, 12.60, 12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 11.00, 10.60, 10.20, 10.01, 9.60, 9.40, 9.05, 9.00, 8.40, 7.61, 7.40, 7.20, 5.50
+13.60, 13.42, 13.40, 13.20, 13.00, 12.70, 12.60, 12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 11.00, 10.60, 10.20, 10.01, 9.60, 9.40, 9.05, 9.00, 8.60, 8.40, 7.61, 7.40, 7.20, 5.50
 
 > **Not sure what you have?.** Your firmware is in the PS5's **Settings > System > System Software**. The jailbreak tools you use will also tell you.
 
@@ -253,10 +253,52 @@ install the game.
 
 > **Picture settings for RE Engine games.** REFramework games get TAA on and film grain, chromatic aberration and depth of field off. In the lenses, those flat-screen camera effects read as noise and blur.
 
+### Playing UEVR games
+
+**The d-pad.** Hold the left controller by the left side of your head and push the left stick. The
+controller pulses when the stick becomes the d-pad. UEVR's usual d-pad needs a thumbrest the Sense
+controllers don't have, so Ghost VR switches every UEVR game to this way once. If you pick another way in
+UEVR's menu, yours stays.
+
+**Graphics.** The game's page has a **Graphics** button. **Highest** (the default) puts the game on its
+top settings every time it starts, which looks best in the lenses. **Game's own** leaves the settings you
+pick in the game alone, so you can lower them when a game runs slow.
+
 > **Older copies of RE7, RE2 and RE3.** REFramework has a separate build for older versions of these games, like RE7 from before its ray tracing update. If an older copy closes on its first start because REFramework can't read it, open Ghost VR again and give it a few seconds: it reads which version REFramework found and swaps in the right build. Then press Play.
 
 Flat2VR packs and other VR mods are in the list too. Ghost VR installs some of those mods itself, and the
 game's page says so. For the rest, add the game with the mod already in its folder.
+
+
+## PS5 games with VR mods
+
+Some PS5 games made for the TV get a VR mode from a community mod. The mod runs next to the game as a
+payload. Ghost VR installs it from its maker's page, keeps it up to date and starts it with the console.
+
+| Game | Mod | Made by |
+|---|---|---|
+| **Grand Theft Auto VI** | [VIVR](https://github.com/thenayr/vivr) | thenayr |
+
+### Grand Theft Auto VI with VIVR
+
+VIVR puts the game in your PS VR2: stereo 3D at 90 Hz, head tracking and its own menu in the game. It's
+thenayr's mod, not part of Ghost VR, and it's still experimental.
+
+It needs:
+
+- **Firmware 13.60.**
+- **The game's PPSA38500 copy, version 01.002.001.** The game's page says when the copy on your console is
+  another one.
+- **Payload Manager.** VIVR starts from it at every console start.
+
+1. **Install VR.** Open the game's page in Ghost VR and press **Install VR**. Ghost VR gets VIVR's newest release, puts it in Payload Manager and starts it.
+2. **Headset on.** Turn the PS VR2 on before you start the game. With it off, the game plays on the TV as usual.
+3. **Start the game.** The first time, accept VIVR's notice with Cross. Hold the touchpad to open VIVR's menu, and hold Options to recentre.
+
+When thenayr puts out a new VIVR, the game's page shows **Update VR**. **Remove VR** takes VIVR off again.
+Restart the console after it so the copy that's still running ends. VIVR's own settings stay in /data/vivr.
+
+> **Problems with VIVR.** VIVR is thenayr's, so report VIVR problems on [its page](https://github.com/thenayr/vivr/issues) or its Discord, with the logs from /data/vivr. A notification that says "no VR this time" means the game lost its PS VR2 mark: press **Reinstall VR** and start the game again.
 
 
 ## Quest games

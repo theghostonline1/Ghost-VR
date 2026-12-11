@@ -3,6 +3,7 @@
 // The install queue's store (app/ghost-vr/src/data/jobs.js) as screens read it: each change hands them a
 // new copy of the job, so the Downloads screen's memo'd rows redraw with the progress. They used to get
 // the same object back, changed in place, and the bar only moved when a button press redrew the screen.
+// A PS5 game's payload mod (Install VR / Remove VR) goes to payloadmods.js with its own steps.
 import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
@@ -13,11 +14,14 @@ const temp = mkdtempSync(join(tmpdir(), 'gv-jobs-'));
 const stubs = join(temp, 'stubs');
 mkdirSync(stubs);
 globalThis.__gvRun = null;
+globalThis.__gvPayload = [];
 const files = {
   'core.mjs': 'export const FileSystem = {mkdir() {}}, Power = {keepAwake() {}};',
   'catalog.mjs': "export const gameByKey = key => ({k: key, n: 'Game', t: 'uevr'});",
   'console.mjs': 'export const ON_CONSOLE = false, addPreviewInstall = () => {}, refreshInstalled = () => {};',
   'install.mjs': 'export const folderFor = () => "game", runRemove = async () => {}, runInstall = (job, game, report) => globalThis.__gvRun(report);',
+  'payloadmods.mjs': `export const installPayloadMod = async (job, game, report) => { globalThis.__gvPayload.push(['install', job.detail.id, job.steps.join(' ')]); report('start', 1); return {tag: 'v1'}; },
+    removePayloadMod = async (job, game, report) => { globalThis.__gvPayload.push(['remove', job.detail.id, job.steps.join(' ')]); report('remove', 1); return {}; };`,
   'state.mjs': "export const DATA_DIR = '/data/ghostvr', note = () => {}, setCustomType = () => {};",
   'steam.mjs': 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false}), ownsApp = () => true, verifiedOwned = async () => null;',
   'drives.mjs': "export const drives = () => [], preferredDrive = () => ({base: '/data/ghostvr'});",
@@ -29,11 +33,12 @@ const code = readFileSync(join(source, 'jobs.js'), 'utf8')
   .replace("'../catalog/index.js'", `'${url('catalog.mjs')}'`)
   .replace("'./console.js'", `'${url('console.mjs')}'`)
   .replace("'./install.js'", `'${url('install.mjs')}'`)
+  .replace("'./payloadmods.js'", `'${url('payloadmods.mjs')}'`)
   .replace("'./state.js'", `'${url('state.mjs')}'`)
   .replace("'./steam.js'", `'${url('steam.mjs')}'`)
   .replace("'./drives.js'", `'${url('drives.mjs')}'`);
 writeFileSync(join(stubs, 'jobs.mjs'), code);
-const {enqueue, getJobs, subscribeJobs} = await import(url('jobs.mjs'));
+const {STEP_LABEL, clearFinished, enqueue, getJobs, subscribeJobs} = await import(url('jobs.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -52,6 +57,17 @@ expect('the same snapshot until the next change', getJobs() === getJobs());
 finish();
 await new Promise(resolve => setTimeout(resolve, 0));
 expect('done shows too', getJobs()[0].state === 'done');
+
+clearFinished();
+const gta = {k: 'ps5:PPSA38500', n: 'Grand Theft Auto VI', t: 'ps5vr'};
+enqueue(gta, 'payloadmod', {id: 'PPSA38500'});
+await new Promise(resolve => setTimeout(resolve, 0));
+enqueue(gta, 'payloadmod-remove', {id: 'PPSA38500'});
+await new Promise(resolve => setTimeout(resolve, 0));
+expect('Install VR and Remove VR of a payload mod go to payloadmods.js, with their steps',
+  JSON.stringify(globalThis.__gvPayload) === JSON.stringify([['install', 'PPSA38500', 'download verify vr start'], ['remove', 'PPSA38500', 'remove']]));
+expect('both end done, the install on its last step (Start)', getJobs().every(job => job.state === 'done') && getJobs()[0].step === 3
+  && STEP_LABEL.start === 'Start');
 
 rmSync(temp, {recursive: true, force: true});
 console.log(failed ? `jobs: ${failed} failed` : 'jobs: all passed');

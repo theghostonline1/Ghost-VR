@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
-// Community fixes without an app update: gamedata.json, modrecipes.json and uevrpacks.json as merged
+// Community fixes without an app update: gamedata.json, modrecipes.json, uevrpacks.json and payloadmods.json as merged
 // on the public repo's main branch, which theghostonline.dev serves as one file stamped with the commit
 // (tools/compat_server.py, /gvr/v1/fixes.json). Fetched once at start; the last good copy is kept for
 // offline starts and the bundled files stay underneath. Each entry is checked against the fields the
@@ -12,10 +12,10 @@ import {DATA_DIR, note} from './state.js';
 
 const URL = 'https://theghostonline.dev/gvr/v1/fixes.json';
 const FILE = `${DATA_DIR}/fixes.json`;
-const FILES = ['gamedata', 'modrecipes', 'uevrpacks'];
+const FILES = ['gamedata', 'modrecipes', 'uevrpacks', 'payloadmods'];
 const KEY = /^(steam|ps4|ps5|vive|meta|quest|mod):[\w.-]{1,80}$/;
 
-const S = 'string', LIST = [S];
+const S = 'string', N = 'number', B = 'boolean', LIST = [S];
 const PART = {repo: S, asset: S, from: S, tag: S, files: LIST, keep: LIST};
 const RELEASE = {repo: S, asset: S, tag: S};
 const SCHEMA = {
@@ -23,10 +23,15 @@ const SCHEMA = {
     overrides: S, env: LIST, settings: LIST, opencomposite: LIST, addon: {dir: S, mark: S, name: S, kit: S}, tgovr: S},
   modrecipes: {game: S, mod: S, by: S, page: S, exe: S, args: S, overrides: S, vr: S, checked: S, parts: [PART]},
   uevrpacks: {archive: S, backend: RELEASE, profile: RELEASE},
+  payloadmods: {game: S, ids: LIST, titles: LIST, version: S, firmware: LIST, year: N, art: LIST, mod: S, by: S, page: S, repo: S,
+    pre: B, checked: S, play: LIST, fix: LIST, once: {asset: S, log: S, undo: S, done: LIST, ok: LIST},
+    resident: {asset: S, log: S, ready: S, stop: S, lock: S, closed: S}},
 };
 
 function fits(value, shape) {
   if (shape === S) return typeof value === 'string' && value.length <= 2000;
+  if (shape === N) return typeof value === 'number' && Number.isFinite(value);
+  if (shape === B) return typeof value === 'boolean';
   if (Array.isArray(shape)) return Array.isArray(value) && value.length <= 64 && value.every(item => fits(item, shape[0]));
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
     && Object.entries(value).every(([field, item]) => Object.prototype.hasOwnProperty.call(shape, field) && fits(item, shape[field]));
@@ -35,6 +40,20 @@ function fits(value, shape) {
 // Paths stay inside the game's folder, downloads come from a GitHub "owner/name", pages are https.
 const relative = path => !path.startsWith('/') && !path.includes('\\') && !path.split('/').includes('..');
 const REPO = /^[\w.-]+\/[\w.-]+$/;
+
+// A payload mod's files are payloads named <name>.elf, and the files Ghost VR writes or removes for it (its logs, undo
+// marker, stop file, lock) all sit in one folder of its own under /data, never Payload Manager's, Ghost VR's or TGOVR's.
+const ELF = /^[\w.-]{1,80}\.elf$/;
+const OWN = /^\/data\/([\w.-]+)\/(?:[\w.-]+\/)*[\w.-]+$/;
+function safePayloadMod(entry) {
+  const paths = [entry.once?.log, entry.once?.undo, entry.resident?.log, entry.resident?.stop, entry.resident?.lock].filter(Boolean);
+  const folders = new Set(paths.map(path => OWN.exec(path)?.[1]));
+  const [folder] = folders;
+  return REPO.test(entry.repo || '') && ELF.test(entry.once?.asset || '') && ELF.test(entry.resident?.asset || '')
+    && Array.isArray(entry.titles) && entry.titles.length > 0 && entry.titles.every(id => /^PPSA\d{5}$/.test(id))
+    && paths.every(path => OWN.test(path) && !path.split('/').includes('..')) && folders.size === 1
+    && !['pldmgr', 'ghostvr', 'tgovr', 'user', 'system'].includes(folder) && (!entry.page || entry.page.startsWith('https://'));
+}
 
 function safe(entry) {
   const repos = [...(entry.parts || []), entry.backend, entry.profile].filter(Boolean).map(part => part.repo);
@@ -53,7 +72,8 @@ export function checkFixes(file) {
     const entries = file?.[name];
     if (!entries || typeof entries !== 'object' || Array.isArray(entries)) continue;
     for (const [key, entry] of Object.entries(entries)) {
-      if (KEY.test(key) && fits(entry, SCHEMA[name]) && safe(entry)) out[name][key] = entry;
+      const ok = name === 'payloadmods' ? /^ps5:PPSA\d{5}$/.test(key) && safePayloadMod(entry) : KEY.test(key) && safe(entry);
+      if (ok && fits(entry, SCHEMA[name])) out[name][key] = entry;
       else dropped += 1;
     }
   }

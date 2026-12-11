@@ -17,6 +17,9 @@ and marked as working from the console.
   from Steam, a folder or a link. Each game gets its own Home tile with its cover and background.
 - **Flat PC games in VR:** UEVR games like Stray, and Resident Evil 7 and Resident Evil 2 through
   REFramework. Flat2VR profiles and community VR mods install with the game.
+- **PS5 games with a VR mod:** Grand Theft Auto VI, with thenayr's [VIVR](https://github.com/thenayr/vivr).
+  Install VR on the game's page gets VIVR's newest release, sets it up in Payload Manager and keeps it up
+  to date. VIVR needs firmware 13.60 and the game's PPSA38500 copy.
 - **Quest games:** the whole Meta Quest store is in the library, played through Venture, the Quest
   emulator, from your own APK and OBB files or your Meta account.
 - **Streaming to a Quest:** PC VR games play on a Meta Quest over your home network instead of PS VR2,
@@ -46,7 +49,7 @@ If a game is cracked, the crack may be why it doesn't work. A legit copy may wor
   ShadowMount+ (it installs the app and each PC game's Home tile)
 - PS VR2 and its Sense controllers, set up
 - Firmware: made on **13.60**. PS4 games are set up for 13.60, 13.42, 13.40, 13.20, 13.00, 12.70, 12.60,
-  12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 11.00, 10.60, 10.20, 10.01, 9.60, 9.40, 9.05, 9.00, 8.40, 7.61,
+  12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 11.00, 10.60, 10.20, 10.01, 9.60, 9.40, 9.05, 9.00, 8.60, 8.40, 7.61,
   7.40, 7.20 and 5.50. Players run PC games on 9.00 and up.
 - For PC games, the game itself: from your Steam account, a folder on the console or a link
 
@@ -142,6 +145,9 @@ contributors (GPL-3.0): its connection and session code runs on the PS5, Ghost V
 headset app with the patches in `remote/patches/wivrn/`, and Stream from PC is that same headset app
 built for the PS5 with the patches in `remote/patches/wivrn-client/`. Its video decoder follows
 [EVO Player](https://github.com/sainsaji/EVO-PLAYER-PS5) by sainsaji (GPL-3.0).
+
+GTA VI's VR mode is [VIVR](https://github.com/thenayr/vivr) by thenayr (GPL-3.0). Ghost VR downloads it
+from VIVR's own releases on your console and never includes it.
 
 Third-party components and their licences are in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [LICENSES](LICENSES).

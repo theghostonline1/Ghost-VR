@@ -133,6 +133,12 @@ of the game. `CREDITS.txt` in the zip says the same.
 | [OpenComposite](https://gitlab.com/znixian/OpenOVR) by ZNix and contributors, commit cff07db with `pc/opencomposite/patches/`; carries OpenVR's headers (BSD-3-Clause, Valve), inih (BSD-3-Clause), debugbreak (BSD-2-Clause), the OpenXR loader (Apache-2.0), jsoncpp (public domain or MIT), GLM (MIT) and Microsoft's `d3dx12.h` (MIT) | GPL-3.0 |
 | `MFReadWrite.dll` (`pc/nullmedia/`), static [FFmpeg](https://ffmpeg.org) 7.1.1 configured by `pc/nullmedia/ffmpeg-configure.sh` (no GPL or non-free parts); rebuild it with your own FFmpeg with `pc/nullmedia/build.sh` | LGPL-2.1-or-later |
 
-REFramework, UEVR, UEVR profiles, BepInEx and community VR mods are never included. The app downloads
+REFramework, UEVR, UEVR profiles, BepInEx and community VR mods, VIVR among them, are never included. The app downloads
 them from their makers' own releases on your console when you install a game, and each game's page
 names the mod and its maker.
+
+## Tests
+
+| Component | Where | License |
+| --- | --- | --- |
+| `vr_enable.c` and `vivr_dir.h` from [VIVR](https://github.com/thenayr/vivr) by thenayr, tag vr-v0.2.4, unchanged; built for the Mac in the Install VR simulation only | `tests/app/vivr/` | GPL-3.0-or-later |

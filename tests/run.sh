@@ -254,6 +254,13 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out"
 sed -n '/^+static int tile_steam_api_copies(/,/^+}/p' pc/vrtitle/patches/0006-steam-api-every-copy.patch | grep '^+' | sed 's/^+//' > "$out/steam_copies.inc"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_steam_copies" tests/pc/test_steam_copies.c &&
     "$out/test_steam_copies" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# Syscall User Dispatch round-trip (Galactic Racer syscall 63 / RE Requiem syscall 196): the shipped kstuff
+# decision logic + the ntdll landing's REAL assembled bytes + a Wine dispatcher stand-in. GVR_SUD_SRC can
+# point at the live uelf source; else the vendored reference is used. llvm@18 assembles the landing, else
+# the committed golden bytes. See tests/pc/sud/README.md.
+if [ -d tests/pc/sud ]; then   # not in the public tree (tools/public_tree.py)
+    bash tests/pc/sud/build_sud_test.sh "$out/sud" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+fi
 # OpenComposite patch 0007: Touch bindings with the other hand's face button letters (Budget Cuts 458)
 sed -n '/^+static std::string SameFaceButtonOnThisHand(/,/^+}/p' pc/opencomposite/patches/0007-touch-face-buttons.patch | grep '^+' | sed 's/^+//' > "$out/face_buttons.inc"
 c++ -std=c++17 -O1 -g -Wall -Werror -I"$out" -o "$out/test_face_buttons" tests/oc/test_face_buttons.cpp &&

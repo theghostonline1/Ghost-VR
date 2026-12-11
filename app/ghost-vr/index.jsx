@@ -118,7 +118,8 @@ function JobWatch() {
       seen.current.add(job.id);
       if (job.state === 'done') {
         if (prefs.sounds) Sound.play(doneSound);
-        showToast(job.source === 'remove' ? `${job.name} is removed` : `${job.name} is ready`);
+        // a job can bring its own words (a payload mod's Install VR and Remove VR, screens/game.jsx)
+        showToast(job.detail?.done || (job.source === 'remove' ? `${job.name} is removed` : `${job.name} is ready`));
         refreshInstalled();
       } else if (job.error !== 'Cancelled') {
         showToast(`${job.name}: ${job.error}`, {error: true});

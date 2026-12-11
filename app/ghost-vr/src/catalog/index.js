@@ -79,10 +79,12 @@ function current() {
   working = null;
 }
 
-/** Every game with a version of one type, as that version, in library order. */
+/** Every game with a version of one type, as that version, in library order. The VR mods list also has the games a
+ * mod is a second way into (m: a PS5 game a payload mod puts in PS VR2, as VIVR does GTA VI). */
+const ofType = (game, type) => game.t === type || (type === 'mod' && Boolean(game.m?.includes('mod')));
 export function gamesOfType(type) {
   current();
-  if (!typeLists.has(type)) typeLists.set(type, VERSIONS.filter(game => game.t === type).sort(byStanding));
+  if (!typeLists.has(type)) typeLists.set(type, VERSIONS.filter(game => ofType(game, type)).sort(byStanding));
   return typeLists.get(type);
 }
 

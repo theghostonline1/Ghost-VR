@@ -248,6 +248,12 @@ export async function saveCrashes() {
 // and testers on 10.01 and 10.60 sent "12.090.001".
 let kernelFirmware = null;
 
+/** This console's firmware ("13.60"): the kernel's once gv-tool has read it, else the system's own number, else null. */
+export function consoleFirmware() {
+  if (kernelFirmware) return kernelFirmware;
+  try { return DeviceInfo.get()?.firmware || null; } catch { return null; }
+}
+
 /** The kernel's newest crash block for one of these titles from the last week. */
 function kernelCrash(titles) {
   let best = null;

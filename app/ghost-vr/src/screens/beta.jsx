@@ -23,6 +23,7 @@ const PLAYS = [
     + 'Beat Saber, Tetris Effect, Astro Bot Rescue Mission, Until Dawn: Rush of Blood, The Playroom VR'],
   ['PC VR games', 'Half-Life: Alyx, Beat Saber, Pistol Whip, The Lab, Google Earth VR'],
   ['Flat games in VR', 'Stray (UEVR), Resident Evil 7 and Resident Evil 2 (REFramework)'],
+  ['PS5 games with a VR mod', 'Grand Theft Auto VI, with thenayr’s VIVR: Install VR on its page'],
   ['Quest games, through Venture', 'Open Brush. Over 6,500 games from Meta’s Quest store are in the library to try'],
   ['Streaming', 'PC games to a Quest, or PS VR2 as the headset for a game on your PC (WiVRn)'],
 ];

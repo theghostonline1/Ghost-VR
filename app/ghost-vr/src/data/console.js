@@ -17,12 +17,13 @@ const GAMES = `${DATA_DIR}/games`;
 const TITLES = `${DATA_DIR}/titles.json`;   // installed PS4 games' names by ID, from gv-tool titles
 const APP_FOLDERS = ['/user/app', '/mnt/ext0/user/app', '/mnt/ext1/user/app'];
 
-// The test console's PS VR games (10-31), for the desktop preview, and two PS VR2 games it doesn't
-// have yet (Horizon Call of the Mountain, Gran Turismo 7). PC games install there for real; only a
-// pretend Steam download joins this list.
+// The test console's PS VR games (10-31), for the desktop preview, and PS VR2 games it doesn't have
+// yet (Horizon Call of the Mountain, Gran Turismo 7, GTA VI for VIVR's Install VR against the preview's
+// simulated console in payloadmods.js). PC games install there for real; only a pretend Steam download
+// joins this list.
 const PREVIEW = {
   ps4: ['CUSA12392', 'CUSA12878', 'CUSA04179', 'CUSA02350', 'CUSA13643', 'CUSA04318'],
-  ps5: ['PPSA05666', 'PPSA01316'],
+  ps5: ['PPSA05666', 'PPSA01316', 'PPSA38500'],
   pc: [],
 };
 
