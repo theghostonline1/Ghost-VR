@@ -4,8 +4,9 @@
  * with the size learner already down to 2137x2180 / 2608x2660 and held at 2000x2040 at the lowest.
  *
  *   decision  a failure that came with memory run out lets the next size go below 2000x2040; without it, it doesn't
- *   watch     the largest free direct memory block below 256 MB with the headset worn counts against the size
- *             now, frames or not, and the record says it was memory
+ *   watch     the largest free direct memory block below 256 MB counts against the size now, frames or not, worn
+ *             or not (HL:A 499: the headset read "off" from open to exit, memory under 256 MB for 25 s, then DXVK's
+ *             allocations failed and the game was gone), and the record says it was memory
  *   format    a record from before (five columns) still reads, as no memory failure
  */
 #include <stdint.h>
@@ -120,6 +121,24 @@ int main(void)
     CHECK(record("watchgame", &fail, &mem) && mem == 1 && fail <= 1.0f,
           "100 MB largest free: the size failed with memory (fail %.3f, mem %d)", fail, mem);
     g_null.dmem_largest = 0;
+
+    /* HL:A 499 (a4_c17_zoo, 3400x3468): the headset read "off" the whole launch, though it was played (recentred,
+     * 50 fps); direct memory went under 256 MB and stayed there 25 s until DXVK failed. The memory verdict counts. */
+    g_null.unworn = 1;
+    render_size("othergame", &w, &h);
+    render_size("hla499", &w, &h);
+    render_probe_start();
+    render_probe_frame(300);
+    CHECK(w == 3400, "499: first launch at the target (%ux%u)", w, h);
+    g_null.dmem_largest = 149ull << 20;
+    usleep(2600000);
+    CHECK(record("hla499", &fail, &mem) && mem == 1 && fail <= 1.0f,
+          "499: headset read off, 149 MB largest free: the size failed with memory (fail %.3f, mem %d)", fail, mem);
+    g_null.dmem_largest = 0;
+    render_size("othergame", &w, &h);
+    render_size("hla499", &w, &h);
+    CHECK(w < 3400 && w >= 1440, "499: the next launch is smaller (%ux%u)", w, h);
+    g_null.unworn = 0;
 
     /* speed: Moss II 384 at the target, 33.5 fps with 24.9 ms of GPU work a frame */
     render_size("slowgame", &w, &h);

@@ -37,6 +37,7 @@ import {CLIENT_NAME, ensurePin, setStreams, streams} from '../data/remote.js';
 import {nextPictureSize, pictureLabel, pictureScale, pictureSize} from '../data/picture.js';
 import {entryTextOf, isOnline, onlineBlocker, onlineFeature, setOnline} from '../data/steamonline.js';
 import {customArgsOf, ownGraphics, placeCaptureHelper, setCustomArgs, setOwnGraphics} from '../data/tiles.js';
+import {refreshSteamVersions, steamVersions} from '../data/install.js';
 import {factsOf} from './home.jsx';
 import {ShowcasePanel} from './showcase.jsx';
 import {NOTE_MIN, SHOTS_MAX, listEvidence, noteEnough, pick, sendEvidence} from '../data/evidence.js';
@@ -578,6 +579,7 @@ export function GameScreen({params, hide, covered}) {
   const [streamHelp, setStreamHelp] = useState(false);
   const closeStreamHelp = useCallback(() => setStreamHelp(false), []);
   const [streamTick, setStreamTick] = useState(0);
+  const [wantBranch, setWantBranch] = useState(null);   // a Steam version picked, not yet downloaded
   // A PS4 game's own settings for TGOVR (data/titlesettings.js); the tick re-reads them after a press.
   const [settingTick, setSettingTick] = useState(0);
   const [astroOpen, setAstroOpen] = useState(false);
@@ -737,6 +739,43 @@ export function GameScreen({params, hide, covered}) {
           showToast(error.message, {error: true});
         }
       }} />);
+  }
+  // Steam's versions of a game Ghost VR downloaded from Steam (its Properties > Betas): the press steps through
+  // them, Get downloads the one picked into the same folder, only the files that differ (data/install.js
+  // steamVersions). HL:A's public build stayed on its loading screen (496 525 534 538), previous_release runs.
+  if (info?.tile && !job && pc && info.source === 'steam' && game.i?.steam && info.path) {
+    const versions = streamTick >= 0 ? steamVersions(info.path) : {branch: 'public', branches: []};
+    const shown = wantBranch || versions.branch;
+    buttons.push(<Button key="steam-version" focusKey="act-steam-version" icon="layers" label={`Steam version: ${shown}`}
+      onPress={async () => {
+        try {
+          let list = versions.branches;
+          if (!list.length) {
+            if (!steamState().signedIn) throw new Error('Sign in to Steam to see this game’s versions');
+            showToast(`Asking Steam for ${game.n}’s versions…`);
+            list = (await refreshSteamVersions(game, info.path)).branches;
+            setStreamTick(tick => tick + 1);
+            if (!list.length) throw new Error(`Steam lists no other version of ${game.n}`);
+          }
+          const names = list.map(item => item.name);
+          const next = names[(names.indexOf(shown) + 1) % names.length];
+          const picked = list.find(item => item.name === next);
+          setWantBranch(next === versions.branch ? null : next);
+          const when = picked?.updated ? new Date(picked.updated * 1000).toISOString().slice(0, 10) : '';
+          showToast(next === versions.branch ? `${game.n} stays on ${next}`
+            : `${next}${picked?.description ? `: ${picked.description}` : ''}${when ? ` (${when})` : ''}. Press Get ${next} to download it`);
+        } catch (error) {
+          showToast(error.message, {error: true});
+        }
+      }} />);
+    if (wantBranch && wantBranch !== versions.branch) {
+      buttons.push(<Button key="steam-version-get" focusKey="act-steam-version-get" icon="download" label={`Get ${wantBranch}`}
+        onPress={() => {
+          enqueue(game, 'steam', {appid: game.i.steam, path: info.path, branch: wantBranch});
+          setWantBranch(null);
+          showToast(`${game.n} moves to Steam's ${wantBranch} version: only the files that differ download`);
+        }} />);
+    }
   }
   // Steam online (G3, data/steamonline.js): Valve's own Steam client beside the game instead of the offline emulator.
   // Offered only with features.txt's online-steam line, for a PC game whose copy names its Steam app.

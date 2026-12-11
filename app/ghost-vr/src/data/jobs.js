@@ -113,10 +113,11 @@ function runReal(job) {
 async function runSteamDownload(job) {
   const game = gameByKey(job.key);
   const base = job.detail.base || DATA_DIR;
-  const path = `${base}/pc/${folderFor(game)}`;
+  // another Steam version of a game Ghost VR downloaded goes into the same folder (detail.path)
+  const path = job.detail.path || `${base}/pc/${folderFor(game)}`;
   const report = reporter(job);
   FileSystem.mkdir(`${base}/pc`, {recursive: true});
-  await downloadApp(job, job.detail.appid, path, report);
+  await downloadApp(job, job.detail.appid, path, report, {branch: job.detail.branch || ''});
   job.detail.path = job.detail.home = path;
   const record = await runInstall(job, game, report);
   if (record?.method) setCustomType(job.key, record.method);

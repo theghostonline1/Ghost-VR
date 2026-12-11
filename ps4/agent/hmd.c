@@ -801,7 +801,29 @@ s32 h_sceVrServiceDialogInitialize(void) {
   g_service_status = CDLG_STATUS_INITIALIZED;
   return 0;
 }
+/* What the game asked for and who asked, once per param address (and its first bytes): DOOM 3 VR (508, 531) opened it
+ * ten times in 0.2 s, once more 8 s later with another param, and 2 s after that called address 0. The fields past
+ * the CommonDialog base aren't known here, so the log carries them for the next report. */
+static void service_dialog_say(const char *what, const void *p, u32 len, u64 from) {
+  static const void *seen[8];
+  static u32 nseen;
+  for (u32 i = 0; i < nseen; i++)
+    if (seen[i] == p)
+      return;
+  if (nseen >= 8)
+    return;
+  seen[nseen++] = p;
+  char hex[3 * 96 + 1];
+  u32 o = 0;
+  for (u32 i = 0; p && i < len && i < 96; i++)
+    o += (u32)agent_snprintf(hex + o, sizeof hex - o, "%02x%s", ((const u8 *)p)[i], (i & 7) == 7 ? " " : "");
+  hex[o] = 0;
+  const char *mod;
+  u64 base = vr2_module_of(from, &mod);
+  LOG("vrservice: %s(%p) from %s+0x%lx: %s", what, p, mod, (unsigned long)(from - base), p ? hex : "-");
+}
 s32 h_sceVrServiceDialogOpen(const void *param) {
+  service_dialog_say("Open", param, 96, (u64)__builtin_return_address(0));
   LOG("vrservice: Open(%p) -> closes at once", param);
   g_service_status = CDLG_STATUS_FINISHED;
   return 0;
@@ -810,8 +832,10 @@ s32 h_sceVrServiceDialogOpen(const void *param) {
 s32 h_sceVrServiceDialogUpdateStatus(void) { return g_service_status ? (s32)g_service_status : CDLG_STATUS_FINISHED; }
 s32 h_sceVrServiceDialogGetStatus(void) { return (s32)g_service_status; }
 s32 h_sceVrServiceDialogGetResult(s32 *r) {
-  if (r)
+  if (r) {
+    service_dialog_say("GetResult before", r, 32, (u64)__builtin_return_address(0));
     memset(r, 0, 8);
+  }
   return 0;
 }
 s32 h_sceVrServiceDialogClose(void) { return 0; }

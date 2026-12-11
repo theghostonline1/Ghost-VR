@@ -16,6 +16,23 @@ import TGOVR_BUILD from './tgovr_build.json';
 export const PROFILES = '/data/tgovr/profiles';
 const FLAGS = /^[0-9a-f]{1,8}$/i;
 const MOVE_SWAP = 0x8;   // agent.h PROFILE_MOVE_SWAP
+// Flags TGOVR's payload learns from a game's own runs and writes into its file: 0x8000 the game's own render size
+// (core/unity_learn.h), 0x400000 its memory blocks in the extra segment first (core/dmem_learn.h, RE7 524/526). The
+// app's flags come from the catalog and Swap hands; writing the file from those alone threw the learned ones away
+// at the next app start or Swap hands, and the game failed the same way again.
+const LEARNED = 0x8000 | 0x400000;
+const learnedIn = path => {
+  try {
+    const value = parseInt(FileSystem.readFile(path).trim(), 16);
+    return Number.isFinite(value) ? value & LEARNED : 0;
+  } catch {
+    return 0;
+  }
+};
+const withLearned = (flags, path) => {
+  const value = (flags ? parseInt(flags, 16) : 0) | learnedIn(path);
+  return value ? (value >>> 0).toString(16) : '';
+};
 
 /** A PS4 game's flags as hex, '' for none. */
 export function flagsOf(game, dataOf = gameData, swapped = isSwapped) {
@@ -42,9 +59,10 @@ export function writeGameProfiles(game, root = ON_CONSOLE ? '' : null) {
   for (const id of game.i?.ps4 || []) {
     const path = `${root}${PROFILES}/${id}`;
     try {
-      if (flags) {
+      const next = withLearned(flags, path);
+      if (next) {
         FileSystem.mkdir(`${root}${PROFILES}`, {recursive: true});
-        FileSystem.writeFile(path, `${flags}\n`);
+        FileSystem.writeFile(path, `${next}\n`);
       } else if (FileSystem.exists(path)) {
         FileSystem.remove(path);
       }
@@ -58,8 +76,9 @@ export function writeGameProfiles(game, root = ON_CONSOLE ? '' : null) {
 /** Writes the files that differ; run at start and after the live fixes arrive. */
 export function writeTgovrProfiles(root = ON_CONSOLE ? '' : null) {
   if (root === null) return;
-  for (const {id, flags} of tgovrProfiles()) {
+  for (const {id, flags: own} of tgovrProfiles()) {
     const path = `${root}${PROFILES}/${id}`;
+    const flags = withLearned(own, path);
     try {
       if (FileSystem.readFile(path).trim().toLowerCase() === flags) continue;
     } catch {

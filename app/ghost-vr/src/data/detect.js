@@ -48,7 +48,7 @@ const parent = path => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')
  * the rules of a R.E.A.L. VR build on the console (realVrRules), when there is one. */
 export async function scanFolder(root, list, pause = null, realvr = null) {
   const scan = {openvr: [], openxr: [], steam: [], rechunk: null, shipping: [], engine: false, realvr: null,
-    realvrGame: null, exes: [], eac: false, apks: [], obbs: [], viveport: null};
+    realvrGame: null, exes: [], eac: false, apks: [], obbs: [], viveport: null, walked: 0, cut: false, deep: false};
   const queue = [{dir: '', depth: 0}];
   let walked = 0;
   while (queue.length && walked < MAX_DIRS) {
@@ -74,6 +74,7 @@ export async function scanFolder(root, list, pause = null, realvr = null) {
         if (SKIP_DIR.test(name) || NOT_GAME_DIR.test(name)) continue;
         if (name === 'Engine') scan.engine = true;
         if (depth < MAX_DEPTH) queue.push({dir: path, depth: depth + 1});
+        else scan.deep = true;
         continue;
       }
       const file = lower(name);
@@ -100,7 +101,24 @@ export async function scanFolder(root, list, pause = null, realvr = null) {
       }
     }
   }
+  scan.walked = walked;
+  scan.cut = queue.length > 0;
   return scan;
+}
+
+/** What a scan saw, for app.log when it found nothing to start VR with: Ace Combat 7 (Discord 12-08/12-10) and Hogwarts
+ * Legacy (report 501) are Unreal games that said "it isn't an Unreal or RE Engine game", and nothing showed why. */
+export function scanSummary(scan) {
+  const mb = size => `${Math.round((size || 0) / 1048576)} MB`;
+  const exes = [...scan.exes].sort((a, b) => (b.size || 0) - (a.size || 0)).slice(0, 5)
+    .map(exe => `${exe.path} ${mb(exe.size)}`);
+  return [`${scan.walked} folders${scan.cut ? ` (stopped at ${MAX_DIRS})` : ''}${scan.deep ? ` (some deeper than ${MAX_DEPTH} left out)` : ''}`,
+    `Engine folder ${scan.engine ? 'yes' : 'no'}`,
+    `Unreal programs ${scan.shipping.length ? scan.shipping.slice(0, 3).join(', ') : 'none'}`,
+    `programs ${exes.length ? exes.join(', ') : 'none'}`,
+    ...(scan.openvr.length ? [`openvr_api.dll in ${scan.openvr.slice(0, 3).join(', ')}`] : []),
+    ...(scan.openxr.length ? [`openxr_loader.dll in ${scan.openxr.slice(0, 3).join(', ')}`] : []),
+    ...(scan.apks.length ? [`${scan.apks.length} APK`] : [])].join('; ');
 }
 
 const inPlugin = dir => /(^|\/)Engine\/Binaries\/ThirdParty(\/|$)/i.test(dir);

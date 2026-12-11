@@ -25,6 +25,7 @@
 #include <mbedtls/sha1.h>
 
 #include "qrcodegen.h"
+#include "installs/install_record.h"
 #include "steam/backend/app_info.h"
 #include "steam/backend/auth_client.h"
 #include "steam/backend/cdn_client.h"
@@ -157,6 +158,10 @@ int qr_version = 0;
 struct Install {
   std::uint32_t app = 0;
   std::string path;
+  // The Steam branch (Steam's Properties > Betas) to install, or to switch a finished install in `path` to:
+  // empty = the public one. HL:A's newest public build never left its loading screen (reports 496 525 534 538)
+  // where its previous_release branch runs, and desktop Steam was the only way to get that one.
+  std::string branch;
   bool launch_only = false;
   std::atomic<bool> cancel{false};
   bool running = false;
@@ -437,6 +442,20 @@ std::size_t vr_launch(const std::vector<steam::AppLaunch> &launches) {
   return 0;
 }
 
+// Steam names branches with letters, digits, _ . - (public, previous_release, beta): anything else isn't one.
+bool safe_branch(const std::string &name) {
+  if (name.size() > 64) return false;
+  for (char c : name)
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'))
+      return false;
+  return true;
+}
+
+std::string lower_text(std::string text) {
+  for (auto &c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return text;
+}
+
 // Steam's own choice of program, its VR entry or else the first Windows launch entry for the public
 // branch (Playden's EligibleLaunches), written beside the game as .ghostvr-launch.json: the app builds
 // the tile from it instead of guessing from the files.
@@ -459,9 +478,21 @@ bool write_launch(const playden::StoredSession &session, std::string *error) {
       " entries=" + std::to_string(launches.size()));
   FILE *file = std::fopen((install.path + "/" + kLaunchFile).c_str(), "w");
   if (!file) { *error = "Couldn't write the game's launch details."; return false; }
-  // "type" also tells the app this file was written with the VR entry in mind (0.9.4).
-  std::fprintf(file, "{\"exe\":%s,\"args\":%s,\"cwd\":%s,\"type\":%s}\n", json_text(*exe).c_str(),
-               json_text(launch.arguments).c_str(), json_text(cwd.value_or("")).c_str(), json_text(launch.type).c_str());
+  // "type" also tells the app this file was written with the VR entry in mind (0.9.4). "branches": the
+  // versions Steam lists for the game that need no password (its Properties > Betas), "branch": the one
+  // the folder holds, from its install record.
+  std::string branches;
+  for (const auto &branch : app->branches) {
+    if (branch.pwd_required || branch.name.empty()) continue;
+    branches += std::string(branches.empty() ? "" : ",") + "{\"name\":" + json_text(branch.name) +
+                ",\"description\":" + json_text(branch.description) + ",\"build\":" + std::to_string(branch.build_id) +
+                ",\"updated\":" + std::to_string(branch.time_updated) + "}";
+  }
+  const auto record = playden::installs::ReadInstallRecord(install.path + "/" + playden::installs::kInstallRecordName);
+  std::fprintf(file, "{\"exe\":%s,\"args\":%s,\"cwd\":%s,\"type\":%s,\"branch\":%s,\"branches\":[%s]}\n",
+               json_text(*exe).c_str(), json_text(launch.arguments).c_str(), json_text(cwd.value_or("")).c_str(),
+               json_text(launch.type).c_str(), json_text(record ? record->branch : std::string("public")).c_str(),
+               branches.c_str());
   std::fclose(file);
   ::chmod((install.path + "/" + kLaunchFile).c_str(), 0666);
   return true;
@@ -546,9 +577,22 @@ void *install_worker(void *) {
   // Network trouble keeps what was fetched, so the same call picks up where it stopped.
   constexpr int kAttempts = 6;
   playden::installs::InstallRunner::Result result;
+  playden::installs::InstallOptions options;
+  options.branch = install.branch;
+  // A finished install of this game on another branch moves to the asked one as an update: only the files
+  // that differ are downloaded, files the other version doesn't have go (Playden's FinishUpdate).
+  const auto record = playden::installs::ReadInstallRecord(install.path + "/" + playden::installs::kInstallRecordName);
+  const bool switching = record && record->app_id == install.app && !install.branch.empty() &&
+                         lower_text(record->branch) != lower_text(install.branch);
+  log("install app=" + std::to_string(install.app) + " branch=" + (install.branch.empty() ? "public" : install.branch) +
+      (switching ? " switch from=" + record->branch : ""));
   for (int attempt = 0; attempt < kAttempts; attempt++) {
-    result = steam_client.runner.Install(playden::GameId::Steam(install.app), install.path, {}, install.cancel,
-        [](std::uint64_t done, std::uint64_t total, std::uint64_t) { set_step("download", done, total); }, nullptr);
+    const auto progress = [](std::uint64_t done, std::uint64_t total, std::uint64_t) { set_step("download", done, total); };
+    result = switching
+        ? steam_client.runner.Update(playden::GameId::Steam(install.app), install.path, options, install.cancel, progress,
+              [](playden::installs::InstallStep) {}, [] { return true; })
+        : steam_client.runner.Install(playden::GameId::Steam(install.app), install.path, options, install.cancel,
+              progress, nullptr);
     if (!result.retry_later || install.cancel.load()) break;
     log("install retry " + std::to_string(attempt + 1) + ": " + result.failure);
     for (int wait = 0; wait < 100 && !install.cancel.load(); wait++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -568,6 +612,9 @@ std::string install_start(const std::string &args) {
   const auto *app = parsed ? parsed->Find("appid") : nullptr;
   const auto *path = parsed ? parsed->Find("path") : nullptr;
   const auto *launch_only = parsed ? parsed->Find("launchOnly") : nullptr;
+  const auto *branch = parsed ? parsed->Find("branch") : nullptr;
+  const std::string branch_name = branch && branch->is_string() ? branch->text() : std::string();
+  if (!safe_branch(branch_name)) return error_reply("That isn't a Steam version name.");
   const auto id = app ? app->AsUint64() : std::nullopt;
   if (!id || !*id || *id > 0xffffffffu || !path || !path->is_string() || path->text().empty())
     return error_reply("That isn't a Steam game.");
@@ -576,6 +623,7 @@ std::string install_start(const std::string &args) {
   install.app = static_cast<std::uint32_t>(*id);
   install.path = path->text();
   install.launch_only = launch_only && launch_only->is_bool() && launch_only->boolean();
+  install.branch = branch_name;
   install.cancel = false;
   install.running = true;
   install.done = false;

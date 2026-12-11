@@ -1280,8 +1280,11 @@ static void *probe_watch(void *arg)
         uint64_t vk_used = 0, vk_budget = 0;
         const int vk_full = vk_device_local_budget(&vk_used, &vk_budget) && vk_used + PROBE_MEM_LOW > vk_budget;
         probe.vk_low_s = vk_full ? probe.vk_low_s + 1 : 0;
-        /* two seconds in a row: a dip while a level loads that frees itself again doesn't cost the size */
-        if (probe.watch && psvr2_worn() && (probe.mem_low_s >= 2 || probe.vk_low_s >= 2)) {
+        /* two seconds in a row: a dip while a level loads that frees itself again doesn't cost the size. Worn or
+         * not: memory runs out the same with the headset down, and the sensor can read "off" for a whole launch that
+         * was played (HL:A 499: worn 0 from open to exit, recentred, 50 fps, under 256 MB for 25 s, then DXVK's
+         * allocations failed and the game was gone with nothing learned). */
+        if (probe.watch && (probe.mem_low_s >= 2 || probe.vk_low_s >= 2)) {
             /* The console's direct memory ran out while the game renders at this size: count it against the
              * size whether or not frames stop (Titanic 372/373 went on drawing a black picture) */
             probe.watch = probe.open = false;

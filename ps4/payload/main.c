@@ -46,6 +46,7 @@
 #include "pt.h"
 #include "../../core/engine_scan.h"
 #include "../../core/unity_learn.h"
+#include "../../core/dmem_learn.h"
 #include "../../core/rumble.h"
 
 #define OUT_DIR "/data/tgovr"
@@ -718,6 +719,7 @@ static struct {
   int unity_raised;    /* the Unity stub went in this run (core/unity_learn.h) */
 } g_engine;
 static uint64_t g_vr_start_ms; /* mono_ms() when the agent's log said the first VR frame went out (0: not yet) */
+static int g_dmem_marked;      /* the agent's log said the game's blocks fill its range (core/dmem_learn.h) */
 
 static int load_agent(pid_t pid) {
   const Elf64_Ehdr *eh = (const Elf64_Ehdr *)agent_elf;
@@ -1666,6 +1668,7 @@ static void restore_av_service(void) {
 
 static void reset_game_state(void) {
   g_vr_start_ms = 0;
+  g_dmem_marked = 0;
   free(g_mirror);
   g_mirror = NULL;
   free(g_slots);
@@ -2395,6 +2398,9 @@ static int inject_at_entry(pid_t pid, int wait_ms) {
     pid_t w = 0;
     while ((w = waitpid(pid, &st, WNOHANG)) == 0 && mono_ms() - started < (uint64_t)wait_ms)
       usleep(100);
+    /* waitpid's own errno: the say() below writes the log and left EPIPE (32) in it (Kill It With Fire 509,
+     * Wraith 522 said "errno 32") */
+    const int werr = errno;
     (void)waited;
     if (w == 0) {
       say("entry: not reached in %d ms (the game had started; %u system calls traced)", wait_ms,
@@ -2406,7 +2412,7 @@ static int inject_at_entry(pid_t pid, int wait_ms) {
     if (w != pid || !WIFSTOPPED(st)) {
       say("entry: %u system calls traced, %lu ms after the breakpoint", syscalls,
           (unsigned long)(mono_ms() - started));
-      say_wait_end("entry", w, st, errno);
+      say_wait_end("entry", w, st, werr);
       return -3;
     }
     sig = WSTOPSIG(st);
@@ -2631,6 +2637,27 @@ static void unity_learn(int crashed, uint64_t gone_ms) {
            "runs at its own size.");
 }
 
+/* A game whose own blocks filled its whole range (the agent gave the PS VR2 hold back for them) puts the blocks that
+ * fit in the extra segment first from its next start (core/dmem_learn.h: RE7 524/526/506). Written as soon as the
+ * agent says so: such a game runs on without PS VR2, and the player closes it. */
+static void dmem_learn(void) {
+  const uint32_t was = profile_for(g_title), next = dl_next_profile(was, 1);
+  if (!next)
+    return;
+  char path[96];
+  snprintf(path, sizeof path, OUT_DIR "/profiles/%s", g_title);
+  FILE *f = fopen(path, "w");
+  if (f) {
+    fprintf(f, "%x\n", next);
+    fclose(f);
+  }
+  say("memory: %s's own blocks fill its whole direct memory: its next start puts them in the extra segment first "
+      "(%s 0x%x -> 0x%x%s)", g_title, path, was, next, f ? "" : ", NOT written");
+  if (f)
+    notify("Ghost VR: this game needed all of its memory this time, so PS VR2 may find no room. Close it and start it "
+           "again: its memory is now laid out to leave PS VR2 room.");
+}
+
 /* Relay the agent's log and serve its requests until the game ends (0) or a newer injector
  * asks this one to leave (1). */
 static int serve(pid_t pid, intptr_t proc, int adopted) {
@@ -2661,6 +2688,8 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
       log_write(ring, n);
       if (!g_vr_start_ms && has_text(ring, n, "VR frames start")) /* hmd.c's line */
         g_vr_start_ms = mono_ms();
+      if (!g_dmem_marked && has_text(ring, n, DL_MARK)) /* vr2.c's line */
+        g_dmem_marked = 1, dmem_learn();
       rpos = sh.log_wpos;
     }
     if (sh.cmd >= 2 && sh.cmd <= 12 && sh.cmd_seq != sh.cmd_ack) {
@@ -2823,11 +2852,18 @@ int main(void) {
       mark_vr2_app(pid);
       int ir = inject(pid);
       if (ir != 0) {
-        if (game_alive(pid, proc))
+        const int alive = game_alive(pid, proc);
+        if (alive)
           notify(ir == -2 ? "TGOVR came too late: the game's PS VR screen was already up. Close "
                             "the game and start it again (TGOVR stays ready)."
                           : "TGOVR couldn't get into the game. Close it and start it again.");
-        say("load failed");
+        say("load failed (the game is %s)", alive ? "still running" : "gone");
+        /* why it went before the agent was in: the kernel's lines, as at a game's end (Kill It With Fire 509 and
+         * Wraith 522 went 44 s into their untraced 5215 MB pool set-up and nothing said why) */
+        if (!alive) {
+          usleep(500000);
+          kernel_end_say(pid, g_title);
+        }
         done = pid;
         reset_game_state();
         continue;

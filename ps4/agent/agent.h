@@ -136,6 +136,9 @@ extern struct agent_header tgovr_hdr; /* core.c */
  * Spice and Wolf 77, DOOM 3 VR 409 and the Discord report of a console left needing safe mode, Keep Talking and
  * Richie's Plank 104/105) */
 #define PROFILE_NO_HANDS 0x200000
+/* The game's requests over its whole direct memory range go to the extra segment first while they fit there, so
+ * its fixed blocks leave PS VR2 room in its own range (vr2.c; the payload learns it: core/dmem_learn.h, RE7 524/526) */
+#define PROFILE_DMEM_FIRST 0x400000
 u32 vr_profile(void);
 
 struct size_align {

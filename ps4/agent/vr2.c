@@ -12,6 +12,7 @@
 #include "vr2.h"
 #include "gvr_stats.h"
 #include "hooks_decl.h"
+#include "dmem_learn.h"
 
 #define VR_QUEUE_FULL ((int)0x8A72001A)
 #define VR_MODE_120HZ 0x2000full
@@ -430,9 +431,45 @@ size_t h_sceKernelGetDirectMemorySize(void) {
   return told;
 }
 
+/* What the spare below the reserve can become (spare_grow stops at RESERVE_NEED) */
+static size_t spare_room(void) {
+  size_t grow = g_res.size > RESERVE_NEED ? (g_res.size - RESERVE_NEED) & ~(RESERVE_STEP - 1) : 0;
+  return (size_t)(g_res.spare_end - g_res.spare) + grow;
+}
+
+/* PROFILE_DMEM_FIRST (core/dmem_learn.h): a request over the game's whole range tries the extra segment first when
+ * it can fit there, so the game's fixed blocks leave room for the holds in its own range (RE7 524/526). 0 when it
+ * went there. */
+static int dmem_first(s64 start, s64 end, size_t len, size_t align, int type, s64 *phys) {
+  typedef int (*fn)(s64, s64, size_t, size_t, int, s64 *);
+  if (!(vr_profile() & PROFILE_DMEM_FIRST) || !g_res.hidden || !dmem_room_helps(0, len) || game_slot(start, end) ||
+      len > spare_room())
+    return -1;
+  size_t given0 = g_res.given;
+  int rc;
+  do
+    rc = CALL_ORIG(fn, sceKernelAllocateDirectMemory, g_res.spare, g_res.spare_end, len, align, type, phys);
+  while (rc != 0 && spare_grow());
+  static u32 n;
+  LOG_FIRST(n, 16, "mem: the game's %lu KB allocation (0x%lx-0x%lx, type %d) goes to the extra segment first "
+            "(profile: its blocks fill its range; %lu MB of the reserve added to it, %lu MB left) -> 0x%x at 0x%lx",
+            len >> 10, start, end, type, (g_res.given - given0) >> 20, g_res.size >> 20, rc, rc == 0 && phys ? *phys : 0);
+  return rc == 0 ? 0 : -1;
+}
+
+/* A request that ended at the size the game was told ends at the size it is told now (the holds went back): RE7
+ * 526 asked 0x0-0x13e000000 told 5088 MB, and its block only fits up to 0x13fc00000. */
+static s64 told_now(s64 end, s64 *told, size_t real) {
+  s64 was = *told;
+  *told = (s64)told_of(real);
+  return end == was ? *told : end;
+}
+
 int h_sceKernelAllocateDirectMemory(s64 start, s64 end, size_t len, size_t align, int type,
                                     s64 *phys) {
   typedef int (*fn)(s64, s64, size_t, size_t, int, s64 *);
+  if (g_res.size && dmem_first(start, end, len, align, type, phys) == 0)
+    return 0;
   int rc = CALL_ORIG(fn, sceKernelAllocateDirectMemory, start, end, len, align, type, phys);
   static u32 nalloc;
   LOG_FIRST(nalloc, 48, "mem: game alloc %lu KB (0x%lx-0x%lx, align 0x%lx, type %d) -> 0x%x at 0x%lx",
@@ -460,17 +497,25 @@ int h_sceKernelAllocateDirectMemory(s64 start, s64 end, size_t len, size_t align
               type, align,
               (g_res.given - given0) >> 20, g_res.size >> 20, spilled >> 10, rc, rc == 0 && phys ? *phys : 0);
     int gave = 0;
+    size_t real = CALL_ORIG(size_t(*)(void), sceKernelGetDirectMemorySize);
+    s64 told = (s64)told_of(real);
     if (rc != 0 && keep_give()) {
       gave = 1;
+      end = told_now(end, &told, real);
       rc = CALL_ORIG(fn, sceKernelAllocateDirectMemory, start, end, len, align, type, phys);
     }
     if (rc != 0 && hand_give()) {
       gave = 1;
+      end = told_now(end, &told, real);
       rc = CALL_ORIG(fn, sceKernelAllocateDirectMemory, start, end, len, align, type, phys);
     }
     if (gave)
-      LOG("mem: the game's %lu KB allocation with the holds given back -> 0x%x at 0x%lx", len >> 10, rc,
-          rc == 0 && phys ? *phys : 0);
+      LOG("mem: the game's %lu KB allocation (to 0x%lx) with the holds given back -> 0x%x at 0x%lx", len >> 10, end,
+          rc, rc == 0 && phys ? *phys : 0);
+    /* The game's own blocks need the whole range: the payload's learner (core/dmem_learn.h) moves the next start's
+     * blocks that fit to the extra segment first. Not again once the profile says so. */
+    if (gave && rc == 0 && !(vr_profile() & PROFILE_DMEM_FIRST))
+      LOG(DL_MARK ": its next start puts its blocks in the extra segment first");
     return rc;
   }
   size_t given0 = g_res.given;
@@ -513,8 +558,12 @@ int h_sceKernelMemoryPoolExpand(s64 start, s64 end, size_t len, size_t align, s6
     LOG("mem: the game's %lu MB pool goes to the extra segment (%lu MB of the reserve added to it, "
         "%lu MB left) -> 0x%x at 0x%lx", len >> 20, (g_res.given - given0) >> 20, g_res.size >> 20,
         rc, rc == 0 && phys ? *phys : 0);
-    if (rc != 0 && keep_give())
+    size_t real = CALL_ORIG(size_t(*)(void), sceKernelGetDirectMemorySize);
+    s64 told = (s64)told_of(real);
+    if (rc != 0 && keep_give()) {
+      end = told_now(end, &told, real);
       rc = CALL_ORIG(fn, sceKernelMemoryPoolExpand, start, end, len, align, phys);
+    }
     return rc;
   }
   size_t given0 = g_res.given;

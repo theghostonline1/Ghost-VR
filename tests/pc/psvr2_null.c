@@ -167,7 +167,7 @@ void psvr2_inject(int side, int pose_set, const psvr2_pose *pose, int input_set,
     (void)side; (void)pose_set; (void)pose; (void)input_set; (void)input; (void)until_us;
 }
 
-int psvr2_worn(void) { return 1; }
+int psvr2_worn(void) { return !g_null.unworn; }
 int psvr2_take_recenter(void) { return 0; }
 void psvr2_take_pace(float out[4]) { memset(out, 0, 16); }
 void psvr2_set_mirror(int on) { (void)on; }

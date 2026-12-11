@@ -4,7 +4,7 @@
 import {readdirSync, statSync} from 'node:fs';
 import {join, dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {chooseSteamDir, detectGame, questObbs} from '../../app/ghost-vr/src/data/detect.js';
+import {chooseSteamDir, detectGame, questObbs, scanSummary} from '../../app/ghost-vr/src/data/detect.js';
 
 const samples = join(dirname(fileURLToPath(import.meta.url)), 'samples');
 const list = path => readdirSync(path).map(name => {
@@ -192,6 +192,17 @@ for (const [label, hint, spec, exe, obbs] of QUEST) {
   if (!ok) failed += 1;
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${label} -> ${found.method} ${found.exe} ${gotObbs.join(',')}`);
 }
-const total = CASES.length + REPORTS.length + 7 + QUEST.length;
+// Nothing to start VR with: app.log gets what the scan saw (Ace Combat 7 on Discord, Hogwarts Legacy 501 said "it isn't an
+// Unreal or RE Engine game" with nothing to show why). An Unreal program without an Engine folder isn't UEVR's.
+{
+  const found = await detectGame('', tree({'Game.exe': 300000, 'Ace7Game/Binaries/Win64/Ace7Game.exe': 98000000,
+    'Ace7Game/Content/Paks/Ace7Game-WindowsNoEditor.pak': 1000}), null);
+  const said = scanSummary(found.scan);
+  const ok = !found.method && said.includes('Engine folder no') && said.includes('Unreal programs Ace7Game/Binaries/Win64/Ace7Game.exe') &&
+    said.includes('Ace7Game/Binaries/Win64/Ace7Game.exe 93 MB') && /^\d+ folders/.test(said);
+  if (!ok) failed += 1;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} no method: the scan summary says it (${said})`);
+}
+const total = CASES.length + REPORTS.length + 8 + QUEST.length;
 console.log(failed ? `${failed} of ${total} failed` : `${total} cases passed`);
 process.exit(failed ? 1 : 0);

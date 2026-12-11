@@ -90,6 +90,21 @@ writeGameProfiles(astro, root);
 expect('swapped back: a game without flags has no files, one with flags has its own again',
   gornFiles.every(path => !existsSync(path)) && readFileSync(join(root, PROFILES, 'CUSA12431'), 'utf8') === '7\n');
 
+// Flags the payload learned (0x8000 Unity's own size, 0x400000 RE7's memory layout) stay through the app's writes
+writeFileSync(join(root, PROFILES, 'CUSA12431'), '8007\n');
+globalThis.__gvNotes = [];
+writeTgovrProfiles(root);
+expect('app start: a learned flag stays beside the catalog\'s', readFileSync(join(root, PROFILES, 'CUSA12431'), 'utf8') === '8007\n'
+  && !globalThis.__gvNotes.length);
+globalThis.__gvSwapped = new Set([gorn.k]);
+writeFileSync(gornFiles[0], '400000\n');
+writeGameProfiles(gorn, root);
+const gornSwapped = readFileSync(gornFiles[0], 'utf8');
+globalThis.__gvSwapped = new Set();
+writeGameProfiles(gorn, root);
+expect('Swap hands on and off: the learned memory flag stays, the file isn\'t removed',
+  gornSwapped === '400008\n' && readFileSync(gornFiles[0], 'utf8') === '400000\n' && gornFiles.slice(1).every(path => !existsSync(path)));
+
 // Start TGOVR with the console: Payload Manager's autoload list gets it last, after a wait, and loses it again.
 {
   const root = join(temp, 'pm');

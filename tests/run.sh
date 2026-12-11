@@ -164,7 +164,9 @@ awk '/^#define RESERVE_SIZE/,/^\/\* A7, Tetris Effect/' $a/vr2.c | sed '$d' > "$
 git show 2379bb1:ps4/agent/vr2.c | awk '/^#define RESERVE_SIZE/,/^\/\* A7, Tetris Effect/' | sed '$d' > "$out/dmem_old.inc"
 # 1.0.15's (7383377): RE7 484 (hands on) fails its last block, 485/460 take the PS VR2 hold (reproduced as PREV)
 git show 7383377:ps4/agent/vr2.c | awk '/^#define RESERVE_SIZE/,/^\/\* A7, Tetris Effect/' | sed '$d' > "$out/dmem_prev.inc"
-for m in OLD PREV NEW; do
+# 1.0.18's (adc83e1): RE7 526's last block fails beside the PS VR2 hold (reproduced as R1018)
+git show adc83e1:ps4/agent/vr2.c | awk '/^#define RESERVE_SIZE/,/^\/\* A7, Tetris Effect/' | sed '$d' > "$out/dmem_1018.inc"
+for m in OLD PREV R1018 NEW; do
   cc -arch x86_64 -std=gnu11 -O1 -g -w -D$m -fsanitize=address,undefined -I"$out" -o "$out/test_dmem_slot_$m" \
       tests/ps4/test_dmem_slot.c && "$out/test_dmem_slot_$m" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 done
@@ -405,6 +407,7 @@ node --no-warnings tests/app/test_confirm.mjs | tail -1; [ "${PIPESTATUS[0]}" = 
 node --no-warnings tests/app/test_tgovr.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_titlemods.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_jobs.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+node --no-warnings tests/app/test_steamversions.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_console.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_fixes.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_update.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1

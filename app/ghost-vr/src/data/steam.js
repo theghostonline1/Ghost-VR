@@ -95,10 +95,11 @@ export async function verifiedOwned({timeoutMs = 30000} = {}) {
 }
 
 /** Downloads an app's depots into `path` and checks them, on the engine's worker, then writes Steam's
- * program for it (.ghostvr-launch.json); launchOnly writes only that. A second run picks up where a
- * stopped one ended. */
-export async function downloadApp(job, appid, path, report, {launchOnly = false} = {}) {
-  call('steam.install.start', {appid: Number(appid), path, launchOnly});
+ * program for it (.ghostvr-launch.json, with the versions Steam lists for it); launchOnly writes only that.
+ * A second run picks up where a stopped one ended. `branch`: a Steam version (Properties > Betas) instead
+ * of the public one; a finished install in `path` moves to it by downloading only what differs. */
+export async function downloadApp(job, appid, path, report, {launchOnly = false, branch = ''} = {}) {
+  call('steam.install.start', {appid: Number(appid), path, launchOnly, ...(branch ? {branch} : {})});
   job.stop = () => call('steam.install.stop');
   try {
     for (;;) {

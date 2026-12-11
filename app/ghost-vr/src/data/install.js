@@ -12,7 +12,7 @@
 //   expects. A community mod comes from its maker's GitHub releases, placed as its recipe says (mods.js).
 import {Archives, Downloads, FileSystem, Http} from '@ps5-react/core';
 import {DATA_DIR, note} from './state.js';
-import {SHIPPING, chooseSteamDir, detectGame, questObbs, scanFolder} from './detect.js';
+import {SHIPPING, chooseSteamDir, detectGame, questObbs, scanFolder, scanSummary} from './detect.js';
 import {REAL_VR_DLL, matchRealVr, realVrRules, realVrSection} from './realvr.js';
 import {gameData} from './entry.js';
 import {UEVR_BUILD, UEVR_PROFILE, isUevrProfile, profileUrl, uevrPack, withTopSettings} from './uevr.js';
@@ -631,6 +631,21 @@ async function putQuest(game, root, found, placed) {
 const LAUNCH_FILE = '.ghostvr-launch.json';
 const readLaunch = root => { try { return JSON.parse(FileSystem.readFile(`${root}/${LAUNCH_FILE}`)); } catch { return null; } };
 
+/** The Steam versions of a game Ghost VR downloaded from Steam: {branch, branches: [{name, description, build,
+ * updated}]} from .ghostvr-launch.json (gv_steam.cpp write_launch), branches empty before 1.0.19's engine wrote
+ * them. HL:A's public build never got past its loading screen here (reports 496 525 534 538) where Steam's
+ * previous_release version runs; players could only get that one through desktop Steam. */
+export function steamVersions(root) {
+  const launch = root ? readLaunch(root) : null;
+  return {branch: launch?.branch || 'public', branches: Array.isArray(launch?.branches) ? launch.branches : []};
+}
+
+/** Asks Steam for the game's versions again (the launch file only), for a game downloaded before they were kept. */
+export async function refreshSteamVersions(game, root) {
+  await downloadApp({}, game.i.steam, root, () => {}, {launchOnly: true});
+  return steamVersions(root);
+}
+
 /** Steam's program for the game, asked for when the folder has none or one from before 0.9.4 (no "type":
  * those took Steam's first entry, often the flat one, where 0.9.4 takes its VR entry). A folder of the
  * player's own asks too when they're signed in: Steam's VR entry names the program and its -vr. */
@@ -913,6 +928,7 @@ export async function runInstall(job, game, report) {
       found = {...found, method: 'openxr', exe: linked, scan: {...found.scan, openxr: [dirOf(linked)]}};
     }
   }
+  if (!found.method) note(`install ${game.k}: nothing to start VR with in ${root}: ${scanSummary(found.scan)}`);
   if (!found.method && (game.t === 'openvr' || game.t === 'openxr'))
     throw new Error(`${game.n} is a native ${game.t === 'openvr' ? 'OpenVR' : 'OpenXR'} game, but no ${game.t === 'openvr' ? 'openvr_api.dll' : 'openxr_loader.dll'} was found in ${root}`);
   if (!found.method) throw new Error(`No VR files in ${root}, and it isn’t an Unreal or RE Engine game`);

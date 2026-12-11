@@ -6,6 +6,10 @@
 // game asked for (the console logged exactly that, then the game died). Now a slot keeps the kernel's
 // answer and the log names the holder; a slot in TGOVR's own PS VR2 hold gets the hold back; a request
 // for the whole range still goes to the extra segment as before.
+// RESIDENT EVIL 7 as 524 (01.00) and 526 (01.11) logged it on a 5120 MB container: fixed blocks that fill the range
+// (core/dmem_learn.h). 1.0.18's code (-DR1018, from adc83e1) fails the last block beside the PS VR2 hold, as 526
+// did; now that block fits, the learner's line is logged, and with the learned profile the game's first block goes
+// to the extra segment, so the last one fits below the holds and PS VR2 keeps its 32 MB.
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -19,11 +23,12 @@ static int fails;
 #define EXPECT(what, cond) do { if (!(cond)) { printf("FAIL %s\n", what); fails++; } else printf("ok   %s\n", what); } while (0)
 
 /* ---- direct memory: the game's range and the SISR segment after it (offset 0x4000000000 + size) ---- */
-#define TOTAL 0x155c00000ul /* 5468 MB */
+static size_t g_total = 0x155c00000ul; /* 5468 MB as Skyrim VR 265; RE7 524/526: 5120 MB */
+#define TOTAL g_total
 #define EBUSY_ (int)0x80020023
 static struct blk { s64 a, b; int type; } g_used[256];
 static int g_n;
-static s64 g_seg = 0x4000000000l + (s64)TOTAL; /* where the kernel put the SISR segment (0: none) */
+static s64 g_seg = 0x4000000000l + 0x155c00000l; /* where the kernel put the SISR segment (0: none) */
 static int seg_ok(s64 a, s64 b) {
   return (a >= 0 && b <= (s64)TOTAL) || (g_seg && a >= g_seg && b <= g_seg + 0x20000000l);
 }
@@ -43,9 +48,17 @@ static int sim_alloc(s64 start, s64 end, size_t len, size_t align, int type, s64
     }
   return EBUSY_;
 }
+/* as the kernel: any part of a block can go back (the reserve gives its bottom back 32 MB at a time) */
 static int sim_release(s64 a, size_t len) {
+  s64 b = a + (s64)len;
   for (int i = 0; i < g_n; i++)
-    if (g_used[i].a == a && g_used[i].b == a + (s64)len) { g_used[i] = g_used[--g_n]; return 0; }
+    if (g_used[i].a <= a && g_used[i].b >= b) {
+      struct blk k = g_used[i];
+      g_used[i] = g_used[--g_n];
+      if (k.a < a) g_used[g_n++] = (struct blk){k.a, a, k.type};
+      if (b < k.b) g_used[g_n++] = (struct blk){b, k.b, k.type};
+      return 0;
+    }
   return -1;
 }
 static int sim_query(s64 at, int flags, void *info, size_t size) {
@@ -85,16 +98,21 @@ static void LOG(const char *fmt, ...) {
 #define LOG_FIRST(counter, n, ...) do { if ((counter) < (n)) { (counter)++; LOG(__VA_ARGS__); } } while (0)
 #define PROFILE_NO_RESERVE 0x1
 #define PROFILE_TAKE_BACK 0x2
-static u32 vr_profile(void) { return 0; }
+#define PROFILE_DMEM_FIRST 0x4
+static u32 g_profile;
+static u32 vr_profile(void) { return g_profile; }
 static struct { int hands; u32 sisr; u64 sisr_base; u32 hand_work; } tgovr_hdr = {1};
 static unsigned long vr2_hand_work(void) { return tgovr_hdr.hand_work ? tgovr_hdr.hand_work : 0x3c00000ul; }
 static u64 vr2_module_of(u64 from, const char **mod) { *mod = "eboot.bin"; return 0; }
 
 volatile int g_cq_hands_off; /* system.c's: VrHand's queue is the game's */
+#include "../../core/dmem_learn.h"
 #ifdef OLD
 #include "dmem_old.inc"
 #elif defined(PREV)
 #include "dmem_prev.inc"
+#elif defined(R1018)
+#include "dmem_1018.inc"
 #else
 #include "dmem_new.inc"
 #endif
@@ -128,7 +146,50 @@ static int re7(int hands, int *keep_out, size_t *told_out) {
   return rc;
 }
 
+/* RE7 on a 5120 MB container as its logs show it: 0x0-0x200000 in use before it asks, four size questions, three
+ * type 0 blocks over 0x0-told, an empty one (EINVAL), then the type 3 block of a fixed size. v100: 524's sizes,
+ * else 526's. The rc of the last block; *first = where the first block went, *last = where the last one did. */
+static int re7_logged(int v100, int hands, u32 profile, s64 *first, s64 *last) {
+  static const size_t b111[] = {257088ul << 10, 399360ul << 10, 856064ul << 10, 3723264ul << 10};
+  static const size_t b100[] = {257088ul << 10, 392192ul << 10, 861840ul << 10, 3727360ul << 10};
+  const size_t *b = v100 ? b100 : b111;
+  g_total = 0x140000000ul, g_seg = 0x4000000000l + (s64)g_total;
+  tgovr_hdr.hands = hands, g_profile = profile, g_cq_hands_off = 0;
+  g_n = 0, g_log[0] = 0;
+  { __typeof__(g_res) zero = {0}; g_res = zero; }
+  g_used[g_n++] = (struct blk){0x0, 0x200000, 0};
+  vr2_reserve();
+  size_t told = 0;
+  for (int i = 0; i < 4; i++)
+    told = h_sceKernelGetDirectMemorySize();
+  s64 phys = 0;
+  *first = 0, *last = 0;
+  for (int i = 0; i < 3; i++) {
+    h_sceKernelAllocateDirectMemory(0, (s64)told, b[i], 0x200000, 0, &phys);
+    if (i == 0)
+      *first = phys;
+  }
+  h_sceKernelAllocateDirectMemory(0, (s64)told, 0, 0x200000, 0, &phys);
+  phys = 0;
+  int rc = h_sceKernelAllocateDirectMemory(0, (s64)told, b[3], 0x200000, 3, &phys);
+  *last = rc == 0 ? phys : 0;
+  return rc;
+}
+static void restore_skyrim(void) {
+  g_total = 0x155c00000ul, g_seg = 0x4000000000l + (s64)g_total, g_profile = 0, tgovr_hdr.hands = 1;
+}
+
 int main(void) {
+#ifdef R1018
+  {
+    s64 first, last;
+    int rc = re7_logged(0, 0, 0, &first, &last);
+    int ok = rc == (int)0x80020023 && strstr(g_log, "with the holds given back -> 0x80020023");
+    printf("%s: 1.0.18 fails RE7 01.11's 3723264 KB block with the PS VR2 hold given back (526: 0x%x)\n",
+           ok ? "reproduced" : "NOT reproduced", rc);
+    return ok ? 0 : 1;
+  }
+#endif
 #ifdef PREV
   {
     int keep = 0;
@@ -245,6 +306,44 @@ int main(void) {
     EXPECT("both holds given back for a whole-range block, then it fits", rc == 0 && !g_res.keep && !g_res.hand_keep);
     EXPECT("hand tracking off for the run, its queue the game's", g_cq_hands_off == 1 && strstr(g_log, "hand tracking is off"));
     EXPECT("the retry's result is logged", strstr(g_log, "with the holds given back -> 0x0") != 0);
+  }
+
+  /* RE7 526 (01.11, hands off) and 524 (01.00, hands on), first start: the holds go back, the told size with
+   * them, and the last block fits; the learner's line is in the log */
+  {
+    s64 first, last;
+    int rc = re7_logged(0, 0, 0, &first, &last);
+    printf("RE7 526, first start:\n%s", g_log);
+    EXPECT("RE7 526: told 5088 MB as logged", strstr(g_log, "told 5088 MB of 5120") != 0);
+    EXPECT("RE7 526: its 3723264 KB block fits once the hold is back (0x5c800000)", rc == 0 && last == 0x5c800000l);
+    EXPECT("RE7 526: the learner's line is logged", strstr(g_log, DL_MARK) != 0);
+    rc = re7_logged(1, 1, 0, &first, &last);
+    EXPECT("RE7 524 with hands: both holds back, the 3727360 KB block fits to the top", rc == 0 &&
+           last == 0x5c800000l && last + (s64)(3727360ul << 10) == 0x140000000l && strstr(g_log, DL_MARK));
+    /* the next start with the learned profile: the first block goes to the extra segment, the last fits below the
+     * holds, and the PS VR2 hold is still held with room under it */
+    rc = re7_logged(0, 0, DL_PROFILE_DMEM_FIRST == 0x400000u ? PROFILE_DMEM_FIRST : 0, &first, &last);
+    printf("RE7 526, next start:\n%s", g_log);
+    EXPECT("RE7 526 learned: its first block in the extra segment", first >= g_seg && first < g_seg + 0x20000000l);
+    EXPECT("RE7 526 learned: its last block fits in its own range below the PS VR2 hold",
+           rc == 0 && last > 0 && last + (s64)(3723264ul << 10) + 0x800000 <= g_res.keep && g_res.keep != 0);
+    EXPECT("RE7 526 learned: no learner line again, the reserve keeps at least RESERVE_NEED",
+           !strstr(g_log, DL_MARK) && g_res.size >= RESERVE_NEED);
+    rc = re7_logged(1, 1, PROFILE_DMEM_FIRST, &first, &last);
+    EXPECT("RE7 524 learned, hands on: both holds kept, the last block below them",
+           rc == 0 && g_res.keep && g_res.hand_keep && last + (s64)(3727360ul << 10) <= g_res.hand_keep &&
+           first >= g_seg);
+    /* a block bigger than the spare can become doesn't try it first (the game's range answers, as without the
+     * profile) */
+    g_log[0] = 0;
+    s64 phys = 0;
+    rc = h_sceKernelAllocateDirectMemory(0, (s64)h_sceKernelGetDirectMemorySize(), 300ul << 20, 0x200000, 0, &phys);
+    EXPECT("learned: a 300 MB block doesn't try the extra segment first", !strstr(g_log, "extra segment first") &&
+           strstr(g_log, "game alloc 307200 KB"));
+    /* a slot of the game's own choosing never moves (Skyrim VR 265), with the profile too */
+    rc = h_sceKernelAllocateDirectMemory(0x200000, 0x400000, 0x200000, 0x200000, 0, &phys);
+    EXPECT("learned: a slot keeps the kernel's answer", rc == EBUSY_);
+    restore_skyrim();
   }
 
   printf("%s: dmem slot %d failures\n", fails ? "FAIL" : "PASS", fails);

@@ -17,6 +17,7 @@ typedef struct {
     int submits, repeats;
     uint64_t late;       /* reported as psvr2_stats.late (tests set it) */
     uint64_t dmem_largest; /* psvr2_direct_largest_free (tests set it; 0 = unknown) */
+    int unworn;          /* psvr2_worn reads 0 (HL:A 499: the sensor read "off" from open to exit while it was played) */
     uint64_t gpu_us;     /* the last psvr2_note_gpu */
     warp_axis warp[2][2]; /* the last psvr2_set_warp */
     psvr2_controller ctl[2]; /* what psvr2_get_controller reports (left, right) */

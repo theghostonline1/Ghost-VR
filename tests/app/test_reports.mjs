@@ -27,7 +27,7 @@ mkdirSync(stubs);
 writeFileSync(join(stubs, 'core.mjs'), 'export const FileSystem = globalThis.__gvFs, Http = {}, DeviceInfo = {get: () => ({firmware: "13.60", model: "CFI-1216A"})};');
 writeFileSync(join(stubs, 'console.mjs'), 'export const ON_CONSOLE = false, installInfo = game => globalThis.__gvInstalled[game.k] || null;');
 writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = async () => ({});');
-writeFileSync(join(stubs, 'state.mjs'), "export const note = () => {}, rotateAppLog = () => {}; export const DATA_DIR = '/data/ghostvr';");
+writeFileSync(join(stubs, 'state.mjs'), "export const note = text => (globalThis.__gvNotes ||= []).push(text), rotateAppLog = () => {}; export const DATA_DIR = '/data/ghostvr';");
 writeFileSync(join(stubs, 'works.mjs'), "export const consoleId = () => '0'.repeat(32);");
 const url = name => pathToFileURL(join(stubs, name)).href;
 const code = readFileSync(join(source, 'reports.js'), 'utf8')
@@ -258,6 +258,17 @@ const stopped = collectLogs({k: 'steam:7', n: 'Racer', t: 'uevr'}, {source: 'lin
 expect('stopped install: app log and the error', stopped.install && stopped.logs['app.log'].includes('job link steam:7:')
   && stopped.logs['context.txt'].includes('install link stopped: Existing extraction'));
 
+// A Steam download that stopped (Spin Rhythm XD 542, "No Windows content to install"): steam.log's lines for that app
+put('data/ghostvr/steam/steam.log', ['12-10 10:00:00 install app=1058830 step=depots result=rejected detail=1058831:not windows',
+  '12-10 10:00:00 install app=1058830 step=depots result=none detail=no depot', '12-10 10:00:01 install app=105883 step=other result=x detail=y',
+  '12-10 10:00:02 auth ok'].join('\n'));
+{
+  const spin = collectLogs({k: 'steam:1058830', n: 'Spin Rhythm XD', t: 'openxr', i: {steam: 1058830}},
+    {source: 'steam', error: 'No Windows content to install.', detail: {appid: 1058830}});
+  const lines = spin.logs?.['steam.txt']?.split('\n') || [];
+  expect('stopped Steam download: steam.log lines for that app only', lines.length === 2 && lines[0].includes('1058831:not windows'));
+}
+
 // What ended a PC run, from testers' session logs (their folders cut to Z:\\game): reports 100-125.
 const run = n => readFileSync(new URL(`samples/runs/${n}.log`, import.meta.url), 'utf8');
 const said = n => explainRun(run(n))?.text || '';
@@ -328,6 +339,26 @@ expect('resume: TGOVR keeps another build of the game now: not sent, forgotten',
 put(pendingPath, JSON.stringify({...pending, title: 'CUSA00001'}));
 live.resumeEboot();
 expect('resume: its copy taken out (TGOVR keeps the newest 4): forgotten', !calls.length && !globalThis.__gvFs.exists(pendingPath));
+
+// A run longer than the first 1 MB read (xmeus 12-08: "No log to send yet" until prospero-win/logs was deleted): its
+// entry line is at the start of its slot, so the slot is read again up to 4 MB. Over 4 MB, app.log says what was seen.
+{
+  const long = n => Array.from({length: n}, (_, i) => line(10 + i, (1000 + i * 0.05).toFixed(2), `PW_WINE64 memory flexible_free=308224K dmem=${4000000 + i}K runs=${i}`));
+  put('data/ghostvr/games/FAKE79009/entry.ini', '[game]\nprofile = fake79009\ndir = /data/pcvr/Long\nexe = long.exe\n');
+  put('data/ghostvr/games/FAKE79010/entry.ini', '[game]\nprofile = fake79010\ndir = /data/pcvr/Longer\nexe = longer.exe\n');
+  put('data/prospero-win/logs/session-6.log', [line(5, 999, 'PW_WINE64 tile entry: /data/ghostvr/games/FAKE79009/entry.ini profile=fake79009 dir=/data/pcvr/Long exe=long.exe launcher='),
+    ...long(20000), line(99999, 2001, 'gvr: long run ends')].join('\n'));
+  globalThis.__gvInstalled['steam:9'] = {tile: 'FAKE79009'};
+  const run = collectLogs({k: 'steam:9', t: 'openvr'}).logs?.['session.log'] || '';
+  expect('a 1.5 MB run: found from its start', run.includes('tile entry: /data/ghostvr/games/FAKE79009') && run.includes('gvr: long run ends'));
+  put('data/prospero-win/logs/session-6.log', [line(5, 999, 'PW_WINE64 tile entry: /data/ghostvr/games/FAKE79010/entry.ini profile=fake79010 dir=/data/pcvr/Longer exe=longer.exe launcher='),
+    ...long(60000)].join('\n'));
+  globalThis.__gvInstalled['steam:10'] = {tile: 'FAKE79010'};
+  globalThis.__gvNotes = [];
+  const lost = collectLogs({k: 'steam:10', t: 'openvr'});
+  expect('a run over 4 MB: no start to find, app.log says what each slot held',
+    lost.missing && globalThis.__gvNotes.some(text => /no run of FAKE79010 .*6: 40\d\d KB \(more than read, no start found\)/.test(text)));
+}
 
 rmSync(temp, {recursive: true, force: true});
 console.log(failed ? `reports: ${failed} failed` : 'reports: all passed');

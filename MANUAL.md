@@ -194,6 +194,16 @@ Games from your own Steam account start without the Steam client: Ghost VR puts 
 place, and knows the launch options Steam would use for over 1,100 VR games (like the `-vr` some need
 to start in VR). Your saves stay yours.
 
+#### Another Steam version of a game
+
+A game you got with **From Steam** has **Steam version** on its page. It shows the build you have (`public` is
+the newest). Press it to go through the other versions the game's developer keeps on Steam (the first press
+asks Steam for the list, so sign in first). When it shows the one you want, press **Get** with that name: Ghost VR
+downloads that build into the game's folder over the one you have, and your saves stay.
+
+Half-Life: Alyx is the one that needs it right now: its newest Steam build stops at its first loading screen on
+the PS5, and **previous_release** runs.
+
 ### Microphone
 
 PC games get the console's microphone, the one built into PS VR2 or a headset you've plugged in, the way a PC

@@ -75,21 +75,38 @@ function slotsNewestFirst() {
   return Array.from({length: 8}, (_, k) => (next + 7 - k) % 8);
 }
 
-/** The tile's newest run of the game it starts now, from the session-log ring: each run writes over the
- * file from its start, so an older run's lines follow it in the same file. */
-function sessionRun(tile, entryText = tail(`/data/ghostvr/games/${tile}/entry.ini`, 64 * 1024)) {
-  const game = entryGame(entryText);
-  const order = slotsNewestFirst();
-  let best = null;
-  for (const n of order || [0, 1, 2, 3, 4, 5, 6, 7]) {
-    const text = tail(`${SESSION_LOGS}/session-${n}.log`);
-    if (!text) continue;
+/* A run's line naming its tile is at the start of its slot, and a slot is read from its end: a run longer than the
+ * first read (hours of play, Wine's traces) had no start to find, and the report said "No log to send yet" (xmeus
+ * 12-08: deleting prospero-win/logs got past it). Such a slot is read again, up to the engine's 4 MB. */
+const RUN_READS = [1024 * 1024, 4 * 1024 * 1024];
+
+/** One slot's lines and the index of the tile's entry line in them (-1: none); `size` = what was read. */
+function slotRun(path, tile, game) {
+  let size = 0;
+  for (const bytes of RUN_READS) {
+    const text = tail(path, bytes);
+    if (!text) return {entry: -1, size};
     const lines = text.split('\n');
+    size = utf8Length(text);
     const entry = lines.findIndex(line => {
       if (!line.includes(`/games/${tile}/entry.ini`)) return false;
       const ran = game && runGame(line);
       return !ran || (ran.dir === game.dir && ran.exe === game.exe);
     });
+    if (entry >= 0 || size < bytes * 0.99) return {lines, entry, size};
+  }
+  return {entry: -1, size, cut: true};
+}
+
+/** The tile's newest run of the game it starts now, from the session-log ring (newest slot first). `seen`, when
+ * given, gets what each slot held, for app.log when no run is found. */
+function sessionRun(tile, entryText = tail(`/data/ghostvr/games/${tile}/entry.ini`, 64 * 1024), seen = null) {
+  const game = entryGame(entryText);
+  const order = slotsNewestFirst();
+  let best = null;
+  for (const n of order || [0, 1, 2, 3, 4, 5, 6, 7]) {
+    const {lines, entry, size, cut} = slotRun(`${SESSION_LOGS}/session-${n}.log`, tile, game);
+    seen?.push(`${n}: ${size ? `${Math.round(size / 1024)} KB${cut ? ' (more than read, no start found)' : ''}` : 'none'}`);
     if (entry < 0 || (best && at(lines[entry]) <= best.time)) continue;
     let start = entry;
     while (start > 0 && sameRun(lines[start - 1], lines[start])) start--;
@@ -512,6 +529,14 @@ export function collectLogs(game, failed) {
     // What the folder held: report 79 said "No VR files in /mnt/usb0/pcvr/RE2" and nothing showed why.
     const files = failed.detail?.path ? listing(failed.detail.path, 4) : []; // 4: report 294 stopped at Binaries/
     if (files.length) logs['files.txt'] = files.join('\n');
+    // A Steam download that stopped: steam.log's lines for this app, the depots left out and why (Spin Rhythm XD 542
+    // said "No Windows content to install" and its report had nothing else). steam.log holds no account or token.
+    const appid = failed.detail?.appid || game.i?.steam;
+    if (failed.source === 'steam' && appid) {
+      const steam = (tail(`${DATA_DIR}/steam/steam.log`, 512 * 1024) || '').split('\n')
+        .filter(line => line.includes(` app=${appid} `)).slice(-300).join('\n');
+      if (steam) logs['steam.txt'] = steam;
+    }
     return {logs, install: true};
   }
   if (!info) return {logs: null, missing: 'Install it and play it once first: the report sends that run’s log.'};
@@ -526,8 +551,12 @@ export function collectLogs(game, failed) {
     return {logs};
   }
   const tile = info.tile;
-  const run = tile && sessionRun(tile);
-  if (!run) return {logs: null, missing: 'Start it once from its tile first: the report sends the log of that run.'};
+  const seen = [];
+  const run = tile && sessionRun(tile, undefined, seen);
+  if (!run) {
+    note(`report: no run of ${tile || 'a tile'} in the session logs (next ${tail(`${SESSION_LOGS}/next.txt`, 64)?.trim() || '?'}; ${seen.join(', ')})`);
+    return {logs: null, missing: 'Start it once from its tile first: the report sends the log of that run.'};
+  }
   const logs = {'session.log': run};
   const ended = explainRun(run, info);
   const entry = tail(`/data/ghostvr/games/${tile}/entry.ini`, 64 * 1024);
@@ -560,6 +589,7 @@ export const LOG_ABOUT = {
   'context.txt': 'App version, firmware and which game. Always sent.',
   'entry.ini': 'How the game’s tile starts it.',
   'files.txt': 'The names and sizes of the files in the game’s folder.',
+  'steam.txt': 'The Steam download’s steps for this game: which parts it took or left out and why. No account or sign-in.',
   'game-config.txt': 'The game’s own settings file (RE Engine games: texture quality, graphics API).',
   'install.json': 'What the install found and put beside the game.',
   'kernel.txt': 'The console’s crash record for the game.',

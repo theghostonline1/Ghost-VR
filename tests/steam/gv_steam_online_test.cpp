@@ -81,6 +81,28 @@ int main(int argc, char **argv) {
   gv_steam::configure(steam_root.string(), "/etc/ssl/cert.pem");
   gv_steam::configure_online(prefixes.string(), client.string(), host.string());
 
+  // A Steam version (branch) for an install: Steam's names only (letters, digits, _ . -), nothing that reaches a
+  // path or a manifest request in another form (1.0.19: HL:A's previous_release, reports 496 525 534 538).
+  {
+    const auto game = (root / "game").string();
+    auto bad = call("steam.install.start", R"({"appid":546560,"path":")" + game + R"(","branch":"../public"})");
+    assert(has(bad, "That isn't a Steam version name."));
+    bad = call("steam.install.start", R"({"appid":546560,"path":")" + game + R"(","branch":"a b"})");
+    assert(has(bad, "That isn't a Steam version name."));
+    bad = call("steam.install.start", R"({"appid":546560,"path":")" + game + R"(","branch":")" + std::string(65, 'a') + R"("})");
+    assert(has(bad, "That isn't a Steam version name."));
+    // a real name starts the worker, which stops at the sign-in check without a network in this test
+    auto ok = call("steam.install.start", R"({"appid":546560,"path":")" + game + R"(","branch":"previous_release"})");
+    assert(!has(ok, "\"error\""));
+    for (int i = 0; i < 200; i++) {
+      ok = call("steam.install.poll");
+      if (has(ok, "\"done\":true") || has(ok, "\"error\"")) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    assert(has(ok, "\"error\""));   // the session is a test one: Steam can't be reached with it
+    std::printf("ok   branch names: Steam's only; previous_release starts the worker\n");
+  }
+
   // Nothing in place yet: the state says so and the handoff is refused.
   auto reply = call("steam.client.state");
   assert(has(reply, "\"installed\":null") && has(reply, "\"ready\":false") && has(reply, "\"host\":true"));
