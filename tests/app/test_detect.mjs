@@ -104,6 +104,18 @@ for (const [what, hint, spec, method, exe] of [
   ['report 255 Time Machine VR', 'openvr', {'game/Nautilus/Binaries/Win64/Nautilus-Win64-Shipping.exe': 44181504,
     'game/Engine/Binaries/ThirdParty/OpenVR/OpenVRv1_0_16/Win64/openvr_api.dll': 600000, 'steam_api64.dll': 1},
     'openvr', 'game/Nautilus/Binaries/Win64/Nautilus-Win64-Shipping.exe'],
+  // 547 Vertigo 2: listed as OpenXR, ships both; Unity's OpenVR XR plugin and SteamVR's input actions make it OpenVR
+  ['report 547 Vertigo 2', 'openxr', {'vertigo2.exe': 1, 'vertigo2_Data/Plugins/x86_64/openvr_api.dll': 1, 'vertigo2_Data/Plugins/x86_64/openxr_loader.dll': 1,
+    'vertigo2_Data/UnitySubsystems/XRSDKOpenVR/UnitySubsystemsManifest.json': 1, 'vertigo2_Data/UnitySubsystems/UnityOpenXR/UnitySubsystemsManifest.json': 1,
+    'vertigo2_Data/StreamingAssets/SteamVR/actions.json': 1}, 'openvr', 'vertigo2.exe'],
+  // ...not with OpenXR's plugin alone beside SteamVR's actions
+  ['openxr with SteamVR actions only', 'openxr', {'g.exe': 1, 'g_Data/Plugins/x86_64/openvr_api.dll': 1, 'g_Data/Plugins/x86_64/openxr_loader.dll': 1,
+    'g_Data/UnitySubsystems/UnityOpenXR/UnitySubsystemsManifest.json': 1, 'g_Data/StreamingAssets/SteamVR/actions.json': 1}, 'openxr', 'g.exe'],
+  // 546 Ziggy's Cosmic Adventures: the root ZiggyGame.exe starts Ziggy/Binaries/Win64/ZiggyGame.exe; the Shipping program
+  // beside that stops at "Failed to open descriptor file"
+  ['report 546 Ziggy', 'openvr', {'ZiggyGame.exe': 190464, 'Ziggy/Binaries/Win64/ZiggyGame.exe': 177889792,
+    'Ziggy/Binaries/Win64/ZiggyGame-Win64-Shipping.exe': 88303104, 'Engine/Binaries/ThirdParty/OpenVR/OpenVRv1_5_17/Win64/openvr_api.dll': 1,
+    'Engine/Content/x.pak': 1}, 'openvr', 'Ziggy/Binaries/Win64/ZiggyGame.exe'],
   // 482 Chorus: a 266 KB bootstrap with the Shipping name in the root starts the real one in SpacePrototype/Binaries/Win64
   ['report 482 Chorus', 'uevr', {'Chorus-Win64-Shipping.exe': 266752, 'SpacePrototype/Binaries/Win64/Chorus-Win64-Shipping.exe': 80000000,
     'Engine/Content/x.pak': 1}, 'uevr', 'SpacePrototype/Binaries/Win64/Chorus-Win64-Shipping.exe'],

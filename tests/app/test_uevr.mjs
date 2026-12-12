@@ -77,7 +77,7 @@ const url = name => pathToFileURL(join(stubs, name)).href;
 writeFileSync(join(stubs, 'core.mjs'), `export const FileSystem = globalThis.__gvFs, Archives = globalThis.__gvArchives,
   Downloads = globalThis.__gvDownloads, Http = globalThis.__gvHttp, Platform = {OS: 'test'};`);
 writeFileSync(join(stubs, 'state.mjs'), 'export const DATA_DIR = globalThis.__gvData, note = text => globalThis.__gvNotes.push(text);');
-writeFileSync(join(stubs, 'tiles.mjs'), "export const writeUevrScripts = () => 0, uevrDpadOnce = () => false, unityVrArg = () => '', hmdArgFor = (method, args) => args, publishTile = async () => 'FAKE79009', removeTile = async () => {};");
+writeFileSync(join(stubs, 'tiles.mjs'), "export const OPENVR_0911 = /(^|\\/)OpenVRv0\\.9\\.11(\\/|$)/i; export const is32Bit = async path => { try { return (await globalThis.__gvTool('api', {path})).machine === 0x14c; } catch { return false; } }; export const writeUevrScripts = () => 0, uevrDpadOnce = () => false, unityVrArg = () => '', hmdArgFor = (method, args) => args, publishTile = async () => 'FAKE79009', removeTile = async () => {};");
 writeFileSync(join(stubs, 'launchfile.mjs'), "export const cleanArgs = text => String(text ?? '').replace(/[\\u0000-\\u001f\\u007f]+/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 500);");
 writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = async () => ({});');
 writeFileSync(join(stubs, 'entry.mjs'), 'export const gameData = () => ({});');
@@ -150,6 +150,15 @@ expect('no pack build means the nightly', asked.some(u => u.endsWith('/repos/pra
     rec.picked_exe === rec.exe);
   expect('a picked Shipping program stays', shippingUnder('a/B-Win64-Shipping.exe', ['a/B-Win64-Shipping.exe']) === null);
   expect('a picked program with no Shipping under it stays', shippingUnder('Tool/tool.exe', ['Game/Binaries/Win64/G-Win64-Shipping.exe']) === null);
+  // Chorus 482/517: the root bootstrap carries the Shipping name of the program it starts
+  const chorus = ['Chorus-Win64-Shipping.exe', 'SpacePrototype/Binaries/Win64/Chorus-Win64-Shipping.exe'];
+  expect('a Shipping-named bootstrap: the same-named program in Binaries', shippingUnder('Chorus-Win64-Shipping.exe', chorus) === chorus[1]);
+  expect('the program in Binaries stays', shippingUnder(chorus[1], chorus) === null);
+  // Ziggy's Cosmic Adventures 546: ZiggyGame.exe starts Ziggy/Binaries/Win64/ZiggyGame.exe, not the Shipping program beside it
+  const ziggy = ['Ziggy/Binaries/Win64/ZiggyGame-Win64-Shipping.exe', 'Ziggy/Binaries/Win64/ZiggyGame.exe'];
+  expect('546: a bootstrap starts the program of its own name', shippingUnder('ZiggyGame.exe', ziggy) === ziggy[1]);
+  expect('130: no program of its name: the Shipping one', shippingUnder('Subside.exe', ['Subside/Binaries/Win64/Subside-Win64-Shipping.exe']) === 'Subside/Binaries/Win64/Subside-Win64-Shipping.exe');
+  expect('a Shipping program with another under it stays', shippingUnder('X-Win64-Shipping.exe', ['X-Win64-Shipping.exe', 'Y/Binaries/Win64/Y-Win64-Shipping.exe']) === null);
 }
 
 // Roboquest VR 41: a native OpenXR game whose record already says openxr still listed UEVR's loader, uevr/ and

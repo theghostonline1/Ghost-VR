@@ -2,15 +2,15 @@
  "_": "What the PC runtime is built from. tools/upstream/check.py compares this with Playden's newest release and moves it; build.sh, deps.sh and engine/release.py read it.",
  "prospero_win": {
   "repo": "https://github.com/leolobato/prospero-win.git",
-  "revision": "f3173025d9ffe5ab68488b2b53ceca5022e8bb66",
+  "revision": "d9c00befa0056e7231db29ecc1bd5651303ac4b6",
   "upstream_repo": "https://github.com/mpereiraesaa/prospero-win.git",
   "upstream_release": "v0.3.0"
  },
  "kit": {
-  "name": "kit036",
-  "playden_release": "v0.12.0",
-  "url": "https://github.com/leolobato/playden-ps5/releases/download/v0.12.0/playden-kit-0.36.zip",
-  "runtime_revision": "e67c78c-kit-0.36"
+  "name": "kit028",
+  "playden_release": "v0.11.0",
+  "url": "https://github.com/leolobato/playden-ps5/releases/download/v0.11.0/playden-kit-0.28.zip",
+  "runtime_revision": "bd2da43-kit-0.28"
  },
  "keep": {
   "pw020": "REFramework games (entry.js RUNTIME.refw): on kit020 REFramework's dinput8.dll reads its thread-local data on Wine's in-process gamepad driver thread, which has none (console 11-08). Its parts stay on the release they came with; the routine tries REFramework on each new kit and drops this when RE2 runs.",

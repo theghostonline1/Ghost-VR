@@ -49,6 +49,7 @@ const ZIPS = {
   'Two-1.zip': {'BepInEx/plugins/two.dll': 'plugin', 'Two_Data/Plugins/x86_64/openvr_api.dll': 'modopenvr'},
   'OldVR.zip': {'openvr_api.dll': '32', 'oldvr.dll': 'mod'},
   'opencomposite.zip': {'openvr_api.dll': 'opencomposite'},
+  'opencomposite32.zip': {'openvr_api.dll': 'opencomposite32'},
 };
 const RELEASES = {
   'a/pick': ['PICK_v1.zip', 'PICK_v1.zip.sha256'], 'b/bare': ['dxgi.dll'], 'c/unity': ['UnityVR_v2.zip'],
@@ -92,7 +93,7 @@ const url = name => pathToFileURL(join(stubs, name)).href;
 writeFileSync(join(stubs, 'core.mjs'), `export const FileSystem = globalThis.__gvFs, Archives = globalThis.__gvArchives,
   Downloads = globalThis.__gvDownloads, Http = globalThis.__gvHttp, Platform = {OS: 'test'};`);
 writeFileSync(join(stubs, 'state.mjs'), 'export const DATA_DIR = globalThis.__gvData, note = () => {};');
-writeFileSync(join(stubs, 'tiles.mjs'), "export const writeUevrScripts = () => 0, uevrDpadOnce = () => false, unityVrArg = () => '', hmdArgFor = (method, args) => args, publishTile = async () => 'FAKE79009', removeTile = async () => {};");
+writeFileSync(join(stubs, 'tiles.mjs'), "export const OPENVR_0911 = /(^|\\/)OpenVRv0\\.9\\.11(\\/|$)/i; export const is32Bit = async path => { try { return (await globalThis.__gvTool('api', {path})).machine === 0x14c; } catch { return false; } }; export const writeUevrScripts = () => 0, uevrDpadOnce = () => false, unityVrArg = () => '', hmdArgFor = (method, args) => args, publishTile = async () => 'FAKE79009', removeTile = async () => {};");
 writeFileSync(join(stubs, 'launchfile.mjs'), "export const cleanArgs = text => String(text ?? '').replace(/[\\u0000-\\u001f\\u007f]+/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 500);");
 writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = (...args) => globalThis.__gvTool(...args);');
 writeFileSync(join(stubs, 'entry.mjs'), 'export const gameData = () => ({});');
@@ -171,9 +172,9 @@ expect('pre-releases listed, the draft skipped', asked.some(u => u.endsWith('/re
 expect('both parts in place', has(path, 'BepInEx/core/Loader.dll') && has(path, 'BepInEx/plugins/two.dll'));
 expect('the 64-bit mod OpenVR became OpenComposite', text(join(path, 'Two_Data/Plugins/x86_64/openvr_api.dll')) === 'opencomposite');
 
-// A 32-bit OpenVR mod keeps its own DLL.
+// A 32-bit OpenVR mod: its DLL leaves and the 32-bit OpenComposite goes in (Home Sweet Home 515, Qantas VR 394).
 ({path} = await install(5, {'Old.exe': 'exe'}));
-expect('32-bit OpenVR left alone', text(join(path, 'openvr_api.dll')) === '32' && !has(path, 'opencomposite.ini'));
+expect('32-bit OpenVR mod gets the 32-bit OpenComposite', text(join(path, 'openvr_api.dll')) === 'opencomposite32' && has(path, 'opencomposite.ini'));
 
 // No recipe: a clear error.
 let message = '';
@@ -190,6 +191,14 @@ expect('no recipe, no install', /No VR mod recipe/.test(message));
   const rec = await runInstall({source: 'folder', state: 'running', detail: {path}}, {k: 'steam:611660', n: 'Fallout 4 VR', t: 'openvr', i: {}}, () => {});
   expect('207: OpenVR from the import table', rec.method === 'openvr' && rec.exe === 'Fallout4VR.exe');
   expect('207: OpenComposite beside the program', text(join(path, 'openvr_api.dll')) === 'opencomposite' && has(path, 'opencomposite.ini'));
+  expect('207: no 0.9.11 key for a newer OpenVR', !text(join(path, 'opencomposite.ini')).includes('openvr0911'));
+  // Trials on Tatooine 536: Unreal 4.10's OpenVR 0.9.11 folder; OpenComposite is told to answer that SDK's versions
+  const ue = join(temp, 'games', 'tatooine');
+  const sdk = 'Engine/Binaries/ThirdParty/OpenVR/OpenVRv0.9.11/Win64';
+  put(ue, {'Tatooine.exe': 'x', [`${sdk}/openvr_api.dll`]: 'gameopenvr'});
+  const rec2 = await runInstall({source: 'folder', state: 'running', detail: {path: ue}}, {k: 'steam:9536', n: 'Tatooine', t: 'openvr', i: {}}, () => {});
+  expect('536: OpenComposite in the 0.9.11 folder', rec2.method === 'openvr' && text(join(ue, `${sdk}/openvr_api.dll`)) === 'opencomposite');
+  expect('536: its opencomposite.ini says openvr0911 = on', /^openvr0911 = on$/m.test(text(join(ue, `${sdk}/opencomposite.ini`))));
   const none = join(temp, 'games', 'nonevr');
   put(none, {'Game.exe': 'x'});
   let error = '';

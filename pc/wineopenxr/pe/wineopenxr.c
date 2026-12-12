@@ -50,6 +50,7 @@ typedef UINT64 unixlib_handle_t;
 static unixlib_handle_t unixlib;
 static NTSTATUS (WINAPI *unix_dispatcher)(unixlib_handle_t, unsigned int, void *);
 static HMODULE self_module;
+static CRITICAL_SECTION lock;
 static INIT_ONCE unix_once = INIT_ONCE_STATIC_INIT;
 static BOOL unix_ok;
 
@@ -61,6 +62,16 @@ static BOOL CALLBACK unix_init_once(INIT_ONCE *once, void *param, void **context
     PFN_NtQueryVirtualMemory query = (PFN_NtQueryVirtualMemory)GetProcAddress(ntdll, "NtQueryVirtualMemory");
     struct wxr_init init = {WXR_ABI, 0};
     (void)once; (void)param; (void)context;
+#ifdef XR32_TEST
+    /* test/xr32_test.c: a mock PS5XR that reads the x86-64 structures */
+    {
+        NTSTATUS WINAPI xr32_test_dispatcher(unixlib_handle_t, unsigned int, void *);
+        unix_dispatcher = xr32_test_dispatcher;
+        unix_ok = TRUE;
+        (void)dispatcher; (void)query; (void)init;
+        return TRUE;
+    }
+#endif
     if (!dispatcher || !query)
         return TRUE;
     /* 1000 = MemoryWineUnixFuncs: the builtin's Unix library, loaded on demand. */
@@ -83,6 +94,7 @@ static void ucall(enum wxr_call_id id, void *params)
     unix_dispatcher(unixlib, id, params);
 }
 
+static void wlog(const char *format, ...) __attribute__((format(printf, 1, 2)));
 static void wlog(const char *format, ...)
 {
     char text[512];
@@ -104,12 +116,150 @@ static UINT64 native_proc(const char *name)
     return p.fn;
 }
 
+#ifdef _WIN64
 static XrResult forward(UINT64 fn, UINT64 a, UINT64 b, UINT64 c, UINT64 d, UINT64 e, UINT64 f, UINT64 g, UINT64 h)
 {
     struct wxr_call p = {fn, {a, b, c, d, e, f, g, h}, 0};
     ucall(WXR_CALL, &p);
     return (XrResult)(INT32)p.ret;
 }
+#else
+/* -- 32-bit games (WoW64) ----------------------------------------------------------- */
+/* PS5XR reads x86-64 structures. Every call to it goes through gen_xr32.py's conversion (xr32.gen.c): the
+ * game's 32-bit structures are copied into their 64-bit layout (pointers zero-extended: WoW64 keeps the process
+ * below 4 GB), PS5XR is called on those, and what it wrote comes back. One arena per thread holds the copies of
+ * one call. */
+typedef struct xr32_arena xr32_arena;
+struct xr32_arena {
+    size_t used;
+    unsigned spills;
+    BOOL busy;
+    void *spill[32];
+    char buf[48 * 1024] __attribute__((aligned(16)));
+};
+static DWORD xr32_tls = TLS_OUT_OF_INDEXES;
+
+static xr32_arena *xr32_arena_get(void)
+{
+    xr32_arena *a = TlsGetValue(xr32_tls), *nested;
+    if (!a && (a = calloc(1, sizeof *a)))
+        TlsSetValue(xr32_tls, a);
+    if (a && !a->busy) {
+        a->busy = 1;
+        return a;
+    }
+    /* a call inside a call (none known): its own arena, freed at put */
+    if ((nested = calloc(1, sizeof *nested)))
+        nested->busy = 2;
+    return nested;
+}
+
+static void *xr32_alloc(xr32_arena *a, size_t size)
+{
+    void *p;
+    size = (size + 15) & ~(size_t)15;
+    if (a->used + size <= sizeof a->buf) {
+        p = a->buf + a->used;
+        a->used += size;
+        memset(p, 0, size);
+        return p;
+    }
+    p = calloc(1, size);
+    if (p && a->spills < ARRAYSIZE(a->spill))
+        a->spill[a->spills++] = p;
+    return p;
+}
+
+static void xr32_arena_put(xr32_arena *a)
+{
+    BOOL own = a->busy == 2;
+    while (a->spills)
+        free(a->spill[--a->spills]);
+    a->used = 0;
+    a->busy = FALSE;
+    if (own)
+        free(a);
+}
+
+static UINT64 xr32_vk_native(UINT64 client)
+{
+    struct wxr_unwrap u = {1, 0, {client}, {0}};
+    if (!client)
+        return 0;
+    ucall(WXR_UNWRAP, &u);
+    return u.native[0];
+}
+
+static void xr32_dropped(XrStructureType type)
+{
+    static XrStructureType told[16];
+    static LONG count;
+    for (LONG i = 0; i < count && i < 16; i++)
+        if (told[i] == type)
+            return;
+    if (count < 16)
+        told[count++] = type;
+    wlog("32-bit: a structure of type %d can't be converted for PS5XR, left out", (int)type);
+}
+
+static XrResult xr32_native(UINT64 fn, const UINT64 *b)
+{
+    struct wxr_call p = {fn, {b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]}, 0};
+    if (!fn)
+        return XR_ERROR_FUNCTION_UNSUPPORTED;
+    ucall(WXR_CALL, &p);
+    return (XrResult)(INT32)p.ret;
+}
+
+enum { XR32_MAX = 256 };
+static UINT64 xr32_fns[XR32_MAX];
+static UINT64 xr32_native_proc(unsigned index, const char *name)
+{
+    if (!xr32_fns[index])
+        xr32_fns[index] = native_proc(name);
+    return xr32_fns[index];
+}
+
+struct XrEventDataBuffer64;
+static void xr32_event_out(const struct XrEventDataBuffer64 *e64, XrEventDataBuffer *e32);
+
+#include "xr32.gen.c"
+_Static_assert((int)XR32_COMMANDS <= (int)XR32_MAX, "xr32 commands");
+
+/* An event PS5XR wrote in its layout, in the game's; one we can't convert goes as its bare type. */
+static void xr32_event_out(const struct XrEventDataBuffer64 *e64, XrEventDataBuffer *e32)
+{
+    XrStructureType type = e64->type;
+    memset(e32, 0, sizeof *e32);
+    e32->type = type;
+    if (size32_of(type))
+        out_any(e64, e32);
+    else
+        xr32_dropped(type);
+}
+
+/* The calls wineopenxr.c makes itself (NATIVE(...)): by the native function, its conversion. */
+static XrResult forward(UINT64 fn, UINT64 a, UINT64 b, UINT64 c, UINT64 d, UINT64 e, UINT64 f, UINT64 g, UINT64 h)
+{
+    const UINT64 v[8] = {a, b, c, d, e, f, g, h};
+    for (unsigned i = 0; i < XR32_COMMANDS; i++) {
+        if (!xr32_fns[i])
+            xr32_fns[i] = native_proc(xr32_commands[i].name);
+        if (xr32_fns[i] == fn)
+            return xr32_commands[i].conv(fn, v);
+    }
+    wlog("32-bit: a call to PS5XR with no conversion (%#llx)", (unsigned long long)fn);
+    return XR_ERROR_RUNTIME_FAILURE;
+}
+
+static PFN_xrVoidFunction xr32_thunk(const char *name)
+{
+    for (unsigned i = 0; i < XR32_COMMANDS; i++)
+        if (!strcmp(xr32_commands[i].name, name))
+            return xr32_commands[i].thunk;
+    return NULL;
+}
+#endif
 
 /* A native function by name, looked up once per name. */
 #define NATIVE(name) native_##name()
@@ -139,13 +289,13 @@ DECLARE_NATIVE(xrRequestDisplayRefreshRateFB)
 
 #define P(x) ((UINT64)(ULONG_PTR)(x))
 
+#ifdef _WIN64
 /* -- generic trampolines --------------------------------------------------------- */
 /* A caller passing fewer than eight arguments leaves the rest as whatever is
  * in its frame (Win64 home space and above): read, never used by the callee. */
 enum { SLOT_MAX = 384 };
 static struct { char name[96]; UINT64 fn; } slots[SLOT_MAX];
 static LONG slot_count;
-static CRITICAL_SECTION lock;
 
 /* tramp_<a><b><c> (a 1..6, b and c 0..7) serves slot (a-1)*64 + b*8 + c. */
 #define SLOT_OF(n) ((((n) / 100) - 1) * 64 + (((n) / 10) % 10) * 8 + ((n) % 10))
@@ -182,6 +332,7 @@ static PFN_xrVoidFunction bind_slot(const char *name, UINT64 fn)
     LeaveCriticalSection(&lock);
     return out;
 }
+#endif
 
 /* -- state ------------------------------------------------------------------- */
 enum { TYPE_OTHER, TYPE_D3D11, TYPE_D3D12, TYPE_VULKAN };
@@ -728,6 +879,12 @@ static XrResult XRAPI_CALL w_CreateSession(XrInstance instance, const XrSessionC
         session_free(s);
         return XR_ERROR_RUNTIME_FAILURE;
     }
+#ifndef _WIN64
+    /* 32-bit: a host handle doesn't fit the binding's pointers; the conversion unwraps the client ones again */
+    binding.instance = vk_instance;
+    binding.physicalDevice = vk_physical;
+    binding.device = s->vk_device;
+#endif
     ours = *info;
     ours.next = &binding;
     queue_lock(s, TRUE);
@@ -976,7 +1133,7 @@ static XrResult wrap_images(swapchain *c)
             }
         }
         ext->lpVtbl->Release(ext);
-        wlog("swapchain %p: %u D3D12 images, vkd3d layout %d", (void *)c->handle, n, (int)c->d3d_layout[0]);
+        wlog("swapchain %#llx: %u D3D12 images, vkd3d layout %d", (unsigned long long)c->handle, n, (int)c->d3d_layout[0]);
     }
     c->count = n;
     return XR_SUCCESS;
@@ -1211,7 +1368,13 @@ static XrResult XRAPI_CALL w_GetInstanceProcAddr(XrInstance instance, const char
         }
     if (blocked(name) || !(native = native_proc(name)))
         return XR_ERROR_FUNCTION_UNSUPPORTED;
+#ifdef _WIN64
     *fn = bind_slot(name, native);
+#else
+    if (!(*fn = xr32_thunk(name)))
+        wlog("32-bit: %s has no conversion, unsupported", name);
+    return *fn ? XR_SUCCESS : XR_ERROR_FUNCTION_UNSUPPORTED;
+#endif
     return *fn ? XR_SUCCESS : XR_ERROR_RUNTIME_FAILURE;
 }
 
@@ -1249,6 +1412,9 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
     if (reason == DLL_PROCESS_ATTACH) {
         self_module = instance;
         InitializeCriticalSection(&lock);
+#ifndef _WIN64
+        xr32_tls = TlsAlloc();
+#endif
         DisableThreadLibraryCalls(instance);
     }
     /* The game is ending (ExitProcess: reserved is set; a FreeLibrary between OpenComposite's probe instances

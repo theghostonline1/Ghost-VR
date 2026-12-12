@@ -1,0 +1,112 @@
+Ghost VR: gbe_fork gets steam_interfaces.txt from the game's own Steam API kept beside it, so an older game's
+ISteamClient table is the one it was built for (Dreadhalls 549, Operation Warcade 474: STEAMUNIFIEDMESSAGES_INTERFACE_VERSION001
+through GetISteamController, and the emulator ended the game on its box).
+
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 46c7787..330dab2 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2231,6 +2231,95 @@ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsig
+     return status;
+ }
+ 
++/* gbe_fork serves the interface versions a game's own Steam API was built for only from steam_interfaces.txt; without
++ * it an older game gets the newest ISteamClient table, one slot apart: Dreadhalls (549) and Operation Warcade (474)
++ * asked for STEAMUNIFIEDMESSAGES_INTERFACE_VERSION001 through GetISteamController and the emulator ended them on its
++ * box. The versions come from the game's own DLL kept beside ours, as gbe_fork's generate_interfaces reads them. */
++static const char *const tile_steam_itfs[] = {
++    "SteamClient", "SteamGameServerStats", "SteamGameServer", "SteamMatchMakingServers", "SteamMatchMaking",
++    "SteamUser", "SteamFriends", "SteamUtils", "STEAMUSERSTATS_INTERFACE_VERSION", "STEAMAPPS_INTERFACE_VERSION",
++    "SteamApps", "SteamNetworking", "STEAMREMOTESTORAGE_INTERFACE_VERSION", "STEAMSCREENSHOTS_INTERFACE_VERSION",
++    "STEAMHTTP_INTERFACE_VERSION", "STEAMUNIFIEDMESSAGES_INTERFACE_VERSION", "STEAMCONTROLLER_INTERFACE_VERSION",
++    "SteamController", "STEAMUGC_INTERFACE_VERSION", "STEAMAPPLIST_INTERFACE_VERSION", "STEAMMUSIC_INTERFACE_VERSION",
++    "STEAMMUSICREMOTE_INTERFACE_VERSION", "STEAMHTMLSURFACE_INTERFACE_VERSION", "STEAMINVENTORY_INTERFACE_V",
++    "STEAMVIDEO_INTERFACE_V", "SteamMasterServerUpdater", NULL};
++
++/* The interface versions one DLL names, a line each, into out (which starts with a newline); how many, or -1 when it
++ * names more than one SteamClient (an emulator carries them all). */
++static int tile_steam_itf_scan(const char *file, char *out, size_t size)
++{
++    unsigned char *data;
++    size_t n, i = 0, used = 1;
++    int count = 0, clients = 0;
++    FILE *f;
++
++    out[0] = '\n';
++    out[1] = 0;
++    if (!(f = fopen(file, "rb"))) return 0;
++    if (!(data = malloc(64u << 20))) { fclose(f); return 0; }
++    n = fread(data, 1, 64u << 20, f);
++    fclose(f);
++    while (i < n) {
++        size_t j = i;
++        while (j < n && ((data[j] >= '0' && data[j] <= '9') || (data[j] >= 'A' && data[j] <= 'Z') ||
++                         (data[j] >= 'a' && data[j] <= 'z') || data[j] == '_')) j++;
++        if (j == i) { i++; continue; }
++        const size_t length = j - i;
++        for (int k = 0; tile_steam_itfs[k] && length < 64; k++) {
++            const size_t p = strlen(tile_steam_itfs[k]);
++            const char *token = (const char *)data + i;
++            if (length < p || memcmp(token, tile_steam_itfs[k], p) != 0) continue;
++            const int digits = length == p + 3 && token[p] >= '0' && token[p] <= '9' && token[p + 1] >= '0' &&
++                               token[p + 1] <= '9' && token[p + 2] >= '0' && token[p + 2] <= '9';
++            if (!digits && !(length == p && !strcmp(tile_steam_itfs[k], "STEAMCONTROLLER_INTERFACE_VERSION"))) continue;
++            char line[72];
++            snprintf(line, sizeof(line), "\n%.*s\n", (int)length, token);
++            if (strstr(out, line)) break;
++            if (!k) clients++;
++            if (used + length + 1 < size) {
++                memcpy(out + used, token, length);
++                used += length;
++                out[used++] = '\n';
++                out[used] = 0;
++                count++;
++            }
++            break;
++        }
++        i = j;
++    }
++    free(data);
++    return clients > 1 ? -1 : count;
++}
++
++/* steam_settings/steam_interfaces.txt beside one copy of the emulator, once, from the game's own DLL there
++ * (steam_api64.dll.orig, or a backup another tool left: steam_api64.<anything>). 1 written, 0 nothing to do or
++ * no versions found, -1 failed. */
++static int tile_steam_interfaces(const char *api)
++{
++    char path[PATH_MAX], file[PATH_MAX], list[4096];
++    struct dirent *item;
++    struct stat st, ours;
++    int found = 0;
++    DIR *d;
++
++    snprintf(path, sizeof(path), "%s/steam_settings/steam_interfaces.txt", api);
++    snprintf(file, sizeof(file), "%s/steam_interfaces.txt", api);
++    if (stat(path, &st) == 0 || stat(file, &st) == 0) return 0;
++    snprintf(file, sizeof(file), "%s/pcvr/steam/steam_api64.dll", tile_kit);
++    if (stat(file, &ours) != 0) ours.st_size = -1;
++    if (!(d = opendir(api))) return 0;
++    while (found <= 0 && (item = readdir(d)) != NULL) {
++        if (strncasecmp(item->d_name, "steam_api64", 11) != 0 || strcasecmp(item->d_name, "steam_api64.dll") == 0) continue;
++        snprintf(file, sizeof(file), "%s/%s", api, item->d_name);
++        if (stat(file, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size == ours.st_size) continue;
++        found = tile_steam_itf_scan(file, list, sizeof(list));
++        if (found > 0) PS5LOG_LOG("PW_WINE64 tile steam: %d interface versions from %s", found, item->d_name);
++    }
++    closedir(d);
++    if (found <= 0) return 0;
++    return tile_write_text(path, list + 1, 0) < 0 ? -1 : 1;
++}
++
+ /* The emulator's settings beside one copy of it (it reads steam_settings next to its own DLL). */
+ static int tile_steam_settings(const char *dir, const char *api, unsigned *dlc)
+ {
+@@ -2274,6 +2363,7 @@ static int tile_steam_settings(const char *dir, const char *api, unsigned *dlc)
+     }
+     snprintf(path, sizeof(path), "%s/steam_settings/configs.app.ini", api);
+     if (tile_write_text(path, text, 0) < 0) status = -1;
++    if (tile_steam_interfaces(api) < 0) status = -1;
+     return status;
+ }
+ 

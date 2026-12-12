@@ -244,6 +244,35 @@ const unixlib_entry_t __wine_unix_call_funcs[] = {
 };
 _Static_assert(sizeof(__wine_unix_call_funcs) / sizeof(__wine_unix_call_funcs[0]) == WXR_CALL_COUNT, "unix calls");
 
+/* A 32-bit game's wineopenxr.dll (WoW64, build_pe32.sh) calls the same table with its own layout of the two
+ * structures that hold a pointer; the others are all 64-bit integers. The OpenXR structures behind WXR_CALL's
+ * arguments are already the x86-64 ones (its conversion, pe/xr32.gen.c), at 32-bit addresses. */
+struct wxr_get_proc32 { uint32_t name, pad; uint64_t fn; };
+struct wxr_log32 { uint32_t text; };
+_Static_assert(sizeof(struct wxr_get_proc32) == 16 && sizeof(struct wxr_log32) == 4, "32-bit bridge layout");
+
+static NTSTATUS u_get_proc32(void *args)
+{
+    struct wxr_get_proc32 *p = args;
+    struct wxr_get_proc q = {(const char *)(uintptr_t)p->name, 0};
+    u_get_proc(&q);
+    p->fn = q.fn;
+    return 0;
+}
+
+static NTSTATUS u_log32(void *args)
+{
+    struct wxr_log32 *p = args;
+    logf_("%s", (const char *)(uintptr_t)p->text);
+    return 0;
+}
+
+const unixlib_entry_t __wine_unix_call_wow64_funcs[] = {
+    u_init, u_get_proc32, u_call, u_unwrap, u_vk_loader, u_now, u_log32, u_shutdown, u_call_hf,
+};
+_Static_assert(sizeof(__wine_unix_call_wow64_funcs) / sizeof(__wine_unix_call_wow64_funcs[0]) == WXR_CALL_COUNT,
+               "wow64 unix calls");
+
 /* Keeps this PRX loaded for the process (remote/backend/gv_runtime_pin.h). Pinned once, at the first
  * init (u_init); the remote backend's start asks again and gets the same answer. */
 int gv_runtime_pin(char *msg, size_t size)

@@ -1,5 +1,68 @@
+diff --git a/native/pw_audio_ps5.c b/native/pw_audio_ps5.c
+index 496bc27..31ce13c 100644
+--- a/native/pw_audio_ps5.c
++++ b/native/pw_audio_ps5.c
+@@ -40,15 +40,21 @@ int pw_audio_ps5_platform_ops(PwAudioPs5Ops *ops)
+ #endif
+ }
+ 
++int pw_audio_ps5_user=PW_AUDIO_PS5_USER_SYSTEM, pw_audio_ps5_type=PW_AUDIO_PS5_PORT_MAIN;
++
+ int pw_audio_ps5_open_port(const PwAudioPs5Ops *ops,int *handle)
+ {
+     int32_t volumes[8];
+     if(!ops || !handle || !ops->init || !ops->open || !ops->volume || !ops->close)
+         return PW_ERR_PRECONDITION;
+     if(ops->init()<0)return PW_ERR_STATE;
+-    int port=ops->open(PW_AUDIO_PS5_USER_SYSTEM,PW_AUDIO_PS5_PORT_MAIN,
++    int port=ops->open(pw_audio_ps5_user,pw_audio_ps5_type,
+         PW_AUDIO_PS5_PORT_INDEX,PW_AUDIO_PS5_GRAIN,PW_AUDIO_PS5_RATE,
+         PW_AUDIO_PS5_FORMAT_S16_STEREO);
++    if(port<0 && (pw_audio_ps5_user!=PW_AUDIO_PS5_USER_SYSTEM || pw_audio_ps5_type!=PW_AUDIO_PS5_PORT_MAIN))
++        port=ops->open(PW_AUDIO_PS5_USER_SYSTEM,PW_AUDIO_PS5_PORT_MAIN,
++            PW_AUDIO_PS5_PORT_INDEX,PW_AUDIO_PS5_GRAIN,PW_AUDIO_PS5_RATE,
++            PW_AUDIO_PS5_FORMAT_S16_STEREO);
+     if(port<0)return PW_ERR_STATE;
+     for(unsigned i=0;i<8;i++)volumes[i]=PW_AUDIO_PS5_VOLUME_0DB;
+     if(ops->volume(port,PW_AUDIO_PS5_VOLUME_FLAGS,volumes)<0) {
+@@ -57,3 +63,18 @@ int pw_audio_ps5_open_port(const PwAudioPs5Ops *ops,int *handle)
+     *handle=port;
+     return PW_OK;
+ }
++
++#ifndef PW_AUDIO_PS5_HOST_TEST
++extern int sceAudioOutGetPortState(int,void *);
++/* SceAudioOutPortState: output is a mask of the outputs the port reaches
++ * (0x01 the TV/HDMI, 0x40 headphones, 0x80 external). */
++int pw_audio_ps5_port_state(int handle,unsigned *output,unsigned *reroutes)
++{
++    struct { uint16_t output; uint8_t channel,pad; int16_t volume; uint16_t reroute;
++             uint64_t flag,reserved[2]; } state;
++    memset(&state,0,sizeof(state));
++    if(sceAudioOutGetPortState(handle,&state)<0)return PW_ERR_STATE;
++    *output=state.output; *reroutes=state.reroute;
++    return PW_OK;
++}
++#endif
+diff --git a/native/pw_audio_ps5.h b/native/pw_audio_ps5.h
+index deed9ca..552a1d1 100644
+--- a/native/pw_audio_ps5.h
++++ b/native/pw_audio_ps5.h
+@@ -28,5 +28,12 @@ int pw_audio_ps5_platform_ops(PwAudioPs5Ops *);
+  * then calls ops->output(*handle, grain) and ops->close(*handle).
+  * PW_ERR_STATE when the library refuses. */
+ int pw_audio_ps5_open_port(const PwAudioPs5Ops *ops,int *handle);
++/* The user and port type the port is opened for: the system user's main
++ * port by default. A PS VR2 title opens the player's voice port, which the
++ * system plays in the headset only; the main port if that is refused. */
++extern int pw_audio_ps5_user, pw_audio_ps5_type;
++/* The outputs a port reaches now (a SceAudioOutPortState mask) and how often
++ * it has been rerouted. */
++int pw_audio_ps5_port_state(int handle,unsigned *output,unsigned *reroutes);
+ 
+ #endif
 diff --git a/native/pw_data_mount.c b/native/pw_data_mount.c
-index 7068e41..2f9bfea 100644
+index 4bd5855..f9354b7 100644
 --- a/native/pw_data_mount.c
 +++ b/native/pw_data_mount.c
 @@ -45,6 +45,7 @@ int pw_data_mount_request_with(const PwDataMountOps *ops, int32_t pid,
@@ -7,10 +70,10 @@ index 7068e41..2f9bfea 100644
          detail->helper_errno = errno ? errno : EIO;
  
 +#ifndef PW_VR_TITLE
-     /* It also leaves the real UID at 0. Upstream Wine's server refuses a
-      * prefix that is not owned by the real UID; the PS5 build compiles that
-      * check out (wine/patches 0110, 0111, 0580). The real UID is returned
-@@ -74,6 +75,13 @@ int pw_data_mount_request_with(const PwDataMountOps *ops, int32_t pid,
+     /* It also leaves the real UID at 0. Wine's server refuses a prefix that
+      * is not owned by the real UID, and private bottles belong to the app
+      * user, so return the real UID too. Do it while the effective UID is
+@@ -73,6 +74,13 @@ int pw_data_mount_request_with(const PwDataMountOps *ops, int32_t pid,
          errno = EACCES;
          return -1;
      }
@@ -25,10 +88,10 @@ index 7068e41..2f9bfea 100644
      /* A successful wire response is necessary, then confirm actual access.
       * Without one, /data that was already visible is still usable as before. */
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index c4fe330..6a71378 100644
+index 25c9c6e..09d2be6 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -74,6 +74,8 @@
+@@ -71,6 +71,8 @@
  #include <sys/mman.h>
  #include <sys/resource.h>
  #include <sys/stat.h>
@@ -37,7 +100,7 @@ index c4fe330..6a71378 100644
  #include <stdlib.h>
  #include <string.h>
  #include <sys/socket.h>
-@@ -129,7 +131,16 @@ static int kernel_title_id(char *title, size_t size)
+@@ -126,7 +128,16 @@ static int kernel_title_id(char *title, size_t size)
  /* Its 64-bit PE modules, among them the WoW64 CPU backends. */
  #define PW_WINE64_PE_RUNTIME "/win/wine/lib/wine/x86_64-windows"
  static char sandbox_app0[PW_TITLE_SANDBOX_PATH_SIZE];
@@ -54,7 +117,7 @@ index c4fe330..6a71378 100644
  /* The title's data: profiles/, input/, prefix/ and prefixes/<name>. */
  #ifndef PW_WINE64_ROOT_DATA
  #define PW_WINE64_ROOT_DATA "/data/prospero-win"            /* when /data is granted */
-@@ -343,10 +354,14 @@ int sceSystemServiceLoadExec(const char *path, char *const argv[]);
+@@ -340,10 +351,14 @@ int sceSystemServiceLoadExec(const char *path, char *const argv[]);
  int sceKernelDlsym(int32_t handle, const char *symbol, void **address);
  int sceSystemServiceGetAppIdOfRunningBigApp(void);
  int sceSystemServiceKillApp(int app_id, int how, int reason, int core_dump);
@@ -69,15 +132,15 @@ index c4fe330..6a71378 100644
  
  /* libkernel's description of one mapping of the title's own address space
   * (the layout every PS4 and PS5 SDK documents). */
-@@ -917,6 +932,7 @@ static void audio_check_route(void)
-                    PW_AUDIO_ROUTE_PORT_PERSONAL ? "personal" : "main", (unsigned)audio_route.switches);
- }
+@@ -842,6 +857,7 @@ static int audio_port = -1;
+ /* Grains played, and those with any sound in them. */
+ static volatile unsigned long audio_grains, audio_audible;
  
 +
  static int wine_audio(void *context, const int16_t *frames)
  {
-     static int16_t scaled[2 * PW_WINE_AUDIO_GRAIN];
-@@ -1282,6 +1298,28 @@ static int capture_fd(int fd, PwFdForward *forward)
+     (void)context;
+@@ -1061,6 +1077,28 @@ static int capture_fd(int fd, PwFdForward *forward)
  
  static PwWineLaunch launch;
  
@@ -106,7 +169,7 @@ index c4fe330..6a71378 100644
  /* End a single-program title for the console's home. A process that ends
   * by itself, by exit() or _exit(0) alike, is reported by the console as
   * "Something went wrong with this game or app"; one the system closes is
-@@ -1294,6 +1332,7 @@ static void leave_to_home(const char *reason)
+@@ -1073,6 +1111,7 @@ static void leave_to_home(const char *reason)
  {
      int app_id, rc = -1;
  
@@ -114,7 +177,7 @@ index c4fe330..6a71378 100644
      display_quiesce(reason);
      app_id = sceSystemServiceGetAppIdOfRunningBigApp();
      PS5LOG_LOG("PW_WINE64 leave close app_id=0x%x", (unsigned)app_id);
-@@ -1418,6 +1457,9 @@ static void restart_chain(unsigned depth)
+@@ -1197,6 +1236,9 @@ static void restart_chain(unsigned depth)
          next[1] = session_word;
      }
      snprintf(sandbox_eboot, sizeof(sandbox_eboot), "%s/eboot.bin", sandbox_app0);
@@ -124,7 +187,7 @@ index c4fe330..6a71378 100644
      display_quiesce("exec-chain");
      close_title_publication();
      for (size_t i = 0; i < sizeof(eboots) / sizeof(eboots[0]); i++) {
-@@ -1451,6 +1493,15 @@ static void restart_title(const PwWineApp *app, uint32_t cycle, const char *reas
+@@ -1230,6 +1272,15 @@ static void restart_title(const PwWineApp *app, uint32_t cycle, const char *reas
      static char storage[2 * PW_WINE_LAUNCH_PATH_MAX + 64];
      char *next[PW_WINE_LAUNCH_ARGS];
  
@@ -140,7 +203,7 @@ index c4fe330..6a71378 100644
      if (per_game_mode) {
          PS5LOG_LOG("PW_WINE64 per-game title will exit reason=%s", reason);
          return;
-@@ -1482,6 +1533,7 @@ static void restart_title(const PwWineApp *app, uint32_t cycle, const char *reas
+@@ -1261,6 +1312,7 @@ static void restart_title(const PwWineApp *app, uint32_t cycle, const char *reas
   * Returns only if the request is refused. */
  static void return_to_home(void)
  {
@@ -148,7 +211,7 @@ index c4fe330..6a71378 100644
      close_title_publication();
      if (sceSystemServiceLoadExec("exit", NULL) != 0) return;
      for (;;) usleep(100000);
-@@ -1606,6 +1658,868 @@ static int wait_for_game_drive(const PwTitlePublicationPlatform *platform, int s
+@@ -1385,6 +1437,868 @@ static int wait_for_game_drive(const PwTitlePublicationPlatform *platform, int s
      return status;
  }
  
@@ -1017,7 +1080,7 @@ index c4fe330..6a71378 100644
  /* Complete the one-shot helper exchange before loading profiles or starting
   * Wine. A failed or incomplete request closes this process to Home. */
  static int open_library(void)
-@@ -1679,6 +2593,12 @@ static int open_library(void)
+@@ -1458,6 +2372,12 @@ static int open_library(void)
          library.entries[0].status = PW_OK;
          library.entries[0].profile = title_publication.profile;
      }
@@ -1030,7 +1093,7 @@ index c4fe330..6a71378 100644
      status = per_game_mode ? PW_OK : pw_wine_library_load(&library, library_root);
      if (status != PW_OK && per_game_mode) {
          (void)pw_title_session_failed(&title_session, 0, 0);
-@@ -1884,6 +2804,7 @@ static void early_fault(int sig, siginfo_t *info, void *opaque)
+@@ -1663,6 +2583,7 @@ static void early_fault(int sig, siginfo_t *info, void *opaque)
          }
      }
      pw_diagnostics_emergency(sig, (uintptr_t)(info ? info->si_addr : NULL), rip, segment, offset);
@@ -1038,7 +1101,7 @@ index c4fe330..6a71378 100644
      _exit(3);
  }
  
-@@ -2071,6 +2992,93 @@ static int title_probe(void)
+@@ -1850,6 +2771,93 @@ static int title_probe(void)
      return 0;
  }
  #endif
@@ -1132,7 +1195,7 @@ index c4fe330..6a71378 100644
  
  int main(int argc, char **argv)
  {
-@@ -2223,6 +3231,41 @@ int main(int argc, char **argv)
+@@ -1992,6 +3000,41 @@ int main(int argc, char **argv)
      }
      pw_hid_ps5_preload(hid_log);   /* before the /data grant changes the title's credentials */
      pw_osk_ps5_preload(osk_log);   /* the dialog's module is a system module too */
@@ -1174,7 +1237,7 @@ index c4fe330..6a71378 100644
      {
          /* The grant shows the sandboxes and hides /app0: see pw_title_sandbox.h. */
          int library_status = open_library();
-@@ -2237,6 +3280,35 @@ int main(int argc, char **argv)
+@@ -2006,6 +3049,35 @@ int main(int argc, char **argv)
          ps5log_close(per_game_mode ? "per-game-bootstrap" : "data-helper-incomplete");
          return 1;
      }
@@ -1210,7 +1273,7 @@ index c4fe330..6a71378 100644
      if (per_game_mode) {
          memset(&launch, 0, sizeof(launch));
          launch.mode = PW_WINE_LAUNCH_GAME;
-@@ -2245,12 +3317,23 @@ int main(int argc, char **argv)
+@@ -2014,12 +3086,23 @@ int main(int argc, char **argv)
      } else {
          (void)pw_wine_launch_parse(argc, argv, catalog, catalog_count, &launch);
      }
@@ -1234,7 +1297,7 @@ index c4fe330..6a71378 100644
      if (launch.mode != PW_WINE_LAUNCH_GAME && single_program()) {
          /* A single-program title starts its profile as the launcher would. */
          for (uint32_t i = 0; i < catalog_count; i++)
-@@ -2676,6 +3759,9 @@ int main(int argc, char **argv)
+@@ -2441,6 +3524,9 @@ int main(int argc, char **argv)
      install_early_fault_report(&start);
      if (status == PW_OK)
          wine_dlsym_fn = (void *(*)(void *, const char *))(uintptr_t)pw_prx_lookup(start.descriptor, "dlsym");
@@ -1244,7 +1307,7 @@ index c4fe330..6a71378 100644
      atexit(on_exit_report);
      if (status == PW_OK) {
          void (*set_sink)(void (*)(const char *, size_t)) = (void (*)(void (*)(const char *, size_t)))
-@@ -2722,7 +3808,21 @@ int main(int argc, char **argv)
+@@ -2487,7 +3573,21 @@ int main(int argc, char **argv)
                  (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_menu");
              PS5LOG_LOG("PW_WINE64 menu=%s", set_menu ? "l3+r3" : "unavailable");
          }
@@ -1266,7 +1329,7 @@ index c4fe330..6a71378 100644
          pad_status = pw_pad_ps5_platform_ops(&pad_ops);
          if (pad_status == PW_OK)
              pad_status = pw_pad_ps5_open(&pad, &pad_ops, pad_open_map,
-@@ -2832,6 +3932,21 @@ int main(int argc, char **argv)
+@@ -2597,6 +3697,28 @@ int main(int argc, char **argv)
              void (*set_audio)(PwWineAudioSink, void *) = (void (*)(PwWineAudioSink, void *))
                  (uintptr_t)pw_prx_lookup(start.descriptor, "pw_wine_set_audio_sink");
              int audio_status = set_audio ? pw_audio_ps5_platform_ops(&audio_ops) : PW_ERR_NOT_FOUND;
@@ -1277,35 +1340,52 @@ index c4fe330..6a71378 100644
 +             * With nothing plugged into the headset the system plays the voice
 +             * port on the DualSense, so [debug] env = PW_VR_AUDIO=tv keeps the
 +             * main port (TV and headset). */
-+            const char *vr_audio = debug_env_value(game, "PW_VR_AUDIO");
-+            int32_t vr_player = -1;
-+            int vr_voice = 0;
-+            if (vr_audio && !strcmp(vr_audio, "tv"))
++            int vr_audio_tv = 0;
++            if (game) {
++                PwGameEnv vr_env[PW_GAME_DEBUG_ENV_MAX];
++                size_t vr_env_count = pw_game_debug_env(game, vr_env);
++                for (size_t i = 0; i < vr_env_count; i++)
++                    if (!strcmp(vr_env[i].name, "PW_VR_AUDIO") && !strcmp(vr_env[i].value, "tv")) vr_audio_tv = 1;
++            }
++            int32_t player = -1;
++            if (vr_audio_tv) {
 +                PS5LOG_LOG("PW_WINE64 audio: TV and headset (PW_VR_AUDIO=tv)");
-+            else if (sceUserServiceGetForegroundUser(&vr_player) != 0)
-+                vr_player = -1;
++            } else if (sceUserServiceGetForegroundUser(&player) == 0 && player >= 0) {
++                pw_audio_ps5_user = player;
++                pw_audio_ps5_type = 2;
++            }
 +#endif
              /* The audio library sets up its connection with the system's
               * audio service under the process umask; with the private 077 the
               * port does not open (status state, measured after eba69f8). Open
-@@ -2841,6 +3956,16 @@ int main(int argc, char **argv)
-             const int user = pad_status == PW_OK && pad.user_id >= 0 ? (int)pad.user_id : -1;
-             const int main_user = policy == PW_AUDIO_ROUTE_MAIN_USER && user >= 0 ? user : PW_AUDIO_PS5_USER_SYSTEM;
-             int main_result = 0, personal_result = 0;
-+#ifdef PW_VR_TITLE
-+            if (audio_status == PW_OK && vr_player >= 0) {
-+                int voice_result = 0;
-+                vr_voice = pw_audio_ps5_open_port_as(&audio_ops, vr_player, PW_AUDIO_PS5_PORT_VOICE, &audio_port,
-+                                                     &voice_result) == PW_OK;
-+                PS5LOG_LOG("PW_WINE64 audio voice user=%d result=%#x%s", (int)vr_player, (unsigned)voice_result,
-+                           vr_voice ? "" : ": the main port instead");
+@@ -2605,8 +3727,8 @@ int main(int argc, char **argv)
+             if (audio_status == PW_OK) audio_status = pw_audio_ps5_open_port(&audio_ops, &audio_port);
+             if (audio_mask >= 0) (void)pw_title_ps5_umask((unsigned)audio_mask);
+             if (audio_status == PW_OK) set_audio(wine_audio, NULL);
+-            PS5LOG_LOG("PW_WINE64 audio sink=%d port=%d status=%s", set_audio != NULL, audio_port,
+-                       pw_result_name(audio_status));
++            PS5LOG_LOG("PW_WINE64 audio sink=%d port=%#x user=%d status=%s", set_audio != NULL, audio_port,
++                       pw_audio_ps5_user, pw_result_name(audio_status));
+         }
+         /* The game starts in its profile's working directory. A title
+          * cannot chdir, so ntdll keeps a logical one (wine/ps5/pw_wine_cwd.h),
+@@ -3172,6 +4294,15 @@ int main(int argc, char **argv)
+             restart_title(NULL, launch.cycle + 1u, "close-timeout");
+             break;
+         }
++        if (tick % 60 == 0 && audio_port >= 0) {
++            /* Where the audio goes (headset, TV): logged when it changes. */
++            static unsigned last_output = ~0u;
++            unsigned output = 0, reroutes = 0;
++            if (pw_audio_ps5_port_state(audio_port, &output, &reroutes) == PW_OK && output != last_output) {
++                PS5LOG_LOG("PW_WINE64 audio outputs=%#x reroutes=%u", output, reroutes);
++                last_output = output;
 +            }
-+            if (!vr_voice)
-+#endif
-             if (audio_status == PW_OK)
-                 audio_status = pw_audio_ps5_open_port_as(&audio_ops, main_user, PW_AUDIO_PS5_PORT_MAIN,
-                                                          &audio_port, &main_result);
-@@ -3616,21 +4741,36 @@ int main(int argc, char **argv)
++        }
+         if (tick % 60 == 0) {
+             uint64_t v[16] = { 0 };
+ 
+@@ -3226,21 +4357,36 @@ int main(int argc, char **argv)
  
                  if (start.memory_stats) start.memory_stats(m, 10);
                  (void)sceKernelAvailableFlexibleMemorySize(&flexible);
@@ -1345,12 +1425,12 @@ index c4fe330..6a71378 100644
          if (per_game_mode) (void)pw_title_session_failed(&title_session, 1, status);
          restart_title(NULL, launch.cycle + 1u, "start-failed");
 diff --git a/src/pw_game_profile.h b/src/pw_game_profile.h
-index 0b18d1c..e693548 100644
+index 8d93853..725b946 100644
 --- a/src/pw_game_profile.h
 +++ b/src/pw_game_profile.h
-@@ -186,7 +186,7 @@ enum {
+@@ -140,7 +140,7 @@ enum {
+     PW_GAME_MOUSE_SPEED_DEFAULT = 1200, PW_GAME_MOUSE_SPEED_MAX = 20000,
      PW_GAME_RUMBLE_MAX = 100,
-     PW_GAME_VOLUME_MAX = 100,
      PW_GAME_WINEDEBUG_CAPACITY = 128,
 -    PW_GAME_DEBUG_ENV_MAX = 5, PW_GAME_DEBUG_ENV_NAME = 48, PW_GAME_DEBUG_ENV_VALUE = 96,
 +    PW_GAME_DEBUG_ENV_MAX = 12, PW_GAME_DEBUG_ENV_NAME = 48, PW_GAME_DEBUG_ENV_VALUE = 96,
@@ -1358,15 +1438,15 @@ index 0b18d1c..e693548 100644
      PW_GAME_LABEL_CAPACITY = 32,
      PW_GAME_HELPER_PATH_CAPACITY = 260,
 diff --git a/src/pw_wine_start.h b/src/pw_wine_start.h
-index e5dde8c..4bba80d 100644
+index 18214d0..728f6d7 100644
 --- a/src/pw_wine_start.h
 +++ b/src/pw_wine_start.h
 @@ -18,7 +18,7 @@
  #include "pw_wine_launch.h"
  
  enum {
--    PW_WINE_START_MAX_ENV = 41,
-+    PW_WINE_START_MAX_ENV = 48,
+-    PW_WINE_START_MAX_ENV = 39,
++    PW_WINE_START_MAX_ENV = 46,
      /* wine, the executable and every word a profile's arguments may split into */
      PW_WINE_START_MAX_ARGS = 2 + PW_WINE_LAUNCH_WORDS,
      /* Stages, reported so a failed start names where it stopped. */

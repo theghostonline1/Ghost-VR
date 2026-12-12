@@ -35,6 +35,7 @@ import {PM_MISSING, firmwareMismatch, lastSession, lookNewest, modStatus, newerT
 import {showToast} from '../app/events.js';
 import {CLIENT_NAME, ensurePin, setStreams, streams} from '../data/remote.js';
 import {nextPictureSize, pictureLabel, pictureScale, pictureSize} from '../data/picture.js';
+import {handOffset, handOffsetLabel, nextHandOffset} from '../data/handangle.js';
 import {entryTextOf, isOnline, onlineBlocker, onlineFeature, setOnline} from '../data/steamonline.js';
 import {customArgsOf, ownGraphics, placeCaptureHelper, setCustomArgs, setOwnGraphics} from '../data/tiles.js';
 import {refreshSteamVersions, steamVersions} from '../data/install.js';
@@ -721,6 +722,21 @@ export function GameScreen({params, hide, covered}) {
           const next = nextPictureSize(info.tile);
           setStreamTick(tick => tick + 1);
           showToast(next ? `${game.n} renders ${pictureSize(next)} per eye from its next start` : `Ghost VR picks ${game.n}’s picture size again from its next start`);
+        } catch (error) {
+          showToast(error.message, {error: true});
+        }
+      }} />);
+  }
+  // The angle of the hands and the laser in a PC game (data/handangle.js): Ancient Dungeon's laser pointed too high.
+  if (info?.tile && !job && pc && game.t !== 'quest') {
+    const offset = streamTick >= 0 ? handOffset(info.tile) : null;
+    buttons.push(<Button key="pchandangle" focusKey="act-pchandangle" icon="sliders" label={handOffsetLabel(offset)}
+      onPress={() => {
+        try {
+          const next = nextHandOffset(info.tile);
+          setStreamTick(tick => tick + 1);
+          showToast(next === null ? `${game.n}’s hands go back to Ghost VR’s angle from its next start`
+            : `${game.n}’s hands and laser turn ${Math.abs(next)}° ${next > 0 ? 'up' : 'down'} from its next start`);
         } catch (error) {
           showToast(error.message, {error: true});
         }

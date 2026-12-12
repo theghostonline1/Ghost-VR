@@ -104,6 +104,16 @@ fi
 if ! grep -q VR_GetRuntimePath refs/OpenComposite/OCOVR/openvr_api.cpp; then
     git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0008-runtime-path.patch"
 fi
+# 0009: OpenVR 0.9.11 (Unreal 4.10's plugin, Trials on Tatooine 536): IVRSystem_007, IVRCompositor_008, IVROverlay_006 and
+# IVRApplications_001, and with `openvr0911 = on` in opencomposite.ini (the install writes it) the old exports hand them out
+if [ ! -f refs/OpenComposite/OpenVRHeaders/openvr-0.9.11.h ]; then
+    git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0009-openvr-0911.patch"
+fi
+# 0010: builds for i386 too (OC_ARCH=i686 opencomposite/build.sh), for 32-bit OpenVR games (Home Sweet Home 515,
+# Qantas VR 394): MSVC's thiscall struct returns get their own thunks, a swapchain handle is a 64-bit integer there
+if ! grep -q "xchg %ecx, 4(%esp)" refs/OpenComposite/OpenOVR/Misc/msvc_aggregate_returns.cpp; then
+    git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0010-i386.patch"
+fi
 
 # The Wine runtime of Playden's kit 0.12 (prospero-win f729534, github.com/leolobato/prospero-win):
 # v0.2.0's plus the memory fixes a game this size needs (patches 0603 and 0982). Its lib/ and share/ only.

@@ -54,14 +54,15 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {makeEntry, entryIni, paramJson, withSteamOnline, gameData, programHome, addonFor, addonLines, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,\n  DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV} from './entry.js';",
     programHomeSrc + addonSrc + "const makeEntry = null, entryIni = null, paramJson = null, withSteamOnline = entry => entry, gameData = key => globalThis.__gv.gamedata?.[key] || {}, OLD_WINEDEBUG = ['err+all,+loaddll', 'err+all,+loaddll,+dialog,+msgbox'], WINEDEBUG = 'err+all,warn+module,+loaddll,+dialog,+msgbox', OVERRIDES_ADDED = ['vulkan-1=b'], SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']}, RUNTIME = {refw: 'pw020', quest: 'kit012', default: 'kit020'}, VENTURE = 'venture-0201', VENTURE_EXE = 'venture-runtime.exe', DXVK_CONF = 'dxvk.allowMemoryOvercommit = True\\ndxgi.maxDeviceMemory = 4096\\n', DXVK_ENV = 'DXVK_CONFIG_FILE=Z:/data/ghostvr/dxvk.conf', OLD_DXVK_ENV = 'DXVK_CONFIG=dxvk.allowMemoryOvercommit=True';")
   .replace("import {needSpace} from './drives.js';", "const needSpace = (path, bytes, what) => globalThis.__gv.needSpace?.(path, bytes, what);")
-  .replace("import {tool} from './engine.js';", 'const tool = async (name, args) => { globalThis.__gv.tools.push([name, args]); globalThis.__gv.onTool?.(name, args); };')
+  .replace("import {tool} from './engine.js';", 'const tool = async (name, args) => { globalThis.__gv.tools.push([name, args]); return globalThis.__gv.onTool?.(name, args); };')
+  .replace("import {scanFolder} from './detect.js';", 'const scanFolder = async dir => globalThis.__gv.scan?.(dir) || {openvr: []};')
   .replace("import {gameBySteam, gameByKey} from '../catalog/index.js';", 'const gameBySteam = () => null; const gameByKey = () => null;')
   .replace("import {UEVR_PROFILE, withTopSettings, withoutTopSettings} from './uevr.js';", "const UEVR_PROFILE = 'uevr-profile', withTopSettings = x => `TOP\\n${x.replace(/^TOP\\n/, '')}`, withoutTopSettings = x => x.replace(/^TOP\\n/, '');")
   .replace("import {STREAM_ENV, streams, streamingGames} from './remote.js';", "const STREAM_ENV = 'PW_GV_REMOTE=1', streams = () => false, streamingGames = () => globalThis.__gv.streaming;")
   .replace("import {pictureScale, withPictureScale} from './picture.js';", 'const pictureScale = () => null, withPictureScale = x => x;')
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {runtimes: {kit020: [], pw020: []}};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {SHADOWMOUNT_DOWN, UNIX_FIXES, registration, freeTitle, listTilesInIndex, refreshWinedebug, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, withHeadDpad, UEVR_DPAD, staleStages} = await import(join(temp, 'tiles.mjs'));
+const {SHADOWMOUNT_DOWN, UNIX_FIXES, registration, freeTitle, listTilesInIndex, refreshWinedebug, newUnrealCrash, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, PE_FIXES, peFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, openVr32Left, is32Bit, OPENVR_0911, markOpenVr0911, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, withHeadDpad, UEVR_DPAD, staleStages} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -123,6 +124,24 @@ globalThis.__gv.runEnd = {FAKE79000: 'clean'};
 expect('a clean run: the trace comes off', refreshWinedebug().join() === 'FAKE79000' &&
   files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes('winedebug = err+all,warn+module,+loaddll,+dialog,+msgbox\n'));
 globalThis.__gv.runEnd = {};
+// Bodycam 527: Unreal caught its own crash and the run ended from the system menu (no run end Wine saw); its new
+// crash record turns the trace on, once; a record already seen doesn't
+{
+  const crashDir = '/data/prospero-win/prefixes/fake79000/drive_c/users/prospero/AppData/Local/Bodycam/Saved/Crashes/UECC-1';
+  files.set(`${crashDir}/CrashContext.runtime-xml`, '<ErrorMessage>EXCEPTION_ACCESS_VIOLATION</ErrorMessage>');
+  for (const [d, n] of [['/data/prospero-win/prefixes/fake79000/drive_c/users/prospero/AppData/Local', 'Bodycam'],
+    ['/data/prospero-win/prefixes/fake79000/drive_c/users/prospero/AppData/Local/Bodycam', 'Saved'],
+    ['/data/prospero-win/prefixes/fake79000/drive_c/users/prospero/AppData/Local/Bodycam/Saved', 'Crashes'],
+    ['/data/prospero-win/prefixes/fake79000/drive_c/users/prospero/AppData/Local/Bodycam/Saved/Crashes', 'UECC-1'],
+    [crashDir, 'CrashContext.runtime-xml']]) dirs.set(d, [...new Set([...(dirs.get(d) || []), n])]);
+  globalThis.__gv.runEnd = {FAKE79000: null};
+  expect('a new Unreal crash record: the next launch traces exceptions', refreshWinedebug(['FAKE79000']).join() === 'FAKE79000' &&
+    files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes(`+msgbox${SEH_TRACE}\n`));
+  expect('the same record again: nothing new', newUnrealCrash('FAKE79000') === false);
+  globalThis.__gv.runEnd = {FAKE79000: 'clean'};
+  expect('a clean run after it: the trace comes off', refreshWinedebug(['FAKE79000']).join() === 'FAKE79000');
+  globalThis.__gv.runEnd = {};
+}
 // Borderlands 2 VR 334/431: tiles on the 1.0.12 default (with or without the trace) get warn+module, the trace kept
 files.set('/data/ghostvr/games/FAKE79000/entry.ini', '[game]\nwinedebug = err+all,+loaddll,+dialog,+msgbox\n');
 files.set('/data/ghostvr/games/FAKE79002/entry.ini', `[game]\nwinedebug = err+all,+loaddll,+dialog,+msgbox${SEH_TRACE}\n`);
@@ -306,6 +325,14 @@ expect('runtime: moved once it is in', switchRuntimes(runtimeMoves(three), name 
   files.get('/data/ghostvr/games/FAKE79000/entry.ini') === '[game]\nmethod = refw\nruntime = pw020\n' &&
   files.get('/data/ghostvr/games/FAKE79001/entry.ini') === '[game]\nmethod = openvr\nruntime = kit020\n' && runtimeMoves(three).length === 0);
 expect('shell: then every tile takes the kit\'s shell', shellBehind(three, '1800000').length === 3);
+// RE2 481/529: its pw020 crashed in RADV (vkCreateComputePipelines); gamedata gives it its own runtime (kit028 + ntdll 1900)
+files.set('/data/ghostvr/games/FAKE79005/entry.ini', '[game]\nmethod = refw\nsteam_appid = 883710\nruntime = pw020\n');
+files.set('/data/ghostvr/games/FAKE79006/entry.ini', '[game]\nmethod = refw\nsteam_appid = 418370\nruntime = pw020\n');
+{
+  const data = key => ({'steam:883710': {runtime: 'kit028'}})[key] || {};
+  expect('runtime: a game\'s own runtime wins over its method\'s (RE2 to kit028), RE7 stays on pw020',
+    JSON.stringify(runtimeMoves(['FAKE79005', 'FAKE79006'], data)) === JSON.stringify([{title: 'FAKE79005', from: 'pw020', to: 'kit028'}]));
+}
 dirs.set('/data/ghostvr/runtime', ['pw020', 'kit012', 'kit020', 'kit020.part', 'venture-0201']);
 files.set('/data/ghostvr/games/FAKE79000/entry.ini', '[game]\nmethod = refw\nruntime = pw020\n');
 expect('runtime: Wine runtimes no tile names go (not the current one), nothing else', retiredRuntimes(three, name => name !== 'venture-0201').join() === 'kit012');
@@ -353,6 +380,20 @@ expect('wineserver: the kit it was built from gets it', unixFixFor(stage, '/data
 expect('wineps5: the kit it was built from gets it', unixFixFor(stage, '/data/ghostvr/runtime/kit028', 'wineps5') === `${stage}/wineps5/4`);
 expect('wineserver: a runtime without that build keeps its own', unixFixFor(stage, '/data/ghostvr/runtime/kit012', 'wineserver') === null);
 expect('winebus: a runtime without one, nothing', unixFixFor(stage, '/data/ghostvr/runtime/pw020', 'winebus') === null);
+// Wine PE modules built for kit028 (ntdll 1900, winedmo on FFmpeg): only over kit028's own files, by their size
+files.set('/data/ghostvr/runtime/kit028/win/wine/lib/wine/x86_64-windows/ntdll.dll', 'u'.repeat(7));
+files.set('/data/ghostvr/runtime/kit028/win/wine/lib/wine/x86_64-windows/winedmo.dll', 'd'.repeat(3));
+files.set('/data/ghostvr/runtime/pw020/win/wine/lib/wine/x86_64-windows/ntdll.dll', 'u'.repeat(6));
+files.set(`${stage}/pe/x86_64-windows/ntdll.dll/7/ntdll.dll`, 'hosted driver threads get TLS');
+files.set(`${stage}/pe/x86_64-windows/winedmo.dll/3/winedmo.dll`, 'ffmpeg');
+expect('PE fixes: winedmo and ntdll (both kinds), not user32 (held)', !PE_FIXES.some(([, n]) => n === 'user32.dll') &&
+  PE_FIXES.some(([, n]) => n === 'winedmo.dll') && PE_FIXES.filter(([, n]) => n === 'ntdll.dll').length === 2);
+expect('ntdll: kit028 gets it', peFixFor(stage, '/data/ghostvr/runtime/kit028', 'x86_64-windows', 'ntdll.dll') ===
+  `${stage}/pe/x86_64-windows/ntdll.dll/7`);
+expect('winedmo: kit028 gets it', peFixFor(stage, '/data/ghostvr/runtime/kit028', 'x86_64-windows', 'winedmo.dll') ===
+  `${stage}/pe/x86_64-windows/winedmo.dll/3`);
+expect('ntdll: pw020 keeps its own', peFixFor(stage, '/data/ghostvr/runtime/pw020', 'x86_64-windows', 'ntdll.dll') === null);
+expect('no file there, nothing', peFixFor(stage, '/data/ghostvr/runtime/kit012', 'i386-windows', 'ntdll.dll') === null);
 // The resolution view's switch: /data/ghostvr/osd, which PS5XR and TGOVR look for.
 expect('resolution view on: the flag file', setOsd(true) === true && files.has('/data/ghostvr/osd') && osdOn());
 expect('and off', setOsd(false) === false && !files.has('/data/ghostvr/osd'));
@@ -465,11 +506,51 @@ expect('UEVR loader: no version.dll there, nothing laid', uevrLoaderDirs({dir: '
     && paths?.runtime?.join() === 'C:\\ghostvr\\openvr' && paths.jsonid === 'vrpathreg' && paths.version === 1);
   expect('U9: again over an older copy', await placeOpenVrRuntime({title: 'FAKE79010', dir: '/mnt/usb1/Borderlands2VR', dlls: ['Binaries/Win64/openvr_api.dll']}, oc)
     && files.get(`${pre}/ghostvr/openvr/bin/vrclient_x64.dll`) === 'opencomposite');
+  // 536: an installed Unreal 4.10 game (OpenVR 0.9.11) gets the key at the refresh, once
+  const ini0911 = '/mnt/usb1/Tatooine/Engine/Binaries/ThirdParty/OpenVR/OpenVRv0.9.11/Win64/opencomposite.ini';
+  files.set(ini0911, 'haptics = on');
+  expect('536: the 0.9.11 folder is told by its path', OPENVR_0911.test('Engine/Binaries/ThirdParty/OpenVR/OpenVRv0.9.11/Win64')
+    && !OPENVR_0911.test('Engine/Binaries/ThirdParty/OpenVR/OpenVRv1.0.10/Win64'));
+  expect('536: openvr0911 = on added to an installed game\'s ini, once', markOpenVr0911(ini0911) && !markOpenVr0911(ini0911)
+    && files.get(ini0911) === 'haptics = on\nopenvr0911 = on\n');
   const uevr = await placeOpenVrRuntime({title: 'FAKE79011', dir: '/mnt/usb1/Kayak', dlls: ['openvr_api.dll']}, oc);
   expect('U9: a UEVR tile gets no OpenVR runtime (its engine\'s SteamVR plugin would start a second session)', !uevr
     && ![...files.keys()].some(path => path.startsWith('/data/prospero-win/prefixes/fake79011/')));
   expect('U9: the vrpath is SteamVR\'s JSON', OPENVR_PATHS_JSON.endsWith('\n') && JSON.parse(OPENVR_PATHS_JSON).log[0] === 'C:\\ghostvr\\openvr\\logs');
+  // 515/394: a 32-bit game's prefix also gets the 32-bit build as bin/vrclient.dll
+  const oc32 = '/data/ghostvr/cache/opencomposite32-1.0.21-1';
+  files.set(`${oc32}/openvr_api.dll`, 'opencomposite32');
+  await placeOpenVrRuntime({title: 'FAKE79010', dir: '/mnt/usb1/Borderlands2VR', dlls: ['Binaries/Win64/openvr_api.dll']}, oc, oc32);
+  expect('515: vrclient.dll is the 32-bit build, vrclient_x64.dll stays 64-bit', files.get(`${pre}/ghostvr/openvr/bin/vrclient.dll`) === 'opencomposite32'
+    && files.get(`${pre}/ghostvr/openvr/bin/vrclient_x64.dll`) === 'opencomposite' && !files.has(`${pre}/ghostvr/openvr/bin/openvr_api.dll`));
   delete globalThis.__gv.onTool;
+}
+// 515/394: an OpenVR game an older app installed keeping its own 32-bit openvr_api.dll (no 32-bit OpenComposite
+// then): the refresh finds it, keeps it as the original and records it, once
+{
+  globalThis.__gv.onTool = (name, args) => (name === 'api' ? {machine: files.get(args.path) === '32' ? 0x14c : 0x8664} : undefined);
+  const home = '/mnt/usb1/HomeSweetHome';
+  const sdk32 = 'Engine/Binaries/ThirdParty/OpenVR/OpenVRv1_0_x/Win32';
+  const sdk64 = 'Engine/Binaries/ThirdParty/OpenVR/OpenVRv1_0_x/Win64';
+  files.set(`${home}/${sdk32}/openvr_api.dll`, '32');
+  files.set(`${home}/${sdk64}/openvr_api.dll`, '64');
+  files.set('/data/ghostvr/games/FAKE79020/game.json', JSON.stringify({key: 'steam:9515', dir: home, method: 'openvr', files: [{path: 'x.txt', original: false}]}));
+  globalThis.__gv.scan = dir => (dir === home ? {openvr: [sdk32, sdk64]} : {openvr: []});
+  const found = await openVr32Left('FAKE79020');
+  const record = JSON.parse(files.get('/data/ghostvr/games/FAKE79020/game.json'));
+  expect('515: the 32-bit DLL found, the 64-bit one left', found.join() === `${sdk32}/openvr_api.dll`);
+  expect('515: the game\'s DLL kept as the original', files.get(`${home}/${sdk32}/openvr_api.dll.ghostvr-orig`) === '32' && !files.has(`${home}/${sdk32}/openvr_api.dll`)
+    && files.get(`${home}/${sdk64}/openvr_api.dll`) === '64');
+  expect('515: recorded with its opencomposite.ini', record.files.some(file => file.path === `${sdk32}/openvr_api.dll` && file.original)
+    && record.files.some(file => file.path === `${sdk32}/opencomposite.ini`) && files.get(`${home}/${sdk32}/opencomposite.ini`) === 'haptics = on\n'
+    && record.files[0].path === 'x.txt');
+  files.set(`${home}/${sdk32}/openvr_api.dll`, 'opencomposite32');
+  expect('515: once', (await openVr32Left('FAKE79020')).length === 0);
+  expect('515: the kept original tells the build', await is32Bit(`${home}/${sdk32}/openvr_api.dll.ghostvr-orig`) && !await is32Bit(`${home}/${sdk64}/openvr_api.dll`));
+  files.set('/data/ghostvr/games/FAKE79021/game.json', JSON.stringify({key: 'steam:9516', dir: home, method: 'uevr', files: []}));
+  expect('515: not for a UEVR game', (await openVr32Left('FAKE79021')).length === 0);
+  delete globalThis.__gv.onTool;
+  delete globalThis.__gv.scan;
 }
 // 487: a UEVR game's own graphics settings instead of its highest (the game page's switch); a reinstall keeps it
 {

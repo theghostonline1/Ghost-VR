@@ -1635,6 +1635,18 @@ void psvr2_get_controller(int side, uint64_t time_us, psvr2_controller * out)
 		out->buttons |= PSVR2_BTN_TRIGGER;
 	if (out->grip > 0.5f)
 		out->buttons |= PSVR2_BTN_GRIP;
+	// each hand's pose every 5 s, as PS VR2's Sense lines (psvr2.c): Google Earth VR 478's hands were mirrored on a
+	// streamed Quest 3 and nothing in the log said where either hand was
+	static uint64_t next_log[2];
+	const uint64_t now = uint64_t(now_ns() / 1000);
+	if (now >= next_log[side & 1]) {
+		next_log[side & 1] = now + 5000000;
+		XRLOG("remote: hand %d tracked %d grip pos %.3f %.3f %.3f q %.3f %.3f %.3f %.3f aim q %.3f %.3f %.3f %.3f btn %x",
+		      side, out->tracked, double(out->pose.pos[0]), double(out->pose.pos[1]), double(out->pose.pos[2]),
+		      double(out->pose.quat[0]), double(out->pose.quat[1]), double(out->pose.quat[2]), double(out->pose.quat[3]),
+		      double(out->aim.quat[0]), double(out->aim.quat[1]), double(out->aim.quat[2]), double(out->aim.quat[3]),
+		      out->buttons);
+	}
 }
 
 void psvr2_repeat_frame(uint64_t) {} // the headset reprojects the last frame itself

@@ -5,7 +5,7 @@
 # shell as a zip, our OpenComposite and UEVR loader as zips (the app can only make a binary file by
 # unpacking one) and gv-tool.
 # Needs pc/build.sh shell, pc/opencomposite/build.sh, pc/uevr_loader/build.sh, pc/winebus/build_unix.sh,
-# pc/wineopenxr/build_unix.sh + build_pe.sh (out-unix, out-pe)
+# pc/wineopenxr/build_unix.sh + build_pe.sh + build_pe32.sh (out-unix, out-pe, out-pe32)
 # and build_tool.sh first.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -14,6 +14,8 @@ mkdir -p "$kit"
 rm -f "${kit:?}"/*.zip
 ( cd pc/out/shell && zip -qr9X "$OLDPWD/$kit/shell.zip" . -x '.*' )
 zip -qj9X "$kit/opencomposite.zip" pc/opencomposite/out/openvr_api.dll
+# and its 32-bit build for 32-bit games (OC_ARCH=i686 pc/opencomposite/build.sh; install.js putOpenComposite)
+( t=$(mktemp -d) && cp pc/opencomposite/out/openvr_api32.dll "$t/openvr_api.dll" && zip -qj9X "$kit/opencomposite32.zip" "$t/openvr_api.dll" && rm -rf "$t" )
 zip -qj9X "$kit/uevr-loader.zip" pc/uevr_loader/out/version.dll
 zip -qj9X "$kit/refw-settings.zip" pc/refw/ps5vr_settings.lua
 # RE Engine plays its movies through Media Foundation, which Wine here doesn't have (pc/nullmedia)
@@ -28,6 +30,11 @@ cp pc/wineopenxr/out-unix/wineopenxr.prx "$fix/win/wine/lib/wine/x86_64-unix/"
 # and its Windows half (pc/wineopenxr/build_pe.sh): the format table lives on both sides (B8G8R8X8, Thumper 385)
 mkdir -p "$fix/win/wine/lib/wine/x86_64-windows"
 cp pc/wineopenxr/out-pe/wineopenxr.dll "$fix/win/wine/lib/wine/x86_64-windows/"
+# 32-bit games under WoW64 (pc/wineopenxr/build_pe32.sh, out-pe32): Wine's i386 folder and the prefix's
+# syswow64, which the 32-bit OpenXR manifest names (pc/vrtitle 0007, steamxr_win32.json)
+mkdir -p "$fix/win/wine/lib/wine/i386-windows" "$fix/pcvr/prefix-update/drive_c/windows/syswow64"
+cp pc/wineopenxr/out-pe32/wineopenxr.dll "$fix/win/wine/lib/wine/i386-windows/"
+cp pc/wineopenxr/out-pe32/wineopenxr.dll "$fix/pcvr/prefix-update/drive_c/windows/syswow64/"
 # Stream to headset's capture helper payload (remote/capture/build_ps5.sh): the app puts it in Payload
 # Manager's folder when a tile streams (tiles.js placeCaptureHelper)
 mkdir -p "$fix/capture"
@@ -62,7 +69,10 @@ for module in winebus wineserver wineps5; do
     cp "pc/$module/out/$module.prx" "$fix/$module/$size/"
   done < "pc/$module/replaces.txt"
 done
-( cd "$fix" && zip -qr9X "$OLDPWD/$kit/runtime-fix.zip" win ntdll capture winebus wineserver wineps5 )
+# Wine's Windows modules we change (pc/wine-kit/build.sh out/<arch>), each under the size of the kit file it
+# replaces (tiles.js peFixFor): GVR_PE_FIX holds that pe/<arch>/<name>/<size>/ tree
+[[ -d ${GVR_PE_FIX:-pc/wine-kit/out/pe} ]] && cp -R "${GVR_PE_FIX:-pc/wine-kit/out/pe}" "$fix/pe"
+( cd "$fix" && zip -qr9X "$OLDPWD/$kit/runtime-fix.zip" win pcvr ntdll capture winebus wineserver wineps5 $([[ -d pe ]] && echo pe) )
 rm -rf "$fix"
 [[ -f engine/out/gv-tool.elf ]] && cp engine/out/gv-tool.elf "$kit/"
 # G3: Ghost VR's Steam host (engine/steam-host, Playden's with C:\ghostvr paths), copied beside Valve's client by the

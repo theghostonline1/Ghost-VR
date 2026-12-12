@@ -90,6 +90,8 @@ struct vr_state {
   struct vr_frame frame[4];
   volatile u32 frame_w; /* sequence of the newest frame; frame[seq & 3] */
   volatile u64 last_frame_us;
+  volatile u64 hmd_open_us; /* when the game opened the headset (hmd.c), 0 before: the stall list for a game that
+                             * opens it and hands no frame at all (Skyrim VR 535) */
   volatile u32 vr_active; /* the game is handing over VR frames (reprojection started) */
   s32 pad_led; /* light bar colour the game gave the controller (0..4) */
   /* The game's main VideoOut port as the PS VR reprojection drove it: flipped every refresh. Its

@@ -68,6 +68,8 @@ s32 h_sceHmdOpen(s32 user, s32 type, s32 index, void *param) {
   if (user >= 0)
     g_vr.user_id = user;
   g_hmd.opened = 1;
+  if (!g_vr.hmd_open_us)
+    g_vr.hmd_open_us = now_us();
   return HMD_HANDLE;
 }
 

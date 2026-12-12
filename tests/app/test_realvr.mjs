@@ -83,7 +83,7 @@ writeFileSync(join(stubs, 'core.mjs'), `export const FileSystem = globalThis.__g
 writeFileSync(join(stubs, 'state.mjs'), 'export const DATA_DIR = globalThis.__gvData, note = () => {};');
 writeFileSync(join(stubs, 'mods.mjs'), text(join(source, 'mods.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;').replace("import RECIPES from './modrecipes.json';", 'const RECIPES = {};'));
 writeFileSync(join(stubs, 'uevr.mjs'), 'export const UEVR_BUILD = {}, UEVR_PROFILE = "uevr-profile", uevrPack = () => null, profileUrl = () => "", isUevrProfile = () => false, withTopSettings = text => text;');
-writeFileSync(join(stubs, 'tiles.mjs'), "export const writeUevrScripts = () => 0, uevrDpadOnce = () => false, unityVrArg = () => '', hmdArgFor = (method, args) => args, publishTile = async () => 'FAKE79009', removeTile = async () => {};");
+writeFileSync(join(stubs, 'tiles.mjs'), "export const OPENVR_0911 = /(^|\\/)OpenVRv0\\.9\\.11(\\/|$)/i; export const is32Bit = async path => { try { return (await globalThis.__gvTool('api', {path})).machine === 0x14c; } catch { return false; } }; export const writeUevrScripts = () => 0, uevrDpadOnce = () => false, unityVrArg = () => '', hmdArgFor = (method, args) => args, publishTile = async () => 'FAKE79009', removeTile = async () => {};");
 writeFileSync(join(stubs, 'launchfile.mjs'), "export const cleanArgs = text => String(text ?? '').replace(/[\\u0000-\\u001f\\u007f]+/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 500);");
 writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = (...args) => globalThis.__gvTool(...args);');
 writeFileSync(join(stubs, 'entry.mjs'), 'export const gameData = () => ({});');

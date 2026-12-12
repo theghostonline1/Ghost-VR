@@ -267,6 +267,16 @@ fi
 sed -n '/^+static std::string SameFaceButtonOnThisHand(/,/^+}/p' pc/opencomposite/patches/0007-touch-face-buttons.patch | grep '^+' | sed 's/^+//' > "$out/face_buttons.inc"
 c++ -std=c++17 -O1 -g -Wall -Werror -I"$out" -o "$out/test_face_buttons" tests/oc/test_face_buttons.cpp &&
     "$out/test_face_buttons" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# The tile shell's OpenXR step: every prefix with SteamVR set as the OpenXR runtime (pc/vrtitle/patches/0007, VR Kanojo 539)
+sed -n '/^+#define TILE_STEAMVR_DIR/p;/^+static int tile_openxr_manifest/,/^+}/p;/^+static const char tile_openxr32_key/p;/^+static int tile_openxr_steamvr/,/^+}/p' \
+    pc/vrtitle/patches/0007-openxr-steamvr.patch | sed 's/^+//' > "$out/openxr_steamvr.inc"
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_openxr_steamvr" tests/pc/test_openxr_steamvr.c &&
+    "$out/test_openxr_steamvr" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# The tile shell's steam_interfaces.txt for gbe_fork from the game's own Steam API (pc/vrtitle/patches/0008, Dreadhalls 549)
+sed -n '/^+static const char \*const tile_steam_itfs/,/NULL};$/p;/^+static int tile_steam_itf_scan/,/^+}/p;/^+static int tile_steam_interfaces/,/^+}/p' \
+    pc/vrtitle/patches/0008-steam-interfaces.patch | sed 's/^+//' > "$out/steam_interfaces.inc"
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_steam_interfaces" tests/pc/test_steam_interfaces.c &&
+    "$out/test_steam_interfaces" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # Media Foundation movies on FFmpeg in winedmo.dll (pc/winedmo) under the Mac's Wine 11; skipped without it
 GVR_REG_TOOL="$out/test_reg_ensure" bash tests/winedmo/run.sh "$out" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # TGOVR's check of Hmd2's buffers before the gen1 rewrite (gen1.c buffer_valid): Blood & Truth 479's zero header
@@ -375,6 +385,14 @@ if [ -f pc/opencomposite/out/openvr_api.dll ] && [ -x "$oc_wine/bin/wine" ]; the
 else
     echo "oc: skipped (no pc/opencomposite/out/openvr_api.dll or no Wine at $oc_wine)"
 fi
+# The 32-bit wineopenxr.dll's OpenXR conversion (pc/wineopenxr/gen_xr32.py) under Wine's WoW64, against a mock PS5XR
+# reading the x86-64 structures (pc/wineopenxr/test/xr32_test.c)
+if [ -x "$oc_wine/bin/wine" ] && command -v i686-w64-mingw32-gcc >/dev/null; then
+    XR32_TEST_OUT="$out/xr32" pc/wineopenxr/test/run_xr32.sh >"$out/xr32.txt" 2>&1 && echo "xr32: $(tail -1 "$out/xr32.txt")" ||
+        { grep -E '^FAIL|error' "$out/xr32.txt" | head -20; fail=1; }
+else
+    echo "xr32: skipped (no Wine at $oc_wine or no i686 mingw)"
+fi
 # uevr_loader under Wine (tests/uevr_loader): the backend still loads after the window, and the watch names the module
 # that owns the game window's procedure, the modules loaded after UEVR and UEVR's log going quiet (Returnal 374).
 if [ -x "$oc_wine/bin/wine" ] && command -v x86_64-w64-mingw32-gcc >/dev/null; then
@@ -408,6 +426,7 @@ node --no-warnings tests/app/test_tgovr.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 
 node --no-warnings tests/app/test_titlemods.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_jobs.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_steamversions.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+node --no-warnings tests/app/test_handangle.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_console.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_fixes.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_update.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1

@@ -39,7 +39,7 @@ const code = readFileSync(join(source, 'reports.js'), 'utf8')
   .replace("'./engine.js'", `'${url('engine.mjs')}'`)
   .replace("'./state.js'", `'${url('state.mjs')}'`);
 writeFileSync(join(stubs, 'reports.mjs'), code.replace("import {tgovrLine} from './tgovr.js';", "const tgovrLine = () => 'tgovr: build dfd53f3d, this app\\'s dfd53f3d';"));
-const {collectLogs, ebootInfo, explainRun, reportBody, BODY_MAX, lastRunEnd} = await import(url('reports.mjs'));
+const {collectLogs, ebootInfo, explainRun, reportBody, BODY_MAX, lastRunEnd, steamVrBindings} = await import(url('reports.mjs'));
 
 const line = (seq, t, text) => `REC seq=${seq} t=${t} ${text}`;
 // session-3: The Lab's run at t=200 over the start of an older ELDEN RING run at t=100.
@@ -339,6 +339,31 @@ expect('resume: TGOVR keeps another build of the game now: not sent, forgotten',
 put(pendingPath, JSON.stringify({...pending, title: 'CUSA00001'}));
 live.resumeEboot();
 expect('resume: its copy taken out (TGOVR keeps the newest 4): forgotten', !calls.length && !globalThis.__gvFs.exists(pendingPath));
+
+// A SteamVR Input game's bindings (Vertigo Remastered 504): the manifest OpenComposite read and its Touch binding file
+put('mnt/usb0/vrpc/Vertigo/vertigo_Data/StreamingAssets/SteamVR/actions.json', JSON.stringify({default_bindings: [
+  {controller_type: 'vive_controller', binding_url: 'bindings_vive.json'}, {controller_type: 'oculus_touch', binding_url: 'bindings_oculus_touch.json'}]}));
+put('mnt/usb0/vrpc/Vertigo/vertigo_Data/StreamingAssets/SteamVR/bindings_oculus_touch.json', '{"bindings":{"/actions/default":{"sources":[{"path":"/user/hand/left/input/x"}]}}}');
+{
+  const said = steamVrBindings("[x] SetActionManifestPath:380\t- Loading manifest file 'Z:" + root + "/mnt/usb0/vrpc/Vertigo/vertigo_Data/StreamingAssets\\SteamVR\\actions.json'");
+  expect('SteamVR bindings: the manifest and its Touch file', said?.includes('bindings_oculus_touch.json') && said.includes('/user/hand/left/input/x'));
+  expect('SteamVR bindings: none without the OpenComposite line', steamVrBindings('nothing') === null);
+}
+
+// Serious Sam VR 516: the game's own Log folder (how Serious Engine read the driver version)
+put('data/pcvr/Lab/Log/SamTSE_VR.log', 'Driver version: unknown (required: 30600)');
+{
+  const lab2 = collectLogs({k: 'steam:450390', t: 'openvr'});
+  expect('PC: the game\'s own Log folder', lab2.logs?.['game-log.txt']?.includes('Driver version'));
+}
+
+// Time Crisis VR 540/541: no Log folder, its timecris.log beside the program (not our own logs there)
+put('data/pcvr/Five/timecris.log', 'OpenXR: XR_KHR_opengl_enable not supported by the runtime');
+put('data/pcvr/Five/opencomposite.log', 'ours');
+{
+  const five = collectLogs({k: 'steam:5', t: 'openvr'});
+  expect('PC: a log beside the program, not ours', five.logs?.['game-log.txt']?.includes('XR_KHR_opengl_enable'));
+}
 
 // A run longer than the first 1 MB read (xmeus 12-08: "No log to send yet" until prospero-win/logs was deleted): its
 // entry line is at the start of its slot, so the slot is read again up to 4 MB. Over 4 MB, app.log says what was seen.

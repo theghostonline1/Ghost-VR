@@ -1,0 +1,109 @@
+Ghost VR: every prefix looks like a PC where SteamVR is the OpenXR runtime (ActiveRuntime ->
+SteamVR's steamxr_win64.json, whose runtime is still wineopenxr), and a 32-bit game finds the 32-bit wineopenxr through
+Wow6432Node (steamxr_win32.json). VR Kanojo 389/440/488/539; Home Sweet Home 515, Qantas VR 394.
+
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 38beaf6..46c7787 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2311,6 +2311,88 @@ static int tile_reg_ensure(const char *prefix, const char *file, const char *key
+  *   {317df618-...} and failed (Space Channel 5 444/456 froze on its tutorial video).
+  * - Steam installed and not running, as on a PC with Steam: a program that reads Steam's keys (DAVIGO 473's
+  *   loader stopped on "RegOpenKeyExW failed ... 2") finds them. */
++/* SteamVR set as the OpenXR runtime, as on a PC where SteamVR's "Set SteamVR as OpenXR Runtime" was pressed: the
++ * prefix's ActiveRuntime names SteamVR's steamxr_win64.json, whose runtime is still wineopenxr. Games made for SteamVR
++ * check it: VR Kanojo (389 440 488 539) showed "OpenXR runtime must be set to SteamVR. Launch SteamVR and go to
++ * Settings > OpenXR > Set SteamVR as OpenXR Runtime" over a running session whose runtime already answered SteamVR's
++ * name. The kit's prefix points at system32\wineopenxr64.json, written once when a prefix is made from it.
++ * 1 when changed, 0 when it was already so, -1 on an error. */
++#define TILE_STEAMVR_DIR "drive_c/Program Files (x86)/Steam/steamapps/common/SteamVR"
++/* A runtime manifest in SteamVR's folder, written when missing. 1 written, 0 there, -1 failed. */
++static int tile_openxr_manifest(const char *dir, const char *name, const char *library)
++{
++    char path[PATH_MAX];
++    struct stat st;
++    FILE *f;
++
++    snprintf(path, sizeof(path), "%s/%s", dir, name);
++    if (stat(path, &st) == 0) return 0;
++    if (!(f = fopen(path, "w"))) return -1;
++    fprintf(f, "{\n  \"file_format_version\": \"1.0.0\",\n  \"runtime\": {\n    \"name\": \"SteamVR\",\n"
++               "    \"library_path\": \"%s\"\n  }\n}\n", library);
++    return fclose(f) != 0 ? -1 : 1;
++}
++
++/* A 32-bit game (WoW64: Home Sweet Home 515, Qantas VR 394) reads the 32-bit view, Wow6432Node, where the kit's
++ * prefix has no runtime: steamxr_win32.json there, whose runtime is the 32-bit wineopenxr.dll (syswow64, from the
++ * runtime's prefix-update). */
++static const char tile_openxr32_key[] = "[Software\\\\Wow6432Node\\\\Khronos\\\\OpenXR\\\\1]";
++
++static int tile_openxr_steamvr(const char *prefix)
++{
++    static const char old_line[] = "\"ActiveRuntime\"=\"C:\\\\windows\\\\system32\\\\wineopenxr64.json\"";
++    static const char new_line[] = "\"ActiveRuntime\"=\"C:\\\\Program Files (x86)\\\\Steam\\\\steamapps\\\\common"
++                                   "\\\\SteamVR\\\\steamxr_win64.json\"";
++    static const char line32[] = "\"ActiveRuntime\"=\"C:\\\\Program Files (x86)\\\\Steam\\\\steamapps\\\\common"
++                                 "\\\\SteamVR\\\\steamxr_win32.json\"";
++    char path[PATH_MAX], tmp[PATH_MAX], dir[PATH_MAX], part[PATH_MAX];
++    struct stat st;
++    char *text, *at;
++    FILE *f;
++    size_t got;
++    int rc = 0, m64, m32, has32;
++
++    snprintf(dir, sizeof(dir), "%s/%s", prefix, TILE_STEAMVR_DIR);
++    snprintf(part, sizeof(part), "%s", dir);
++    for (char *p = strchr(part + strlen(prefix) + 1, '/'); p; p = strchr(p + 1, '/')) {
++        *p = 0;
++        mkdir(part, 0777);
++        *p = '/';
++    }
++    mkdir(dir, 0777);
++    m64 = tile_openxr_manifest(dir, "steamxr_win64.json", "C:\\\\windows\\\\system32\\\\wineopenxr.dll");
++    m32 = tile_openxr_manifest(dir, "steamxr_win32.json", "C:\\\\windows\\\\syswow64\\\\wineopenxr.dll");
++    if (m64 < 0 || m32 < 0) return -1;
++    if (m64 > 0 || m32 > 0) rc = 1;
++    snprintf(path, sizeof(path), "%s/system.reg", prefix);
++    if (stat(path, &st) != 0 || st.st_size <= 0 || st.st_size > (64 << 20)) return -1;
++    if (!(text = malloc((size_t)st.st_size + 1))) return -1;
++    if (!(f = fopen(path, "rb"))) { free(text); return -1; }
++    got = fread(text, 1, (size_t)st.st_size, f);
++    fclose(f);
++    text[got] = 0;
++    at = strstr(text, old_line);
++    has32 = strstr(text, tile_openxr32_key) != NULL;
++    if (!at && has32) { free(text); return rc; }
++    snprintf(tmp, sizeof(tmp), "%s/system.reg.gvr", prefix);
++    if (!(f = fopen(tmp, "wb"))) { free(text); return -1; }
++    if (at) {
++        fwrite(text, 1, (size_t)(at - text), f);
++        fputs(new_line, f);
++        fputs(at + strlen(old_line), f);
++    } else {
++        fputs(text, f);
++    }
++    if (!has32) {
++        const long long now = (long long)time(NULL);
++        fprintf(f, "%s%s %lld\n#time=%llx\n%s\n", got && text[got - 1] == '\n' ? "\n" : "\n\n", tile_openxr32_key, now,
++                (unsigned long long)(now + 11644473600LL) * 10000000ULL, line32);
++    }
++    free(text);
++    if (fclose(f) != 0 || rename(tmp, path) != 0) { unlink(tmp); return -1; }
++    return 1;
++}
++
+ static void tile_registry(const char *prefix)
+ {
+     const int media = tile_reg_ensure(prefix, "user.reg", "Software\\\\Wine\\\\MediaFoundation",
+@@ -2321,8 +2403,9 @@ static void tile_registry(const char *prefix)
+                                       "\"SteamPath\"=\"c:/program files (x86)/steam\"");
+     const int active = tile_reg_ensure(prefix, "user.reg", "Software\\\\Valve\\\\Steam\\\\ActiveProcess",
+                                        "\"pid\"=dword:00000000\n\"ActiveUser\"=dword:00000000");
+-    PS5LOG_LOG("PW_WINE64 tile registry: media=%d steam=%d active=%d (1 added, 0 there, -1 failed)", media, steam,
+-               active);
++    const int openxr = tile_openxr_steamvr(prefix);
++    PS5LOG_LOG("PW_WINE64 tile registry: media=%d steam=%d active=%d openxr=%d (1 added, 0 there, -1 failed)", media,
++               steam, active, openxr);
+ }
+ 
+ static int tile_uevr_profile(const char *dir, const char *prefix, unsigned *copied)

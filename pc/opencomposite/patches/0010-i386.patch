@@ -1,0 +1,76 @@
+diff --git a/OpenOVR/Compositor/dx11compositor.cpp b/OpenOVR/Compositor/dx11compositor.cpp
+index 1aee1b4..a0b3bc8 100644
+--- a/OpenOVR/Compositor/dx11compositor.cpp
++++ b/OpenOVR/Compositor/dx11compositor.cpp
+@@ -187,7 +187,7 @@ void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr
+ 		srcDesc.Height = srcDesc.Width = std::min(srcDesc.Height, srcDesc.Width);
+ 	}
+ 
+-	bool usable = chain == NULL ? false : CheckChainCompatible(srcDesc, texture->eColorSpace);
++	bool usable = chain == XR_NULL_HANDLE ? false : CheckChainCompatible(srcDesc, texture->eColorSpace);
+ 
+ 	if (!usable) {
+ 		OOVR_LOG("Generating new swap chain");
+diff --git a/OpenOVR/Compositor/dx12compositor.cpp b/OpenOVR/Compositor/dx12compositor.cpp
+index ff2fedd..660411f 100644
+--- a/OpenOVR/Compositor/dx12compositor.cpp
++++ b/OpenOVR/Compositor/dx12compositor.cpp
+@@ -72,7 +72,7 @@ void DX12Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr
+ 		srcDesc.Height = static_cast<UINT>(min);
+ 	}
+ 
+-	bool usable = chain == NULL ? false : CheckChainCompatible(srcDesc, texture->eColorSpace);
++	bool usable = chain == XR_NULL_HANDLE ? false : CheckChainCompatible(srcDesc, texture->eColorSpace);
+ 
+ 	if (!usable) {
+ 		OOVR_LOG("Generating new swap chain");
+diff --git a/OpenOVR/Misc/msvc_aggregate_returns.cpp b/OpenOVR/Misc/msvc_aggregate_returns.cpp
+index dd8e3ed..cd57650 100644
+--- a/OpenOVR/Misc/msvc_aggregate_returns.cpp
++++ b/OpenOVR/Misc/msvc_aggregate_returns.cpp
+@@ -2,13 +2,15 @@
+ 
+ #include "msvc_aggregate_returns.h"
+ 
+-#if defined(__MINGW32__) && defined(__x86_64__)
++#if defined(__MINGW32__) && (defined(__x86_64__) || defined(__i386__))
+ 
+ #include <cstring>
+ 
+ #include "logging.h"
+ 
+ static const int kThunkSlots = 256;
++
++#ifdef __x86_64__
+ static const int kThunkSize = 16;
+ 
+ // Thunk k: swap `this` and the result pointer, then jump to slot k of the class's own vtable, which the patched
+@@ -27,6 +29,28 @@ asm(".text\n"
+     "\tjmp *(oc_slot * 8)(%rax)\n"
+     ".set oc_slot, oc_slot + 1\n"
+     ".endr\n");
++#else
++// i386 (32-bit games): MSVC's thiscall has `this` in ecx and the result pointer as the first stack argument, GCC's
++// the other way round (result pointer in ecx, `this` on the stack). Both return the result pointer in eax and the
++// callee pops the same bytes. Thunk k swaps ecx with the first stack word, then jumps to slot k of the own vtable
++// (three words before the copy's first entry). 19 bytes each, 32 apart.
++static const int kThunkSize = 32;
++extern "C" const char oc_msvc_aggregate_return_thunks[] asm("oc_msvc_aggregate_return_thunks");
++asm(".text\n"
++    ".p2align 5\n"
++    ".globl oc_msvc_aggregate_return_thunks\n"
++    "oc_msvc_aggregate_return_thunks:\n"
++    ".set oc_slot, 0\n"
++    ".rept 256\n"
++    ".p2align 5, 0xcc\n"
++    "\txchg %ecx, 4(%esp)\n"
++    "\tmov 4(%esp), %eax\n"
++    "\tmov (%eax), %eax\n"
++    "\tmov -12(%eax), %eax\n"
++    "\tjmp *(oc_slot * 4)(%eax)\n"
++    ".set oc_slot, oc_slot + 1\n"
++    ".endr\n");
++#endif
+ 
+ void** oc_msvc_aggregate_return_vtable(void** vtable, size_t count, std::initializer_list<int> slots)
+ {

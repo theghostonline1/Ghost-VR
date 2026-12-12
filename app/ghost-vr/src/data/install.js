@@ -17,7 +17,7 @@ import {REAL_VR_DLL, matchRealVr, realVrRules, realVrSection} from './realvr.js'
 import {gameData} from './entry.js';
 import {UEVR_BUILD, UEVR_PROFILE, isUevrProfile, profileUrl, uevrPack, withTopSettings} from './uevr.js';
 import {isArchive, keeps, modRecipe, pickAsset, recipeExe, takes} from './mods.js';
-import {publishTile, removeTile, unityVrArg, hmdArgFor, uevrDpadOnce, writeUevrScripts} from './tiles.js';
+import {OPENVR_0911, is32Bit, publishTile, removeTile, unityVrArg, hmdArgFor, uevrDpadOnce, writeUevrScripts} from './tiles.js';
 import {cleanArgs} from './launchfile.js';
 import {tool} from './engine.js';
 import {downloadApp, steamState, verifiedOwned} from './steam.js';
@@ -186,35 +186,38 @@ function mergeTree(root, from, rel, placed) {
 
 /** The Shipping program under an Unreal launcher's folder (<Name>/Binaries/Win64/<Name>-Win64-Shipping.exe), or null. */
 export function shippingUnder(picked, shipping = []) {
-  if (!picked || SHIPPING.test(picked)) return null;
+  const IN_BINARIES = /(^|\/)Binaries\/Win(64|GDK)\/[^/]+$/i;
+  if (!picked || IN_BINARIES.test(picked)) return null;
   const dir = picked.includes('/') ? picked.slice(0, picked.lastIndexOf('/') + 1) : '';
-  return shipping.find(path => path.startsWith(dir) && /(^|\/)Binaries\/Win(64|GDK)\/[^/]+$/i.test(path.slice(dir.length))) || null;
+  const under = shipping.filter(path => path.startsWith(dir) && IN_BINARIES.test(path.slice(dir.length)));
+  // A bootstrap starts the program of its own name: Chorus's root Chorus-Win64-Shipping.exe starts
+  // SpacePrototype/Binaries/Win64/Chorus-Win64-Shipping.exe (482; Steam's launch entry names it, 517), Ziggy's Cosmic
+  // Adventures' ZiggyGame.exe starts Ziggy/Binaries/Win64/ZiggyGame.exe, and the ZiggyGame-Win64-Shipping.exe beside
+  // it stopped at "Failed to open descriptor file ../../../Ziggy/Ziggy.uproject" (546)
+  const name = picked.slice(picked.lastIndexOf('/') + 1).toLowerCase();
+  const same = under.find(path => path.slice(path.lastIndexOf('/') + 1).toLowerCase() === name) || null;
+  return SHIPPING.test(picked) ? same : same || under[0] || null;
 }
 
 // --- each VR method ---------------------------------------------------------------------------
 
-/** A DLL's machine type is 32-bit x86. Unreadable counts as no. */
-async function is32Bit(path) {
-  try { return (await tool('api', {path})).machine === 0x14c; } catch { return false; }
-}
 
 async function putOpenComposite(job, game, root, scan, placed) {
   const stage = `${root}/.ghostvr-stage`;
   const lines = ['haptics = on', ...(gameData(game.k).opencomposite || [])];
   for (const dir of new Set(scan.openvr)) {
-    // Our OpenComposite is 64-bit: a 32-bit program in the download (The Lab's Secret Shop) keeps its own
-    // DLL, and gets it back from an older install that replaced it.
+    // A 32-bit program (Home Sweet Home 515, Qantas VR 394, The Lab's Secret Shop) gets the 32-bit
+    // OpenComposite: its process can't load our 64-bit one. Told by the game's own DLL (kept as the original).
     const dll = `${root}/${join(dir, 'openvr_api.dll')}`;
     const original = `${dll}${ORIGINAL}`;
-    const kept = FileSystem.exists(original);
-    if (await is32Bit(kept ? original : dll)) {
-      if (kept) FileSystem.rename(original, dll);
-      continue;
-    }
-    await unzip(job, `${KIT}/opencomposite.zip`, stage);
+    const x86 = scan.x86?.has(dir) || await is32Bit(FileSystem.exists(original) ? original : dll);
+    await unzip(job, `${KIT}/${x86 ? 'opencomposite32.zip' : 'opencomposite.zip'}`, stage);
     place(root, `${stage}/openvr_api.dll`, join(dir, 'openvr_api.dll'), placed);
     const ini = join(dir, 'opencomposite.ini');
-    FileSystem.writeFile(`${root}/${ini}`, `${lines.join('\n')}\n`);
+    // Unreal 4.10's plugin keeps OpenVR 0.9.11 here: that SDK starts through the exports with no version string, so
+    // OpenComposite answers its IVRSystem_007 / IVRCompositor_008 only when told (Trials on Tatooine 536)
+    const own = OPENVR_0911.test(dir) ? [...lines, 'openvr0911 = on'] : lines;
+    FileSystem.writeFile(`${root}/${ini}`, `${own.join('\n')}\n`);
     placed.push({path: ini, original: false});
   }
   clear(stage);
@@ -440,14 +443,15 @@ async function putMod(job, game, root, found, update, report, placed) {
     FileSystem.writeFile(`${root}/${target}`, text);
     placed.push({path: target, original: false});
   }
-  // OpenVR: the mod's own openvr_api.dll (64-bit) leaves first, so OpenComposite takes the game's
-  // original's place, not the mod's. A 32-bit one stays: no 32-bit OpenComposite yet (PLAN B21).
+  // OpenVR: the mod's own openvr_api.dll leaves first, so OpenComposite takes the game's original's place,
+  // not the mod's; a 32-bit one (told before it leaves) gets the 32-bit OpenComposite.
   const openvr = [];
+  const x86 = new Set();
   for (const dir of (await scanFolder(root, list, pause)).openvr) {
     const rel = join(dir, 'openvr_api.dll');
     const index = placed.findIndex(file => file.path === rel);
     if (index >= 0) {
-      if (await is32Bit(`${root}/${rel}`)) continue;
+      if (await is32Bit(`${root}/${rel}`)) x86.add(dir);
       const kept = placed[index].original;
       placed.splice(index, 1);
       clear(`${root}/${rel}`);
@@ -455,7 +459,7 @@ async function putMod(job, game, root, found, update, report, placed) {
     }
     openvr.push(dir);
   }
-  if (openvr.length) await putOpenComposite(job, game, root, {openvr}, placed);
+  if (openvr.length) await putOpenComposite(job, game, root, {openvr, x86}, placed);
   return tags.join(' + ');
 }
 
@@ -949,9 +953,16 @@ export async function runInstall(job, game, report) {
   }
   const launch = await steamLaunch(job, game, root, report) || catalogLaunch(game, root, found.scan.exes);
   if (launch?.args) note(`install ${game.k}: Steam's VR entry ${launch.exe} ${launch.args}`);
+  // Steam's entry can name the bootstrap itself, Shipping name and all (Chorus 517 started it and sat on a box)
+  const launchShipping = launch && shippingUnder(launch.exe, found.scan.shipping);
+  if (launchShipping) {
+    note(`install ${game.k}: Steam's entry ${launch.exe} is Unreal's bootstrap, which can't start a second program here: ${launchShipping} instead`);
+    launch.exe = launchShipping;
+  }
   // Steam often names an Unreal game's small launcher, which only starts its Shipping program, and a tile
   // can't start a second program: the Shipping program detection found goes first then.
-  const launcher = launch && SHIPPING.test(found.exe || '') && !SHIPPING.test(launch.exe);
+  // Not when the bootstrap's own program took its place (Ziggy 546: that one, not detection's Shipping program).
+  const launcher = launch && !launchShipping && SHIPPING.test(found.exe || '') && !SHIPPING.test(launch.exe);
   const recipe = found.method === 'mod' ? modRecipe(game) : null;
   const chosen = picked || gameData(game.k).exe || recipeExe(recipe, found.scan.exes) || (launcher ? found.exe : launch?.exe) || found.exe;
   if (!chosen) throw new Error(`No game program in ${root}`);

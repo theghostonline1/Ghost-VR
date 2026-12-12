@@ -30,7 +30,7 @@ const PLAYS = [
 
 const CANT = [
   'Oculus Store PC games, and Viveport games with Viveport’s licence check',
-  '32-bit games and Windows Vulkan games',
+  'Windows Vulkan games',
   'Games with a known blocker on their page, like Resident Evil Requiem',
 ];
 

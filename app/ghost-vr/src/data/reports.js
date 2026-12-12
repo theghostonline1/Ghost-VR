@@ -396,6 +396,29 @@ function freeSpace(dir) {
 }
 
 /** A PC game's logs beside its session log. */
+/** The game's SteamVR Input files OpenComposite read (its log names the manifest, a Windows path under Z:): the
+ * manifest and the binding file it lists for Oculus Touch (what PS5XR offers a game), at most 48 KB each. */
+export function steamVrBindings(ocLog) {
+  const m = /Loading manifest file '([^']+)'/.exec(ocLog || '');
+  if (!m) return null;
+  const unix = path => path.replace(/\\/g, '/').replace(/^Z:/i, '');
+  const manifestPath = unix(m[1]);
+  const manifest = tail(manifestPath, 48 * 1024);
+  if (!manifest) return null;
+  let binding = '', bindingPath = '';
+  try {
+    const parsed = JSON.parse(manifest);
+    const touch = (parsed.default_bindings || []).find(b => /oculus_touch/i.test(b.controller_type || ''));
+    if (touch?.binding_url) {
+      bindingPath = `${manifestPath.slice(0, manifestPath.lastIndexOf('/'))}/${unix(touch.binding_url)}`;
+      binding = tail(bindingPath, 48 * 1024) || '';
+    }
+  } catch {
+    // not JSON: the manifest as it is
+  }
+  return `== ${manifestPath}\n${manifest}${binding ? `\n== ${bindingPath}\n${binding}` : ''}`;
+}
+
 function pcLogs(entry) {
   const logs = {};
   const add = (name, path, bytes = EXTRA) => {
@@ -481,6 +504,10 @@ function pcLogs(entry) {
     if (dir && iniValue(entry, 'method') === 'uevr') add('uevr_loader.log', `${exeDir}/uevr_loader.log`, 64 * 1024);
     add('opencomposite.log', `${user}/AppData/Local/OpenComposite/logs/opencomposite.log`);
     if (!logs['opencomposite.log']) add('opencomposite.log', `${exeDir}/opencomposite.log`);
+    // A SteamVR Input game's own bindings: which of its actions each Touch button drives. Vertigo Remastered 504:
+    // right A fired its "reload" and left X none of its actions, and nothing said what the game binds them to.
+    const bindings = steamVrBindings(logs['opencomposite.log']);
+    if (bindings) logs['steamvr-bindings.txt'] = bindings;
     add('unreal.log', newestIn(`${user}/AppData/Local`, 'Saved/Logs', /\.log$/i));
     // Unreal Engine 3 keeps its log under Documents/My Games/<game>/<Name>Game/Logs/Launch.log (Borderlands 2 VR:
     // Borderlands 2 VR/WillowGame): its device checks are there, and 334/431 ended on a "no VR device" box with no
@@ -514,6 +541,17 @@ function pcLogs(entry) {
       if (!logs['unreal.log']) add('unreal.log', newestIn(`${root}/Crashes`, '.', /\.log$/i));
     }
   }
+  // A game's own log folder beside it (Serious Engine's Log/SamTSE_VR.log: Serious Sam VR 516 stopped on "Display driver
+  // is too old or version cannot be determined", and how it read the version is only in its own log)
+  // ...or a log beside the program (Time Crisis VR 540/541: "Startup failed. See timecris.log next to the executable"),
+  // not one of ours
+  const ours = /^(opencomposite|uevr_loader|re2_framework_log|RealVR(64)?|steam_api.*)\.(log|txt)$/i;
+  const newestLog = folder => list(folder).filter(file => !file.isDirectory && /\.log$/i.test(file.name) && !ours.test(file.name))
+    .sort((a, b) => (b.modified || 0) - (a.modified || 0) || a.name.length - b.name.length)[0];
+  const ownLog = dir && newestLog(`${dir}/Log`);
+  const besideLog = !ownLog && exeDir && newestLog(exeDir);
+  if (ownLog) add('game-log.txt', `${dir}/Log/${ownLog.name}`, 64 * 1024);
+  else if (besideLog) add('game-log.txt', `${exeDir}/${besideLog.name}`, 64 * 1024);
   add('app.log', '/data/ghostvr/app.log', 64 * 1024);
   return logs;
 }
@@ -601,6 +639,8 @@ export const LOG_ABOUT = {
   'note.txt': 'What you wrote.',
   'eboot.txt': 'The game’s version, and its eboot.bin’s size and checksum.',
   'opencomposite.log': 'OpenComposite’s log (OpenVR games).',
+  'game-log.txt': 'The game’s own log from its Log folder.',
+  'steamvr-bindings.txt': 'The game’s own SteamVR controller bindings: which of its actions each button drives.',
   'ps5xr.ini': 'The VR runtime’s settings file.',
   'realvr.log': 'R.E.A.L. VR’s log (games played with R.E.A.L. VR).',
   'reframework.log': 'REFramework’s log (RE Engine games).',

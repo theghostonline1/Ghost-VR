@@ -935,6 +935,8 @@ static struct {
     bool watching;
     bool told_off;      /* the headset-off stop below is logged once per stop */
     bool told_empty;    /* a stop with the app still ending frames (no picture) is logged once per stop */
+    bool told_early;    /* the first 3 s of a stop are logged once per stop: players close a frozen game sooner than the
+                         * 20 s verdict, and Moss VR 518 froze at its menu and was closed after ~10 s with nothing logged */
     bool stop;          /* probe_watch returns: the instance is going, and PS5XR may be unloaded */
     uint64_t mem_least; /* the smallest largest-free direct memory block seen this launch */
     int mem_low_s;      /* seconds in a row it has been under PROBE_MEM_LOW */
@@ -1309,6 +1311,14 @@ static void *probe_watch(void *arg)
             probe.at_us = now;
             probe.told_off = false;
             probe.told_empty = false;
+            probe.told_early = false;
+        } else if (probe.watch && probe.at_us && probe.frames && !probe.told_early && now - probe.at_us >= 3000000u &&
+                   now - probe.at_us < 20000000u) {
+            /* frames stopped 3 s ago: where the app's frame loop was, before the player closes it */
+            probe.told_early = true;
+            XRLOG("render: \"%s\" has handed no frame for %.0f s at %ux%u (frame %lu, headset %s)", probe.app,
+                  (double)(now - probe.at_us) / 1e6, probe.w, probe.h, (unsigned long)probe.frames, psvr2_worn() ? "on" : "off");
+            probe_calls_line(now);
         } else if (probe.watch && probe.at_us && now - probe.at_us >= (probe.frames ? 20000000u : 60000000u) &&
                    probe_loop_alive(now, probe_calls[2].out_us)) {
             /* no picture, but the app goes on ending frames: a loading screen, not a size it can't render */

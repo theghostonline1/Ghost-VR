@@ -42,9 +42,16 @@ static int slot_of(T mfp)
 static void* vslot(void* obj, int slot) { return (*(void***)obj)[slot]; }
 
 // MSVC member call shapes for the struct-returning methods
-typedef vr::HmdMatrix44_t*(__cdecl* MsvcProj)(void* self, vr::HmdMatrix44_t* ret, vr::EVREye, float, float);
-typedef vr::HmdMatrix34_t*(__cdecl* MsvcEyeToHead)(void* self, vr::HmdMatrix34_t* ret, vr::EVREye);
-typedef vr::HmdMatrix34_t*(__cdecl* MsvcMat34)(void* self, vr::HmdMatrix34_t* ret);
+// MSVC's member call: x64 is one convention (the struct pointer after `this`); i386 is thiscall, `this` in ecx and the
+// struct pointer first on the stack (32-bit games, openvr_api32.dll)
+#ifdef __i386__
+#define MSVC_MEMBER __thiscall
+#else
+#define MSVC_MEMBER __cdecl
+#endif
+typedef vr::HmdMatrix44_t*(MSVC_MEMBER* MsvcProj)(void* self, vr::HmdMatrix44_t* ret, vr::EVREye, float, float);
+typedef vr::HmdMatrix34_t*(MSVC_MEMBER* MsvcEyeToHead)(void* self, vr::HmdMatrix34_t* ret, vr::EVREye);
+typedef vr::HmdMatrix34_t*(MSVC_MEMBER* MsvcMat34)(void* self, vr::HmdMatrix34_t* ret);
 
 static bool finite_mat(const float* m, int n)
 {
@@ -422,7 +429,7 @@ int main()
 			volatile LONG stop;
 			int submitted;
 		} ra = { comp, ctx, rtv, eyes, colours, 0, 0 };
-		HANDLE th = CreateThread(nullptr, 0, [](LPVOID p) -> DWORD {
+		HANDLE th = CreateThread(nullptr, 0, [](LPVOID p) WINAPI -> DWORD {
 			auto* a = (RenderArgs*)p;
 			while (!a->stop) {
 				vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount];

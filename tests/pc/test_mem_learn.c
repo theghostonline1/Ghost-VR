@@ -140,6 +140,33 @@ int main(void)
     CHECK(w < 3400 && w >= 1440, "499: the next launch is smaller (%ux%u)", w, h);
     g_null.unworn = 0;
 
+    /* Moss VR 518: frames stopped at the menu and the player closed it ~10 s later, before the 20 s verdict, with
+     * nothing logged about where the frame loop was: 3 s into a stop it says so, once */
+    {
+        FILE *cap = tmpfile();
+        const int saved = dup(2);
+        fflush(stderr);
+        dup2(fileno(cap), 2);
+        render_size("othergame", &w, &h);
+        render_size("stopgame", &w, &h);
+        render_probe_start();
+        render_probe_frame(50);
+        usleep(1300000);  /* the watch sees frame 50 */
+        usleep(3600000);  /* then nothing for over 3 s */
+        fflush(stderr);
+        dup2(saved, 2);
+        close(saved);
+        char text[16384] = "";
+        rewind(cap);
+        const size_t n = fread(text, 1, sizeof text - 1, cap);
+        text[n] = 0;
+        fclose(cap);
+        const char *line = strstr(text, "\"stopgame\" has handed no frame for 3 s");
+        CHECK(line != NULL, "518: 3 s into a stop the log says so (%s)", n ? "log captured" : "nothing captured");
+        CHECK(line && strstr(line, "where the app was") != NULL, "518: and where the frame loop was");
+        CHECK(line && !strstr(line + 20, "has handed no frame"), "518: once per stop");
+    }
+
     /* speed: Moss II 384 at the target, 33.5 fps with 24.9 ms of GPU work a frame */
     render_size("slowgame", &w, &h);
     render_probe_frame(300);

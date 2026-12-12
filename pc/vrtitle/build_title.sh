@@ -38,6 +38,10 @@ else
     git -C "$root" apply "$here/patches/0005-prefix-registry.patch"
     # every steam_api64.dll in the game's folder gets the emulator, Unreal's Engine/.../Steamworks copy too (round 486)
     git -C "$root" apply "$here/patches/0006-steam-api-every-copy.patch"
+    # every prefix with SteamVR set as the OpenXR runtime, as a PC game expects (VR Kanojo 539, round 48)
+    git -C "$root" apply "$here/patches/0007-openxr-steamvr.patch"
+    # gbe_fork told the game's own interface versions (steam_interfaces.txt): Dreadhalls 549, Operation Warcade 474
+    git -C "$root" apply "$here/patches/0008-steam-interfaces.patch"
 fi
 foundation=$pcvr/refs/boilerplate-9c0b994
 export PS5_PAYLOAD_SDK=$pcvr/refs/sdk/ps5-payload-sdk

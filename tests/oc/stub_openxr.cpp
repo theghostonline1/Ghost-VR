@@ -913,7 +913,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrGetCurrentInteractionProfile(XrSession
 	std::lock_guard<std::recursive_mutex> l(g_lock);
 	st->interactionProfile = XR_NULL_PATH;
 	if (stub_profile() && ((Session*)sess)->profileSent)
-		s_xrStringToPath(nullptr, "/interaction_profiles/oculus/touch_controller", &st->interactionProfile);
+		s_xrStringToPath(XR_NULL_HANDLE, "/interaction_profiles/oculus/touch_controller", &st->interactionProfile);
 	return XR_SUCCESS;
 }
 

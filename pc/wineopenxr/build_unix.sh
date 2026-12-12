@@ -47,7 +47,8 @@ for src in "$ps5xr"/runtime/src/*.c "$core"/*.c "$here/unix/bridge_unix.c" "$pw/
     while [ "$(jobs -r | wc -l)" -ge 3 ]; do wait -n; done
 done
 wait
-python3 "$pw/tools/gen_prx_descriptor.py" "$obj/desc.c" __wine_unix_call_funcs wineopenxr_shutdown
+python3 "$pw/tools/gen_prx_descriptor.py" "$obj/desc.c" __wine_unix_call_funcs __wine_unix_call_wow64_funcs \
+    wineopenxr_shutdown
 "${cc[@]}" -std=c11 -O2 -fPIC -I"$pw/wine/ps5" -include stdint.h -include stddef.h -include pw_wine_prx.h \
     -c "$obj/desc.c" -o "$obj/desc.o"
 objects+=("$obj/desc.o")

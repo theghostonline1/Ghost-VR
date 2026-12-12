@@ -16,6 +16,7 @@ import {DATA_DIR, note, prefs} from './state.js';
 import {makeEntry, entryIni, paramJson, withSteamOnline, gameData, programHome, addonFor, addonLines, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,
   DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV} from './entry.js';
 import {tool} from './engine.js';
+import {scanFolder} from './detect.js';
 import {gameBySteam, gameByKey} from '../catalog/index.js';
 import {UEVR_PROFILE, withTopSettings, withoutTopSettings} from './uevr.js';
 import {needSpace} from './drives.js';
@@ -214,7 +215,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '1.0.20-1';
+const FIX = '1.0.21-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 // The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
 // a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
@@ -225,12 +226,58 @@ const NTDLL = 'win/wine/lib/wine/x86_64-unix';
 // a runtime's files are open to the games.
 const OPEN_MARK = '.ghostvr-open';
 const OC_ZIP = '/app0/data/kit/opencomposite.zip';
+const OC32_ZIP = '/app0/data/kit/opencomposite32.zip';
+// install.js keeps a game file our own replaced under this name
+const ORIGINAL = '.ghostvr-orig';
 const UEVR_LOADER_ZIP = '/app0/data/kit/uevr-loader.zip';
 const REFW_ZIP = '/app0/data/kit/refw-settings.zip';
 const REFW_SETTINGS = 'reframework/autorun/ps5vr_settings.lua';
 const UEVR_DIR = /(^|\/)uevr$/;
 const FIX_MARK = '.ghostvr-fix';
 const OPENVR_DLL = /(^|\/)openvr_api\.dll$/i;
+// Unreal 4.10's OpenVR 0.9.11 folder: OpenComposite answers that SDK's interface versions when its ini says so (536)
+export const OPENVR_0911 = /(^|\/)OpenVRv0\.9\.11(\/|$)/i;
+
+/** Adds `openvr0911 = on` to an opencomposite.ini that lacks it; true when it wrote. */
+/** A DLL's machine type is 32-bit x86. Unreadable counts as no. */
+export async function is32Bit(path) {
+  try { return (await tool('api', {path})).machine === 0x14c; } catch { return false; }
+}
+
+const listDir = path => { try { return FileSystem.readDir(path) || []; } catch { return []; } };
+
+/** The 32-bit openvr_api.dll files an older app left in an OpenVR game (no 32-bit OpenComposite before
+ * 1.0.21: Home Sweet Home 515, Qantas VR 394): each is kept as the original and recorded in game.json, so
+ * the 32-bit OpenComposite goes in its place and an uninstall puts it back. Returns their paths. */
+export async function openVr32Left(title, scan = dir => scanFolder(dir, listDir)) {
+  const file = `${GAMES}/${title}/game.json`;
+  const record = readJson(file);
+  if (!record?.dir || !OPENVR_METHODS.has(record.method)) return [];
+  const files = record.files || [];
+  const found = [];
+  for (const dir of (await scan(record.dir)).openvr) {
+    const rel = dir ? `${dir}/openvr_api.dll` : 'openvr_api.dll';
+    const path = `${record.dir}/${rel}`;
+    if (files.some(entry => entry.path === rel) || !await is32Bit(path)) continue;
+    if (!FileSystem.exists(`${path}${ORIGINAL}`)) FileSystem.rename(path, `${path}${ORIGINAL}`);
+    files.push({path: rel, original: true});
+    const ini = dir ? `${dir}/opencomposite.ini` : 'opencomposite.ini';
+    if (!FileSystem.exists(`${record.dir}/${ini}`)) {
+      FileSystem.writeFile(`${record.dir}/${ini}`, `${['haptics = on', ...(gameData(record.key)?.opencomposite || [])].join('\n')}\n`, {sync: true});
+      files.push({path: ini, original: false});
+    }
+    found.push(rel);
+  }
+  if (found.length) FileSystem.writeFile(file, `${JSON.stringify({...record, files})}\n`, {sync: true});
+  return found;
+}
+
+export function markOpenVr0911(ini) {
+  const text = textOf(ini);
+  if (/^openvr0911[ \t]*=/m.test(text)) return false;
+  FileSystem.writeFile(ini, `${text}${text && !text.endsWith('\n') ? '\n' : ''}openvr0911 = on\n`, {sync: true});
+  return true;
+}
 
 const readJson = path => { try { return JSON.parse(FileSystem.readFile(path)); } catch { return null; } };
 
@@ -330,6 +377,22 @@ export function ntdllFor(stage, folder) {
  * microphone (pc/wineps5, Waltz of the Wizard 330). */
 export const UNIX_FIXES = ['ntdll', 'winebus', 'wineserver', 'wineps5'];
 
+/** The Wine PE modules the fix can replace, each only in the build it was made from: winedmo.dll on FFmpeg (pc/winedmo:
+ * the kit's winedmo has no Unix half, so every Media Foundation movie failed and Space Channel 5 456 froze on its
+ * tutorial video) and ntdll with patch 1900 (pc/wine-kit: the hosted driver threads get their TLS, so REFramework's
+ * dinput8 runs on kit028; it read its TLS through a NULL vector on the gamepad driver thread on every kit since 0985).
+ * Built for kit028 (the 12-11 choice: no kit036 yet); a full strip of the build without our patch gives the kit's own
+ * ntdll.dll but its timestamp, checksum and build id. user32 with 1901 is not here: the kit's user32 comes from another
+ * Wine build (a million bytes differ even stripped), so ours is held for a console run. */
+export const PE_FIXES = [['x86_64-windows', 'winedmo.dll'], ['x86_64-windows', 'ntdll.dll'], ['i386-windows', 'ntdll.dll']];
+const PE_DIR = 'win/wine/lib/wine';
+
+/** stage/pe/<arch>/<name>/<size>/<name> for the runtime whose own <arch>/<name> has that size, else null. */
+export function peFixFor(stage, folder, arch, name) {
+  const size = FileSystem.stat(`${folder}/${PE_DIR}/${arch}/${name}`)?.size;
+  return size && FileSystem.exists(`${stage}/pe/${arch}/${name}/${size}/${name}`) ? `${stage}/pe/${arch}/${name}/${size}` : null;
+}
+
 /** A Wine Unix module the fix carries only for the builds it was made for (stage/<name>/<size>/<name>.prx,
  * by the size of the one the runtime has); other runtimes keep theirs. */
 export function unixFixFor(stage, folder, name) {
@@ -350,8 +413,10 @@ function behind() {
     // a level down too (RE2 #115: the program under RESIDENT EVIL 2 DX12/, REFramework beside it)
     const refw = paths.find(path => path === REFW_SETTINGS || path.endsWith(`/${REFW_SETTINGS}`)) || null;
     const uevr = paths.filter(path => UEVR_DIR.test(path)).map(path => path.replace(UEVR_DIR, '').replace(/\/$/, ''));
-    return {title, dir: record?.dir, dlls, refw, uevr, own: ownGraphics(title)};
-  }).filter(game => game.dlls.length || game.refw || game.uevr.length);
+    // an OpenVR game with no OpenComposite recorded: a 32-bit one an older app left alone (openVr32Left)
+    const left32 = !dlls.length && OPENVR_METHODS.has(record?.method);
+    return {title, dir: record?.dir, dlls, refw, uevr, left32, own: ownGraphics(title)};
+  }).filter(game => game.dlls.length || game.refw || game.uevr.length || game.left32);
   return {runtimes, games};
 }
 
@@ -451,7 +516,7 @@ export const OPENVR_PATHS_JSON = `${JSON.stringify({config: ['C:\\ghostvr\\openv
 
 /** Puts OpenComposite (the staged kit folder `oc`) in an OpenVR tile's prefix as its OpenVR runtime; false for
  * other methods. The game's own opencomposite.ini goes with it (OpenComposite reads it beside its DLL). */
-export async function placeOpenVrRuntime(game, oc) {
+export async function placeOpenVrRuntime(game, oc, oc32 = null) {
   const text = textOf(`${GAMES}/${game.title}/entry.ini`);
   const value = key => new RegExp(`^${key}[ \\t]*=[ \\t]*(.*)$`, 'm').exec(text)?.[1]?.trim() || '';
   if (!OPENVR_METHODS.has(value('method'))) return false;
@@ -461,6 +526,12 @@ export async function placeOpenVrRuntime(game, oc) {
   await tool('copy', {from: oc, to: bin});   // gv-tool copies a folder into a folder
   if (FileSystem.exists(`${bin}/vrclient_x64.dll`)) FileSystem.remove(`${bin}/vrclient_x64.dll`);
   FileSystem.rename(`${bin}/openvr_api.dll`, `${bin}/vrclient_x64.dll`);
+  // a 32-bit game's OpenVR looks for bin/vrclient.dll
+  if (oc32) {
+    await tool('copy', {from: oc32, to: bin});
+    if (FileSystem.exists(`${bin}/vrclient.dll`)) FileSystem.remove(`${bin}/vrclient.dll`);
+    FileSystem.rename(`${bin}/openvr_api.dll`, `${bin}/vrclient.dll`);
+  }
   const dll = game.dlls[0] || '';
   const ini = `${game.dir}/${dll.includes('/') ? `${dll.slice(0, dll.lastIndexOf('/'))}/` : ''}opencomposite.ini`;
   if (FileSystem.exists(ini)) FileSystem.writeFile(`${bin}/opencomposite.ini`, FileSystem.readFile(ini), {sync: true});
@@ -815,13 +886,38 @@ export function refreshDxvk(titles = gameTitles(), conf = `${DATA_DIR}/dxvk.conf
 // start a debugger (a second process). Off again after a run that ends any other way.
 export const SEH_TRACE = ',+seh';
 
-export function refreshWinedebug(titles = gameTitles(), runEnd = lastRunEnd) {
+/* An Unreal game catches its own crash, shows its box (its crash reporter can't start here) and the run ends from
+ * the system menu, so Wine never says "unhandled" and the next start had no exception trace: Bodycam 527 crashed on a
+ * null call three times (its CrashContext names only Bodycam-Win64-Shipping+0x281a5e1). A crash record Unreal wrote
+ * that this app hasn't seen (AppData/Local/<Project>/Saved/Crashes/<folder>/ in the prefix, or <Project>/Saved/Crashes
+ * in the game's folder) counts as a crashed run. The ones seen are kept in the tile's folder. */
+const CRASHES_SEEN = '.unreal-crashes';
+export function newUnrealCrash(title) {
+  const text = textOf(`${GAMES}/${title}/entry.ini`);
+  const value = key => new RegExp(`^${key}[ \\t]*=[ \\t]*(.*)$`, 'm').exec(text)?.[1]?.trim() || '';
+  if (!text) return false;
+  const local = `${PREFIXES}/${value('profile') || title.toLowerCase()}/drive_c/users/prospero/AppData/Local`;
+  const roots = [...names(local).map(project => `${local}/${project}/Saved/Crashes`),
+    ...(value('dir') ? names(value('dir')).map(project => `${value('dir')}/${project}/Saved/Crashes`) : [])];
+  const found = roots.flatMap(root => names(root).filter(folder => FileSystem.exists(`${root}/${folder}/CrashContext.runtime-xml`))
+    .map(folder => `${root}/${folder}`));
+  const seenPath = `${GAMES}/${title}/${CRASHES_SEEN}`;
+  const seen = new Set(textOf(seenPath).split('\n').filter(Boolean));
+  const fresh = found.filter(path => !seen.has(path));
+  if (fresh.length) {
+    try { FileSystem.writeFile(seenPath, `${found.join('\n')}\n`, {sync: true}); } catch { /* next time */ }
+  }
+  return fresh.length > 0;
+}
+
+export function refreshWinedebug(titles = gameTitles(), runEnd = lastRunEnd, unrealCrash = newUnrealCrash) {
   const done = [];
   for (const title of titles) {
     const path = `${GAMES}/${title}/entry.ini`;
     const text = textOf(path);
     let end;
     try { end = runEnd(title); } catch { end = null; }
+    try { if (end !== 'unhandled' && unrealCrash(title)) end = 'early'; } catch { /* as before */ }
     const next = text.replace(/^winedebug\s*=\s*(.*)$/m, (line, value) => {
       const was = value.trim();
       /* an old default, or an old default with the exception trace, is the current one (with it) */
@@ -878,10 +974,13 @@ const lineOf = (text, key) => new RegExp(`^${key}[ \\t]*=[ \\t]*(\\S+)`, 'm').ex
 const runtimeReady = name => FileSystem.exists(`${RUNTIMES}/${name}/win/wine/lib/wine/x86_64-unix/ntdll.prx`);
 
 /** Tiles on a runtime other than the one their method is on now: {title, from, to}. */
-export function runtimeMoves(titles = gameTitles()) {
+export function runtimeMoves(titles = gameTitles(), dataOf = gameData) {
   return titles.map(title => {
     const text = textOf(`${GAMES}/${title}/entry.ini`);
-    return {title, from: lineOf(text, 'runtime'), to: RUNTIME[lineOf(text, 'method')] || RUNTIME.default};
+    // a game's own runtime (gamedata.json: RE2 on kit028 with ntdll 1900, its pw020 crashed in RADV, 481/529) first
+    const appid = lineOf(text, 'steam_appid');
+    const own = appid ? dataOf(`steam:${appid}`)?.runtime : null;
+    return {title, from: lineOf(text, 'runtime'), to: own || RUNTIME[lineOf(text, 'method')] || RUNTIME.default};
   }).filter(move => move.from && move.from !== move.to);
 }
 
@@ -1054,24 +1153,39 @@ export async function applyRuntimeFix() {
       for (const folder of runtimes) {
         // read before anything is copied
         const modules = UNIX_FIXES.map(name => [name, unixFixFor(stage, folder, name)]).filter(([, from]) => from);
+        const pe = PE_FIXES.map(([arch, name]) => [arch, name, peFixFor(stage, folder, arch, name)]).filter(([, , from]) => from);
         await tool('copy', {from: `${stage}/win`, to: `${folder}/win`});
+        // the prefix update the shell lays at every start: 32-bit wineopenxr.dll in syswow64 (515)
+        if (FileSystem.exists(`${stage}/pcvr`) && FileSystem.exists(`${folder}/pcvr`)) await tool('copy', {from: `${stage}/pcvr`, to: `${folder}/pcvr`});
         for (const [, from] of modules) await tool('copy', {from, to: `${folder}/${NTDLL}`});
+        for (const [arch, , from] of pe) await tool('copy', {from, to: `${folder}/${PE_DIR}/${arch}`});
         FileSystem.writeFile(`${folder}/win/${FIX_MARK}`, FIX, {sync: true});
-        done.push([folder.slice(folder.lastIndexOf('/') + 1), ...modules.map(([name]) => name)].join(' '));
+        done.push([folder.slice(folder.lastIndexOf('/') + 1), ...modules.map(([name]) => name),
+          ...pe.map(([arch, name]) => `${arch === 'i386-windows' ? '32-bit ' : ''}${name}`)].join(' '));
       }
     }
     if (games.length) {
-      const oc = games.some(game => game.dlls.length) && FileSystem.exists(OC_ZIP) ? await staged(OC_ZIP, 'opencomposite') : null;
+      const oc = games.some(game => game.dlls.length || game.left32) && FileSystem.exists(OC_ZIP) ? await staged(OC_ZIP, 'opencomposite') : null;
+      const oc32 = games.some(game => game.dlls.length || game.left32) && FileSystem.exists(OC32_ZIP) ? await staged(OC32_ZIP, 'opencomposite32') : null;
       const refw = games.some(game => game.refw) && FileSystem.exists(REFW_ZIP) ? await staged(REFW_ZIP, 'refw-settings') : null;
       const loader = games.some(game => uevrLoaderDirs(game).length) && FileSystem.exists(UEVR_LOADER_ZIP) ? await staged(UEVR_LOADER_ZIP, 'uevr-loader') : null;
       for (const game of games) {
         const parts = [];
-        for (const dll of oc ? game.dlls : []) {
+        if (game.left32 && oc32) game.dlls.push(...await openVr32Left(game.title));
+        const x86 = new Set();
+        for (const dll of game.dlls) {
           const dir = dll.includes('/') ? dll.slice(0, dll.lastIndexOf('/')) : '';
-          await tool('copy', {from: oc, to: dir ? `${game.dir}/${dir}` : game.dir});
-          parts.push('OpenComposite');
+          // the DLL there now is ours (or the 32-bit game's own, kept beside it): its machine picks the build
+          const own = `${game.dir}/${dll}`;
+          const bits32 = await is32Bit(FileSystem.exists(`${own}${ORIGINAL}`) ? `${own}${ORIGINAL}` : own);
+          const from = bits32 ? oc32 : oc;
+          if (!from) continue;
+          if (bits32) x86.add(dll);
+          await tool('copy', {from, to: dir ? `${game.dir}/${dir}` : game.dir});
+          parts.push(bits32 ? '32-bit OpenComposite' : 'OpenComposite');
+          if (OPENVR_0911.test(dir) && markOpenVr0911(`${game.dir}/${dir}/opencomposite.ini`)) parts.push('OpenVR 0.9.11');
         }
-        if (oc && game.dlls.length && await placeOpenVrRuntime(game, oc)) parts.push('OpenVR runtime path');
+        if (oc && game.dlls.length && await placeOpenVrRuntime(game, oc, x86.size ? oc32 : null)) parts.push('OpenVR runtime path');
         if (refw && game.refw) {
           FileSystem.writeFile(`${game.dir}/${game.refw}`, FileSystem.readFile(`${refw}/ps5vr_settings.lua`), {sync: true});
           parts.push('settings script');

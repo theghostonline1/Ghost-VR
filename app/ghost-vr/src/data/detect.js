@@ -47,7 +47,7 @@ const parent = path => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')
 /** Walks the folder breadth first; `pause` lets a long walk give the interface a turn. `realvr` is
  * the rules of a R.E.A.L. VR build on the console (realVrRules), when there is one. */
 export async function scanFolder(root, list, pause = null, realvr = null) {
-  const scan = {openvr: [], openxr: [], steam: [], rechunk: null, shipping: [], engine: false, realvr: null,
+  const scan = {openvr: [], openxr: [], steam: [], rechunk: null, shipping: [], engine: false, realvr: null, steamvrActions: false, unityOpenVr: false,
     realvrGame: null, exes: [], eac: false, apks: [], obbs: [], viveport: null, walked: 0, cut: false, deep: false};
   const queue = [{dir: '', depth: 0}];
   let walked = 0;
@@ -79,6 +79,9 @@ export async function scanFolder(root, list, pause = null, realvr = null) {
       }
       const file = lower(name);
       if (file === 'start_protected_game.exe') scan.eac = true;
+      // Unity's OpenVR XR plugin with SteamVR's input actions: the game's controllers are OpenVR's (Vertigo 2 547)
+      if (file === 'actions.json' && /(^|\/)StreamingAssets\/SteamVR$/i.test(dir)) scan.steamvrActions = true;
+      if (file === 'unitysubsystemsmanifest.json' && /(^|\/)UnitySubsystems\/XRSDKOpenVR$/i.test(dir)) scan.unityOpenVr = true;
       if (file === 'openvr_api.dll') scan.openvr.push(dir);
       else if (file === 'openxr_loader.dll') scan.openxr.push(dir);
       else if (file === 'steam_api64.dll') scan.steam.push(dir);
@@ -144,6 +147,10 @@ export function chooseMethod(scan, hint = null) {
   // A community mod isn't in the folder until Ghost VR puts it there: the catalog says it.
   if (hint === 'mod') return 'mod';
   const {strong, weak} = methodsIn(scan);
+  // Listed as OpenXR, but Unity's OpenVR XR plugin starts first and the controllers are SteamVR's input actions,
+  // which only OpenVR serves: Vertigo 2 (547) drew through OpenXR after "VR_Init initError:
+  // VRInitError_Init_PathRegistryNotFound" and its hands lay on the floor ("[SteamVR] Not Initialized (109)").
+  if (hint === 'openxr' && scan.steamvrActions && scan.unityOpenVr && strong.includes('openvr')) return 'openvr';
   if (hint && (strong.includes(hint) || weak.includes(hint))) return hint;
   // The catalog knows the game is native VR but can name the other API (Roboquest VR is listed as
   // OpenVR and ships OpenXR in Unreal's plugin folder): its own runtime then, not UEVR over it.
@@ -188,6 +195,14 @@ export function chooseExe(scan, method, name = null) {
   // Chorus-Win64-Shipping.exe that failed with "Couldn't start ... SpacePrototype\Binaries\Win64\
   // Chorus-Win64-Shipping.exe ... CreateProcess() returned 32".
   const inBinaries = shipping.filter(path => /(^|\/)Binaries\/Win(64|GDK)\/[^/]+$/i.test(path));
+  // ...and the bootstrap starts the program of its own name there: Ziggy's Cosmic Adventures (546) has a root
+  // ZiggyGame.exe that starts Ziggy/Binaries/Win64/ZiggyGame.exe; the ZiggyGame-Win64-Shipping.exe beside that
+  // stopped at "Failed to open descriptor file ../../../Ziggy/Ziggy.uproject"
+  const fileOf = path => path.slice(path.lastIndexOf('/') + 1).toLowerCase();
+  const booted = found.filter(path => /(^|\/)Binaries\/Win(64|GDK)\/[^/]+$/i.test(path) && !SHIPPING.test(path)
+    && scan.exes.some(exe => !/(^|\/)Binaries\//i.test(exe.path) && fileOf(exe.path) === fileOf(path)
+      && path.startsWith(exe.path.includes('/') ? exe.path.slice(0, exe.path.lastIndexOf('/') + 1) : '')));
+  if (method !== 'refw' && booted.length) return [...booted].sort((a, b) => a.length - b.length)[0];
   if (method !== 'refw' && inBinaries.length) return [...inBinaries].sort((a, b) => a.length - b.length)[0];
   if (method !== 'refw' && shipping.length) return [...shipping].sort((a, b) => a.length - b.length)[0];
   const home = method === 'refw' ? [scan.rechunk]

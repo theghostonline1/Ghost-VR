@@ -137,6 +137,13 @@ static void *vblank_thread(void *arg) {
         said = 1;
         waitprof_stalls(1000000, "no frame from the game for 10 s (PS VR2 not started yet)");
       }
+      /* ...and one that opened the headset and never handed a frame: Skyrim VR (535) set up its reprojection, loaded
+       * a module and sat 70 s on a black screen with nothing more in the log */
+      const u64 opened = g_vr.hmd_open_us;
+      if (!said && !g_vr.frames_in && opened && t > opened && t - opened > 30000000u) {
+        said = 1;
+        waitprof_stalls(1000000, "no frame from the game 30 s after it opened the headset");
+      }
     }
     if (now_us() - last_report > 60000000) {
       last_report = now_us();

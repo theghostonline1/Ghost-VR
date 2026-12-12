@@ -204,6 +204,12 @@ downloads that build into the game's folder over the one you have, and your save
 Half-Life: Alyx is the one that needs it right now: its newest Steam build stops at its first loading screen on
 the PS5, and **previous_release** runs.
 
+### Hand angle
+
+The page of a PC game has **Hand angle**. Ghost VR turns the Sense controllers into the hands and pointers a PC game
+expects at one angle that suits most games. If a game's hands or laser sit too high or too low, press it to go
+through 4° steps down or up, then start the game. **Hand angle: as it is** goes back to Ghost VR's own.
+
 ### Microphone
 
 PC games get the console's microphone, the one built into PS VR2 or a headset you've plugged in, the way a PC
@@ -214,6 +220,12 @@ commands, voice chat) hear you, and nothing is recorded otherwise.
 
 Some Unity games only switch to VR when something on a PC tells them to. Ghost VR reads how the game is set up
 and starts it with Unity's own VR switch when it needs one, so it opens straight into the headset.
+
+### 32-bit games
+
+Older PC VR games are often 32-bit (Qantas VR, Fruit Ninja VR, Home Sweet Home). They run like any other: Ghost VR
+gives them its 32-bit parts. A game you installed before 1.0.21 gets them the next time the app starts; if it still
+shows nothing in the headset, press **Reinstall VR** on its page.
 
 ### Steam online (experimental)
 
