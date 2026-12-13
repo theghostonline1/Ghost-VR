@@ -2,13 +2,14 @@
 // Copyright (C) 2026 theghostonline
 // Text entry with the controller (Ghost Play's): a field above a key grid. Links and e-mail addresses
 // get their own row of shortcuts, passwords stay hidden until Square shows them. Triangle deletes, R2
-// adds a space, L1/R1 move the cursor and Options finishes. The caller gets the text through
+// adds a space, L1/R1 move the cursor and Options finishes; each key that has a button shows its glyph
+// (Discord suggestion 12-12), so only L1/R1 is left in the hints. The caller gets the text through
 // params.onDone.
 import {memo, useCallback, useEffect, useRef, useState} from 'react';
 import {View, Text, FocusScope} from '@ps5-react/core';
 import {COLOR, Icon, px} from '../ui/kit.jsx';
 import {useNav} from '../ui/nav.jsx';
-import {Hints} from '../../ui.jsx';
+import {Hints, KeyGlyph} from '../../ui.jsx';
 import {setSoftPress} from '../../sounds.js';
 
 const LETTERS = ['1234567890', 'qwertyuiop', 'asdfghjkl\'', 'zxcvbnm,.-'];
@@ -25,18 +26,19 @@ const KEY_W = 82, GAP = 8;
 
 // A letter key passes its text to onKey, which stays the same function between renders, so typing
 // redraws the field and not all forty keys.
-const Key = memo(function Key({label, icon, id, width = KEY_W, onPress, onKey, active, autoFocus}) {
+const Key = memo(function Key({label, icon, glyph, id, width = KEY_W, onPress, onKey, active, autoFocus}) {
   const [focused, setFocused] = useState(false);
   const press = useCallback(() => (onKey ? onKey(label) : onPress?.()), [onKey, onPress, label]);
   const lit = focused || active;
   return (
     <View onPress={press} autoFocus={autoFocus} focusKey={`key:${id || label || icon}`} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
       className={active && !focused
-        ? 'h-[54px] rounded-xl bg-raised border-2 border-accent items-center justify-center'
-        : 'h-[54px] rounded-xl bg-panel border-2 border-line items-center justify-center focused:bg-accent focused:border-accent-hi'}
+        ? 'flex-row gap-[8px] h-[54px] rounded-xl bg-raised border-2 border-accent items-center justify-center'
+        : 'flex-row gap-[8px] h-[54px] rounded-xl bg-panel border-2 border-line items-center justify-center focused:bg-accent focused:border-accent-hi'}
       style={{width: px(width)}}>
       {icon ? <Icon name={icon} size={22} color={lit ? COLOR.white : COLOR.soft} />
         : <Text className={focused ? 'font-heavy text-[20px] text-white' : 'font-semi text-[20px] text-soft'}>{label}</Text>}
+      {glyph ? <KeyGlyph name={glyph} /> : null}
     </View>
   );
 });
@@ -107,15 +109,14 @@ export function KeyboardScreen({params, hide, covered}) {
             <View className="flex-row" style={{gap: px(GAP)}}>
               <Key label={shift ? 'ABC' : 'abc'} active={shift} width={KEY_W + 30} onPress={() => setShift(s => !s)} />
               <Key label={symbols ? 'ABC' : '#+='} width={KEY_W + 30} onPress={() => setSymbols(s => !s)} />
-              <Key icon="space" width={KEY_W * 3 + GAP * 2 + 20} onPress={() => insert(' ')} />
-              <Key icon="backspace" width={KEY_W + 30} onPress={erase} />
-              {kind === 'password' ? <Key icon={reveal ? 'eyeoff' : 'eye'} onPress={() => setReveal(r => !r)} /> : null}
-              <Key icon="check" width={kind === 'password' ? KEY_W + 50 : KEY_W * 2 + GAP + 50} active onPress={done} />
+              <Key icon="space" glyph="r2" width={KEY_W * 3 + GAP * 2 + 20} onPress={() => insert(' ')} />
+              <Key icon="backspace" glyph="triangle" width={KEY_W + 30} onPress={erase} />
+              {kind === 'password' ? <Key icon={reveal ? 'eyeoff' : 'eye'} glyph="square" onPress={() => setReveal(r => !r)} /> : null}
+              <Key icon="check" glyph={kind === 'password' ? undefined : 'options'} width={kind === 'password' ? KEY_W + 50 : KEY_W * 2 + GAP + 50} active onPress={done} />
             </View>
           </View>
         </View>
-        <Hints items={[['triangle', 'Delete'], ['r2', 'Space'], ['shoulders', 'Cursor'],
-          ...(kind === 'password' ? [['square', reveal ? 'Hide' : 'Show']] : []), ['circle', 'Cancel']]} />
+        <View className="mt-[16px]"><Hints items={[['shoulders', 'Cursor']]} /></View>
       </View>
     </FocusScope>
   );

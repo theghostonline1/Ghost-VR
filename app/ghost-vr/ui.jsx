@@ -57,6 +57,18 @@ const GLYPHS = {
   r3: <View className={shoulder}><Text className="font-semi text-[11px] text-soft">R3</Text></View>,
 };
 
+// A button's glyph small enough to sit on a key of an on-screen keyboard, so the key says which button does
+// the same (Discord suggestion 12-12: Triangle on the delete key instead of in the hints).
+const KEY_GLYPH = 26;   // render px, as BUTTON
+const keyPill = 'h-[18px] px-[4px] rounded-[5px] border-[1.5px] border-soft justify-center';
+const KEY_GLYPHS = {
+  triangle: btnTriangle, square: btnSquare, cross: btnCross, circle: btnCircle,
+};
+export function KeyGlyph({name}) {
+  if (KEY_GLYPHS[name]) return <Image source={KEY_GLYPHS[name]} style={{width: KEY_GLYPH, height: KEY_GLYPH}} />;
+  return <View className={keyPill}><Text className="font-semi text-[10px] text-soft">{name.toUpperCase()}</Text></View>;
+}
+
 /** items: [glyph, label] pairs, glyph one of cross, circle, triangle, square, shoulders, r2, options, r3. */
 export function Hints({items}) {
   return (

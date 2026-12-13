@@ -183,6 +183,19 @@ expect('every PS5 ID of the game finds it', recipe.ids.every(id => catalog.gameB
 expect('it is in the PS VR2 list and the VR mods list', catalog.gamesOfType('ps5vr').includes(entry) && catalog.gamesOfType('mod').includes(entry));
 expect('the VR mods list still has every PC mod game, and nothing else new',
   catalog.gamesOfType('mod').filter(item => item !== entry).every(item => item.t === 'mod') && catalog.gamesOfType('mod').length === 6);
+// Home's shelf and the Library's list "UEVR and VR mods" (Discord suggestion 12-12): every UEVR game and every VR mod,
+// once each, in library order; the other lists are their type's own.
+{
+  const shared = catalog.gamesOfList('uevr'), keys = new Set(shared.map(item => item.k));
+  const wanted = new Set([...catalog.gamesOfType('uevr'), ...catalog.gamesOfType('mod')].map(item => item.k));
+  expect('the UEVR list holds every UEVR game and every VR mod, GTA VI with them, each once',
+    keys.size === shared.length && keys.size === wanted.size && [...wanted].every(key => keys.has(key)) && keys.has(KEY));
+  expect('the UEVR list is in library order', shared.every((item, i) => !i || catalog.byStanding(shared[i - 1], item) <= 0));
+  expect('a list of one type is that type\'s', catalog.gamesOfList('openvr') === catalog.gamesOfType('openvr'));
+  const match = catalog.nameMatcher('grand  AUTO');
+  expect('the Library search matches every word, any case and spacing, and knows what starts with the first',
+    match(entry) && match.starts(entry) && !catalog.nameMatcher('vice city')(entry) && catalog.nameMatcher('  ') === null);
+}
 
 // --- small pieces --------------------------------------------------------------------------------
 expect('firmware numbers: 13.60 from "13.600.001" and "13.60", 9.60 from "09.600.000"',

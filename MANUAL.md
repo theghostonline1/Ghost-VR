@@ -512,6 +512,7 @@ headset lists the WiVRn servers it finds on the network instead.
 ## The app
 
 - **Home**: Your games in rows: Favourites, what works for other players, what's on your console.
+- **Library**: Every game, in lists down the left. Search finds games in the list you're on.
 - **A game's page**: Its versions (PS4, PC, PS5), install and play, It works and Report a problem.
 - **Works**: Games other players marked as working. It updates every 30 seconds.
 - **Settings**: How Ghost VR and your games behave. See [Settings](https://theghostonline.dev/manual/ghost-vr/settings.html).
@@ -528,6 +529,13 @@ headset lists the WiVRn servers it finds on the network instead.
   [Sending a report](https://theghostonline.dev/manual/ghost-vr/reports.html).
 - **Last time it ended** (PC games) says why the last run stopped, in plain words, when there was a
   reason: out of memory, a missing file, Wine stopped it, or Steam's DRM.
+
+### Searching
+
+The search box is at the top of the Library, and the touchpad opens it from anywhere. It searches the list
+you're on (All games searches everything), and the counts down the left change to how many games in each
+list match, so you can move to the list that has the game. Triangle deletes a letter and Square clears the
+search: the keys show it too. Move down into the games and the keys fold away; your search stays.
 
 ### Moving around
 
@@ -581,7 +589,8 @@ Settings has its sections down the left. Move onto one and its options show on t
 |---|---|
 | **Sounds, vibration, background motion, controller light** | How the app itself feels |
 | **Download to** | Where downloads go: the console's storage or an M.2 drive |
-| **What's in Ghost VR** | The welcome screen: what Ghost VR plays, what the icons mean and how to tell me about a game |
+| **Installs** | Every game being installed, with its progress. Square stops one, Triangle clears the finished ones. While something installs, the Settings tab shows how many and opens here |
+| **What's in Ghost VR** | The whole welcome guide: what Ghost VR plays, what the icons mean and how to tell me about a game. The app shows a short version once, on its first start |
 
 
 ## When something goes wrong

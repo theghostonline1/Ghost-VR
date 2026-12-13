@@ -6,12 +6,18 @@
 
 export const TYPE_ORDER = ['psvr', 'ps5vr', 'openvr', 'openxr', 'uevr', 'refw', 'realvr', 'mod', 'quest', 'other'];
 
+// The lists Home's shelves and the Library's sidebar show: one per VR type, except that the few VR mods share
+// UEVR's list (Discord suggestion 12-12: six mods didn't need a list of their own). Both are Flat2VR's ways
+// into flat games. A game keeps its own type, band and colour; only the list is shared.
+export const LIST_ORDER = ['psvr', 'ps5vr', 'openvr', 'openxr', 'uevr', 'refw', 'realvr', 'quest', 'other'];
+export const LIST_TYPES = {uevr: ['uevr', 'mod']};
+
 export const TYPES = {
   psvr: {label: 'PS VR', band: 'PS VR', color: '#3d7dff', rgb: [61, 125, 255], section: 'PS VR'},
   ps5vr: {label: 'PS VR2', band: 'PS VR2', color: '#ffffff', rgb: [255, 255, 255], section: 'PS VR2', ink: '#0d0c16'},
   openvr: {label: 'OpenVR', band: 'OPENVR', color: '#2bd46b', rgb: [43, 212, 107], section: 'OpenVR'},
   openxr: {label: 'OpenXR', band: 'OPENXR', color: '#18c6d0', rgb: [24, 198, 208], section: 'OpenXR'},
-  uevr: {label: 'UEVR', band: 'UEVR', color: '#ff8a1f', rgb: [255, 138, 31], section: 'UEVR (Flat2VR)'},
+  uevr: {label: 'UEVR', band: 'UEVR', color: '#ff8a1f', rgb: [255, 138, 31], section: 'UEVR and VR mods'},
   refw: {label: 'REFramework', band: 'REFRAMEWORK', color: '#f04848', rgb: [240, 72, 72], section: 'REFramework'},
   realvr: {label: 'R.E.A.L. VR', band: 'R.E.A.L. VR', color: '#f0479a', rgb: [240, 71, 154], section: 'R.E.A.L. VR'},
   mod: {label: 'VR mod', band: 'VR MOD', color: '#c6e03a', rgb: [198, 224, 58], section: 'VR mods (Flat2VR)', ink: '#0d0c16'},

@@ -6,7 +6,7 @@
 // each pointing back at it as `head`. Lookups, the console scan and the VR type lists see every
 // version; All games and search see one entry per game.
 import data from './catalog.json';
-import {TYPE_ORDER} from '../theme.js';
+import {LIST_TYPES, TYPE_ORDER} from '../theme.js';
 import {playersSayWorks, worksVersion} from '../data/works.js';
 import {customGames} from '../data/state.js';
 
@@ -88,6 +88,21 @@ export function gamesOfType(type) {
   return typeLists.get(type);
 }
 
+/** A Home shelf's or Library sidebar's list of a VR type (theme.js LIST_ORDER): the type's games, with UEVR's
+ * list also holding the VR mods, in library order. */
+const listCache = new Map();
+export function gamesOfList(key) {
+  current();
+  const types = LIST_TYPES[key];
+  if (!types) return gamesOfType(key);
+  if (listCache.get(key)?.version !== listsVersion) {
+    const seen = new Set(), games = [];
+    for (const type of types) for (const game of gamesOfType(type)) if (!seen.has(game.k)) { seen.add(game.k); games.push(game); }
+    listCache.set(key, {version: listsVersion, games: games.sort(byStanding)});
+  }
+  return listCache.get(key).games;
+}
+
 /** What Ghost VR makes work, one version per game. */
 export function worksList() {
   current();
@@ -104,6 +119,22 @@ export function typeCounts() {
 /** Lowercase letters and digits only, so "Half-Life: Alyx" matches "halflife alyx". */
 export function fold(text) {
   return String(text || '').normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+/** A test for the Library's search: true for games whose name holds every word of the query, null for no query.
+ * Names are folded once each and kept. */
+const foldedNames = new Map();
+export function nameMatcher(query) {
+  const words = String(query || '').split(/\s+/).map(fold).filter(Boolean);
+  if (!words.length) return null;
+  const test = game => {
+    let name = foldedNames.get(game.k);
+    if (name === undefined) { name = fold(game.n); foldedNames.set(game.k, name); }
+    return words.every(word => name.includes(word));
+  };
+  test.first = words[0];
+  test.starts = game => (foldedNames.get(game.k) ?? fold(game.n)).startsWith(words[0]);
+  return test;
 }
 
 let folded = null;

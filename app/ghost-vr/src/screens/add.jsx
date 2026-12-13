@@ -12,7 +12,6 @@ import {View, Text, FocusScope, ScrollView, FileSystem} from '@ps5-react/core';
 import {Button, COLOR, Icon, Spinner, px} from '../ui/kit.jsx';
 import {TypeBadge} from '../ui/badges.jsx';
 import {useNav} from '../ui/nav.jsx';
-import {Hints} from '../../ui.jsx';
 import {gameByKey} from '../catalog/index.js';
 import {typeOf} from '../theme.js';
 import {ON_CONSOLE} from '../data/console.js';
@@ -331,9 +330,6 @@ export function AddScreen({params, hide, covered}) {
             : params.mode === 'meta' ? <MetaSignIn onDone={close} />
             : params.mode === 'folder' ? <FolderPicker game={game} onPicked={close} />
               : <LinkEntry game={game} onDone={close} />}
-        </View>
-        <View className="absolute right-[56px] bottom-[18px]">
-          <Hints items={[['cross', 'Select'], ['circle', 'Back']]} />
         </View>
       </View>
     </FocusScope>

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
 // Home: the focused game up top (its art, its VR type, whether it works, what it needs), then the
-// shelves: what's on this console, what you played, favourites, what the community tested, then one shelf per
-// VR type. A shelf shows its best games and ends with a box that opens the whole list.
+// shelves: what's on this console, favourites, what the community tested, then one shelf per VR type (VR mods
+// share UEVR's). A shelf shows its best games and ends with a box that opens the whole list. No Played recently
+// shelf (Discord suggestion 12-12: Favourites is where a game you go back to lives).
 import {memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {View, Text, FocusScope, ScrollView, VirtualList} from '@ps5-react/core';
 import {CONTENT_X, SectionTitle, px} from '../ui/kit.jsx';
@@ -12,8 +13,8 @@ import {lightFor} from '../ui/backdrop.jsx';
 import {useNav} from '../ui/nav.jsx';
 import {focusKey} from '../ui/focus.jsx';
 import {Hints} from '../../ui.jsx';
-import {gameByKey, gamesOfType, worksList} from '../catalog/index.js';
-import {CONTROLLERS, TYPES, TYPE_ORDER, WHY} from '../theme.js';
+import {gameByKey, gamesOfList, worksList} from '../catalog/index.js';
+import {CONTROLLERS, LIST_ORDER, TYPES, WHY} from '../theme.js';
 import {installedGames, isInstalled, subscribeInstalled} from '../data/console.js';
 import {getState, subscribe, toggleFavourite} from '../data/state.js';
 import {subscribeWorks} from '../data/works.js';
@@ -111,17 +112,16 @@ function buildRows() {
   const add = (key, title, games, extra = {}) => {
     if (games.length) rows.push({key, title, games: games.slice(0, SHELF_MAX), total: games.length, ...extra});
   };
-  const {recent, favourites} = getState();
+  const {favourites} = getState();
   // Past SHELF_MAX a row ends with a card to the Library's list of the same name (minjushka, Discord
   // 11-07: 28 games on the console, 24 on Home and no way to the rest from there).
   const more = (key, games) => (games.length > SHELF_MAX ? key : null);
   const installed = installedGames(), favs = favourites.map(gameByKey).filter(Boolean), works = worksList();
   add('console', 'On this console', installed, {color: '#4cc38a', more: more('console', installed)});
-  add('recent', 'Played recently', recent.map(gameByKey).filter(Boolean));
   add('favourites', 'Favourites', favs, {color: '#f5b82e', more: more('favourites', favs)});
   add('works', 'Community tested', works, {color: '#4cc38a', more: more('works', works)});
-  for (const type of TYPE_ORDER) {
-    const games = gamesOfType(type);
+  for (const type of LIST_ORDER) {
+    const games = gamesOfList(type);
     add(type, TYPES[type].section, games, {color: TYPES[type].color, more: games.length > SHELF_MAX ? type : null});
   }
   return rows;
@@ -166,7 +166,6 @@ export function HomeScreen({hide, covered}) {
       return true;
     }
     if (action === 'options' && game) { open(game); return true; }
-    if (action === 'triangle') { focusKey('tab:search'); return true; }
     return false;
   }, [open]);
 
@@ -185,7 +184,7 @@ export function HomeScreen({hide, covered}) {
         </ScrollView>
         <View className="absolute left-0 bottom-0 w-screen h-[64px] bg-gradient-to-t from-ink to-transparent" />
         <View className="absolute right-[56px] bottom-[18px]">
-          <Hints items={[['cross', 'Open'], ['square', 'Favourite'], ['triangle', 'Search'], ['shoulders', 'Tabs']]} />
+          <Hints items={[['square', 'Favourite'], ['shoulders', 'Tabs']]} />
         </View>
       </View>
     </FocusScope>

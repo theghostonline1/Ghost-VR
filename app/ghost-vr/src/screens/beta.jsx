@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
-// The welcome: shown over the app once for each new version, and from Settings > About. What Ghost VR
-// plays, what it can't run, what a game's icon means, and how to say a game works or doesn't. One press
-// closes it. (Until 1.0 this was the beta notice, shown on every start.)
+// The welcome. On the app's first start, a short card: what a game's icon means and how to say a game works or
+// doesn't. From Settings > About, the whole guide: also what Ghost VR plays and what it can't run. One press
+// closes either. (Until 1.0 this was the beta notice on every start; until 1.0.24 the whole guide came up after
+// every update, which a player on Discord found was a lot to get on start, 12-12.)
 import {View, Text, FocusScope} from '@ps5-react/core';
 import {Button, px} from '../ui/kit.jsx';
 import {GlassIcon, EacMark, STATUS_ICON} from '../ui/badges.jsx';
 import {useNav} from '../ui/nav.jsx';
-import {Hints} from '../../ui.jsx';
 import {VERSION_NAME} from '../version.js';
 
 // A text node holds at most 255 bytes and a styled span 63 (embeddedReact's ER_TEXT_MAX and
@@ -67,9 +67,45 @@ function Para({children, strong, width = COL}) {
   );
 }
 
-export function BetaScreen({hide, covered}) {
+// The first start's card: the icons and how to tell me, nothing a player who installed Ghost VR already knows.
+const BRIEF_W = 760, BRIEF_INNER = BRIEF_W - 60;
+
+function Brief({close, hide, covered}) {
+  return (
+    <FocusScope autoFocus trap focusKey="beta" inert={covered} onBack={close}>
+      <View className={hide ? 'hidden' : 'absolute inset-0 bg-ink/85 items-center justify-center'}>
+        <View className="rounded-3xl bg-panel/95 border border-white/20 px-[30px] py-[24px] gap-[14px]" style={{width: px(BRIEF_W)}}>
+          <Text className="font-heavy text-[24px] text-snow tracking-[-0.3px]">Welcome to Ghost VR</Text>
+          <View className="gap-[8px]">
+            {ICONS.map(([status, title, text]) => (
+              <View key={status} className="flex-row items-center gap-[12px]">
+                <GlassIcon {...STATUS_ICON[status]} size="sm" />
+                <Text className="font-inter text-[13px] leading-[18px] text-soft" style={{width: px(BRIEF_INNER - 40)}}>
+                  <Text className="font-semi text-[13px] text-snow">{`${title}: `}</Text>{text}
+                </Text>
+              </View>
+            ))}
+          </View>
+          <Text className="font-inter text-[13px] leading-[19px] text-soft" style={{width: px(BRIEF_INNER)}}>
+            When a game plays in VR, press It works on its page. When it doesn’t, play it once, then press Report a problem
+            there: it sends that run’s log.
+          </Text>
+          <View className="flex-row items-center justify-between">
+            <Text className="font-inter text-[12px] leading-[17px] text-muted" style={{width: px(BRIEF_INNER - 190)}}>
+              The full guide is in Settings, under About.
+            </Text>
+            <Button focusKey="beta-close" icon="check" label="Got it" primary autoFocus onPress={close} />
+          </View>
+        </View>
+      </View>
+    </FocusScope>
+  );
+}
+
+export function BetaScreen({params, hide, covered}) {
   const nav = useNav();
   const close = () => { nav.pop(); return true; };
+  if (params?.brief) return <Brief close={close} hide={hide} covered={covered} />;
   return (
     <FocusScope autoFocus trap focusKey="beta" inert={covered} onBack={close}>
       <View className={hide ? 'hidden' : 'absolute inset-0 bg-ink/90 items-center justify-center'}>
@@ -116,9 +152,6 @@ export function BetaScreen({hide, covered}) {
             </Text>
             <Button focusKey="beta-close" icon="check" label="Got it" primary autoFocus onPress={close} />
           </View>
-        </View>
-        <View className="absolute right-[56px] bottom-[18px]">
-          <Hints items={[['cross', 'Got it'], ['circle', 'Close']]} />
         </View>
       </View>
     </FocusScope>

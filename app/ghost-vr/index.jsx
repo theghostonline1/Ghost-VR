@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
 // Ghost VR: every VR game for PS VR2 in one library. Ghost Play's splash, sounds and top bar over a
-// backdrop lit by the focused game, then Home, the Library, Search, Downloads and Settings.
+// backdrop lit by the focused game, then Home, the Library (with its search) and Settings (with Downloads).
 import './src/data/netguard.js';
 import {useCallback, useEffect, useRef, useState, useSyncExternalStore} from 'react';
 import {AppRegistry, View, AnimatePresence, Sound, useController} from '@ps5-react/core';
@@ -9,13 +9,11 @@ import {Splash} from './splash.jsx';
 import {done as doneSound, useFeedback} from './sounds.js';
 import {Navigator, useNav} from './src/ui/nav.jsx';
 import {TopBar} from './src/ui/topbar.jsx';
-import {FocusBridge, focusKey} from './src/ui/focus.jsx';
+import {FocusBridge} from './src/ui/focus.jsx';
 import {Backdrop} from './src/ui/backdrop.jsx';
 import {Toast, useToast} from './src/ui/kit.jsx';
 import {HomeScreen} from './src/screens/home.jsx';
-import {LibraryScreen} from './src/screens/library.jsx';
-import {SearchScreen} from './src/screens/search.jsx';
-import {DownloadsScreen} from './src/screens/downloads.jsx';
+import {LibraryScreen, openLibrarySearch} from './src/screens/library.jsx';
 import {DownloadSettingsScreen, SettingsScreen} from './src/screens/settings.jsx';
 import {GameScreen} from './src/screens/game.jsx';
 import {KeyboardScreen} from './src/screens/keyboard.jsx';
@@ -38,20 +36,21 @@ import {applyRuntimeFix, refreshAddon} from './src/data/tiles.js';
 import {updateInBackground} from './src/data/update.js';
 
 const SCREENS = {
-  home: HomeScreen, library: LibraryScreen, search: SearchScreen, downloads: DownloadsScreen, settings: SettingsScreen,
+  home: HomeScreen, library: LibraryScreen, settings: SettingsScreen,
   game: GameScreen, keyboard: KeyboardScreen, add: AddScreen, downloadSettings: DownloadSettingsScreen, beta: BetaScreen, stream: StreamScreen,
 };
 
-// The welcome (screens/beta.jsx), over Home once for each new version.
+// The welcome's short card (screens/beta.jsx), over Home on the app's first start only. An update no longer
+// brings it back (Discord suggestion 12-12); the whole guide is in Settings > About.
 function WelcomeNotice() {
   const nav = useNav();
   const shown = useRef(false);
   useEffect(() => {
     if (shown.current) return;
     shown.current = true;
-    if (getState().prefs.welcomeSeen === VERSION) return;
-    setPref('welcomeSeen', VERSION);
-    nav.push('beta');
+    const seen = getState().prefs.welcomeSeen;
+    if (seen !== VERSION) setPref('welcomeSeen', VERSION);
+    if (!seen) nav.push('beta', {brief: true});
   }, [nav]);
   return null;
 }
@@ -96,11 +95,11 @@ function FixCheck() {
   return null;
 }
 
-// R3 opens a random game from this console; the touchpad goes to Search.
+// R3 opens a random game from this console; the touchpad opens the Library's search.
 function Shortcuts() {
   const nav = useNav();
   useController(action => {
-    if (action === 'touchpad') focusKey('tab:search');
+    if (action === 'touchpad') openLibrarySearch();
     else if (action === 'r3') {
       const games = installedGames();
       if (games.length) nav.push('game', {key: games[Math.floor(Math.random() * games.length)].k});

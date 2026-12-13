@@ -4,7 +4,8 @@
 // the open tab ringed by a slowly turning band, then the Steam account and the clock. The mark, the
 // wordmark's "VR" and the ring take shades of the focused game's colours (the VR type colours before
 // any game has focus) and fade smoothly to the next game's. Focusing a tab opens it, Cross or Down enters it;
-// L1/R1 switch tabs from anywhere. Downloads shows how many jobs are waiting or running.
+// L1/R1 switch tabs from anywhere. Settings shows how many installs are waiting or running, and while there are
+// any, entering it lands on its Downloads section (the list that was the Downloads tab).
 import {memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore} from 'react';
 import {View, Text, Image, FocusScope, Animated, Easing, useAnimatedValue, motion, transitions} from '@ps5-react/core';
 import {SMALL_MARK, WORD_PARTS} from '../../art.js';
@@ -22,8 +23,8 @@ import {getJobs, subscribeJobs} from '../data/jobs.js';
 import {steamState, subscribeSteam} from '../data/steam.js';
 import {BetaTag} from '../../ui.jsx';
 
-const LABELS = {home: 'Home', library: 'Library', search: 'Search', downloads: 'Downloads', settings: 'Settings'};
-const ICONS = {home: 'home', library: 'library', search: 'search', downloads: 'download', settings: 'settings'};
+const LABELS = {home: 'Home', library: 'Library', settings: 'Settings'};
+const ICONS = {home: 'home', library: 'library', settings: 'settings'};
 const TAB_W = 136, GAP = 6;
 const STEP = TAB_W + GAP;
 
@@ -109,10 +110,11 @@ function useActiveJobs() {
   return jobs.filter(job => job.state === 'queued' || job.state === 'running').length;
 }
 
-const Tab = memo(function Tab({name, open, onFocus, onBlur, badge}) {
+const Tab = memo(function Tab({name, open, onFocus, onBlur, badge, into}) {
+  const target = into || `screen-${name}`;
   return (
     <View focusKey={`tab:${name}`} onFocus={() => onFocus(name)} onBlur={() => onBlur(name)}
-      onPress={() => focusKey(`screen-${name}`)} nextFocusDown={`screen-${name}`}
+      onPress={() => focusKey(target)} nextFocusDown={target}
       className="h-[42px] flex-row items-center justify-center gap-[8px]" style={{width: px(TAB_W)}}>
       <Icon name={ICONS[name]} size={18} color={open ? COLOR.white : COLOR.muted} />
       <Text className={open ? 'font-semi text-[15px] text-white' : 'font-semi text-[15px] text-muted'}>{LABELS[name]}</Text>
@@ -148,7 +150,7 @@ export const TopBar = memo(function TopBar({tab, onSelect}) {
             </motion.View>
             {TABS.map(key => (
               <Tab key={key} name={key} open={key === tab} onFocus={enter} onBlur={leave}
-                badge={key === 'downloads' ? active : 0} />
+                badge={key === 'settings' ? active : 0} into={key === 'settings' && active ? 'setside:downloads' : undefined} />
             ))}
           </View>
         </FocusScope>

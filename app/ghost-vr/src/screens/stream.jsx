@@ -6,7 +6,6 @@ import {useEffect, useState} from 'react';
 import {View, Text, FocusScope, ScrollView} from '@ps5-react/core';
 import {COLOR, px} from '../ui/kit.jsx';
 import {useNav} from '../ui/nav.jsx';
-import {Hints} from '../../ui.jsx';
 import {Heading, LEFT, Row, WIDTH} from './settings.jsx';
 import {showToast} from '../app/events.js';
 import {CLIENT_NAME, PAIR_MINUTES, ago, changePin, closePairing, describeStatus, ensurePin, forgetHeadset, openPairing,
@@ -131,9 +130,6 @@ export function StreamScreen({hide, covered}) {
             <View focusKey="stream-end" onPress={() => {}} className="h-[2px]" style={{width: px(WIDTH)}} />
           </View>
         </ScrollView>
-        <View className="absolute right-[56px] bottom-[18px]">
-          <Hints items={[['cross', 'Select'], ['circle', 'Back']]} />
-        </View>
       </View>
     </FocusScope>
   );

@@ -10,7 +10,8 @@ import {focusKey} from './focus.jsx';
 const NavContext = createContext(null);
 export const useNav = () => useContext(NavContext);
 
-export const TABS = ['home', 'library', 'search', 'downloads', 'settings'];
+// Search lives in the Library and Downloads in Settings (Discord suggestion 12-12), so three tabs.
+export const TABS = ['home', 'library', 'settings'];
 
 export function Navigator({screens, initialTab = 'home', onTabChange, chrome, children}) {
   const ids = useRef(0);

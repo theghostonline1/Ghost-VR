@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
 // Settings: the Steam and Meta accounts, how the app sounds and feels (sounds, vibration, background motion,
-// the controller's light), where downloads go (its own page, as Playden's Games storage), and About.
+// the controller's light), Downloads (where they go, as Playden's Games storage, and every install with its
+// progress: the Downloads tab until the Discord suggestion of 12-12), and About.
 // Two panes (user 11-15): the sections down the left, picked as focus lands on one, and that section's
 // options on the right, so Quest, Headset and the rest are seen without scrolling past everything else.
 import {cloneElement, memo, useCallback, useEffect, useState, useSyncExternalStore} from 'react';
@@ -22,6 +23,7 @@ import {chooseDrive, drives, preferredDrive} from '../data/drives.js';
 import {signOutSteam, steamState, subscribeSteam} from '../data/steam.js';
 import {metaState, signOutMeta, subscribeMeta} from '../data/meta.js';
 import {showToast} from '../app/events.js';
+import {JobList, useJobs} from './downloads.jsx';
 import donateQr from '../../assets/donate-qr.png';
 import {VERSION_LABEL, VERSION_NAME} from '../version.js';
 import {fixesVersion} from '../data/fixes.js';
@@ -74,9 +76,6 @@ export function DownloadSettingsScreen({hide, covered}) {
               onPress={() => { chooseDrive(drive); showToast(`New games download to ${drive.label}`); }} />
           ))}
           {list.length === 1 ? <Text className="font-mid text-[14px] text-muted">An M.2 drive shows up here once the console has one.</Text> : null}
-        </View>
-        <View className="absolute right-[56px] bottom-[18px]">
-          <Hints items={[['cross', 'Select'], ['circle', 'Back']]} />
         </View>
       </View>
     </FocusScope>
@@ -136,7 +135,10 @@ export function SettingsScreen({hide, covered}) {
   const steam = useSyncExternalStore(subscribeSteam, steamState);
   const meta = useSyncExternalStore(subscribeMeta, metaState);
   const [target, setTarget] = useState(null);
-  const [section, setSection] = useState('pc');
+  const jobs = useJobs();
+  const busy = jobs.some(job => job.state === 'queued' || job.state === 'running');
+  // While installs run, the Settings tab enters at Downloads (topbar.jsx), so its pane shows them from the start.
+  const [section, setSection] = useState(() => (busy ? 'downloads' : 'pc'));
   useEffect(() => { if (!hide && !covered) setTarget(preferredDrive(drives())); }, [hide, covered, state.prefs.installTo]);
   const toggle = useCallback(key => setPref(key, !state.prefs[key]), [state.prefs]);
   const [autoload, setAutoload] = useState(() => { try { return tgovrAutoload(); } catch { return {possible: false, on: false}; } });
@@ -267,6 +269,8 @@ export function SettingsScreen({hide, covered}) {
     downloads: [
       <Row key="downloads" width={W} icon="download" label="Download to" detail={target ? `${target.label} · ${freeText(target)}` : ''}
         focusKey="set-downloads" onPress={() => nav.push('downloadSettings')} />,
+      <Heading key="jobs-heading">INSTALLS</Heading>,
+      <JobList key="jobs" width={W} after="set-downloads" />,
     ],
     about: [
       <Row key="welcome" width={W} icon="star" label={`What’s in Ghost VR ${VERSION_NAME}`} detail="What it plays, what the icons mean and how to tell me about a game"
@@ -320,7 +324,8 @@ export function SettingsScreen({hide, covered}) {
         </FocusScope>
         <View className="absolute left-0 bottom-0 w-screen h-[80px] bg-gradient-to-t from-ink to-transparent" />
         <View className="absolute right-[56px] bottom-[18px]">
-          <Hints items={[['cross', 'Change'], ['circle', 'Back'], ['shoulders', 'Tabs']]} />
+          <Hints items={section === 'downloads' && jobs.length
+            ? [['square', 'Stop'], ['triangle', 'Clear finished'], ['shoulders', 'Tabs']] : [['shoulders', 'Tabs']]} />
         </View>
       </View>
     </FocusScope>

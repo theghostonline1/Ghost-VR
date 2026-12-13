@@ -223,9 +223,11 @@ export function ShowcasePanel({game, onClose}) {
               )}
           </View>
         </ScrollView>
-        <View className="absolute right-[56px] bottom-[18px]">
-          <Hints items={[['cross', sending ? 'Stop' : 'Select'], ['circle', 'Back']]} />
-        </View>
+        {sending ? (
+          <View className="absolute right-[56px] bottom-[18px]">
+            <Hints items={[['cross', 'Stop']]} />
+          </View>
+        ) : null}
       </FocusScope>
       {picked && !picked.sent ? <SendDialog game={game} clip={picked.clip} color={color} onSend={() => send(picked.clip)}
         onClose={() => setPicked(null)} /> : null}

@@ -37,7 +37,7 @@ function Placeholder({game, width, height, color}) {
 }
 
 export const GameCard = memo(function GameCard({game, width = CARD_W, height = CARD_H, focusKey, autoFocus,
-  onFocus, onPress, installed, dormant}) {
+  onFocus, onPress, installed, dormant, nextFocusUp}) {
   const [focused, setFocused] = useState(false);
   const [broken, setBroken] = useState(null);   // the picture that failed for good
   const [retry, setRetry] = useState(0);
@@ -58,7 +58,7 @@ export const GameCard = memo(function GameCard({game, width = CARD_W, height = C
   const favourite = useSyncExternalStore(subscribe, () => isFavourite(game.k));
   const box = {position: 'absolute', left: 0, top: 0, width: px(width), height: px(height)};
   return (
-    <motion.View focusKey={focusKey} autoFocus={autoFocus} onPress={onPress}
+    <motion.View focusKey={focusKey} autoFocus={autoFocus} onPress={onPress} nextFocusUp={nextFocusUp}
       onFocus={() => { setFocused(true); onFocus?.(game); }} onBlur={() => setFocused(false)}
       whileFocus={{y: -8}} transition={transitions.focus}
       className={float ? 'rounded-xl overflow-hidden' : 'rounded-xl bg-raised overflow-hidden'}

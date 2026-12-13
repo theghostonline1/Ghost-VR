@@ -18,7 +18,7 @@ globalThis.__fs = {readFile: p => readFileSync(p, 'utf8'), writeFile: (p, t) => 
 writeFileSync(join(temp, 'core.mjs'), 'export const FileSystem = globalThis.__fs, Platform = {OS: "test"};');
 writeFileSync(join(temp, 'state.mjs'), readFileSync(join(src, 'data/state.js'), 'utf8').replace("'@ps5-react/core'", `'${url('core.mjs')}'`));
 writeFileSync(join(temp, 'works.mjs'), 'export const playersSayWorks = () => false, worksVersion = () => 0;');
-writeFileSync(join(temp, 'theme.mjs'), "export const TYPE_ORDER = ['openvr'];");
+writeFileSync(join(temp, 'theme.mjs'), "export const TYPE_ORDER = ['openvr'], LIST_TYPES = {};");
 writeFileSync(join(temp, 'catalog.json'), JSON.stringify({games: [{k: 'steam:1', n: 'Listed', t: 'openvr', i: {steam: 1}}], built: 'x'}));
 writeFileSync(join(temp, 'index.mjs'), readFileSync(join(src, 'catalog/index.js'), 'utf8')
   .replace("import data from './catalog.json';", `import data from '${url('catalog.json')}' with {type: 'json'};`)

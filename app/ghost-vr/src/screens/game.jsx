@@ -997,7 +997,7 @@ export function GameScreen({params, hide, covered}) {
           </View>
         </ScrollView>
         <View className={showcasing ? 'hidden' : 'absolute right-[56px] bottom-[18px]'}>
-          <Hints items={[['cross', 'Select'], ['square', 'Favourite'], ['circle', 'Back']]} />
+          <Hints items={[['square', 'Favourite']]} />
         </View>
         {asking ? <WorksDialog game={game} color={type.color} onClose={closeAsking} /> : null}
         {confirming && !reporting ? <ConfirmDialog game={game} since={confirming} color={type.color} onClose={closeConfirming}
