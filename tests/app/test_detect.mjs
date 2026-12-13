@@ -129,6 +129,15 @@ for (const [what, hint, spec, method, exe] of [
     'steam_api64.dll': 1}, 'uevr', 'acr/Binaries/Win64/acr.exe'],
   ['Unreal program without -Shipping, no catalog type', null, {'acr/Binaries/Win64/acr.exe': 1, 'Engine/Content/x.pak': 1}, 'uevr',
     'acr/Binaries/Win64/acr.exe'],
+  // 565 POOLS: the flat build at the top starts its VR build in POOLSVR/ as a second program and quits: the VR build
+  ['report 565 POOLS', 'openxr', {...unity('', 'POOLS', 'openxr_loader.dll'), ...unity('POOLSVR/', 'POOLS', 'openxr_loader.dll'),
+    'POOLS.exe': 682040, 'POOLSVR/POOLS.exe': 677432}, 'openxr', 'POOLSVR/POOLS.exe'],
+  ['a VR build named VR/, OpenVR', 'openvr', {...unity('', 'G', 'openvr_api.dll'), ...unity('VR/', 'G', 'openvr_api.dll')}, 'openvr', 'VR/G.exe'],
+  ['two VR builds: the top one, nothing guessed', 'openxr', {...unity('', 'G', 'openxr_loader.dll'), ...unity('VR/', 'G', 'openxr_loader.dll'),
+    ...unity('G_VR/', 'G', 'openxr_loader.dll')}, 'openxr', 'G.exe'],
+  ['a same-named copy not marked VR', 'openxr', {...unity('', 'G', 'openxr_loader.dll'), ...unity('Backup/', 'G', 'openxr_loader.dll')}, 'openxr', 'G.exe'],
+  ['vr inside a word is no mark (Chevron/)', 'openxr', {...unity('', 'G', 'openxr_loader.dll'), ...unity('Chevron/', 'G', 'openxr_loader.dll')},
+    'openxr', 'G.exe'],
   // a real Shipping program still wins over another program in Binaries/Win64
   ['Shipping before a tool beside it', 'uevr', {'G/Binaries/Win64/G-Win64-Shipping.exe': 1, 'G/Binaries/Win64/Ed.exe': 1,
     'Engine/Content/x.pak': 1}, 'uevr', 'G/Binaries/Win64/G-Win64-Shipping.exe'],

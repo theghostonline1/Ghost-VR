@@ -231,9 +231,26 @@ export function chooseExe(scan, method, name = null) {
     const players = exes.filter(exe => exe.unity);
     const holding = players.filter(exe => home.some(dir => dir === exe.unity || dir.startsWith(`${exe.unity}/`)));
     const found = biggest(holding) || biggest(players.filter(exe => home.includes(exe.dir))) || biggest(players);
-    if (found) return found;
+    if (found) return (method === 'openvr' || method === 'openxr') && vrBuild(scan, found) || found;
   }
   return biggest(exes.filter(exe => home.includes(exe.dir))) || biggest(exes);
+}
+
+/** A game that ships its VR build as a second copy of the same Unity program, in a folder marked VR under the flat
+ * one: the flat program hands VR over by starting the VR build as a second program and quitting, and a tile can't
+ * start a second program. POOLS (report 565): Steam's VR entry is "POOLS.exe VR_enabled", the flat POOLS.exe at the
+ * top; it ended 7.9 s in on "NativeExeLauncher.LaunchExe failed for path: ...\POOLSVR\POOLS.exe args:
+ * disableAutomaticVRModeSwitching" from VRModeSwitcher:OnApplicationQuit. The VR build is started instead, as the
+ * flat one would have. Only a Unity player (its own <name>_Data) of the same file name, and only one. */
+const VR_FOLDER = /^vr|vr$|[^a-z]vr[^a-z]/i;
+export function vrBuild(scan, exe) {
+  const me = scan.exes.find(item => item.path === exe);
+  if (!me?.unity) return null;
+  const file = path => lower(path.slice(path.lastIndexOf('/') + 1));
+  const base = me.dir ? `${me.dir}/` : '';
+  const builds = scan.exes.filter(item => item.unity && item.path !== exe && file(item.path) === file(exe)
+    && item.path.startsWith(base) && item.dir.slice(base.length).split('/').some(part => VR_FOLDER.test(part)));
+  return builds.length === 1 ? builds[0].path : null;
 }
 
 /** A Quest game's APK: base.apk when there is one (a Quest's own name for it), else the biggest; a split

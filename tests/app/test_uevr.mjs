@@ -199,6 +199,26 @@ expect('no pack build means the nightly', asked.some(u => u.endsWith('/repos/pra
   expect('a reinstall keeps them, as it keeps the pick', again.custom_args === '-dx11 -windowed' && again.picked_exe === `${bin}/RoboQuest-Win64-Shipping.exe`);
 }
 
+// POOLS 565: Steam's VR entry "POOLS.exe VR_enabled" is the flat build, which starts POOLSVR/POOLS.exe as a second program
+// and quits ("NativeExeLauncher.LaunchExe failed for path: ...\POOLSVR\POOLS.exe"): the VR build goes, Steam's VR arguments kept.
+{
+  const path = join(temp, 'games', 'pools');
+  const unity = dir => ({[`${dir}POOLS.exe`]: 'exe', [`${dir}UnityPlayer.dll`]: 'u', [`${dir}POOLS_Data/Plugins/x86_64/openxr_loader.dll`]: 'xr',
+    [`${dir}POOLS_Data/Plugins/x86_64/steam_api64.dll`]: 's', [`${dir}POOLS_Data/UnitySubsystems/UnityOpenXR/UnitySubsystemsManifest.json`]: '{}'});
+  put(path, {...unity(''), ...unity('POOLSVR/'), 'RunMe.bat': 'x'});
+  const game = {k: 'steam:2663530', n: 'POOLS', t: 'openxr', i: {}, l: ['POOLS.exe', 'VR_enabled']};
+  const rec = await runInstall({source: 'folder', state: 'running', detail: {path}}, game, () => {});
+  expect('565: the VR build in POOLSVR/, not the flat one that starts it', rec.exe === 'POOLSVR/POOLS.exe' && rec.method === 'openxr');
+  expect('565: Steam\'s VR arguments kept, Steam emulator beside the VR build', /(^|\s)VR_enabled(\s|$)/.test(rec.args || '')
+    && rec.steam_dir === 'POOLSVR/POOLS_Data/Plugins/x86_64');
+  const picked = await runInstall({source: 'folder', state: 'running', detail: {path, exe: 'POOLS.exe'}}, game, () => {});
+  expect('565: the player\'s own pick of the flat program stays', picked.exe === 'POOLS.exe');
+  const plain = join(temp, 'games', 'pools-copy');
+  put(plain, {...unity(''), ...unity('Backup/')});
+  const kept = await runInstall({source: 'folder', state: 'running', detail: {path: plain}}, {...game, k: 'steam:9'}, () => {});
+  expect('a second copy in a folder not marked VR: the top one stays', kept.exe === 'POOLS.exe');
+}
+
 // No pack at all.
 ({home} = await install(3));
 const onlyOurs = folder => existsSync(folder) && readdirSync(folder).join() === 'user_script.txt';

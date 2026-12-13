@@ -12,7 +12,7 @@
 //   expects. A community mod comes from its maker's GitHub releases, placed as its recipe says (mods.js).
 import {Archives, Downloads, FileSystem, Http} from '@ps5-react/core';
 import {DATA_DIR, note} from './state.js';
-import {SHIPPING, chooseSteamDir, detectGame, questObbs, scanFolder, scanSummary} from './detect.js';
+import {SHIPPING, chooseSteamDir, detectGame, questObbs, scanFolder, scanSummary, vrBuild} from './detect.js';
 import {REAL_VR_DLL, matchRealVr, realVrRules, realVrSection} from './realvr.js';
 import {gameData} from './entry.js';
 import {UEVR_BUILD, UEVR_PROFILE, isUevrProfile, profileUrl, uevrPack, withTopSettings} from './uevr.js';
@@ -991,6 +991,14 @@ export async function runInstall(job, game, report) {
     if (picked) picked = boot.exe;
   } else if (boot) {
     note(`install ${game.k}: Unreal's bootstrap ${boot.from} starts ${boot.exe}${boot.args ? ` ${boot.args}` : ''}`);
+  }
+  // A flat program that starts its VR build as a second program and quits (POOLS 565, vrBuild): the VR build, as the flat
+  // one would start it. Steam's arguments still ask for VR. Not over the player's own pick or the game's data.
+  const handoff = !picked && !gameData(game.k).exe && (found.method === 'openvr' || found.method === 'openxr') && chosen
+    ? vrBuild(found.scan, chosen) : null;
+  if (handoff) {
+    note(`install ${game.k}: ${chosen} starts its VR build ${handoff} as a second program, which a tile can't: that instead`);
+    chosen = handoff;
   }
   if (!chosen) throw new Error(`No game program in ${root}`);
   report('vr', 0);
