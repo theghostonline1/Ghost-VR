@@ -42,6 +42,8 @@ else
     git -C "$root" apply "$here/patches/0007-openxr-steamvr.patch"
     # gbe_fork told the game's own interface versions (steam_interfaces.txt): Dreadhalls 549, Operation Warcade 474
     git -C "$root" apply "$here/patches/0008-steam-interfaces.patch"
+    # a tile's own profile is read whatever the library's size: past 32 games it opened the desktop (Hotel Elera 563)
+    git -C "$root" apply "$here/patches/0009-tile-profile-first.patch"
 fi
 foundation=$pcvr/refs/boilerplate-9c0b994
 export PS5_PAYLOAD_SDK=$pcvr/refs/sdk/ps5-payload-sdk

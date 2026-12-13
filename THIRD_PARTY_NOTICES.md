@@ -66,6 +66,8 @@ and the rest of what the kit ships).
 | [PC5](https://github.com/bornaradusin/PC5) v1.0.0 template prefix, with [DXVK](https://github.com/doitsujin/dxvk) 2.6.2-prospero2 and [VKD3D-Proton](https://github.com/HansKristian-Work/vkd3d-proton) 2.14.1 | LGPL-2.1; zlib; LGPL-2.1-or-later |
 | [gbe_fork](https://github.com/Detanup01/gbe_fork) release-2026_09_27, `steam_api64.dll`, unmodified, with its `LICENSE` beside it | LGPL-3.0 |
 | wineopenxr (this repo, `pc/wineopenxr/`), after Proton's design; `include/dxvk-interop.h` and `include/vkd3d-proton-interop.h` copied from [Proton](https://github.com/ValveSoftware/Proton) commit e91ca2b | GPL-3.0-or-later; LGPL-2.1-or-later (the two headers) |
+| Wine modules rebuilt with Ghost VR's patches (`wineserver.prx`, `ntdll.dll`, `winebus.prx`, `wineps5.prx`; in `data/kit/runtime-fix.zip`): prospero-win d9c00be's own Wine 490f6d5 build plus the patches in `pc/wineserver/`, `pc/wine-kit/`, `pc/winebus/` and `pc/wineps5/` | LGPL-2.1-or-later |
+| `winedmo.dll` (this repo, `pc/winedmo/`, in `data/kit/runtime-fix.zip`): Wine 490f6d5's `dlls/winedmo` with Ghost VR's changes (it decodes as it demuxes), statically linked with [FFmpeg](https://ffmpeg.org) 7.1.1 built without its GPL parts (`pc/winedmo/ffmpeg-configure.sh`) | LGPL-2.1-or-later |
 | OpenXR loader 1.1.65 (The Khronos Group), `openxr_loader.dll` | Apache-2.0 |
 | OpenXR headers (The Khronos Group), `pc/ps5xr/third_party/openxr/include` | Apache-2.0 |
 | RE7 VR Reloaded 1.0.3 (`pc/games/re7/reloaded`), the Resident Evil 7 add-on, carried as in RE7-PSVR2 | as its author released it, no licence stated |

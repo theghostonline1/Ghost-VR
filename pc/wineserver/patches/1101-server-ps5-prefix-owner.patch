@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: theghostonline <noreply@theghostonline.dev>
+Subject: [PATCH] server: Skip the prefix ownership check on PS5.
+
+create_server_dir refuses a prefix whose owner is not the process's user.
+A PS5 file system keeps no unix owners that mean anything to a title, and
+patches 0110, 0111 and 0580 already skip the other ownership checks on the
+way (the server directory, ntdll's after chdir, the parent's). This one was
+left, so a prefix written under another owner stopped Wine before the game
+started: "wineserver: /data/prospero-win/prefixes/fake79002 is not owned by
+you" (Ghost VR report 556).
+
+---
+diff --git a/server/request.c b/server/request.c
+index 81fe8f4..ca91a38 100644
+--- a/server/request.c
++++ b/server/request.c
+@@ -1009,8 +1009,10 @@ static char *create_server_dir( int force )
+         fatal_error( "open %s: %s\n", config_dir, strerror( errno ));
+     if (fstat( config_dir_fd, &st ) == -1)
+         fatal_error( "stat %s: %s\n", config_dir, strerror( errno ));
++#ifndef __PROSPERO__  /* one user; its file systems do not keep unix owners */
+     if (st.st_uid != getuid())
+         fatal_error( "%s is not owned by you\n", config_dir );
++#endif
+ 
+     /* create the base directory if needed */
+ 

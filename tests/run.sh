@@ -421,6 +421,7 @@ node --no-warnings tests/app/test_titlesettings.mjs | tail -1; [ "${PIPESTATUS[0
 node --no-warnings tests/app/test_entry.mjs || fail=1
 node --no-warnings tests/app/test_steamonline.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_reports.mjs || fail=1
+node --no-warnings tests/app/test_net.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_confirm.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_tgovr.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_titlemods.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1

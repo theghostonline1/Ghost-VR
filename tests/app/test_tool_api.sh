@@ -36,6 +36,35 @@ pe(w + '/neither.exe', ['KERNEL32.dll', 'UnityPlayer.dll'])
 pe(w + '/wrapped.exe', ['KERNEL32.dll', 'd3d11.dll'], '.bind')
 pe(w + '/binder.exe', ['KERNEL32.dll'], '.binder')
 open(w + '/not.exe', 'wb').write(b'not a program' * 100)
+def boot(path, strings):
+    # Unreal's bootstrap: RCDATA 201 (the program) and 202 (its arguments), UTF-16, in .rsrc at RVA 0x1000
+    def directory(entries):
+        return struct.pack('<IIHHHH', 0, 0, 0, 0, 0, len(entries)) + b''.join(struct.pack('<II', a, b) for a, b in entries)
+    ids = sorted(strings)
+    root_size, type_size, name_size = 16 + 8, 16 + 8 * len(ids), 16 + 8
+    type_at = root_size
+    names_at = type_at + type_size
+    data_at = names_at + name_size * len(ids)
+    text_at = data_at + 16 * len(ids)
+    texts, offsets = b'', []
+    for i in ids:
+        offsets.append(text_at + len(texts))
+        texts += strings[i].encode('utf-16-le') + b'\0\0'
+    body = directory([(10, 0x80000000 | type_at)])
+    body += directory([(i, 0x80000000 | (names_at + k * name_size)) for k, i in enumerate(ids)])
+    for k, i in enumerate(ids):
+        body += directory([(1033, data_at + k * 16)])
+    for k, i in enumerate(ids):
+        body += struct.pack('<IIII', 0x1000 + offsets[k], len(strings[i].encode('utf-16-le')) + 2, 0, 0)
+    body += texts
+    optional = bytearray(240)
+    struct.pack_into('<H', optional, 0, 0x20b)
+    struct.pack_into('<II', optional, 112 + 16, 0x1000, len(body))
+    section = b'.rsrc\0\0\0' + struct.pack('<IIII', len(body), 0x1000, len(body), 0x1000) + bytes(16)
+    head = b'MZ' + bytes(58) + struct.pack('<I', 64) + b'PE\0\0' + struct.pack('<HHIIIHH', 0x8664, 1, 0, 0, 0, 240, 0x22) + bytes(optional) + section
+    open(path, 'wb').write(head.ljust(0x1000, b'\0') + body)
+boot(w + '/ZiggyGame.exe', {201: 'Ziggy\\Binaries\\Win64\\ZiggyGame-Win64-Shipping.exe', 202: 'Ziggy -some "arg"'})
+boot(w + '/Plain.exe', {})
 PY
 
 check() {
@@ -56,4 +85,8 @@ check wrapped.exe '"steamstub":false,"bind":true,"stub":"none"'
 check dx.exe '"steamstub":false'
 check binder.exe '"steamstub":false'
 check not.exe "isn't a Windows program"
+# Unreal's bootstrap names the program it starts and its arguments (Ziggy's Cosmic Adventures 546/553/559)
+check ZiggyGame.exe '"boot_exe":"Ziggy/Binaries/Win64/ZiggyGame-Win64-Shipping.exe","boot_args":"Ziggy -some ?arg?"'
+check Plain.exe '"boot_exe":"","boot_args":""'
+check gl.exe '"boot_exe":""'
 echo "tool api: all passed"

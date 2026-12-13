@@ -1,6 +1,10 @@
 /* A Media Foundation client as games use it (Unity's WindowsVideoMedia, Unreal's WmfMedia read movies through the
  * source resolver): opens a movie by URL with a source reader, asks for RGB32 video and PCM audio, and reads 30
- * frames and some audio. Exit 0 when every frame is width*height*4 bytes with rising times.
+ * frames and some audio. Then, as Unity's player does when a clip loops, it reads every sample to the end, seeks
+ * back to the start and reads again, asking each sample its time (IMFSample::GetSampleTime): Blade and Sorcery
+ * 564 logged 796 "WindowsVideoMedia error 0xc00d36c8 ... DiscardSamples : IMFSample::GetSampleTime ... Timestamp
+ * is not set for the sample". Exit 0 when every frame is width*height*4 bytes with rising times and every
+ * sample has a time.
  *   mf_client.exe <movie> */
 #define COBJMACROS
 #include <windows.h>
@@ -69,7 +73,40 @@ int wmain(int argc, wchar_t **argv)
         if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) break;
         if (s) { audio++; IMFSample_Release(s); }
     }
-    printf("mf_client: %ux%u, %d video frames (%d wrong), %d audio blocks, last hr 0x%08lx\n", w, h, video, bad, audio, hr);
-    IMFSourceReader_Release(r);
-    return video == 30 && !bad && audio == 10 ? 0 : 1;
+    /* to the end and once more from the start, every sample asked its time */
+    {
+        int pass, samples = 0, untimed = 0;
+        for (pass = 0; pass < 2; pass++)
+        {
+            if (pass)
+            {
+                PROPVARIANT start;
+                PropVariantInit(&start);
+                start.vt = VT_I8;
+                start.hVal.QuadPart = 0;
+                IMFSourceReader_SetCurrentPosition(r, &GUID_NULL, &start);
+            }
+            for (;;)
+            {
+                DWORD index = 0, flags = 0;
+                LONGLONG ts = 0, time = 0;
+                IMFSample *s = NULL;
+                HRESULT got = IMFSourceReader_ReadSample(r, MF_SOURCE_READER_ANY_STREAM, 0, &index, &flags, &ts, &s);
+                if (FAILED(got) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) break;
+                if (!s) continue;
+                samples++;
+                if (FAILED(IMFSample_GetSampleTime(s, &time)))
+                {
+                    if (untimed < 3) printf("mf_client: stream %lu sample %d has no time\n", index, samples);
+                    untimed++;
+                }
+                IMFSample_Release(s);
+                if (pass && samples > 4000) break;
+            }
+        }
+        printf("mf_client: %ux%u, %d video frames (%d wrong), %d audio blocks, %d samples read to the end and again,"
+               " %d without a time, last hr 0x%08lx\n", w, h, video, bad, audio, samples, untimed, hr);
+        IMFSourceReader_Release(r);
+        return video == 30 && !bad && audio == 10 && samples && !untimed ? 0 : 1;
+    }
 }

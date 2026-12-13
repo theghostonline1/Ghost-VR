@@ -4,7 +4,7 @@
 // a temporary folder: the tile's newest run from the session-log ring, without the older run's lines
 // that follow it in the same file, TGOVR's log of this game's newest launch, and the kernel's newest
 // crash block for the game.
-import {mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
@@ -146,6 +146,22 @@ expect('PC: an old Unity game\'s output_log.txt beside the program (379)', synth
 rmSync(join(root, 'data/homebrew/Synth Riders/SynthRiders_Data/output_log.txt'));
 const synthScan = collectLogs({k: 'steam:885000', t: 'openvr'}).logs?.['Player.log'] || '';
 expect('PC: without app.info, only a Unity log of this game\'s folder', synthScan.includes('synth unity'));
+// Duck Season 555 (Unity 2017.4): output_log.txt in LocalLow, before Unity named it Player.log
+put('data/homebrew/Synth Riders/SynthRiders_Data/app.info', 'Kluge Interactive\nSynth Riders 2017');
+put('data/prospero-win/prefixes/fake79004/drive_c/users/prospero/AppData/LocalLow/Kluge Interactive/Synth Riders 2017/output_log.txt', 'unity 2017 log');
+const synth2017 = collectLogs({k: 'steam:885000', t: 'openvr'}).logs?.['Player.log'] || '';
+expect('PC: Unity 2017\'s output_log.txt under LocalLow (555)', synth2017.includes('unity 2017 log'));
+rmSync(join(root, 'data/homebrew/Synth Riders/SynthRiders_Data/app.info'));
+rmSync(join(root, 'data/prospero-win/prefixes/fake79004/drive_c/users/prospero/AppData/LocalLow/Kluge Interactive/Synth Riders 2017/output_log.txt'));
+// Blade and Sorcery 560/564: Player.log says only "Crash!!!"; the crash folder it names has error.log
+put('data/prospero-win/prefixes/fake79004/drive_c/users/prospero/AppData/LocalLow/Kluge Interactive/SynthRiders/Player.log',
+  "Mono path[0] = 'Z:/data/homebrew/Synth Riders/SynthRiders_Data/Managed'\nsynth unity\nCrash!!!\nA crash has been intercepted by the crash handler. For call stack and other details, see the latest crash report generated in:\n * C:/users/prospero/AppData/Local/Temp/Kluge Interactive/SynthRiders/Crashes\n");
+const crashes = 'data/prospero-win/prefixes/fake79004/drive_c/users/prospero/AppData/Local/Temp/Kluge Interactive/SynthRiders/Crashes';
+put(`${crashes}/Crash_2026-12-01_000000000/error.log`, 'old crash');
+put(`${crashes}/Crash_2026-12-12_101010101/error.log`, 'SynthRiders.exe caused an Access Violation (0xc0000005) in module UnityPlayer.dll at 0033:6d4c1a2b');
+utimesSync(join(root, `${crashes}/Crash_2026-12-01_000000000`), new Date(Date.now() - 86400000), new Date(Date.now() - 86400000));
+const synthCrash = collectLogs({k: 'steam:885000', t: 'openvr'}).logs?.['unity-crash.txt'] || '';
+expect('PC: Unity\'s newest crash record from the folder Player.log names (560/564)', synthCrash.includes('Access Violation') && !synthCrash.includes('old crash'));
 // Moss VR (report 238): Unreal run from its own folder writes Saved/ next to Binaries/, and its crash folder
 // has the error an empty "Fatal error!" box leaves out.
 put('data/ghostvr/games/FAKE79006/entry.ini', '[game]\nprofile = fake79006\ndir = /mnt/ext1/moss\nexe = Moss/Binaries/Win64/Moss-Win64-Shipping.exe\n');
@@ -156,6 +172,14 @@ put('mnt/ext1/moss/Moss/Saved/Crashes/UE4CC-Windows-1/CrashContext.runtime-xml',
 globalThis.__gvInstalled['steam:846470'] = {tile: 'FAKE79006'};
 const mossPc = collectLogs({k: 'steam:846470', t: 'openxr'}).logs || {};
 expect('PC: Unreal\'s log and crash record next to Binaries/ (238)', mossPc['unreal.log']?.includes('D3D12Util') && mossPc['unreal-crash.txt']?.includes('Assertion failed'));
+// Ziggy 553/559: "Failed to open descriptor file" and nothing else; the paks and the build's manifest now sent
+put('mnt/ext1/moss/Moss/Content/Paks/Moss-WindowsNoEditor.pak', 'PAK');
+put('mnt/ext1/moss/Engine/Content/Paks/engine.pak', 'E');
+put('mnt/ext1/moss/Manifest_NonUFSFiles_Win64.txt', 'Moss/Binaries/Win64/Moss-Win64-Shipping.exe\t2026-12-01');
+const mossPaks = collectLogs({k: 'steam:846470', t: 'openxr'}).logs || {};
+expect('PC: an Unreal game\'s paks in files.txt and its NonUFS manifest (553/559)',
+  /^Moss\/Content\/Paks\/Moss-WindowsNoEditor\.pak 3$/m.test(mossPaks['files.txt'] || '') && !mossPaks['files.txt'].includes('engine.pak')
+  && mossPaks['unreal-manifest.txt']?.includes('Moss-Win64-Shipping.exe'));
 // The Marvellous Machine 395: TMMSteam/Binaries/Win64/TheMarvellousMachine-Win64-Shipping.exe logs as
 // TheMarvellousMachine.log; its report had only an empty crash record. Then the crash folder's copy of the log.
 put('data/ghostvr/games/FAKE79007/entry.ini', '[game]\nprofile = fake79007\ndir = /mnt/ext1/tmm\nexe = TMMSteam/Binaries/Win64/TheMarvellousMachine-Win64-Shipping.exe\n');

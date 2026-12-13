@@ -14,12 +14,16 @@ if [ ! -x "$wine" ] || ! command -v ffmpeg > /dev/null || ! command -v x86_64-w6
 fi
 dir=$out/winedmo-test
 rm -rf "$dir"; mkdir -p "$dir/ours"
-x86_64-w64-mingw32-gcc -O1 -municode -o "$dir/mf_client.exe" "$here/mf_client.c" -lmfreadwrite -lmfplat -lmfuuid -lole32
+x86_64-w64-mingw32-gcc -O1 -municode -o "$dir/mf_client.exe" "$here/mf_client.c" -lmfreadwrite -lmfplat -lmfuuid -lole32 -luuid
 cp "$dir/mf_client.exe" "$dir/ours/"
 "$root/pc/winedmo/build.sh" "$dir/ours" > "$dir/build.log" 2>&1 || { echo "winedmo: build FAILED"; tail -5 "$dir/build.log"; exit 1; }
 ffmpeg -v error -y -f lavfi -i testsrc=size=320x240:rate=30 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 3 \
     -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart "$dir/movie.mp4"
 cp "$dir/movie.mp4" "$dir/ours/movie.mp4"
+# A movie whose last frame FFmpeg gives no time (MPEG-4 with B-frames in AVI): Blade and Sorcery 564's
+# "IMFSample::GetSampleTime ... Timestamp is not set" (stock winedmo's samples 165 and 370 of this one had none)
+ffmpeg -v error -y -f lavfi -i testsrc=size=720x720:rate=30 -f lavfi -i sine=frequency=440:sample_rate=44100 -t 3 \
+    -c:v mpeg4 -bf 2 -c:a mp3 "$dir/ours/movie.avi"
 # A prefix of its own, set as Ghost VR's tiles are: Wine's media sources use winedmo, never GStreamer (the
 # console has none). Without this, mfsrcsnk hands every movie to the GStreamer handler {317df618-...}.
 [ -d "$WINEPREFIX" ] || "$wine" wineboot -u > /dev/null 2>&1
@@ -45,8 +49,10 @@ else echo "Wine's winedmo (as on the console): $(grep 'mf_client:' "$dir/stock.t
 python3 -c "import sys; d = bytearray(open(sys.argv[1], 'rb').read()); d[0x40:0x51] = bytes(17); open(sys.argv[2], 'wb').write(d)" \
     "$dir/ours/winedmo.dll" "$WINEPREFIX/drive_c/windows/system32/winedmo.dll"
 cd "$dir/ours"
-if WINEDLLOVERRIDES=winedmo=n "$wine" mf_client.exe movie.mp4 > "$dir/ours.txt" 2>&1; then
-    echo "ours: $(grep 'mf_client:' "$dir/ours.txt" | tail -1)"
-else echo "ours: FAILED: $(grep 'mf_client:\|winedmo:' "$dir/ours.txt" | tail -3)"; status=1; fi
+for movie in movie.mp4 movie.avi; do
+    if WINEDLLOVERRIDES=winedmo=n "$wine" mf_client.exe $movie > "$dir/ours-$movie.txt" 2>&1; then
+        echo "ours ($movie): $(grep 'mf_client:' "$dir/ours-$movie.txt" | tail -1)"
+    else echo "ours ($movie): FAILED: $(grep 'mf_client:\|winedmo:' "$dir/ours-$movie.txt" | tail -3)"; status=1; fi
+done
 [ $status = 0 ] && echo "winedmo: all passed"
 exit $status

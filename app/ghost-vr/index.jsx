@@ -2,6 +2,7 @@
 // Copyright (C) 2026 theghostonline
 // Ghost VR: every VR game for PS VR2 in one library. Ghost Play's splash, sounds and top bar over a
 // backdrop lit by the focused game, then Home, the Library, Search, Downloads and Settings.
+import './src/data/netguard.js';
 import {useCallback, useEffect, useRef, useState, useSyncExternalStore} from 'react';
 import {AppRegistry, View, AnimatePresence, Sound, useController} from '@ps5-react/core';
 import {Splash} from './splash.jsx';

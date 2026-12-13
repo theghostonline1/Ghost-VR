@@ -79,7 +79,7 @@ writeFileSync(join(stubs, 'core.mjs'), `export const FileSystem = globalThis.__g
 writeFileSync(join(stubs, 'state.mjs'), 'export const DATA_DIR = globalThis.__gvData, note = text => globalThis.__gvNotes.push(text);');
 writeFileSync(join(stubs, 'tiles.mjs'), "export const OPENVR_0911 = /(^|\\/)OpenVRv0\\.9\\.11(\\/|$)/i; export const is32Bit = async path => { try { return (await globalThis.__gvTool('api', {path})).machine === 0x14c; } catch { return false; } }; export const writeUevrScripts = () => 0, uevrDpadOnce = () => false, unityVrArg = () => '', hmdArgFor = (method, args) => args, publishTile = async () => 'FAKE79009', removeTile = async () => {};");
 writeFileSync(join(stubs, 'launchfile.mjs'), "export const cleanArgs = text => String(text ?? '').replace(/[\\u0000-\\u001f\\u007f]+/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 500);");
-writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = async () => ({});');
+writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = async (...a) => (globalThis.__gvBootTool ? globalThis.__gvBootTool(...a) : ({}));');
 writeFileSync(join(stubs, 'entry.mjs'), 'export const gameData = () => ({});');
 writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false}), ownsApp = () => true, verifiedOwned = async () => globalThis.__gvOwned ?? null;');
 writeFileSync(join(stubs, 'mods.mjs'), text(join(source, 'mods.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;').replace("import RECIPES from './modrecipes.json';", 'const RECIPES = {};'));
@@ -158,6 +158,19 @@ expect('no pack build means the nightly', asked.some(u => u.endsWith('/repos/pra
   const ziggy = ['Ziggy/Binaries/Win64/ZiggyGame-Win64-Shipping.exe', 'Ziggy/Binaries/Win64/ZiggyGame.exe'];
   expect('546: a bootstrap starts the program of its own name', shippingUnder('ZiggyGame.exe', ziggy) === ziggy[1]);
   expect('130: no program of its name: the Shipping one', shippingUnder('Subside.exe', ['Subside/Binaries/Win64/Subside-Win64-Shipping.exe']) === 'Subside/Binaries/Win64/Subside-Win64-Shipping.exe');
+  // Ziggy 553/559: the bootstrap's own RCDATA says ZiggyGame-Win64-Shipping.exe and its arguments: that one, with them
+  const zpath = join(temp, 'games', 'ziggy');
+  put(zpath, {'ZiggyGame.exe': 'boot', 'Ziggy/Binaries/Win64/ZiggyGame.exe': 'dev', 'Ziggy/Binaries/Win64/ZiggyGame-Win64-Shipping.exe': 'exe',
+    'Engine/Binaries/ThirdParty/OpenVR/OpenVRv1_5_17/Win64/openvr_api.dll': 'dll', 'Ziggy/Content/Paks/Ziggy-Windows.pak': 'pak'});
+  globalThis.__gvBootTool = async (verb, {path}) => (path.endsWith('/ZiggyGame.exe') && !path.includes('/Binaries/')
+    ? {boot_exe: 'Ziggy/Binaries/Win64/ZiggyGame-Win64-Shipping.exe', boot_args: 'Ziggy'} : {});
+  const zrec = await runInstall({source: 'folder', state: 'running', detail: {path: zpath}}, {k: 'steam:8', n: "Ziggy's Cosmic Adventures", t: 'uevr', i: {}}, () => {});
+  expect('553: the program Unreal\'s bootstrap names, with its arguments first', zrec.exe === 'Ziggy/Binaries/Win64/ZiggyGame-Win64-Shipping.exe' &&
+    zrec.args.startsWith('Ziggy') && /ZiggyGame-Win64-Shipping/.test(zrec.boot || ''));
+  globalThis.__gvBootTool = async () => ({});
+  const zplain = await runInstall({source: 'folder', state: 'running', detail: {path: zpath}}, {k: 'steam:8', n: "Ziggy's Cosmic Adventures", t: 'uevr', i: {}}, () => {});
+  expect('a bootstrap with no resource: the rule by name as before', zplain.exe === 'Ziggy/Binaries/Win64/ZiggyGame.exe' && !zplain.boot);
+  globalThis.__gvBootTool = null;
   expect('a Shipping program with another under it stays', shippingUnder('X-Win64-Shipping.exe', ['X-Win64-Shipping.exe', 'Y/Binaries/Win64/Y-Win64-Shipping.exe']) === null);
 }
 

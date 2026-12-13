@@ -132,6 +132,14 @@ for (const [what, hint, spec, method, exe] of [
   // a real Shipping program still wins over another program in Binaries/Win64
   ['Shipping before a tool beside it', 'uevr', {'G/Binaries/Win64/G-Win64-Shipping.exe': 1, 'G/Binaries/Win64/Ed.exe': 1,
     'Engine/Content/x.pak': 1}, 'uevr', 'G/Binaries/Win64/G-Win64-Shipping.exe'],
+  // Ace Combat 7 (Discord 12-06): the 280 MB Ace7Game.exe in the root, its paks in Game/Content/Paks, no Binaries/Win64
+  // program: "it isn't an Unreal or RE Engine game"
+  ['Ace Combat 7', 'uevr', {'Ace7Game.exe': 293905920, 'Game/Content/Paks/Ace7Game-WindowsNoEditor.pak': 1,
+    'Game/Content/Movies/x.usm': 1, 'steam_api64.dll': 1}, 'uevr', 'Ace7Game.exe'],
+  ['Ace Combat 7, no catalog type', null, {'Ace7Game.exe': 293905920, 'Game/Content/Paks/Ace7Game-WindowsNoEditor.pak': 1},
+    'uevr', 'Ace7Game.exe'],
+  // a Unity or other game with a .pak somewhere that isn't <Project>/Content/Paks stays what it was
+  ['a .pak outside Content/Paks', null, {'g.exe': 1, 'data/x.pak': 1, 'g_Data/Plugins/x86_64/openvr_api.dll': 1}, 'openvr', 'g.exe'],
   // Source 2's game/bin/win64 isn't Unreal's Binaries/Win64 (case and no Engine folder)
   ['HL:A layout stays OpenVR', null, {'game/bin/win64/hlvr.exe': 1, 'game/bin/win64/openvr_api.dll': 1}, 'openvr',
     'game/bin/win64/hlvr.exe'],
@@ -204,16 +212,26 @@ for (const [label, hint, spec, exe, obbs] of QUEST) {
   if (!ok) failed += 1;
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${label} -> ${found.method} ${found.exe} ${gotObbs.join(',')}`);
 }
-// Nothing to start VR with: app.log gets what the scan saw (Ace Combat 7 on Discord, Hogwarts Legacy 501 said "it isn't an
-// Unreal or RE Engine game" with nothing to show why). An Unreal program without an Engine folder isn't UEVR's.
+// Nothing to start VR with: app.log gets what the scan saw (Ace Combat 7 on Discord, Hogwarts Legacy said "it isn't an
+// Unreal or RE Engine game" with nothing to show why). A program in a Binaries/Win64 folder with neither an Engine folder
+// nor Unreal's paks isn't UEVR's.
+{
+  const found = await detectGame('', tree({'Game.exe': 300000, 'Tool/Binaries/Win64/Tool.exe': 98000000}), null);
+  const said = scanSummary(found.scan);
+  const ok = !found.method && said.includes('Engine folder no') && said.includes('Unreal paks none') &&
+    said.includes('Unreal programs Tool/Binaries/Win64/Tool.exe') && said.includes('Tool/Binaries/Win64/Tool.exe 93 MB') &&
+    /^\d+ folders/.test(said);
+  if (!ok) failed += 1;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} no method: the scan summary says it (${said})`);
+}
+// ...but with its paks in <Project>/Content/Paks it is Unreal, Engine folder or not (Ace Combat 7, Discord 12-06)
 {
   const found = await detectGame('', tree({'Game.exe': 300000, 'Ace7Game/Binaries/Win64/Ace7Game.exe': 98000000,
     'Ace7Game/Content/Paks/Ace7Game-WindowsNoEditor.pak': 1000}), null);
-  const said = scanSummary(found.scan);
-  const ok = !found.method && said.includes('Engine folder no') && said.includes('Unreal programs Ace7Game/Binaries/Win64/Ace7Game.exe') &&
-    said.includes('Ace7Game/Binaries/Win64/Ace7Game.exe 93 MB') && /^\d+ folders/.test(said);
+  const ok = found.method === 'uevr' && found.exe === 'Ace7Game/Binaries/Win64/Ace7Game.exe' &&
+    scanSummary(found.scan).includes('Unreal paks Ace7Game/Content/Paks');
   if (!ok) failed += 1;
-  console.log(`${ok ? 'ok  ' : 'FAIL'} no method: the scan summary says it (${said})`);
+  console.log(`${ok ? 'ok  ' : 'FAIL'} Unreal paks without an Engine folder: UEVR (${found.method} ${found.exe})`);
 }
 const total = CASES.length + REPORTS.length + 8 + QUEST.length;
 console.log(failed ? `${failed} of ${total} failed` : `${total} cases passed`);

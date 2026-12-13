@@ -892,6 +892,22 @@ async function programOf(root, exe) {
   return {graphics: !unity && api.opengl && !api.direct3d ? 'opengl' : '', ...stubFields(api), stub_check: STUB_CHECK};
 }
 
+/** What Unreal's bootstrap in the game's folder starts: the program and arguments in its RCDATA 201/202 (gv-tool api
+ * boot_exe/boot_args), when that program is there; else null. Ziggy's Cosmic Adventures (546, 553, 559) has
+ * ZiggyGame.exe and ZiggyGame-Win64-Shipping.exe side by side in Ziggy/Binaries/Win64: both stopped at "Failed to open
+ * descriptor file ../../../Ziggy/Ziggy.uproject", and which one its bootstrap starts was a guess by name. */
+export async function unrealBoot(root, exes = []) {
+  const top = exes.filter(exe => !exe.path.includes('/')).sort((a, b) => (a.size || 0) - (b.size || 0)).slice(0, 4);
+  for (const exe of top) {
+    let api = null;
+    try { api = await tool('api', {path: `${root}/${exe.path}`}); } catch { api = null; }
+    const target = (api?.boot_exe || '').replace(/^\.\//, '');
+    if (target && target !== exe.path && FileSystem.exists(`${root}/${target}`))
+      return {from: exe.path, exe: target, args: cleanArgs(api.boot_args || '')};
+  }
+  return null;
+}
+
 function readGameFile(root) {
   try { return JSON.parse(FileSystem.readFile(`${root}/${GAME_FILE}`)); } catch { return null; }
 }
@@ -964,7 +980,18 @@ export async function runInstall(job, game, report) {
   // Not when the bootstrap's own program took its place (Ziggy 546: that one, not detection's Shipping program).
   const launcher = launch && !launchShipping && SHIPPING.test(found.exe || '') && !SHIPPING.test(launch.exe);
   const recipe = found.method === 'mod' ? modRecipe(game) : null;
-  const chosen = picked || gameData(game.k).exe || recipeExe(recipe, found.scan.exes) || (launcher ? found.exe : launch?.exe) || found.exe;
+  let chosen = picked || gameData(game.k).exe || recipeExe(recipe, found.scan.exes) || (launcher ? found.exe : launch?.exe) || found.exe;
+  // Unreal's bootstrap says which program it starts and with what: a choice of its program or of one beside that
+  // program follows it, as the bootstrap would (unrealBoot). Not over the player's own pick of a different program.
+  const boot = ['uevr', 'openvr', 'openxr'].includes(found.method) ? await unrealBoot(root, found.scan.exes) : null;
+  if (boot && chosen && (chosen === boot.from || dirOf(chosen) === dirOf(boot.exe)) && chosen !== boot.exe
+    && (!picked || picked === boot.from || dirOf(picked) === dirOf(boot.exe))) {
+    note(`install ${game.k}: Unreal's bootstrap ${boot.from} starts ${boot.exe}${boot.args ? ` ${boot.args}` : ''}: that instead of ${chosen}`);
+    chosen = boot.exe;
+    if (picked) picked = boot.exe;
+  } else if (boot) {
+    note(`install ${game.k}: Unreal's bootstrap ${boot.from} starts ${boot.exe}${boot.args ? ` ${boot.args}` : ''}`);
+  }
   if (!chosen) throw new Error(`No game program in ${root}`);
   report('vr', 0);
   // Set up for another method before (Roboquest VR went to UEVR, and is native VR): that method's files
@@ -994,7 +1021,9 @@ export async function runInstall(job, game, report) {
   const unwrapped = found.method !== 'quest' ? await unwrapSteamStub(job, game, root, exe, placed, before) : null;
   const record = {key: game.k, name: game.n, exe, picked_exe: picked || undefined, custom_args: customArgs || undefined, method: found.method, source: before?.source || job.source, dir: root,
     steam_dir: chooseSteamDir(found.scan, exe),
-    args: hmdArgFor(found.method, [recipe?.args, launch?.args, unrealVr(found.method, exe, launch?.args || '') && '-vr',
+    // the bootstrap's own arguments come first, as it passes them (unrealBoot)
+    boot: boot ? `${boot.from} -> ${boot.exe}${boot.args ? ` ${boot.args}` : ''}` : undefined,
+    args: hmdArgFor(found.method, [exe === boot?.exe ? boot.args : null, recipe?.args, launch?.args, unrealVr(found.method, exe, launch?.args || '') && '-vr',
       unityVrArg(root, exe, found.method, [recipe?.args, launch?.args].filter(Boolean).join(' '))].filter(Boolean).join(' ')),
     overrides: recipe?.overrides || undefined,
     ...await programOf(root, exe),

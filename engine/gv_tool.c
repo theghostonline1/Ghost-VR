@@ -335,6 +335,58 @@ static off_t pe_offset(const uint8_t *sections, unsigned count, uint32_t rva) {
   return -1;
 }
 
+// Unreal's bootstrap (the small <Game>.exe in a packaged game's folder) names the program it starts and that program's
+// arguments in two RCDATA resources, 201 and 202 (UTF-16 strings, BootstrapPackagedGame). The install follows them as
+// the bootstrap would, instead of guessing by name: Ziggy's Cosmic Adventures (546, 553, 559) has both
+// Ziggy/Binaries/Win64/ZiggyGame.exe and ZiggyGame-Win64-Shipping.exe, and both stopped at "Failed to open descriptor file".
+// Writes the string as UTF-8 with / for \; "" when the program has no such resource.
+static void rcdata_string(int file, const uint8_t *head, uint32_t got, uint32_t pe, uint32_t id, char *out, size_t size) {
+  out[0] = 0;
+  const int wide = read_u16(head + pe + 24) == 0x20b;
+  const unsigned count = read_u16(head + pe + 6), optional = read_u16(head + pe + 20);
+  const uint32_t table = pe + 24 + optional, dirs = pe + 24 + (wide ? 112 : 96);
+  if (dirs + 3 * 8 > got || table + count * 40 > got) return;
+  const uint32_t rva = read_u32(head + dirs + 2 * 8), length = read_u32(head + dirs + 2 * 8 + 4);
+  const off_t base = rva ? pe_offset(head + table, count, rva) : -1;
+  static uint8_t res[1 << 16];
+  const uint32_t want = length < sizeof res ? length : (uint32_t)sizeof res;
+  if (base < 0 || !want || pread(file, res, want, base) != (ssize_t)want) return;
+  // three levels: type, name, language; an entry's offset has the top bit set when it is another directory
+  uint32_t at = 0;
+  const uint32_t path[2] = {10 /* RT_RCDATA */, id};
+  for (int level = 0; level < 3; level++) {
+    if (at + 16 > want) return;
+    const unsigned entries = read_u16(res + at + 12) + read_u16(res + at + 14);
+    uint32_t next = 0;
+    for (unsigned i = 0; i < entries && at + 16 + (i + 1) * 8 <= want; i++) {
+      const uint32_t name = read_u32(res + at + 16 + i * 8), to = read_u32(res + at + 16 + i * 8 + 4);
+      if (level < 2 && (name & 0x80000000u || name != path[level])) continue;
+      next = to;
+      break;
+    }
+    if (!next) return;
+    if (level < 2) {
+      if (!(next & 0x80000000u)) return;
+      at = next & 0x7fffffffu;
+    } else {
+      if (next & 0x80000000u || next + 8 > want) return;
+      const uint32_t data = read_u32(res + next), bytes = read_u32(res + next + 4);
+      const off_t where = pe_offset(head + table, count, data);
+      uint8_t text[1024];
+      const uint32_t n = bytes < sizeof text ? bytes : (uint32_t)sizeof text;
+      if (where < 0 || pread(file, text, n, where) != (ssize_t)n) return;
+      size_t o = 0;
+      for (uint32_t k = 0; k + 1 < n && o + 1 < size; k += 2) {
+        const unsigned c = text[k] | text[k + 1] << 8;
+        if (!c) break;
+        out[o++] = c == '\\' ? '/' : (c < 0x20 || c > 0x7e || c == '"') ? '?' : (char)c;
+      }
+      out[o] = 0;
+      return;
+    }
+  }
+}
+
 static int do_api(void) {
   const int file = open(arg("path"), O_RDONLY);
   if (file < 0) return fail("api: %s: %s", arg("path"), strerror(errno));
@@ -422,11 +474,14 @@ static int do_api(void) {
       at += n - (ssize_t)keep;
     }
   }
+  static char boot_exe[512], boot_args[512];
+  rcdata_string(file, head, (uint32_t)got, pe, 201, boot_exe, sizeof boot_exe);
+  rcdata_string(file, head, (uint32_t)got, pe, 202, boot_args, sizeof boot_args);
   close(file);
-  say("ok {\"opengl\":%s,\"direct3d\":%s,\"openvr\":%s,\"openxr\":%s,\"openxr_built_in\":%s,\"steamstub\":%s,\"bind\":%s,\"stub\":\"%s\",\"stub_appid\":%u,\"stub_flags\":%u,\"machine\":%u}",
+  say("ok {\"opengl\":%s,\"direct3d\":%s,\"openvr\":%s,\"openxr\":%s,\"openxr_built_in\":%s,\"steamstub\":%s,\"bind\":%s,\"stub\":\"%s\",\"stub_appid\":%u,\"stub_flags\":%u,\"machine\":%u,\"boot_exe\":\"%s\",\"boot_args\":\"%s\"}",
       opengl ? "true" : "false", direct3d ? "true" : "false", openvr ? "true" : "false", openxr ? "true" : "false",
       xr_built_in ? "true" : "false", steamstub ? "true" : "false", bind >= 0 ? "true" : "false",
-      stub, stub_appid, stub_flags, read_u16(head + pe + 4));
+      stub, stub_appid, stub_flags, read_u16(head + pe + 4), boot_exe, boot_args);
   return 0;
 }
 

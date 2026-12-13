@@ -1,0 +1,110 @@
+diff --git a/native/pw_wine_library.c b/native/pw_wine_library.c
+index b461285..1ca8042 100644
+--- a/native/pw_wine_library.c
++++ b/native/pw_wine_library.c
+@@ -133,7 +133,7 @@ static int scan(PwWineLibrary *library, const char *directory)
+     if (scan_readdir(library, directory) == 0) return 0;
+     library->scan_error = errno;
+ #ifndef __linux__
+-    library->count = 0;
++    library->count = pw_wine_library_first ? 1 : 0;   /* the first one stays (pw_wine_library_load) */
+     if (scan_getdents(library, directory) == 0) return 0;
+ #endif
+     return -1;
+@@ -144,6 +144,8 @@ static int by_file(const void *a, const void *b)
+     return strcmp(((const PwWineLibraryEntry *)a)->file, ((const PwWineLibraryEntry *)b)->file);
+ }
+ 
++const char *pw_wine_library_first;
++
+ int pw_wine_library_load(PwWineLibrary *library, const char *root)
+ {
+     static uint8_t text[PW_APP_PROFILE_MAX_BYTES + 1];
+@@ -154,6 +156,8 @@ int pw_wine_library_load(PwWineLibrary *library, const char *root)
+     memset(library, 0, sizeof(*library));
+     if (snprintf(directory, sizeof(directory), "%s/profiles", root) >= (int)sizeof(directory))
+         return PW_ERR_LIMIT;
++    if (pw_wine_library_first)
++        add_name(pw_wine_library_first, strlen(pw_wine_library_first), library);
+     /* An index says exactly what is offered; without one the directory is
+      * listed. */
+     (void)snprintf(path, sizeof(path), "%s/profiles.lst", directory);  /* always fits */
+diff --git a/native/pw_wine_library.h b/native/pw_wine_library.h
+index b47ab9a..079bdd8 100644
+--- a/native/pw_wine_library.h
++++ b/native/pw_wine_library.h
+@@ -41,6 +41,10 @@ typedef struct PwWineLibrary {
+  * (their entries say why); PW_ERR_NOT_FOUND when neither the directory nor
+  * its index can be read. */
+ int pw_wine_library_load(PwWineLibrary *library, const char *root);
++/* A profile file (<name>.profile) read first, so it is in the library however many others there are: a Ghost VR
++ * tile's own. Without it a tile past the 32nd profile in the folder found no game and opened the desktop
++ * (Hotel Elera 563: entries=32, "tile profile=fake79032 game=0"). NULL: none. */
++extern const char *pw_wine_library_first;
+ /* The valid profile whose [application] id is id, or NULL. */
+ const PwGameProfile *pw_wine_library_find(const PwWineLibrary *library, const char *id);
+ /* A profile's input: its preset from <root>/input, then its own lines. A
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 330dab2..6321738 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2712,6 +2712,12 @@ static int open_library(void)
+      * only after open_library as for other titles. */
+     (void)pw_title_sandbox_find(title_id, sandbox_probe, NULL, sandbox_app0, sizeof(sandbox_app0));
+     tile_setup();
++    {
++        /* the tile's own profile is read whatever the library's size (563) */
++        static char own[PW_WINE_LIBRARY_NAME];
++        if (entry.profile[0] && snprintf(own, sizeof(own), "%s.profile", entry.profile) < (int)sizeof(own))
++            pw_wine_library_first = own;
++    }
+ #endif
+     status = per_game_mode ? PW_OK : pw_wine_library_load(&library, library_root);
+     if (status != PW_OK && per_game_mode) {
+diff --git a/tests/test_pw_wine_library.c b/tests/test_pw_wine_library.c
+index a871bbc..5d60362 100644
+--- a/tests/test_pw_wine_library.c
++++ b/tests/test_pw_wine_library.c
+@@ -165,9 +165,42 @@ static void test_dirents(void)
+     assert(pw_wine_library_dirents(buffer, 16, NULL, NULL) == -1);
+ }
+ 
++/* A tile's own profile is in the library however many others the folder holds (Hotel Elera 563: the 33rd). */
++static void test_first(void)
++{
++    char directory[128], name[64], text[512];
++    PwWineLibrary library;
++    int found = 0;
++
++    snprintf(root, sizeof(root), "/tmp/pw-library-XXXXXX");
++    assert(mkdtemp(root));
++    snprintf(directory, sizeof(directory), "%s/profiles", root);
++    assert(!mkdir(directory, 0755));
++    for (int i = 0; i < PW_WINE_LIBRARY_MAX + 8; i++) {
++        snprintf(name, sizeof(name), "profiles/g%02d.profile", i);
++        snprintf(text, sizeof(text), "[application]\nid = g%02d\nname = G\nexecutable = C:\\G\\G.EXE\n"
++                 "working_directory = C:\\G\nprefix = default\nruntime = wine-wow64\narchitecture = pe32\n"
++                 "graphics = gdi\n", i);
++        write_file(name, text);
++    }
++    {
++        /* an index of the first 32, so the order is fixed: g39 is past the library's size */
++        char index[PW_WINE_LIBRARY_MAX * 16 + 1] = "";
++        for (int i = 0; i < PW_WINE_LIBRARY_MAX; i++)
++            snprintf(index + strlen(index), sizeof(index) - strlen(index), "g%02d.profile\n", i);
++        write_file("profiles/profiles.lst", index);
++    }
++    pw_wine_library_first = "g39.profile";
++    assert(pw_wine_library_load(&library, root) == PW_OK && library.count == PW_WINE_LIBRARY_MAX);
++    for (uint32_t i = 0; i < library.count; i++) found |= !strcmp(library.entries[i].file, "g39.profile");
++    assert(found && pw_wine_library_find(&library, "g39"));
++    pw_wine_library_first = NULL;
++}
++
+ int main(void)
+ {
+     test_load();
++    test_first();
+     test_dirents();
+     printf("wine library passed: scanned and indexed profiles, refused entries, sorted order, "
+            "presets under profile lines, size limits, FreeBSD directory records\n");

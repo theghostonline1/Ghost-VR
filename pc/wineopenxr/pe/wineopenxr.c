@@ -287,7 +287,11 @@ DECLARE_NATIVE(xrBeginFrame)
 DECLARE_NATIVE(xrEndFrame)
 DECLARE_NATIVE(xrRequestDisplayRefreshRateFB)
 
-#define P(x) ((UINT64)(ULONG_PTR)(x))
+#define P(x) ((UINT64)(ULONG_PTR)(x))   /* a pointer */
+/* An OpenXR or Vulkan non-dispatchable handle: 64 bits in a 32-bit program too (XR_DEFINE_HANDLE is a uint64_t
+ * there), so it must not pass through ULONG_PTR, which cut PS5XR's handles to 32 bits (xrCreateSession
+ * XR_ERROR_HANDLE_INVALID in every 32-bit game, 554 558 562). */
+#define H(x) ((UINT64)(x))
 
 #ifdef _WIN64
 /* -- generic trampolines --------------------------------------------------------- */
@@ -620,7 +624,7 @@ static XrResult adapter_luid(LUID *luid)
 static void native_requirements(XrInstance instance, XrSystemId system)
 {
     XrGraphicsRequirementsVulkan2KHR req = {XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN2_KHR};
-    forward(NATIVE(xrGetVulkanGraphicsRequirements2KHR), P(instance), system, P(&req), 0, 0, 0, 0, 0);
+    forward(NATIVE(xrGetVulkanGraphicsRequirements2KHR), H(instance), system, P(&req), 0, 0, 0, 0, 0);
 }
 
 static XrResult XRAPI_CALL w_GetD3D11GraphicsRequirementsKHR(XrInstance instance, XrSystemId system,
@@ -664,7 +668,7 @@ static XrResult XRAPI_CALL w_GetVulkanGraphicsRequirements2KHR(XrInstance instan
     XrResult r;
     if (!req)
         return XR_ERROR_VALIDATION_FAILURE;
-    r = forward(NATIVE(xrGetVulkanGraphicsRequirements2KHR), P(instance), system, P(&native), 0, 0, 0, 0, 0);
+    r = forward(NATIVE(xrGetVulkanGraphicsRequirements2KHR), H(instance), system, P(&native), 0, 0, 0, 0, 0);
     if (XR_SUCCEEDED(r)) {
         req->minApiVersionSupported = native.minApiVersionSupported;
         req->maxApiVersionSupported = native.maxApiVersionSupported;
@@ -869,7 +873,7 @@ static XrResult XRAPI_CALL w_CreateSession(XrInstance instance, const XrSessionC
     binding.instance = (VkInstance)(ULONG_PTR)unwrap.native[0];
     binding.physicalDevice = (VkPhysicalDevice)(ULONG_PTR)unwrap.native[1];
     binding.device = (VkDevice)(ULONG_PTR)unwrap.native[2];
-    loader.instance = P(instance);
+    loader.instance = H(instance);
     ucall(WXR_VK_LOADER, &loader);
     wlog("xrCreateSession %s: vk instance %p->%p physical %p->%p device %p->%p queue family %u index %u loader %u",
          s->type == TYPE_D3D12 ? "D3D12" : s->type == TYPE_VULKAN ? "Vulkan" : "D3D11", vk_instance, binding.instance, vk_physical,
@@ -888,7 +892,7 @@ static XrResult XRAPI_CALL w_CreateSession(XrInstance instance, const XrSessionC
     ours = *info;
     ours.next = &binding;
     queue_lock(s, TRUE);
-    r = forward(NATIVE(xrCreateSession), P(instance), P(&ours), P(out), 0, 0, 0, 0, 0);
+    r = forward(NATIVE(xrCreateSession), H(instance), P(&ours), P(out), 0, 0, 0, 0, 0);
     queue_unlock(s);
     wlog("xrCreateSession -> %d", r);
     if (XR_FAILED(r)) {
@@ -908,7 +912,7 @@ static XrResult XRAPI_CALL w_DestroySession(XrSession h)
     session *s = session_of(h), **link;
     XrResult r;
     queue_lock(s, TRUE);
-    r = forward(NATIVE(xrDestroySession), P(h), 0, 0, 0, 0, 0, 0, 0);
+    r = forward(NATIVE(xrDestroySession), H(h), 0, 0, 0, 0, 0, 0, 0);
     queue_unlock(s);
     if (s) {
         EnterCriticalSection(&lock);
@@ -934,11 +938,11 @@ static XrResult XRAPI_CALL w_EnumerateSwapchainFormats(XrSession h, uint32_t cap
     XrResult r;
     if (!count)
         return XR_ERROR_VALIDATION_FAILURE;
-    r = forward(NATIVE(xrEnumerateSwapchainFormats), P(h), 0, P(&n), 0, 0, 0, 0, 0);
+    r = forward(NATIVE(xrEnumerateSwapchainFormats), H(h), 0, P(&n), 0, 0, 0, 0, 0);
     if (XR_FAILED(r))
         return r;
     native = calloc(n ? n : 1, sizeof *native);
-    r = forward(NATIVE(xrEnumerateSwapchainFormats), P(h), n, P(&n), P(native), 0, 0, 0, 0);
+    r = forward(NATIVE(xrEnumerateSwapchainFormats), H(h), n, P(&n), P(native), 0, 0, 0, 0);
     if (XR_SUCCEEDED(r) && s && s->type == TYPE_VULKAN)
         for (uint32_t i = 0; i < n; i++) {
             if (cap && o < cap) out[o] = native[i];
@@ -986,7 +990,7 @@ static XrResult XRAPI_CALL w_CreateSwapchain(XrSession h, const XrSwapchainCreat
         ours.usageFlags |= XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT;
     }
     queue_lock(s, FALSE); /* PS5XR records the images' first layout on the queue */
-    r = forward(NATIVE(xrCreateSwapchain), P(h), P(&ours), P(out), 0, 0, 0, 0, 0);
+    r = forward(NATIVE(xrCreateSwapchain), H(h), P(&ours), P(out), 0, 0, 0, 0, 0);
     queue_unlock(s);
     wlog("xrCreateSwapchain %ux%u x%u fmt %d samples %u mips %u usage %#llx -> %d", info->width, info->height,
          info->arraySize, (int)info->format, info->sampleCount, info->mipCount,
@@ -1062,7 +1066,7 @@ static XrResult wrap_images(swapchain *c)
     session *s = c->s;
     XrSwapchainImageVulkanKHR vk[IMAGES_MAX];
     uint32_t n = 0;
-    XrResult r = forward(NATIVE(xrEnumerateSwapchainImages), P(c->handle), 0, P(&n), 0, 0, 0, 0, 0);
+    XrResult r = forward(NATIVE(xrEnumerateSwapchainImages), H(c->handle), 0, P(&n), 0, 0, 0, 0, 0);
     if (XR_FAILED(r))
         return r;
     if (n > IMAGES_MAX)
@@ -1071,7 +1075,7 @@ static XrResult wrap_images(swapchain *c)
         vk[i].type = XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR;
         vk[i].next = NULL;
     }
-    r = forward(NATIVE(xrEnumerateSwapchainImages), P(c->handle), n, P(&n), P(vk), 0, 0, 0, 0);
+    r = forward(NATIVE(xrEnumerateSwapchainImages), H(c->handle), n, P(&n), P(vk), 0, 0, 0, 0);
     if (XR_FAILED(r))
         return r;
     for (uint32_t i = 0; i < n; i++)
@@ -1118,7 +1122,7 @@ static XrResult wrap_images(swapchain *c)
         if (c->info.usageFlags & XR_SWAPCHAIN_USAGE_UNORDERED_ACCESS_BIT)
             desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         for (uint32_t i = 0; i < n; i++) {
-            HRESULT hr = ext->lpVtbl->CreateResourceFromBorrowedHandle(ext, &desc, P(c->vk[i]), &c->d3d12[i].texture);
+            HRESULT hr = ext->lpVtbl->CreateResourceFromBorrowedHandle(ext, &desc, H(c->vk[i]), &c->d3d12[i].texture);
             c->d3d12[i].type = XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR;
             if (FAILED(hr)) {
                 wlog("CreateResourceFromBorrowedHandle failed %#lx", hr);
@@ -1208,7 +1212,7 @@ static XrResult XRAPI_CALL w_AcquireSwapchainImage(XrSwapchain h, const XrSwapch
     if (c->held >= c->count && c->count)
         return XR_ERROR_CALL_ORDER_INVALID;
     queue_lock(c->s, FALSE);
-    r = forward(NATIVE(xrAcquireSwapchainImage), P(h), P(info), P(index), 0, 0, 0, 0, 0);
+    r = forward(NATIVE(xrAcquireSwapchainImage), H(h), P(info), P(index), 0, 0, 0, 0, 0);
     if (XR_SUCCEEDED(r) && *index < c->count && !c->acquired[*index]) {
         if (c->s->type == TYPE_D3D12)
             submit(c->s, c->cmd_acquire[*index]);
@@ -1224,7 +1228,7 @@ static XrResult XRAPI_CALL w_AcquireSwapchainImage(XrSwapchain h, const XrSwapch
 
 static XrResult XRAPI_CALL w_WaitSwapchainImage(XrSwapchain h, const XrSwapchainImageWaitInfo *info)
 {
-    return forward(NATIVE(xrWaitSwapchainImage), P(h), P(info), 0, 0, 0, 0, 0, 0);
+    return forward(NATIVE(xrWaitSwapchainImage), H(h), P(info), 0, 0, 0, 0, 0, 0);
 }
 
 static XrResult XRAPI_CALL w_ReleaseSwapchainImage(XrSwapchain h, const XrSwapchainImageReleaseInfo *info)
@@ -1242,7 +1246,7 @@ static XrResult XRAPI_CALL w_ReleaseSwapchainImage(XrSwapchain h, const XrSwapch
     queue_lock(c->s, TRUE);
     if (c->s->type == TYPE_D3D12)
         submit(c->s, c->cmd_release[index]);
-    r = forward(NATIVE(xrReleaseSwapchainImage), P(h), P(info), 0, 0, 0, 0, 0, 0);
+    r = forward(NATIVE(xrReleaseSwapchainImage), H(h), P(info), 0, 0, 0, 0, 0, 0);
     if (XR_SUCCEEDED(r)) {
         c->acquired[index] = FALSE;
         c->first = (c->first + 1) % c->count;
@@ -1273,7 +1277,7 @@ static XrResult XRAPI_CALL w_DestroySwapchain(XrSwapchain h)
         }
     }
     queue_lock(c ? c->s : NULL, TRUE);
-    r = forward(NATIVE(xrDestroySwapchain), P(h), 0, 0, 0, 0, 0, 0, 0);
+    r = forward(NATIVE(xrDestroySwapchain), H(h), 0, 0, 0, 0, 0, 0, 0);
     queue_unlock(c ? c->s : NULL);
     free(c);
     return r;
@@ -1285,7 +1289,7 @@ static XrResult XRAPI_CALL w_BeginFrame(XrSession h, const XrFrameBeginInfo *inf
     session *s = session_of(h);
     XrResult r;
     queue_lock(s, FALSE);
-    r = forward(NATIVE(xrBeginFrame), P(h), P(info), 0, 0, 0, 0, 0, 0);
+    r = forward(NATIVE(xrBeginFrame), H(h), P(info), 0, 0, 0, 0, 0, 0);
     queue_unlock(s);
     return r;
 }
@@ -1296,7 +1300,7 @@ static XrResult XRAPI_CALL w_EndFrame(XrSession h, const XrFrameEndInfo *info)
     session *s = session_of(h);
     XrResult r;
     queue_lock(s, FALSE);
-    r = forward(NATIVE(xrEndFrame), P(h), P(info), 0, 0, 0, 0, 0, 0);
+    r = forward(NATIVE(xrEndFrame), H(h), P(info), 0, 0, 0, 0, 0, 0);
     queue_unlock(s);
     if (InterlockedIncrement(&frames) % 900 == 1 || XR_FAILED(r))
         wlog("xrEndFrame #%ld layers %u -> %d", frames, info ? info->layerCount : 0, r);
@@ -1307,7 +1311,7 @@ static XrResult XRAPI_CALL w_EndFrame(XrSession h, const XrFrameEndInfo *info)
  * found under the spec's name, or the request arrives as garbage. */
 static XrResult XRAPI_CALL w_RequestDisplayRefreshRateFB(XrSession h, float rate)
 {
-    struct wxr_call_hf p = {NATIVE(xrRequestDisplayRefreshRateFB), P(h), rate, 0, 0};
+    struct wxr_call_hf p = {NATIVE(xrRequestDisplayRefreshRateFB), H(h), rate, 0, 0};
     if (!p.fn)
         return XR_ERROR_FUNCTION_UNSUPPORTED;
     ucall(WXR_CALL_HF, &p);

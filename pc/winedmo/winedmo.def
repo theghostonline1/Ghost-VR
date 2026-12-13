@@ -1,0 +1,10 @@
+LIBRARY winedmo.dll
+EXPORTS
+    winedmo_demuxer_check
+    winedmo_demuxer_create
+    winedmo_demuxer_destroy
+    winedmo_demuxer_read
+    winedmo_demuxer_seek
+    winedmo_demuxer_stream_lang
+    winedmo_demuxer_stream_name
+    winedmo_demuxer_stream_type

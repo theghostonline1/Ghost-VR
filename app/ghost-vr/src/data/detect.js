@@ -47,7 +47,7 @@ const parent = path => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')
 /** Walks the folder breadth first; `pause` lets a long walk give the interface a turn. `realvr` is
  * the rules of a R.E.A.L. VR build on the console (realVrRules), when there is one. */
 export async function scanFolder(root, list, pause = null, realvr = null) {
-  const scan = {openvr: [], openxr: [], steam: [], rechunk: null, shipping: [], engine: false, realvr: null, steamvrActions: false, unityOpenVr: false,
+  const scan = {openvr: [], openxr: [], steam: [], rechunk: null, shipping: [], engine: false, paks: null, realvr: null, steamvrActions: false, unityOpenVr: false,
     realvrGame: null, exes: [], eac: false, apks: [], obbs: [], viveport: null, walked: 0, cut: false, deep: false};
   const queue = [{dir: '', depth: 0}];
   let walked = 0;
@@ -88,6 +88,8 @@ export async function scanFolder(root, list, pause = null, realvr = null) {
       // Viveport's DRM: its SDK's licence library beside a game (PLAN M9, research/08-viveport.md).
       else if (file === 'viveport_api64.dll' || file === 'viveport_api.dll') scan.viveport = scan.viveport ?? dir;
       else if (file === 're_chunk_000.pak') scan.rechunk = scan.rechunk ?? dir;
+      // Unreal's packed content, <Project>/Content/Paks: the sign of an Unreal game whatever its program is called
+      else if (/\.(pak|utoc)$/.test(file) && PAKS_DIR.test(dir)) scan.paks = scan.paks ?? dir;
       else if (REAL_VR_FILE.test(name)) scan.realvr = scan.realvr ?? dir;
       else if (file.endsWith('.apk')) scan.apks.push({path, dir, size: entry.size || 0});
       else if (file.endsWith('.obb')) scan.obbs.push({path, dir, size: entry.size || 0});
@@ -106,6 +108,16 @@ export async function scanFolder(root, list, pause = null, realvr = null) {
   }
   scan.walked = walked;
   scan.cut = queue.length > 0;
+  // An Unreal game whose program sits in its folder, not in <Project>/Binaries/Win64, under its own name: Ace Combat 7's
+  // 280 MB Ace7Game.exe beside Game/Content/Paks (Discord 12-06, "No VR files in /data/ghostvr/pc/steam-502500, and it
+  // isn't an Unreal or RE Engine game"). The program is the biggest one at or above the project folder.
+  if (!scan.shipping.length && scan.paks) {
+    const home = parent(parent(parent(scan.paks)));
+    const above = scan.exes.filter(exe => !HELPER_EXE.test(exe.path.slice(exe.path.lastIndexOf('/') + 1))
+      && (home === '' ? !exe.dir : exe.dir === home || home.startsWith(`${exe.dir}/`) || (!exe.dir && !home)));
+    const biggest = [...above].sort((a, b) => (b.size || 0) - (a.size || 0))[0];
+    if (biggest) scan.shipping.push(biggest.path);
+  }
   return scan;
 }
 
@@ -117,6 +129,7 @@ export function scanSummary(scan) {
     .map(exe => `${exe.path} ${mb(exe.size)}`);
   return [`${scan.walked} folders${scan.cut ? ` (stopped at ${MAX_DIRS})` : ''}${scan.deep ? ` (some deeper than ${MAX_DEPTH} left out)` : ''}`,
     `Engine folder ${scan.engine ? 'yes' : 'no'}`,
+    `Unreal paks ${scan.paks || 'none'}`,
     `Unreal programs ${scan.shipping.length ? scan.shipping.slice(0, 3).join(', ') : 'none'}`,
     `programs ${exes.length ? exes.join(', ') : 'none'}`,
     ...(scan.openvr.length ? [`openvr_api.dll in ${scan.openvr.slice(0, 3).join(', ')}`] : []),
@@ -124,6 +137,7 @@ export function scanSummary(scan) {
     ...(scan.apks.length ? [`${scan.apks.length} APK`] : [])].join('; ');
 }
 
+const PAKS_DIR = /(^|\/)[^/]+\/Content\/Paks(\/|$)/i;
 const inPlugin = dir => /(^|\/)Engine\/Binaries\/ThirdParty(\/|$)/i.test(dir);
 
 /** The methods the files allow, strongest evidence first. */
@@ -136,7 +150,7 @@ export function methodsIn(scan) {
   else if (scan.openvr.length) weak.push('openvr');
   if (scan.openxr.some(dir => !inPlugin(dir))) strong.push('openxr');
   else if (scan.openxr.length) weak.push('openxr');
-  if (scan.shipping.length && scan.engine) strong.push('uevr');
+  if (scan.shipping.length && (scan.engine || scan.paks)) strong.push('uevr');
   // An APK is a Quest game, unless the folder is a Windows game that carries one (a companion app).
   if (scan.apks.length && !scan.exes.length && !scan.shipping.length) strong.push('quest');
   return {strong, weak};

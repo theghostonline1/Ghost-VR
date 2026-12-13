@@ -203,6 +203,10 @@ function unityLog(entryIni) {
   if (company && product) {
     const named = tail(`${low}/${company}/${product}/Player.log`, 512 * 1024);
     if (named) return named;
+    // Unity 2017.2 to 2017.4 wrote output_log.txt there, before it was named Player.log (Duck Season 555, Unity
+    // 2017.4: its frames stopped after one WaitGetPoses and the report had no Unity log at all)
+    const older = tail(`${low}/${company}/${product}/output_log.txt`, 512 * 1024);
+    if (older) return older;
   }
   // Unity before 2018 writes <exe>_Data/output_log.txt beside the program instead (Koikatsu 379, Unity 5.6: its 42 KB
   // KoikatuVR_Data/output_log.txt was in the folder and the report sent none)
@@ -212,11 +216,31 @@ function unityLog(entryIni) {
   const own = text => !/Z:\//.test(text.slice(0, 4096)) || text.slice(0, 4096).includes(`Z:${dir}/`);
   for (const company of list(low)) {
     for (const game of list(`${low}/${company.name}`)) {
-      const text = tail(`${low}/${company.name}/${game.name}/Player.log`, 512 * 1024);
-      if (text && own(text)) return text;
+      for (const name of ['Player.log', 'output_log.txt']) {
+        const text = tail(`${low}/${company.name}/${game.name}/${name}`, 512 * 1024);
+        if (text && own(text)) return text;
+      }
     }
   }
   return null;
+}
+
+/** Unity's own record of a crash: its crash handler names the folder in Player.log ("see the latest crash report
+ * generated in: * C:/users/prospero/AppData/Local/Temp/<company>/<product>/Crashes") and writes error.log there with
+ * the exception's code and address. Player.log alone has only "Crash!!!" and frames without names (Blade and
+ * Sorcery 560/564, crashed loading a level). The newest crash folder's error.log, or null. */
+function unityCrash(entryIni, playerLog) {
+  const profile = /^profile = (.+)$/m.exec(entryIni || '')?.[1]?.trim();
+  const m = /crash report generated in:\s*\*?\s*C:\/users\/prospero\/([^\r\n]+?)\s*$/im.exec(playerLog);
+  if (!profile || !m) return null;
+  const root = `${PREFIXES}/${profile}/drive_c/users/prospero/${m[1].replace(/\\/g, '/').replace(/\/$/, '')}`;
+  let newest = null;
+  for (const entry of list(root)) {
+    if (entry.isDirectory && (!newest || (entry.modified || 0) > (newest.modified || 0))) newest = entry;
+  }
+  if (!newest) return null;
+  const text = tail(`${root}/${newest.name}/error.log`, 64 * 1024);
+  return text ? `--- ${newest.name}/error.log\n${text}` : null;
 }
 
 /** TGOVR's log from this game's newest launch, up to the next PS VR game's (a player often tries
@@ -474,7 +498,17 @@ function pcLogs(entry) {
     if (record) add('install.json', `${record}/ghostvr.json`, 64 * 1024);
     const deep = exeDir !== dir && exeDir.startsWith(`${dir}/`);
     const files = [...listing(dir), ...(deep ? listing(exeDir, 0, `${exeDir.slice(dir.length + 1)}/`) : [])];
+    // An Unreal game's packed content, which files.txt stops above: Ziggy 553/559 ended on "Failed to open
+    // descriptor file ../../../Ziggy/Ziggy.uproject" with both its programs, said nothing else, and a shipped game
+    // reads its .uproject from the paks in <Project>/Content/Paks
+    for (const project of list(dir).filter(entry => entry.isDirectory && entry.name !== 'Engine')) {
+      const paks = `${dir}/${project.name}/Content/Paks`;
+      if (list(paks).length) files.push(...listing(paks, 1, `${project.name}/Content/Paks/`));
+    }
     if (files.length) logs['files.txt'] = files.join('\n');
+    // The files a packaged Unreal game ships outside its paks, as its build listed them (Ziggy 553/559)
+    const manifest = list(dir).find(entry => !entry.isDirectory && /^Manifest_NonUFSFiles_\w+\.txt$/i.test(entry.name));
+    if (manifest) add('unreal-manifest.txt', `${dir}/${manifest.name}`, 32 * 1024);
     // A Unity game's VR plugins and the XR subsystems it registers: Paper Beast and Until You Fall (reports 282,
     // 283) started without VR, opened neither OpenVR nor OpenXR and said nothing why; files.txt stops two levels
     // down, above <Game>_Data/Plugins and UnitySubsystems.
@@ -601,6 +635,8 @@ export function collectLogs(game, failed) {
   if (entry) logs['entry.ini'] = entry;
   const unity = unityLog(entry);
   if (unity) logs['Player.log'] = unity;
+  const unityCrashed = unity && unityCrash(entry, unity);
+  if (unityCrashed) logs['unity-crash.txt'] = unityCrashed;
   Object.assign(logs, pcLogs(entry));
   const kernel = kernelCrash([tile]);
   if (kernel) logs['kernel.txt'] = kernel;
@@ -624,6 +660,8 @@ export const LOG_ABOUT = {
   'agent.log': 'TGOVR’s log of the game’s run: what it asked of PS VR and what it got.',
   'session.log': 'The game’s run on Wine and the VR runtime, with Wine’s errors.',
   'Player.log': 'The game’s own Unity log.',
+  'unity-crash.txt': 'Unity’s own record of a crash: the exception and where it happened.',
+  'unreal-manifest.txt': 'The files a packaged Unreal game ships outside its packed content, as its build listed them.',
   'context.txt': 'App version, firmware and which game. Always sent.',
   'entry.ini': 'How the game’s tile starts it.',
   'files.txt': 'The names and sizes of the files in the game’s folder.',
