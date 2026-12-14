@@ -120,6 +120,11 @@ fi
 if ! grep -q DominantHandFile refs/OpenComposite/OpenOVR/Reimpl/BaseInput.h; then
     git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0011-dominant-hand.patch"
 fi
+# 0012: a loading screen between the mailbox's hlvr/interstitials begin_loading and end_loading (SteamVR draws one there,
+# the game sends no picture of its own: the headset went black on every HL:A level load)
+if [ ! -f refs/OpenComposite/OpenOVR/Misc/gv_loading_screen.h ]; then
+    git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0012-loading-screen.patch"
+fi
 
 # The Wine runtime of Playden's kit 0.12 (prospero-win f729534, github.com/leolobato/prospero-win):
 # v0.2.0's plus the memory fixes a game this size needs (patches 0603 and 0982). Its lib/ and share/ only.
