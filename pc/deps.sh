@@ -114,6 +114,12 @@ fi
 if ! grep -q "xchg %ecx, 4(%esp)" refs/OpenComposite/OpenOVR/Misc/msvc_aggregate_returns.cpp; then
     git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0010-i386.patch"
 fi
+# 0011: SetDominantHand swaps the bindings' left- and right-hand inputs for games whose manifest says
+# supports_dominant_hand_setting (HL:A left-handed: the gun was in the left hand, its trigger still on the right). The hand
+# is kept per manifest in %LOCALAPPDATA%\OpenComposite and used at the next manifest load (the next start of the game)
+if ! grep -q DominantHandFile refs/OpenComposite/OpenOVR/Reimpl/BaseInput.h; then
+    git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0011-dominant-hand.patch"
+fi
 
 # The Wine runtime of Playden's kit 0.12 (prospero-win f729534, github.com/leolobato/prospero-win):
 # v0.2.0's plus the memory fixes a game this size needs (patches 0603 and 0982). Its lib/ and share/ only.
