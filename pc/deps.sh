@@ -125,6 +125,11 @@ fi
 if [ ! -f refs/OpenComposite/OpenOVR/Misc/gv_loading_screen.h ]; then
     git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0012-loading-screen.patch"
 fi
+# 0013: on that loading screen and at start-up, HL:A's City 17 hologram from the game's own map_hologram_steamvr model,
+# with a LOADING title behind it, as SteamVR shows it
+if [ ! -f refs/OpenComposite/OpenOVR/Misc/gv_hologram.h ]; then
+    git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0013-hologram.patch"
+fi
 
 # The Wine runtime of Playden's kit 0.12 (prospero-win f729534, github.com/leolobato/prospero-win):
 # v0.2.0's plus the memory fixes a game this size needs (patches 0603 and 0982). Its lib/ and share/ only.
