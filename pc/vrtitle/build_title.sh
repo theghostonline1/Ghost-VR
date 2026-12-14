@@ -44,6 +44,8 @@ else
     git -C "$root" apply "$here/patches/0008-steam-interfaces.patch"
     # a tile's own profile is read whatever the library's size: past 32 games it opened the desktop (Hotel Elera 563)
     git -C "$root" apply "$here/patches/0009-tile-profile-first.patch"
+    # entry.ini steam_net = on keeps the emulator's networking: Source 2's local socket pair (Half-Life: Alyx)
+    git -C "$root" apply "$here/patches/0010-steam-net.patch"
 fi
 foundation=$pcvr/refs/boilerplate-9c0b994
 export PS5_PAYLOAD_SDK=$pcvr/refs/sdk/ps5-payload-sdk

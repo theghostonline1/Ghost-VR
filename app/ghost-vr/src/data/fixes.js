@@ -19,7 +19,7 @@ const S = 'string', N = 'number', B = 'boolean', LIST = [S];
 const PART = {repo: S, asset: S, from: S, tag: S, files: LIST, keep: LIST};
 const RELEASE = {repo: S, asset: S, tag: S};
 const SCHEMA = {
-  gamedata: {profile: S, exe: S, launcher: S, runtime: S, args: S, graphics: S, steam_dir: S, dlc_prefix: S,
+  gamedata: {profile: S, exe: S, launcher: S, runtime: S, args: S, graphics: S, steam_dir: S, dlc_prefix: S, steam_net: S,
     overrides: S, env: LIST, settings: LIST, opencomposite: LIST, addon: {dir: S, mark: S, name: S, kit: S}, tgovr: S},
   modrecipes: {game: S, mod: S, by: S, page: S, exe: S, args: S, overrides: S, vr: S, checked: S, parts: [PART]},
   uevrpacks: {archive: S, backend: RELEASE, profile: RELEASE},

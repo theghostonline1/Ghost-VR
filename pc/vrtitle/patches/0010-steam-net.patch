@@ -1,0 +1,40 @@
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 6321738..a8be775 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1480,6 +1480,10 @@ static struct {
+     /* Steam online (G3): [game] steam = online, and the [helper] that starts Ghost VR's Steam host beside the game
+      * (the app writes both, app/ghost-vr/src/data/entry.js withSteamOnline). */
+     char steam[16], helper_program[PW_GAME_HELPER_PATH_CAPACITY], helper_ready[PW_GAME_HELPER_PATH_CAPACITY], helper_wait[8];
++    /* [game] steam_net = on: the offline emulator keeps its networking (gamedata.json steam_net). Source 2 games
++     * (Half-Life: Alyx) talk to their own local server over an ISteamNetworkingSockets socket pair, and gbe_fork's
++     * disable_networking=1 drops every message, even one to itself (Networking::sendTo returns before local_send). */
++    char steam_net[8];
+ } entry;
+ static char tile_kit[PATH_MAX];          /* the entry's runtime folder */
+ static char tile_addon_kit[PATH_MAX];    /* its add-on's: rules, mod, files, game, game-defaults */
+@@ -1495,7 +1499,7 @@ static void entry_value(const char *section, const char *key, const char *value)
+         ENTRY_KEY("args", entry.args) ENTRY_KEY("winedebug", entry.winedebug)
+         ENTRY_KEY("steam_appid", entry.steam_appid) ENTRY_KEY("steam_dir", entry.steam_dir)
+         ENTRY_KEY("dlc_prefix", entry.dlc_prefix) ENTRY_KEY("graphics", entry.graphics)
+-        ENTRY_KEY("steam", entry.steam)
++        ENTRY_KEY("steam", entry.steam) ENTRY_KEY("steam_net", entry.steam_net)
+     } else if (!strcmp(section, "helper")) {
+         ENTRY_KEY("program", entry.helper_program) ENTRY_KEY("ready", entry.helper_ready)
+         ENTRY_KEY("wait", entry.helper_wait)
+@@ -2338,8 +2342,14 @@ static int tile_steam_settings(const char *dir, const char *api, unsigned *dlc)
+     snprintf(path, sizeof(path), "%s/steam_settings/configs.main.ini", api);
+     /* Logged on, as a PC with Steam running is, but with no network: offline=1 made BLoggedOn()
+      * false and Facepunch.Steamworks games quit at "InitClient: Not Logged On" (HARD BULLET). */
+-    if (tile_write_text(path, "[main::connectivity]\ndisable_lan_only=0\noffline=0\ndisable_networking=1\n", 0) < 0)
++    /* steam_net = on keeps the emulator's networking (its own UDP/TCP port, 47584 up): Half-Life: Alyx's client and
++     * server are a socket pair, and with networking off it never joins its own game ("SendMessageToConnection client
++     * returned 2", sound and a black headset). */
++    if (tile_write_text(path, strcmp(entry.steam_net, "on") == 0
++                            ? "[main::connectivity]\ndisable_lan_only=0\noffline=0\ndisable_networking=0\n"
++                            : "[main::connectivity]\ndisable_lan_only=0\noffline=0\ndisable_networking=1\n", 0) < 0)
+         status = -1;
++    if (entry.steam_net[0]) PS5LOG_LOG("PW_WINE64 tile steam: emulator networking %s", entry.steam_net);
+     /* The player's own edits stay. */
+     snprintf(text, sizeof(text), "[user::general]\naccount_name=Player\nlanguage=%s\n", tile_steam_language());
+     snprintf(path, sizeof(path), "%s/steam_settings/configs.user.ini", api);

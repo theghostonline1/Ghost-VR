@@ -15,6 +15,8 @@ trap 'git -C "$base" worktree remove --force "$tree"; rm -rf "$work"' EXIT
 git -C "$tree" apply "$repo/pc/vrtitle/patches/0001-prospero-win-vr-title.patch"
 # Steam online (G3) on a revision with prospero-win's [helper], as build_title.sh applies it
 [[ ! -f $tree/native/pw_helper_child.c ]] || git -C "$tree" apply "$repo/pc/vrtitle/patches/0003-steam-online.patch"
+# entry.ini steam_net (the emulator's networking for Half-Life: Alyx), on the [game] keys 0003 adds
+[[ ! -f $tree/native/pw_helper_child.c ]] || git -C "$tree" apply "$repo/pc/vrtitle/patches/0010-steam-net.patch"
 
 # The block, from its opening #ifdef (the one before "One shell eboot serves every game's Home tile")
 # to the #endif before the helper exchange.
@@ -118,6 +120,7 @@ expect 'add-on list written'           test -f "$game/pcvr-addon-files.txt"
 expect 'emulator swapped in'           "grep -q GOLDBERG $game/steam_api64.dll"
 expect "game's DLL kept"               "grep -q ownsteamdll $game/steam_api64.dll.orig"
 expect 'app id for the emulator'       grep -q '^418370$' "$game/steam_settings/steam_appid.txt"
+expect 'emulator networking off'      grep -q '^disable_networking=1$' "$game/steam_settings/configs.main.ini"
 expect 'DLC listed from the folder'    grep -q '^1234567=' "$game/steam_settings/configs.app.ini"
 
 # A first launch has no REFramework config yet: the setting makes the file.
@@ -302,6 +305,7 @@ winedebug = err+all,+loaddll
 steam_appid = 546560
 steam_dir = game/bin/win64
 dlc_prefix =
+steam_net = on
 
 [env]
 MESA_VK_WSI_HEADLESS_SWAPCHAIN=true
@@ -321,6 +325,11 @@ expect 'hla: arguments line'           grep -q '^arguments = -vr ' "$p/profiles/
 expect 'hla: eight env lines parse (Stream to headset on)' "$work/check $p/profiles/hla.profile"
 expect 'hla: the stream line reaches the profile' grep -q '^env = PW_GV_REMOTE=1$' "$p/profiles/hla.profile"
 expect 'hla: emulator in steam_dir'    grep -q GOLDBERG "$hla/game/bin/win64/steam_api64.dll"
+[[ ! -f $tree/native/pw_helper_child.c ]] || {
+    # Source 2 joins its own server over a Steam socket pair, which gbe_fork drops with networking off
+    expect 'hla: emulator networking on'  grep -q '^disable_networking=0$' "$hla/game/bin/win64/steam_settings/configs.main.ini"
+    expect 'hla: networking logged'       grep -q 'tile steam: emulator networking on' "$work/hla.log"
+}
 
 # What can go wrong tells the player, and stops cleanly.
 rm -rf "$root/games/FAKE79001"
