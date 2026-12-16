@@ -371,7 +371,8 @@ Meta's Quest store games are in the library (**Library > Quest**), over 6,500 of
 
 ### Signing in to Meta
 
-Store games start Meta's platform, the part that knows who you are, and in Venture that needs a Meta
+The sign-in doesn't download games. Ghost VR can't take them from Meta's store, so you always add your
+own APK. It's there because store games start Meta's platform, the part that knows who you are, and in Venture that needs a Meta
 account. Without one, Batman: Arkham Shadow stopped at its terms page with no Accept button. Free apps
 like Open Brush don't need it.
 
@@ -390,6 +391,11 @@ still stop at Meta's ownership check, as it would on a Quest. Sign out from the 
 > **Why not a QR code.** Meta finishes a sign-in by sending the browser to an address only a Quest or PC app can open. Ghost VR picks that address up from the PS5's own browser. A phone can't pass it on, and Meta's code-based login doesn't accept Venture, so the sign-in has to happen in the PS5's browser.
 
 > **The first start takes a while.** The first time, the game's Java is turned into a form the PS5 can run, and Venture translates the game's code as it goes, so it starts slowly and speeds up after a minute or two. A big game also has its data files copied once, because the PS5 can't link them the way Venture wants: 26 GB took about half an hour for Arkham Shadow, so the drive needs room for the game twice. After that it starts straight away, and signing in or out doesn't copy it again. The first Quest game also downloads Venture (about 70 MB) and, if it isn't there yet, the Wine runtime Quest games use.
+
+### If a game goes back to Home
+
+Send a report from the game's page. A Quest game's report carries the emulator's own log, which says what
+the game asked for and didn't get, with your Meta account's name and sign-in taken out.
 
 ### If apps stop opening after a Quest game
 
@@ -803,6 +809,7 @@ Wine like a PC game and PS5XR answers. Getting it to run on a PS5 took a layer o
 | **Translated code in one pool** | Venture asks for 1 GB of memory for every thread it translates. On the PS5 that ran out after a dozen threads, so Ghost VR hands translated code out of one shared pool instead |
 | **A guest memory area that fits** | Venture wants 1 TB for the game's memory, more than a PS5 title can reserve. Ghost VR sizes it to the largest gap Wine leaves (384 GB) |
 | **Java on the console** | Venture converts a game's Java with a second program, which Wine on the PS5 can't start. Ghost VR does the conversion inside the game's own Java machine |
+| **All of Android's classes** | Venture has its own copy of the parts of Android its tested games use, about a fifth of it. A game that only mentioned another part stopped with "NoClassDefFoundError", as The Thrill of the Fight 2 did over a camera listener. Ghost VR adds the other 3,700 from Android's own published API: they do nothing and answer as on a device without that feature, and Venture's log names each one a game calls |
 | **Writing into itself** | Venture writes the game's signal frames through a call that fails in the PS5's single-process Wine, so Ghost VR copies them directly |
 | **Apps keep opening** | Venture's code cache filled the console's file cache and pushed out the page where ShadowMount+ keeps its app-launch hook. With the cache off, folder apps keep opening, at the same frame rate |
 | **A Quest 3's eye size** | Venture hands a game the headset's recommended size, which on PS VR2 is 2.6 times a Quest 3's pixels. Ghost VR gives Quest games a Quest 3's 2064x2208 per eye, which they were made for (Open Brush went from 40 to about 54 frames a second) |

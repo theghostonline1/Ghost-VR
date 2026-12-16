@@ -244,7 +244,7 @@ kit012=$root/runtime/kit012
 mkdir -p "$kit012/pcvr/prefix/drive_c/windows" "$kit012/pcvr/prefix-update"
 echo reg > "$kit012/pcvr/prefix/system.reg"
 echo ini > "$kit012/pcvr/ps5xr.ini"
-ven=$root/runtime/venture-0201
+ven=$root/runtime/venture-0251
 quest="$root/quest/Open Brush"
 mkdir -p "$ven" "$quest" "$root/games/FAKE79008"
 printf 'exe' > "$ven/venture-runtime.exe"
@@ -276,7 +276,7 @@ INI
 "$work/harness" FAKE79008 "$work/none" > "$work/quest.log"
 qp=$p/profiles/fake79008.profile
 expect 'quest: set up'                 grep -q 'setup done' "$work/quest.log"
-expect 'quest: Venture is the program' "grep -qF 'venture-0201\\venture-runtime.exe' $qp"
+expect 'quest: Venture is the program' "grep -qF 'venture-0251\\venture-runtime.exe' $qp"
 expect 'quest: game folder quoted'     "grep -qF 'arguments = --runtime-worker --game \"Z:' $qp && grep -qF 'Open Brush\"' $qp"
 expect 'quest: prospero-win takes it'  "$work/check $qp"
 expect 'quest: no emulator in Venture' test ! -e "$ven/steam_api64.dll"

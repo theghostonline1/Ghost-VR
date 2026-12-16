@@ -39,7 +39,7 @@ const code = readFileSync(join(source, 'reports.js'), 'utf8')
   .replace("'./engine.js'", `'${url('engine.mjs')}'`)
   .replace("'./state.js'", `'${url('state.mjs')}'`);
 writeFileSync(join(stubs, 'reports.mjs'), code.replace("import {tgovrLine} from './tgovr.js';", "const tgovrLine = () => 'tgovr: build dfd53f3d, this app\\'s dfd53f3d';"));
-const {collectLogs, ebootInfo, explainRun, reportBody, BODY_MAX, lastRunEnd, steamVrBindings} = await import(url('reports.mjs'));
+const {collectLogs, withoutMetaAccount, ebootInfo, explainRun, reportBody, BODY_MAX, lastRunEnd, steamVrBindings, LOG_ABOUT} = await import(url('reports.mjs'));
 
 const line = (seq, t, text) => `REC seq=${seq} t=${t} ${text}`;
 // session-3: The Lab's run at t=200 over the start of an older ELDEN RING run at t=100.
@@ -112,6 +112,37 @@ expect('PC: every log name the server takes', Object.keys(lab.logs || {}).every(
 expect('PC: how the tile\'s last runs ended (ends.txt)', lab.logs?.['ends.txt']?.includes('ended: closed by the system'));
 expect('PC: the size learner\'s record, dxvk.conf and the tile\'s profile', lab.logs?.['ps5xr-probe.txt'] === 'TheLab 2776x2866 ok'
   && lab.logs['dxvk.conf']?.includes('maxDeviceMemory') && lab.logs['profile.txt']?.includes('PW_VR_AUDIO'));
+// The Thrill of the Fight 2 (Discord 12-16): a Quest game's report was refused and would have had only Wine's log.
+// Venture's own log says what stopped it; nothing of the player's Meta account goes with it.
+{
+  put('data/prospero-win/logs/session-6.log', line(5, 70, 'PW_WINE64 tile entry: /data/ghostvr/games/FAKE79010/entry.ini profile=fake79010 dir=/data/ghostvr/runtime/venture-0251 exe=venture-runtime.exe launcher=') + '\n' + line(6, 71, 'gvr: quest run') + '\n' + line(7, 72, 'I [accounts] SomePlayer (1234567890123)'));
+  put('data/ghostvr/games/FAKE79010/entry.ini', '[game]\nprofile = fake79010\ndir = /data/ghostvr/runtime/venture-0251\nexe = venture-runtime.exe\nmethod = quest\nruntime = kit012\n' +
+    'args = --runtime-worker --game "Z:\\mnt\\usb0\\Quest\\Thrill 2" --log "Z:\\mnt\\usb0\\Quest\\Thrill 2\\venture.log"\n');
+  const token = `OC${'Ab1'.repeat(20)}`;
+  put('data/ghostvr/meta/session.json', JSON.stringify({version: 2, key: 'a1b2c3d4e5f6', accessToken: 'secret-session-token', accountId: '1234567890123', alias: 'SomePlayer', displayName: 'Some Player'}));
+  put('mnt/usb0/Quest/Thrill 2/venture.log', `I [accounts] SomePlayer (1234567890123) a1b2c3d4e5f6 ${token} secret-session-token nonce=abcdefghijkl\n` +
+    'E [java] uncaught java.lang.NoClassDefFoundError: android/hardware/camera2/CameraManager$AvailabilityCallback');
+  put('mnt/usb0/Quest/Thrill 2/plan.json', '{"package":"com.example.fight"}');
+  put('mnt/usb0/Quest/Thrill 2/ghostvr.json', '{"key":"quest:1"}');
+  put('mnt/usb0/Quest/Thrill 2/base.apk', 'PK');
+  put('data/ghostvr/runtime/venture-0251/jitmap.log', 'jitmap: 64 imports patched');
+  put('data/ghostvr/runtime/venture-0251/GHOSTVR-BUILD.txt', 'gv5\nVenture 0.2.5.1');
+  globalThis.__gvInstalled['quest:1'] = {tile: 'FAKE79010'};
+  const quest = collectLogs({k: 'quest:1', t: 'quest'}).logs || {};
+  expect('Quest: Venture\'s log with what stopped the game', quest['venture.log']?.includes('CameraManager$AvailabilityCallback'));
+  expect('Quest: nothing of the Meta account in it', !/SomePlayer|1234567890123|a1b2c3d4e5f6|Ab1Ab1|secret-session|abcdefghijkl/.test(Object.values(quest).join('\n')));
+  expect('Quest: the run, the shim\'s log, the build, the plan and the game\'s own files', quest['session.log']?.includes('gvr: quest run') &&
+    quest['jitmap.log'] && quest['venture-build.txt']?.startsWith('gv5') && quest['plan.json']?.includes('com.example.fight') &&
+    quest['install.json'] && quest['files.txt']?.includes('base.apk') && !quest['files.txt'].includes('jitmap.log'));
+  expect('Quest: every log has a line on the send screen', Object.keys(quest).every(name => LOG_ABOUT[name]));
+  expect('Quest: signed out, the rest of the text as it is', withoutMetaAccount('two nonces: none, a token ring', '') === 'two nonces: none, a token ring');
+}
+{
+  // app.log goes with an install that stopped, and up to 1.0.25 it named the account at each sign-in
+  put('data/ghostvr/app.log', 'meta: signed in as SomePlayer (account 1234567890123, key a1b2c3d4e5f6)\ninstall of quest:9 stopped\n');
+  const failed = collectLogs({k: 'quest:9', t: 'quest'}, {source: 'folder', error: 'no APK'}).logs?.['app.log'] || '';
+  expect('Quest: a stopped install\'s app log without the Meta account', failed.includes('quest:9 stopped') && !/SomePlayer|1234567890123|a1b2c3d4e5f6/.test(failed));
+}
 globalThis.__gvInstalled['steam:2'] = {tile: 'FAKE79003'};
 const boot = collectLogs({k: 'steam:2', t: 'openvr'}).logs?.['session.log'] || '';
 expect('PC: a run from the last boot left out', boot.includes('stats new') && !boot.includes('last boot'));

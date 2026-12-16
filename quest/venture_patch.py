@@ -22,7 +22,7 @@
 2. The jitmap shim: an import of ghostvr_jitmap.dll, so it is loaded before the
    exe runs (quest/jitmap/add_import.py).
 
-Only Venture 0.2.0.1's exe is accepted (by hash): the offsets are that build's.
+Only Venture 0.2.5.1's exe is accepted (by hash): the offsets are that build's.
 """
 import hashlib
 import os
@@ -34,10 +34,10 @@ ARENA = 1 << 40
 NEW_ARENA = 384 << 30
 # file offsets of `movabs reg, 0x10000000000` that load State::arena_size
 SITES = {
-    0x0AE502: "reserve_arena: the size it reserves, records and logs",
-    0x0B42DF: "choose: the arena's top for grow-down mappings",
-    0x0B44A1: "choose: the arena's end for the first-fit scan",
-    0x0B453E: "choose: the arena's end for the final bounds check",
+    0x0B2B52: "reserve_arena: the size it reserves, records and logs",
+    0x0B8ABF: "choose: the arena's top for grow-down mappings",
+    0x0B8C81: "choose: the arena's end for the first-fit scan",
+    0x0B8D1E: "choose: the arena's end for the final bounds check",
 }
 
 
@@ -45,7 +45,7 @@ def main(src, dst):
     data = bytearray(open(src, "rb").read())
     digest = hashlib.sha256(data).hexdigest()
     if digest != EXPECTED:
-        raise SystemExit(f"{src}: sha256 {digest}, not Venture 0.2.0.1's venture-runtime.exe")
+        raise SystemExit(f"{src}: sha256 {digest}, not Venture 0.2.5.1's venture-runtime.exe")
     for offset, what in SITES.items():
         rex, opcode = data[offset], data[offset + 1]
         imm = struct.unpack_from("<Q", data, offset + 2)[0]
@@ -61,8 +61,8 @@ def main(src, dst):
     print(f"{dst}: arena {NEW_ARENA >> 30} GiB at {len(SITES)} sites, jitmap import added")
 
 
-# venture-runtime.exe in Venture-windows64.zip v0.2.0.1 (its release-files.json lists the same hash)
-EXPECTED = "6463394d5e4a1e8727957f61981ebe749318aef13141f4d72ea6f0f03e759763"
+# venture-runtime.exe in Venture-windows64.zip v0.2.5.1 (its release-files.json lists the same hash)
+EXPECTED = "34d08e88317bc7c4f0a2d3204c301ce06fb8804fa01866eaefb2c185b7339bdf"
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:

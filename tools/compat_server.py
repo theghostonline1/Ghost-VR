@@ -122,11 +122,11 @@ PROBLEMS = {
     'install': 'The install stopped',
 }
 # The log each kind of game writes and what proves it is that game's run.
-PC = ('openvr', 'openxr', 'uevr', 'refw', 'realvr', 'mod', 'other')
+PC = ('openvr', 'openxr', 'uevr', 'refw', 'realvr', 'mod', 'quest', 'other')
 NEEDS = {kind: ('session.log', 'tile entry:') for kind in PC}
 NEEDS['psvr'] = ('agent.log', 'PS VR game:')
 TYPE_NAMES = {'psvr': 'PS4 · PS VR', 'openvr': 'PC · SteamVR', 'openxr': 'PC · OpenXR', 'uevr': 'PC · UEVR',
-              'refw': 'PC · REFramework', 'realvr': 'PC · R.E.A.L. VR', 'mod': 'PC · VR mod', 'other': 'PC'}
+              'refw': 'PC · REFramework', 'realvr': 'PC · R.E.A.L. VR', 'mod': 'PC · VR mod', 'quest': 'Quest', 'other': 'PC'}
 
 SHOWCASE_MAX = 600 * 1024 * 1024
 SHOWCASE_SECONDS = 15 * 60
@@ -490,7 +490,7 @@ VRDB = 'static2.vrdb.app/images/'
 RESIZE = 'https://wsrv.nl/?'
 # Each kind's colour, as the app and the Discord feed show it (app/ghost-vr/src/theme.js).
 TYPE_COLOURS = {'psvr': '#3d7dff', 'ps5vr': '#ffffff', 'openvr': '#2bd46b', 'openxr': '#18c6d0', 'uevr': '#ff8a1f',
-                'refw': '#f04848', 'realvr': '#f0479a', 'mod': '#c6e03a', 'other': '#f5b82e'}
+                'refw': '#f04848', 'realvr': '#f0479a', 'mod': '#c6e03a', 'quest': '#a77bff', 'other': '#f5b82e'}
 
 
 def version(text):

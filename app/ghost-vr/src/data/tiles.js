@@ -1068,6 +1068,47 @@ async function moveRuntimes() {
   }
 }
 
+// Quest games run in Venture (entry.js VENTURE), which was only fetched as a tile was made: a Quest tile already on
+// Home kept the Venture it started with, and with it every fix of a later one (The Thrill of the Fight 2, 12-16: it
+// stopped on an Android class 0.2.0.1 has no version of). Now it comes down as the app starts when a Quest tile is
+// there, the tiles change to it once it is all in, and the folders no tile names go.
+const ventureOf = title => /^dir[ \t]*=.*\/(venture-[^/\s]+)[ \t]*$/m.exec(textOf(`${GAMES}/${title}/entry.ini`))?.[1];
+
+/** Quest tiles on a Venture other than this release's: {title, from}. */
+export function ventureMoves(titles = gameTitles()) {
+  return titles.map(title => ({title, from: ventureOf(title)})).filter(move => move.from && move.from !== VENTURE);
+}
+
+/** Moves them when it is in; returns the moved titles. */
+export function switchVenture(moves = ventureMoves(), ready = () => FileSystem.exists(`${RUNTIMES}/${VENTURE}/${VENTURE_EXE}`)) {
+  if (!moves.length || !ready()) return [];
+  for (const {title} of moves) {
+    const path = `${GAMES}/${title}/entry.ini`;
+    FileSystem.writeFile(path, textOf(path).replace(/^(dir[ \t]*=.*\/)venture-[^/\s]+[ \t]*$/m, `$1${VENTURE}`), {sync: true});
+  }
+  const done = moves.map(({title, from}) => `${title} ${from}->${VENTURE}`);
+  note(`venture: ${done.join(', ')}`);
+  return done;
+}
+
+/** Venture folders that no tile starts and that aren't this release's. */
+export function retiredVentures(titles = gameTitles()) {
+  const used = new Set([VENTURE, ...titles.map(ventureOf)]);
+  return names(RUNTIMES).filter(name => /^venture-[^.]+$/.test(name) && !used.has(name));
+}
+
+async function moveVenture() {
+  if (gameTitles().some(ventureOf)) await ensureRuntime(VENTURE, () => {}, VENTURE_EXE);
+  switchVenture();
+  for (const name of retiredVentures()) {
+    const retired = `${TRASH}/runtime-${name}-${Date.now()}`;
+    FileSystem.mkdir(TRASH, {recursive: true});
+    FileSystem.rename(`${RUNTIMES}/${name}`, retired);
+    await tool('rmtree', {path: retired});
+    note(`${name} removed (no tile uses it)`);
+  }
+}
+
 // The shell (eboot.bin and its helpers, kit shell.zip) is unpacked into a tile only when the tile is
 // made, so a shell fix never reached a tile already on Home (gbe_fork's settings are written by it:
 // HARD BULLET's "Not Logged On"). Each tile's mark names the shell.zip it has, by the zip's size.
@@ -1160,6 +1201,11 @@ export async function applyRuntimeFix() {
     await moveRuntimes();
   } catch (error) {
     note(`runtime move: ${error?.message || error}`);
+  }
+  try {
+    await moveVenture();
+  } catch (error) {
+    note(`venture move: ${error?.message || error}`);
   }
   try {
     await applyShellFix();

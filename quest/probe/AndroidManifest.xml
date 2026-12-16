@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.ghostvr.probe" android:versionCode="1" android:versionName="1.0">
+  <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="32"/>
+  <uses-feature android:name="android.hardware.vr.headtracking" android:required="true" android:version="1"/>
+  <uses-permission android:name="android.permission.CAMERA"/>
+  <application android:label="Ghost VR probe" android:hasCode="true" android:extractNativeLibs="true">
+    <meta-data android:name="com.oculus.supportedDevices" android:value="quest3"/>
+    <activity android:name=".Probe" android:exported="true" android:launchMode="singleTask" android:screenOrientation="landscape"
+        android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|uiMode">
+      <meta-data android:name="android.app.lib_name" android:value="hello_xr"/>
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+        <category android:name="com.oculus.intent.category.VR"/>
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>

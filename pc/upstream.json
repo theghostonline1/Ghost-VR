@@ -14,6 +14,6 @@
  },
  "keep": {
   "pw020": "REFramework games (entry.js RUNTIME.refw): on kit020 REFramework's dinput8.dll reads its thread-local data on Wine's in-process gamepad driver thread, which has none (console 11-08). Its parts stay on the release they came with; the routine tries REFramework on each new kit and drops this when RE2 runs.",
-  "kit012": "Quest games (entry.js RUNTIME.quest): Venture's 384 GiB guest arena and the wineopenxr Vulkan path were checked on the console in kit012's Wine only (11-08). Its parts stay on v0.9.0-beta; move Quest to the new kit once Open Brush runs there."
+  "kit012": "Quest games (entry.js RUNTIME.quest): Venture's 384 GiB guest arena and the wineopenxr Vulkan path were checked on the console in kit012's Wine only (11-08). Its parts stay on v0.9.0-beta; move Quest to the new kit once Open Brush runs there. Venture 0.2.5.1 (12-16) imports nothing kit012's DLLs lack, but was run on the box's Wine only, never on kit012 or the console."
  }
 }

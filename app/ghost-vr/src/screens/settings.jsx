@@ -187,7 +187,7 @@ export function SettingsScreen({hide, covered}) {
         <Row key="meta" width={W} icon="person" label={`Meta: signed in as ${meta.alias}`} detail="Press to sign out of Meta on this console"
           focusKey="set-meta" onPress={() => { signOutMeta(); showToast('Signed out of Meta'); }} />
       ) : (
-        <Row key="meta" width={W} icon="person" label="Sign in to Meta" detail="Quest store games like Batman: Arkham Shadow need it to start" focusKey="set-meta"
+        <Row key="meta" width={W} icon="person" label="Sign in to Meta" detail="Quest store games need it to start. It doesn’t download them: you add your own APK" focusKey="set-meta"
           onPress={() => nav.push('add', {mode: 'meta'})} />
       ),
     ],

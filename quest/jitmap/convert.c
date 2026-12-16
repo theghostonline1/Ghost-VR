@@ -9,7 +9,7 @@
  * com.venture.dex.GvConvert (quest/java, java/ghostvr-quest.jar beside Venture's own converter)
  * runs Venture's converter steps in-process and returns the app.jar (from Venture's cache when
  * nothing changed), and the "process" exits 0.
- * - Venture 0.2.0.1 starts its JVM first (JNI_CreateJavaVM, found through GetProcAddress) and
+ * - Venture 0.2.0.1 on starts its JVM first (JNI_CreateJavaVM, found through GetProcAddress) and
  *   asks for the converter after: the conversion runs there and then, on the asking thread, and
  *   result.json names the converted jar, which Venture loads the way it loads the converter's.
  * - If the request comes before the JVM, Venture is told the converter succeeded with an empty

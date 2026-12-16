@@ -82,7 +82,7 @@ export function withSteamOnline(entry, on) {
 // Quest games run in Venture (github.com/Villagers654/Venture, GPL-3.0), patched for the console
 // (quest/: its guest arena, the jitmap shim, the APK's Java converted in the game's JVM), shared by
 // every Quest tile the way Wine is: <data>/runtime/<VENTURE>, from runtimes.json like the PC runtime.
-export const VENTURE = 'venture-0201';
+export const VENTURE = 'venture-0251';
 export const VENTURE_EXE = 'venture-runtime.exe';
 const windowsPath = path => `Z:${path.replace(/\//g, '\\')}`;
 const folderOf = path => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');

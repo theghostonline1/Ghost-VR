@@ -100,7 +100,7 @@ expect('plan.json: the APK and its OBB, with their sizes', JSON.stringify(plan.f
 expect('the record lists plan.json as ours', record.files.some(file => file.path === 'plan.json' && !file.original));
 expect('the version recorded', record.version === '1.1.65');
 const entry = makeEntry(GAME, {...record, tile: 'FAKE79010'}, '/data/ghostvr/runtime');
-expect('the tile starts Venture with the game folder', entry.dir === '/data/ghostvr/runtime/venture-0201' &&
+expect('the tile starts Venture with the game folder', entry.dir === '/data/ghostvr/runtime/venture-0251' &&
   entry.exe === 'venture-runtime.exe' && entry.args.includes(`--game "Z:${folder.replace(/\//g, '\\')}"`));
 expect('entry.ini says quest', entryIni(entry).includes('method = quest'));
 writeFileSync(join(folder, 'plan.json'), '{"source":"meta","package":"org.khronos.openxr.hello_xr.vulkan","files":[{"kind":"apk","name":"base.apk"}]}\n');

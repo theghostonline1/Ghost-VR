@@ -443,7 +443,47 @@ export function steamVrBindings(ocLog) {
   return `== ${manifestPath}\n${manifest}${binding ? `\n== ${bindingPath}\n${binding}` : ''}`;
 }
 
+/** Text with anything shaped like a Meta credential out, as Venture's own debug report does it
+ * (launcher/debug_report.cpp redact), and the signed-in account's own name, ids and token (data/meta.js). */
+export function withoutMetaAccount(text, session = tail(`${DATA_DIR}/meta/session.json`, 64 * 1024)) {
+  let out = text.replace(/\b(OC|FRL)[A-Za-z0-9]{40,}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*/g, '<removed>')
+    .replace(/((bearer|access_token|refresh_token|password|nonce)(["']?\s*[:=]\s*["']?|\s+))[^\s"',&]{8,}/gi, '$1<removed>');
+  let account = {};
+  try { account = JSON.parse(session || '{}') || {}; } catch { /* signed out */ }
+  for (const key of ['accessToken', 'accountId', 'profileId', 'key', 'displayName', 'alias'])
+    if (String(account[key] ?? '').length >= 3) out = out.split(String(account[key])).join('<account>');
+  return out;
+}
+
+/** A Quest game's logs: what Venture (entry.js questArgs) wrote about the run beside the game, its shim's, and the
+ * game's own folder. The Thrill of the Fight 2 (12-16): venture.log alone said why it went back to Home, an Android
+ * class Venture has none of, and the player had to find and copy it by hand. */
+function questLogs(entry) {
+  const logs = {};
+  const add = (name, text) => { if (text) logs[name] = text; };   // collectLogs takes the Meta account out of them all
+  const unix = path => path.replace(/^Z:/i, '').replace(/\\/g, '/');
+  const args = iniValue(entry, 'args');
+  const home = unix(/--game "([^"]+)"/.exec(args)?.[1] || '');
+  const log = unix(/--log "([^"]+)"/.exec(args)?.[1] || '');
+  const venture = iniValue(entry, 'dir');
+  const profile = iniValue(entry, 'profile');
+  add('venture.log', log && headAndTail(log, 512 * 1024));
+  add('jitmap.log', tail(`${venture}/jitmap.log`, 32 * 1024));   // one file for every Quest game: the newest run is its end
+  add('venture-build.txt', tail(`${venture}/GHOSTVR-BUILD.txt`, 2048));
+  add('ps5xr.ini', headAndTail(`/data/ghostvr/runtime/${iniValue(entry, 'runtime')}/pcvr/ps5xr.ini`, 64 * 1024));
+  add('ps5xr-probe.txt', headAndTail('/data/prospero-win/ps5xr-probe.txt', 16 * 1024));
+  if (profile) add('profile.txt', headAndTail(`/data/prospero-win/profiles/${profile}.profile`, 16 * 1024));
+  if (home) {
+    add('plan.json', tail(`${home}/plan.json`, 64 * 1024));
+    const record = [home, parentOf(home)].find(at => tail(`${at}/ghostvr.json`, 16) != null);
+    if (record) add('install.json', headAndTail(`${record}/ghostvr.json`, 64 * 1024));
+    add('files.txt', listing(home).join('\n'));
+  }
+  return logs;
+}
+
 function pcLogs(entry) {
+  if (iniValue(entry, 'method') === 'quest') return questLogs(entry);
   const logs = {};
   const add = (name, path, bytes = EXTRA) => {
     const text = path && headAndTail(path, bytes);
@@ -589,6 +629,7 @@ function pcLogs(entry) {
   if (ownLog) add('game-log.txt', `${dir}/Log/${ownLog.name}`, 64 * 1024);
   else if (besideLog) add('game-log.txt', `${exeDir}/${besideLog.name}`, 64 * 1024);
   add('app.log', '/data/ghostvr/app.log', 64 * 1024);
+  if (logs['app.log']) logs['app.log'] = withoutMetaAccount(logs['app.log']);   // up to 1.0.25 it named the Meta account
   return logs;
 }
 
@@ -596,7 +637,7 @@ function pcLogs(entry) {
 export function collectLogs(game, failed) {
   const info = installInfo(game);
   if (!info && failed) {
-    const app = tail('/data/ghostvr/app.log', 64 * 1024);
+    const app = withoutMetaAccount(tail('/data/ghostvr/app.log', 64 * 1024) || '');
     if (!app) return {logs: null, missing: 'The app’s log is missing, so there’s nothing to send.'};
     const logs = {'app.log': app, 'context.txt': context(game, [`install ${failed.source} stopped: ${failed.error}`,
       ...(failed.detail?.path ? [`folder ${failed.detail.path}`] : [])])};
@@ -651,6 +692,8 @@ export function collectLogs(game, failed) {
     ...freeSpace(iniValue(entry, 'dir')),
     `runtime release ${tail(`/data/ghostvr/runtime/${iniValue(entry, 'runtime')}/.ghostvr-runtime`, 256) || 'dev'}`,
     ...(ended ? [`ended ${ended.text}`] : [])]);
+  // Venture prints its log on the session's output too, and a game can print who plays it
+  if (iniValue(entry, 'method') === 'quest') for (const name of Object.keys(logs)) logs[name] = withoutMetaAccount(logs[name]);
   return {logs};
 }
 
@@ -683,6 +726,10 @@ export const LOG_ABOUT = {
   'steamvr-bindings.txt': 'The game’s own SteamVR controller bindings: which of its actions each button drives.',
   'ps5xr.ini': 'The VR runtime’s settings file.',
   'realvr.log': 'R.E.A.L. VR’s log (games played with R.E.A.L. VR).',
+  'venture.log': 'The Quest emulator’s log of the game’s run, with your Meta account’s name and sign-in taken out.',
+  'jitmap.log': 'What Ghost VR’s part of the Quest emulator did.',
+  'venture-build.txt': 'Which build of the Quest emulator the game ran on.',
+  'plan.json': 'The Quest game’s package name, version and files.',
   'reframework.log': 'REFramework’s log (RE Engine games).',
   'reframework-vr.txt': 'REFramework’s VR and error lines from its whole log (RE Engine games).',
   'uevr.log': 'UEVR’s log (Unreal games).',

@@ -1017,6 +1017,10 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
         SetEnvironmentVariableA("VENTURE_RESOLUTION", "2064x2208");
         log_line("jitmap: VENTURE_RESOLUTION=2064x2208 (Quest 3 eye size)");
     }
+    /* Venture 0.2.2 on divides the size it tells a game by the game's own multiplier (xr/eye_scale.h), because a
+     * PC headset's recommendation has supersampling in it. Ours is what a Quest 3 tells games, so a game that asks
+     * for 1.3x means 1.3x of it: told less, it would draw fewer pixels than on a Quest. */
+    if (!GetEnvironmentVariableA("VENTURE_EYE_SCALE", text, sizeof text)) SetEnvironmentVariableA("VENTURE_EYE_SCALE", "off");
     meta_sync();
     wsprintfA(text, "jitmap: %u imports patched, %u hooked functions not imported", patched, missing);
     log_line(text);

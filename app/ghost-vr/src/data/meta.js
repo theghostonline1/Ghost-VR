@@ -133,7 +133,7 @@ function saveMeta(account) {
     FileSystem.writeFile(`${META_DIR}/${name}`, body, {sync: true});
     FileSystem.chmod(`${META_DIR}/${name}`, 0o644);
   }
-  note(`meta: signed in as ${session.alias} (account ${session.accountId}, key ${key})`);
+  note(`meta: signed in (key ${key})`);   // no name or number: app.log goes with some reports
   emit();
 }
 

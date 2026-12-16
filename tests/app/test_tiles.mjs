@@ -52,7 +52,7 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {lastRunEnd} from './reports.js';", 'const lastRunEnd = tile => globalThis.__gv.runEnd?.[tile] ?? null;')
   .replace("import {cleanArgs} from './launchfile.js';", "const cleanArgs = text => String(text ?? '').replace(/[\\u0000-\\u001f]+/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 500);")
   .replace("import {makeEntry, entryIni, paramJson, withSteamOnline, gameData, programHome, addonFor, addonLines, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,\n  DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV} from './entry.js';",
-    programHomeSrc + addonSrc + "const makeEntry = null, entryIni = null, paramJson = null, withSteamOnline = entry => entry, gameData = key => globalThis.__gv.gamedata?.[key] || {}, OLD_WINEDEBUG = ['err+all,+loaddll', 'err+all,+loaddll,+dialog,+msgbox'], WINEDEBUG = 'err+all,warn+module,+loaddll,+dialog,+msgbox', OVERRIDES_ADDED = ['vulkan-1=b'], SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']}, RUNTIME = {refw: 'pw020', quest: 'kit012', default: 'kit020'}, VENTURE = 'venture-0201', VENTURE_EXE = 'venture-runtime.exe', DXVK_CONF = 'dxvk.allowMemoryOvercommit = True\\ndxgi.maxDeviceMemory = 4096\\n', DXVK_ENV = 'DXVK_CONFIG_FILE=Z:/data/ghostvr/dxvk.conf', OLD_DXVK_ENV = 'DXVK_CONFIG=dxvk.allowMemoryOvercommit=True';")
+    programHomeSrc + addonSrc + "const makeEntry = null, entryIni = null, paramJson = null, withSteamOnline = entry => entry, gameData = key => globalThis.__gv.gamedata?.[key] || {}, OLD_WINEDEBUG = ['err+all,+loaddll', 'err+all,+loaddll,+dialog,+msgbox'], WINEDEBUG = 'err+all,warn+module,+loaddll,+dialog,+msgbox', OVERRIDES_ADDED = ['vulkan-1=b'], SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']}, RUNTIME = {refw: 'pw020', quest: 'kit012', default: 'kit020'}, VENTURE = 'venture-0251', VENTURE_EXE = 'venture-runtime.exe', DXVK_CONF = 'dxvk.allowMemoryOvercommit = True\\ndxgi.maxDeviceMemory = 4096\\n', DXVK_ENV = 'DXVK_CONFIG_FILE=Z:/data/ghostvr/dxvk.conf', OLD_DXVK_ENV = 'DXVK_CONFIG=dxvk.allowMemoryOvercommit=True';")
   .replace("import {needSpace} from './drives.js';", "const needSpace = (path, bytes, what) => globalThis.__gv.needSpace?.(path, bytes, what);")
   .replace("import {tool} from './engine.js';", 'const tool = async (name, args) => { globalThis.__gv.tools.push([name, args]); return globalThis.__gv.onTool?.(name, args); };')
   .replace("import {scanFolder} from './detect.js';", 'const scanFolder = async dir => globalThis.__gv.scan?.(dir) || {openvr: []};')
@@ -62,7 +62,7 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {pictureScale, withPictureScale} from './picture.js';", 'const pictureScale = () => null, withPictureScale = x => x;')
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {runtimes: {kit020: [], pw020: []}};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {SHADOWMOUNT_DOWN, UNIX_FIXES, registration, freeTitle, listTilesInIndex, refreshWinedebug, newUnrealCrash, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, PE_FIXES, peFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, openVr32Left, is32Bit, OPENVR_0911, markOpenVr0911, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, syncUevrProfile, layUevrScripts, withHeadDpad, UEVR_DPAD, staleStages} = await import(join(temp, 'tiles.mjs'));
+const {SHADOWMOUNT_DOWN, UNIX_FIXES, registration, freeTitle, listTilesInIndex, refreshWinedebug, newUnrealCrash, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, PE_FIXES, peFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, openVr32Left, is32Bit, OPENVR_0911, markOpenVr0911, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, syncUevrProfile, layUevrScripts, withHeadDpad, UEVR_DPAD, staleStages, ventureMoves, switchVenture, retiredVentures} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -337,6 +337,26 @@ dirs.set('/data/ghostvr/runtime', ['pw020', 'kit012', 'kit020', 'kit020.part', '
 files.set('/data/ghostvr/games/FAKE79000/entry.ini', '[game]\nmethod = refw\nruntime = pw020\n');
 expect('runtime: Wine runtimes no tile names go (not the current one), nothing else', retiredRuntimes(three, name => name !== 'venture-0201').join() === 'kit012');
 expect('runtime: a kept runtime no tile uses goes too', retiredRuntimes(['FAKE79001'], name => name !== 'venture-0201').join() === 'pw020,kit012');
+// The Thrill of the Fight 2 (Discord 12-16): a Quest tile already on Home keeps no Venture behind its back. Its entry
+// changes to this release's once that is in, with nothing else of it changed; the old folder goes when no tile names it.
+{
+  const old = '[game]\nid = FAKE79007\ndir = /data/ghostvr/runtime/venture-0201\nexe = venture-runtime.exe\nmethod = quest\nruntime = kit012\nargs = --runtime-worker --game "Z:\\data\\venture-0201"\n';
+  files.set('/data/ghostvr/games/FAKE79007/entry.ini', old);
+  files.set('/data/ghostvr/games/FAKE79008/entry.ini', old.replace('venture-0201\nexe', 'venture-0251\nexe'));
+  const tiles = ['FAKE79007', 'FAKE79008', 'FAKE79000'];
+  expect('Venture: a Quest tile on an older one is found, PC tiles are not',
+    JSON.stringify(ventureMoves(tiles)) === JSON.stringify([{title: 'FAKE79007', from: 'venture-0201'}]));
+  expect('Venture: nothing moves before the new one is in', switchVenture(ventureMoves(tiles)).length === 0 &&
+    files.get('/data/ghostvr/games/FAKE79007/entry.ini') === old);
+  dirs.set('/data/ghostvr/runtime', ['kit012', 'venture-0201', 'venture-0251', 'venture-0251.part']);
+  expect('Venture: the old folder stays while a tile starts it', retiredVentures(tiles).length === 0);
+  files.set('/data/ghostvr/runtime/venture-0251/venture-runtime.exe', 'MZ');
+  expect('Venture: moved once it is in, only its folder line', switchVenture(ventureMoves(tiles)).join() === 'FAKE79007 venture-0201->venture-0251' &&
+    files.get('/data/ghostvr/games/FAKE79007/entry.ini') === old.replace('venture-0201\nexe', 'venture-0251\nexe') && ventureMoves(tiles).length === 0);
+  expect('Venture: then the old folder goes, nothing else', retiredVentures(tiles).join() === 'venture-0201');
+  for (const t of ['FAKE79007', 'FAKE79008']) files.delete(`/data/ghostvr/games/${t}/entry.ini`);
+  files.delete('/data/ghostvr/runtime/venture-0251/venture-runtime.exe');
+}
 // Reports 133-156 (0.9.11): every file of a runtime the unpacker wrote is opened to the games, once,
 // folders included; a runtime with the mark, or with no Wine, is left alone.
 dirs.set('/data/ghostvr/runtime', ['pw020', 'kit012', 'venture-0201', 'kit012.part']);

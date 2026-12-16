@@ -91,7 +91,7 @@ const quest = makeEntry({k: 'quest:open-brush', n: 'Open Brush', i: {steam: 1634
   {dir: '/mnt/ext1/Quest Games/Open Brush', exe: 'OpenBrush_Quest_2.32.0.apk', method: 'quest', tile: 'FAKE79005'},
   '/data/ghostvr/runtime');
 const questIni = entryIni(quest);
-expect('quest: Venture from its runtime folder', quest.dir === '/data/ghostvr/runtime/venture-0201' &&
+expect('quest: Venture from its runtime folder', quest.dir === '/data/ghostvr/runtime/venture-0251' &&
   quest.exe === 'venture-runtime.exe');
 expect('quest: worker, game folder and log', quest.args ===
   '--runtime-worker --game "Z:\\mnt\\ext1\\Quest Games\\Open Brush" --log "Z:\\mnt\\ext1\\Quest Games\\Open Brush\\venture.log"');

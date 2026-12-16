@@ -179,6 +179,16 @@ def main():
                until(lambda: 'steam/apps/2/library_600x900.jpg' in racer() and 'steam/apps/2/abc123/library_hero.jpg' in racer()))
         expect('a game with no art shows its initials', 'class="mono" aria-hidden="true">S<' in row(call(f'{base}/')[1], 'SnowRunner')
                and '<img class="art"' not in row(call(f'{base}/')[1], 'SnowRunner'))
+        # The Thrill of the Fight 2 (Discord 12-16, a Quest game): "doesn't take reports for this kind of game"
+        player = {'X-Forwarded-For': '203.0.113.8'}   # the hour's allowance of its own
+        quest = {**report, 'key': 'quest:8', 'name': 'Boxing', 'type': 'quest',
+                 'logs': {'session.log': 'tile entry: FAKE79010', 'venture.log': 'NoClassDefFoundError'}}
+        code, body = call(f'{base}/v1/report', json.dumps(quest).encode(), headers=player)
+        expect('a Quest game\'s report is taken', code == 200)
+        expect('and listed as one', 'Quest' in row(call(f'{base}/')[1], 'Boxing'))
+        expect('its sender deletes it', call(f'{base}/v1/reports/{json.loads(body).get("id")}?console={"c" * 32}', method='DELETE')[0] == 200)
+        quest['logs'] = {'venture.log': 'NoClassDefFoundError'}
+        expect('a Quest report without its run is not', call(f'{base}/v1/report', json.dumps(quest).encode(), headers=player)[0] not in (200, 429))
         # the sender deletes its own report; another console can't, and the logs go with it
         mine = json.loads(call(f'{base}/v1/report', json.dumps({**report, 'key': 'steam:9', 'name': 'Mine'}).encode())[1])['id']
         expect('another console can\'t delete it', call(f'{base}/v1/reports/{mine}?console={"d" * 32}', method='DELETE')[0] == 404)

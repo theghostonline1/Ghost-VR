@@ -109,15 +109,16 @@ with the patches in `remote/patches/wivrn/client.series` and `remote/patches/wiv
 | `gv-sfpc-helper.elf` (this repo, `remote/client/ps5/gv_sfpc_helper.c`) | GPL-3.0 |
 | prospero-win's `libc.prx` from Playden's runtime kit 0.21, `sce_module/libc.prx` | as in that kit |
 
-## Quest games (`venture-0201-*.zip`)
+## Quest games (`venture-0251-*.zip`)
 
 Downloaded by the app the first time a Quest game needs it.
 
 | Component | License |
 | --- | --- |
-| [Venture](https://github.com/Villagers654/Venture) 0.2.0.1 by Villagers654, its Windows package as released without its launcher (`venture.exe`, `WebView2Loader.dll`); `venture-runtime.exe` patched by `quest/venture_patch.py`. The components it bundles keep the licence files it ships, and its own `licenses/THIRD_PARTY_NOTICES.md` | GPL-3.0; each bundled component as in Venture's notices |
+| [Venture](https://github.com/Villagers654/Venture) 0.2.5.1 by Villagers654, its Windows package as released without its launcher (`venture.exe`, `WebView2Loader.dll`); `venture-runtime.exe` patched by `quest/venture_patch.py`. The components it bundles keep the licence files it ships, and its own `licenses/THIRD_PARTY_NOTICES.md` | GPL-3.0; each bundled component as in Venture's notices |
 | `ghostvr_jitmap.dll` (this repo, `quest/jitmap/`), loaded by `venture-runtime.exe` | GPL-3.0-or-later |
 | `java/ghostvr-quest.jar` (this repo, `quest/java/`): Venture's `ApkCache.java` changed to run its steps in-process, with Ghost VR's own classes | GPL-3.0 |
+| The Android classes added to `venture-framework.jar` (this repo, `quest/android/`), made from the public API signature files of the [Android Open Source Project](https://android.googlesource.com/platform/prebuilts/sdk) | Apache-2.0 (the API files), GPL-3.0-or-later (the code) |
 
 ## Astro Bot's DualSense (`tgovr-mods-astrobot-dualsense.zip`)
 

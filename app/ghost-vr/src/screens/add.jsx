@@ -131,8 +131,9 @@ function MetaSignIn({onDone}) {
     <View className="w-[760px] gap-[16px]">
       <Text className="font-heavy text-[26px] text-snow">Sign in to Meta</Text>
       <Text className="font-inter text-[16px] leading-[24px] text-soft">
-        Quest store games need a Meta account to start, as on a Quest. The sign-in stays on this console and covers every
-        Quest game. A game you don’t own on that account may stop at Meta’s ownership check.
+        This doesn’t download games: you bring each game’s own APK. Quest store games check for a Meta account when they
+        start, as on a Quest, and one sign-in covers all of them. It stays on this console. A game you don’t own on that
+        account may stop at Meta’s ownership check.
       </Text>
       {step ? (
         <View className="flex-row gap-[14px] items-center">
