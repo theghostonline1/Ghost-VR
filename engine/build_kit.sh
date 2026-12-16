@@ -18,6 +18,9 @@ zip -qj9X "$kit/opencomposite.zip" pc/opencomposite/out/openvr_api.dll
 ( t=$(mktemp -d) && cp pc/opencomposite/out/openvr_api32.dll "$t/openvr_api.dll" && zip -qj9X "$kit/opencomposite32.zip" "$t/openvr_api.dll" && rm -rf "$t" )
 zip -qj9X "$kit/uevr-loader.zip" pc/uevr_loader/out/version.dll
 zip -qj9X "$kit/refw-settings.zip" pc/refw/ps5vr_settings.lua
+# our own UEVR scripts, a folder per Steam id (uevrpacks.json `kit`, install.js putUevrParts): Ace Combat 7
+( t=$(mktemp -d) && mkdir "$t/502500" && cp pc/uevr/ac7/GhostVR_AC7.lua "$t/502500/" && ( cd "$t" && zip -qr9X scripts.zip 502500 ) \
+  && mv "$t/scripts.zip" "$kit/uevr-scripts.zip" && rm -rf "$t" )
 # RE Engine plays its movies through Media Foundation, which Wine here doesn't have (pc/nullmedia)
 zip -qj9X "$kit/mfreadwrite.zip" pc/nullmedia/out/MFReadWrite.dll
 # kit012's Wine with its wininet fixed (pc/winefix): laid over the stock copies (tiles.js applyWininetFix)

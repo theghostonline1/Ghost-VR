@@ -434,6 +434,8 @@ node --no-warnings tests/app/test_update.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0
 python3 -I tests/app/test_compat_server.py | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_realvr.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_uevr.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+tests/uevr_ac7/run.sh >"$out/uevr_ac7.txt" 2>&1 || { grep FAIL "$out/uevr_ac7.txt"; fail=1; }
+tail -1 "$out/uevr_ac7.txt"
 node --no-warnings tests/app/test_mods.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 bash tests/engine/test_api_xr.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_refw.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1

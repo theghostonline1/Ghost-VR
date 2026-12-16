@@ -45,6 +45,24 @@ expect('a download not from a GitHub repo, a plain http page and an absolute fil
   Object.keys(bad.fixes.modrecipes).join() === 'steam:5');
 expect('a file of the wrong shape is empty, not an error', Object.keys(bad.fixes.uevrpacks).length === 0);
 expect('dropped counted', bad.dropped === 7);
+// a UEVR pack with its own setup (Ace Combat 7): each unsafe field drops the entry
+const ac7 = bundled.uevrpacks['steam:502500'];
+const own = change => ({...ac7, own: {...ac7.own, ...change}});
+const packs = checkFixes({version: 'v', uevrpacks: {
+  'steam:10': ac7,
+  'steam:11': own({copies: [{from: 'a', to: '../../system'}]}),
+  'steam:12': own({mark: '/abs.pak'}),
+  'steam:13': own({page: 'http://plain.example'}),
+  'steam:14': own({parts: [{repo: 'https://evil.example/x', asset: 'a'}]}),
+  'steam:15': own({ini: {file: 'a.ini', set: ['Key = 1\nEvil = 2']}}),
+  'steam:16': {...ac7, kit: '../x'},
+  'steam:17': own({copies: 'all'}),
+  'steam:18': {...ac7, parts: 5},
+  'steam:19': {...ac7, own: {name: 'x'}},
+  'steam:20': own({config: ['A=1\nB=2']}),
+  'steam:21': own({blank: ['../../../data/x']}),
+}});
+expect('a pack with its own setup passes, an unsafe one is dropped without an error', Object.keys(packs.fixes.uevrpacks).join() === 'steam:10' && packs.dropped === 11);
 expect('no file at all: empty, no version', checkFixes(null).fixes.version === '' && checkFixes(null).dropped === 0);
 console.log(failed ? `fixes: ${failed} failed` : 'fixes: all passed');
 process.exit(failed ? 1 : 0);

@@ -57,12 +57,12 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {tool} from './engine.js';", 'const tool = async (name, args) => { globalThis.__gv.tools.push([name, args]); return globalThis.__gv.onTool?.(name, args); };')
   .replace("import {scanFolder} from './detect.js';", 'const scanFolder = async dir => globalThis.__gv.scan?.(dir) || {openvr: []};')
   .replace("import {gameBySteam, gameByKey} from '../catalog/index.js';", 'const gameBySteam = () => null; const gameByKey = () => null;')
-  .replace("import {UEVR_PROFILE, withTopSettings, withoutTopSettings} from './uevr.js';", "const UEVR_PROFILE = 'uevr-profile', withTopSettings = x => `TOP\\n${x.replace(/^TOP\\n/, '')}`, withoutTopSettings = x => x.replace(/^TOP\\n/, '');")
+  .replace("import {UEVR_BASE, UEVR_PROFILE, UEVR_WHOSE, uevrPack, withTopSettings, withoutTopSettings} from './uevr.js';", "const UEVR_PROFILE = 'uevr-profile', UEVR_BASE = 'base', UEVR_WHOSE = '.ghostvr-profile', uevrPack = game => (game.k === 'steam:502500' ? {kit: '502500'} : null), withTopSettings = x => `TOP\\n${x.replace(/^TOP\\n/, '')}`, withoutTopSettings = x => x.replace(/^TOP\\n/, '');")
   .replace("import {STREAM_ENV, streams, streamingGames} from './remote.js';", "const STREAM_ENV = 'PW_GV_REMOTE=1', streams = () => false, streamingGames = () => globalThis.__gv.streaming;")
   .replace("import {pictureScale, withPictureScale} from './picture.js';", 'const pictureScale = () => null, withPictureScale = x => x;')
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {runtimes: {kit020: [], pw020: []}};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {SHADOWMOUNT_DOWN, UNIX_FIXES, registration, freeTitle, listTilesInIndex, refreshWinedebug, newUnrealCrash, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, PE_FIXES, peFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, openVr32Left, is32Bit, OPENVR_0911, markOpenVr0911, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, withHeadDpad, UEVR_DPAD, staleStages} = await import(join(temp, 'tiles.mjs'));
+const {SHADOWMOUNT_DOWN, UNIX_FIXES, registration, freeTitle, listTilesInIndex, refreshWinedebug, newUnrealCrash, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, PE_FIXES, peFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, openVr32Left, is32Bit, OPENVR_0911, markOpenVr0911, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, syncUevrProfile, layUevrScripts, withHeadDpad, UEVR_DPAD, staleStages} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -583,6 +583,38 @@ expect('UEVR loader: no version.dll there, nothing laid', uevrLoaderDirs({dir: '
   expect('489: a later pick in UEVR stays', uevrDpadOnce('FAKE79020') === false && files.get(`${persistent}/config.txt`) === 'VR_DPadShiftingMethod=1\n');
   expect('489: a config.txt with no d-pad line gets one', withHeadDpad('VR_A=1') === 'VR_A=1\nVR_DPadShiftingMethod=4\n' && withHeadDpad('') === 'VR_DPadShiftingMethod=4\n');
   expect('489: a game with no UEVR gets none', uevrDpadOnce('FAKE79010') === false);
+}
+// Ace Combat 7 (12-16): a reinstall's scripts reach the copy UEVR reads, another mod's profile moves the old one aside
+{
+  const record = {key: 'steam:502500', dir: '/mnt/usb1/AC7', files: [{path: 'uevr'}, {path: 'uevr-profile'}],
+    uevr: {rev: 'first-person-1', files: ['scripts/GhostVR_AC7.lua', 'scripts/GunSight.lua', 'plugins/AC7_OpaqueMenus.dll', 'ac7-uevr-fixes-LICENSE.txt']}};
+  const persistent = '/data/prospero-win/prefixes/fake79030/drive_c/users/prospero/AppData/Roaming/UnrealVRMod/Ace7Game';
+  dirs.set('/mnt/usb1/AC7/uevr', []);
+  files.set('/data/ghostvr/games/FAKE79030/entry.ini', 'method = uevr\nprofile = fake79030\nexe = Ace7Game.exe\n');
+  files.set('/mnt/usb1/AC7/uevr-profile/.ghostvr-profile', 'base\n');
+  const copies = () => globalThis.__gv.tools.filter(([name]) => name === 'copy').map(([, args]) => `${args.from} > ${args.to}`);
+  globalThis.__gv.tools.length = 0;
+  expect('AC7: not started yet: the shell copies it all', await syncUevrProfile('FAKE79030', record) === null && !copies().length);
+  dirs.set(persistent, []);
+  expect('AC7: a 1.0.24 copy has no mark and is the same profile: scripts and plugins replaced, the settings left',
+    await syncUevrProfile('FAKE79030', record) === 'updated' && copies().join() ===
+    `/mnt/usb1/AC7/uevr-profile/scripts > ${persistent}/scripts,/mnt/usb1/AC7/uevr-profile/plugins > ${persistent}/plugins`);
+  files.set('/mnt/usb1/AC7/uevr-profile/.ghostvr-profile', 'UEVR Compatibility Mod\n');
+  files.set('/data/ghostvr/games/FAKE79030/.ghostvr-uevr-dpad', 'x');
+  const {rename} = globalThis.__gv.FileSystem;
+  const moved = [];
+  globalThis.__gv.FileSystem.rename = (from, to) => { moved.push([from, to]); dirs.delete(from); dirs.set(to, []); };
+  expect('AC7: the cockpit mod\'s profile: the old one moved aside whole, the shell lays the new one',
+    await syncUevrProfile('FAKE79030', record) === 'new' && moved.join() === `${persistent},${persistent}.before` && !files.has('/data/ghostvr/games/FAKE79030/.ghostvr-uevr-dpad'));
+  globalThis.__gv.FileSystem.rename = rename;
+  expect('AC7: a game without such a setup is left alone', await syncUevrProfile('FAKE79030', {...record, uevr: undefined}) === null);
+  // an app update lays our script in an older install by itself
+  globalThis.__gv.tools.length = 0;
+  dirs.set(persistent, []);
+  dirs.set('/cache/uevr-scripts/502500', []);
+  expect('AC7: our script over an installed copy, in both places', await layUevrScripts('FAKE79030', {...record, uevr: undefined}, '/cache/uevr-scripts') === true
+    && copies().join() === `/cache/uevr-scripts/502500 > /mnt/usb1/AC7/uevr-profile/scripts,/cache/uevr-scripts/502500 > ${persistent}/scripts`);
+  expect('AC7: no script for another game', await layUevrScripts('FAKE79030', {...record, key: 'steam:1'}, '/cache/uevr-scripts') === false);
 }
 // U12: unpacked kits of earlier fix levels leave the cache; showcase thumbnails and the current level stay
 expect('U12: stale unpacked kits go, clips and this level stay',

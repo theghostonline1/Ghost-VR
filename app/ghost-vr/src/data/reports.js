@@ -536,6 +536,8 @@ function pcLogs(entry) {
     add('uevr.log', exe ? `${user}/AppData/Roaming/UnrealVRMod/${stemOf(exe)}/log.txt` : null);
     // only a UEVR game's: a native game's folder can keep the loader's log from an older install (Subside 357)
     if (dir && iniValue(entry, 'method') === 'uevr') add('uevr_loader.log', `${exeDir}/uevr_loader.log`, 64 * 1024);
+    // UE4SS, which loads Ace Combat 7's cockpit mod (uevrpacks.json `own`): whether it started and found the mod
+    if (dir && iniValue(entry, 'method') === 'uevr') add('ue4ss.log', `${exeDir}/ue4ss/UE4SS.log`, 64 * 1024);
     add('opencomposite.log', `${user}/AppData/Local/OpenComposite/logs/opencomposite.log`);
     if (!logs['opencomposite.log']) add('opencomposite.log', `${exeDir}/opencomposite.log`);
     // A SteamVR Input game's own bindings: which of its actions each Touch button drives. Vertigo Remastered 504:
@@ -684,6 +686,7 @@ export const LOG_ABOUT = {
   'reframework.log': 'REFramework’s log (RE Engine games).',
   'reframework-vr.txt': 'REFramework’s VR and error lines from its whole log (RE Engine games).',
   'uevr.log': 'UEVR’s log (Unreal games).',
+  'ue4ss.log': 'UE4SS’s log (Unreal games with a mod it loads).',
   'unity.txt': 'A Unity game’s plugin files, the VR systems it lists and its data files’ Unity versions (Unity games).',
   'unreal.log': 'The game’s own Unreal log.',
   'unreal-crash.txt': 'Unreal’s record of the game’s last crash: the error and where it happened.',

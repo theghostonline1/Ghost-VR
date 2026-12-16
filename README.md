@@ -104,7 +104,7 @@ no update needed. Fixes are data, in `app/ghost-vr/src/data/`:
 - `gamedata.json`: a game's launch details (exe, arguments, DLL overrides, environment),
   keyed by its store id, like `steam:546560`
 - `modrecipes.json`: a community VR mod, installed from its maker's GitHub release
-- `uevrpacks.json`: a UEVR game's profile and, if it needs one, its own UEVR build
+- `uevrpacks.json`: a UEVR game's profile and, if it needs them, its own UEVR build, scripts and extra files
 
 Open a pull request with the change and the report it fixes. Once it's merged the app picks
 it up on its next start. A merged fix gets you the Contributor role on Discord.

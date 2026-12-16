@@ -18,11 +18,14 @@ const KEY = /^(steam|ps4|ps5|vive|meta|quest|mod):[\w.-]{1,80}$/;
 const S = 'string', N = 'number', B = 'boolean', LIST = [S];
 const PART = {repo: S, asset: S, from: S, tag: S, files: LIST, keep: LIST};
 const RELEASE = {repo: S, asset: S, tag: S};
+// A mod the player downloads (uevr.js): where its files go in the game's folder.
+const OWN_MOD = {name: S, by: S, page: S, gives: S, archive: S, mark: S, profile: S, copies: [{from: S, to: S, optional: B}], folders: LIST,
+  overrides: S, ini: {file: S, set: LIST}, config: LIST, blank: LIST, drop: LIST, parts: [PART]};
 const SCHEMA = {
   gamedata: {profile: S, exe: S, launcher: S, runtime: S, args: S, graphics: S, steam_dir: S, dlc_prefix: S,
     overrides: S, env: LIST, settings: LIST, opencomposite: LIST, addon: {dir: S, mark: S, name: S, kit: S}, tgovr: S},
   modrecipes: {game: S, mod: S, by: S, page: S, exe: S, args: S, overrides: S, vr: S, checked: S, parts: [PART]},
-  uevrpacks: {archive: S, backend: RELEASE, profile: RELEASE},
+  uevrpacks: {archive: S, backend: RELEASE, profile: RELEASE, rev: S, says: S, kit: S, parts: [PART], own: OWN_MOD},
   payloadmods: {game: S, ids: LIST, titles: LIST, version: S, firmware: LIST, year: N, art: LIST, mod: S, by: S, page: S, repo: S,
     pre: B, checked: S, play: LIST, fix: LIST, once: {asset: S, log: S, undo: S, done: LIST, ok: LIST},
     resident: {asset: S, log: S, ready: S, stop: S, lock: S, closed: S}},
@@ -40,6 +43,8 @@ function fits(value, shape) {
 // Paths stay inside the game's folder, downloads come from a GitHub "owner/name", pages are https.
 const relative = path => !path.startsWith('/') && !path.includes('\\') && !path.split('/').includes('..');
 const REPO = /^[\w.-]+\/[\w.-]+$/;
+const FOLDER = /^[\w-]{1,40}$/;
+const INI_SET = /^\w{1,60} ?= ?[\w.]{1,60}$/;
 
 // A payload mod's files are payloads named <name>.elf, and the files Ghost VR writes or removes for it (its logs, undo
 // marker, stop file, lock) all sit in one folder of its own under /data, never Payload Manager's, Ghost VR's or TGOVR's.
@@ -56,11 +61,17 @@ function safePayloadMod(entry) {
 }
 
 function safe(entry) {
-  const repos = [...(entry.parts || []), entry.backend, entry.profile].filter(Boolean).map(part => part.repo);
+  const own = entry.own || null;
+  const parts = [...(entry.parts || []), ...(own?.parts || [])];
+  const repos = [...parts, entry.backend, entry.profile].filter(Boolean).map(part => part.repo);
   const paths = [entry.exe, entry.steam_dir, entry.addon?.dir, entry.addon?.mark, entry.archive,
-    ...(entry.parts || []).flatMap(part => [part.from, ...(part.files || []), ...(part.keep || [])])].filter(Boolean);
+    ...parts.flatMap(part => [part.from, ...(part.files || []), ...(part.keep || [])]),
+    own?.mark, own?.profile, own?.ini?.file, ...(own?.folders || []), ...(own?.blank || []), ...(own?.drop || []),
+    ...(own?.copies || []).flatMap(copy => [copy.from, copy.to])].filter(Boolean);
   return repos.every(repo => repo === undefined || REPO.test(repo)) && paths.every(relative)
-    && (!entry.page || entry.page.startsWith('https://'));
+    && [entry.page, own?.page].every(page => !page || page.startsWith('https://'))
+    && (!entry.kit || FOLDER.test(entry.kit)) && [...(own?.ini?.set || []), ...(own?.config || [])].every(pair => INI_SET.test(pair))
+    && (!own || Boolean(own.name && own.archive && own.mark && own.copies?.length));
 }
 
 /** The fixes file with every bad entry taken out, and how many were. */
@@ -72,8 +83,10 @@ export function checkFixes(file) {
     const entries = file?.[name];
     if (!entries || typeof entries !== 'object' || Array.isArray(entries)) continue;
     for (const [key, entry] of Object.entries(entries)) {
-      const ok = name === 'payloadmods' ? /^ps5:PPSA\d{5}$/.test(key) && safePayloadMod(entry) : KEY.test(key) && safe(entry);
-      if (ok && fits(entry, SCHEMA[name])) out[name][key] = entry;
+      // the shape first: the checks after it read inside the entry
+      const ok = fits(entry, SCHEMA[name])
+        && (name === 'payloadmods' ? /^ps5:PPSA\d{5}$/.test(key) && safePayloadMod(entry) : KEY.test(key) && safe(entry));
+      if (ok) out[name][key] = entry;
       else dropped += 1;
     }
   }

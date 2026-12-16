@@ -2,7 +2,7 @@
 // Copyright (C) 2026 theghostonline
 // The UEVR install step on node's file system: which build and profile it fetches for a game, and what
 // ends up beside the game. Downloads and unpacking are stand-ins that make each zip's known contents.
-import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
+import {cpSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
   writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {basename, dirname, join} from 'node:path';
@@ -34,7 +34,24 @@ const ZIPS = {
   'Nested-Win64-Shipping.zip': {'Nested-Win64-Shipping/cameras.txt': 'nested'},
   'NotAProfile.zip': {'readme.md': 'hello'},
   'uevr-loader.zip': {'version.dll': 'loader'},
+  // Ace Combat 7 (12-16): the files of keton's profile, strayer's fixes and Kosnag's mod as their releases hold them
+  'Ace7Game.zip': {'config.txt': 'VR_2DScreenMode=false\nVR_LoadBlueprintCode=false\n', 'cameras.txt': 'c', 'ace_combat_plugin.ini': 'i', 'imgui.ini': 'i', 'plugins/ace_combat_plugin.dll': 'keton'},
+  'ac7-uevr-fixes-0.1.0-rc.1.zip': {'ac7-uevr-fixes-LICENSE.txt': 'MIT', 'ac7-uevr-fixes-THIRD_PARTY.md': 't', 'plugins/AC7_DesktopView.dll': 'd',
+    'plugins/AC7_OpaqueMenus.dll': 'o', 'scripts/DesktopViewPanel.lua': 'l', 'scripts/GunSight.lua': 'gun', 'scripts/IntroBanner.lua': 'l',
+    'scripts/OpaqueMenusPanel.lua': 'l', 'scripts/RadioSubtitles.lua': 'l', 'scripts/TgtpIndicator.lua': 'l', 'scripts/ThirdPerson.lua': 'third'},
+  'uevr-scripts.zip': {'502500/GhostVR_AC7.lua': 'ours'},
 };
+// The real release-1.2c was read 12-16: its tweak file is the mod's own (not console variables) and optional, and its maker's
+// UE4SS, UEVR and crash logs are in it.
+const KOSNAG = {'Config/UEVR config.txt': '[/Game/Mods/UEVR_Compatibility_Mod_P/ModActor.ModActor_C]\r\nbUseVrSfxFilter=True #use\r\n', 'Config/open Engine.ini.bat': 'b',
+  'Optional modules/~EnlargedUnguidedWeaponsCollission_P.pak': 'big', 'Optional modules/~SmallTargetContainer_P.pak': 'small',
+  'Profiles/Standard/Ace7Game.zip': 'STANDARD', "Profiles/Keton's patch/Ace7Game.zip": 'KETON', 'UE4SS/dwmapi.dll': 'proxy',
+  'UE4SS/ue4ss/UE4SS.dll': 'ue4ss', 'UE4SS/ue4ss/UE4SS-settings.ini': '[Debug]\r\nConsoleEnabled = 1\r\nGuiConsoleEnabled = 1\r\nGuiConsoleVisible = 1\r\n',
+  'UE4SS/ue4ss/UE4SS.log': 'Loading mod: PM_KINDLE', 'UE4SS/._dwmapi.dll': 'mac',
+  'UE4SS/ue4ss/Mods/BPModLoaderMod/Scripts/main.lua': 'bp', 'UE4SS/ue4ss/Mods/mods.txt': 'BPModLoaderMod : 1', 'UEVR_Compatibility_Mod_P.pak': 'pak', 'readme_en.html': 'r'};
+const STANDARD = {'config.txt': 'Frontend_RequestedRuntime=openvr_api.dll\r\nVR_HorizontalProjectionOverride=0\r\nVR_LoadBlueprintCode=true\r\nVR_VerticalProjectionOverride=0\r\n',
+  'scripts/kosnag.lua': 'k', 'user_script.txt': 'r.Profile 1\n', 'log.txt': 'his', 'crash.dmp': 'his'};
+const COCKPIT_CONFIG = 'Frontend_RequestedRuntime=openvr_api.dll\r\nVR_HorizontalProjectionOverride=1\r\nVR_LoadBlueprintCode=true\r\nVR_VerticalProjectionOverride=1\r\n';
 const asked = [];
 globalThis.__gvData = join(temp, 'data');
 globalThis.__gvNotes = [];
@@ -48,7 +65,8 @@ globalThis.__gvFs = {
 };
 globalThis.__gvArchives = {extract: ({sources, destination}) => task(() => {
   mkdirSync(destination, {recursive: true});
-  put(destination, ZIPS[basename(sources[0])] || {});
+  const body = existsSync(sources[0]) ? readFileSync(sources[0], 'utf8') : '';
+  put(destination, body === 'STANDARD' ? STANDARD : body === 'KOSNAG' ? KOSNAG : ZIPS[basename(sources[0])] || {});
 })};
 globalThis.__gvDownloads = {enqueue: ({url, destination}) => task(() => {
   asked.push(url);
@@ -60,6 +78,7 @@ globalThis.__gvHttp = {request: async url => {
   asked.push(url);
   const repo = /repos\/(.+?)\/releases/.exec(url)[1];
   const tag = /tags\/(.+)$/.exec(url)?.[1] || `${repo.split('/')[1]}-latest`;
+  if (globalThis.__gvNoRelease?.includes(repo)) return {ok: false, status: 503};
   const names = [...Object.keys(ZIPS), 'Missing.zip'];
   return {ok: true, json: async () => ({tag_name: tag,
     assets: names.map(name => ({name, size: 3, browser_download_url: `https://github.com/${repo}/${tag}/${name}`}))})};
@@ -69,6 +88,8 @@ const PACKS = {
   'steam:2': {archive: 'Nested-Win64-Shipping.zip'},
   'steam:4': {profile: {repo: 'someone/bad', asset: 'NotAProfile.zip'}},
   'steam:5': {profile: {repo: 'someone/gone', asset: 'Missing.zip'}},
+  // the app's own entry, so this is what a player gets
+  'steam:502500': JSON.parse(text(join(source, 'uevrpacks.json')))['steam:502500'],
 };
 
 const stubs = join(temp, 'stubs');
@@ -77,14 +98,14 @@ const url = name => pathToFileURL(join(stubs, name)).href;
 writeFileSync(join(stubs, 'core.mjs'), `export const FileSystem = globalThis.__gvFs, Archives = globalThis.__gvArchives,
   Downloads = globalThis.__gvDownloads, Http = globalThis.__gvHttp, Platform = {OS: 'test'};`);
 writeFileSync(join(stubs, 'state.mjs'), 'export const DATA_DIR = globalThis.__gvData, note = text => globalThis.__gvNotes.push(text);');
-writeFileSync(join(stubs, 'tiles.mjs'), "export const OPENVR_0911 = /(^|\\/)OpenVRv0\\.9\\.11(\\/|$)/i; export const is32Bit = async path => { try { return (await globalThis.__gvTool('api', {path})).machine === 0x14c; } catch { return false; } }; export const writeUevrScripts = () => 0, uevrDpadOnce = () => false, unityVrArg = () => '', hmdArgFor = (method, args) => args, publishTile = async () => 'FAKE79009', removeTile = async () => {};");
+writeFileSync(join(stubs, 'tiles.mjs'), "export const OPENVR_0911 = /(^|\\/)OpenVRv0\\.9\\.11(\\/|$)/i; export const is32Bit = async path => { try { return (await globalThis.__gvTool('api', {path})).machine === 0x14c; } catch { return false; } }; export const writeUevrScripts = () => 0, uevrDpadOnce = () => false, syncUevrProfile = async (...a) => globalThis.__gvSync?.(...a), unityVrArg = () => '', hmdArgFor = (method, args) => args, publishTile = async () => 'FAKE79009', removeTile = async () => {};");
 writeFileSync(join(stubs, 'launchfile.mjs'), "export const cleanArgs = text => String(text ?? '').replace(/[\\u0000-\\u001f\\u007f]+/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 500);");
 writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = async (...a) => (globalThis.__gvBootTool ? globalThis.__gvBootTool(...a) : ({}));');
 writeFileSync(join(stubs, 'entry.mjs'), 'export const gameData = () => ({});');
 writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false}), ownsApp = () => true, verifiedOwned = async () => globalThis.__gvOwned ?? null;');
-writeFileSync(join(stubs, 'mods.mjs'), text(join(source, 'mods.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;').replace("import RECIPES from './modrecipes.json';", 'const RECIPES = {};'));
+writeFileSync(join(stubs, 'mods.mjs'), text(join(source, 'mods.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;').replace("import {DATA_DIR} from './state.js';", "const DATA_DIR = '/data/ghostvr';").replace("import RECIPES from './modrecipes.json';", 'const RECIPES = {};'));
 // The real uevr.js, with its JSON as the test's (the app's bundler resolves the bare import).
-writeFileSync(join(stubs, 'uevr.mjs'), text(join(source, 'uevr.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;')
+writeFileSync(join(stubs, 'uevr.mjs'), text(join(source, 'uevr.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;').replace("import {DATA_DIR} from './state.js';", "const DATA_DIR = '/data/ghostvr';")
   .replace("import PACKS from './uevrpacks.json';", `const PACKS = ${JSON.stringify(PACKS)};`));
 writeFileSync(join(stubs, 'install.mjs'), text(join(source, 'install.js'))
   .replace("'@ps5-react/core'", `'${url('core.mjs')}'`)
@@ -99,6 +120,7 @@ writeFileSync(join(stubs, 'install.mjs'), text(join(source, 'install.js'))
   .replace("'./detect.js'", `'${pathToFileURL(join(source, 'detect.js')).href}'`)
   .replace("'./realvr.js'", `'${pathToFileURL(join(source, 'realvr.js')).href}'`));
 const {runInstall, restoreFolder, shippingUnder, catalogLaunch} = await import(url('install.mjs'));
+const {uevrSetupLines, uevrSetupBehind} = await import(url('uevr.mjs'));
 
 const BIN = 'Racer/Binaries/Win64';
 const install = async (id, source_ = 'folder') => {
@@ -219,6 +241,130 @@ expect('no pack build means the nightly', asked.some(u => u.endsWith('/repos/pra
   expect('a second copy in a folder not marked VR: the top one stays', kept.exe === 'POOLS.exe');
 }
 
+// Ace Combat 7 in first person (12-16): the profile, the fixes and our script go in by themselves; Kosnag's cockpit
+// mod from the player's download, all of it.
+{
+  const game = {k: 'steam:502500', n: 'ACE COMBAT 7: SKIES UNKNOWN', t: 'uevr', i: {}};
+  const path = join(temp, 'games', 'ac7');
+  const profile = join(path, 'uevr-profile');
+  // an Unreal game with its program at the top, its folders spelled as Steam has them
+  put(path, {'Ace7Game.exe': 'exe', 'Game/Content/Paks/pakchunk0-WindowsNoEditor.pak': 'p', 'Game/Content/Paks/~mods/mine_P.pak': 'mine', 'Engine/x': 'x'});
+  const synced = [];
+  globalThis.__gvSync = async (tile, record) => { synced.push([tile, record.uevr?.own || null]); };
+  const go = async source_ => {
+    asked.length = 0;
+    return runInstall({source: source_, state: 'running', detail: {path}}, game, () => {});
+  };
+  const paks = rel => join(path, 'Game/Content/Paks', rel);
+  const has = rel => existsSync(join(profile, rel));
+  let rec = await go('folder');
+  expect('AC7: the program at the top, by UEVR', rec.exe === 'Ace7Game.exe' && rec.method === 'uevr');
+  expect('AC7: keton\'s profile and plugin at their version', has('config.txt') && has('plugins/ace_combat_plugin.dll')
+    && asked.some(u => u.endsWith('/repos/keton/ace-combat-uevr/releases/tags/v0.2.0')));
+  expect('AC7: the UEVR build the fixes were tested on', rec.version === 'nightly-01143-4ee5c6b6162dee2291fc75f9dfc57667f6d45a2d');
+  expect('AC7: our first-person script', text(join(profile, 'scripts/GhostVR_AC7.lua')) === 'ours');
+  expect('AC7: gun sight, bunker buster, intro banner, readable menus, the licence', ['scripts/GunSight.lua', 'scripts/TgtpIndicator.lua',
+    'scripts/IntroBanner.lua', 'scripts/OpaqueMenusPanel.lua', 'plugins/AC7_OpaqueMenus.dll', 'ac7-uevr-fixes-LICENSE.txt'].every(has));
+  expect('AC7: not the parts for the cockpit mod, nor the desktop picture', !['scripts/ThirdPerson.lua', 'scripts/RadioSubtitles.lua',
+    'plugins/AC7_DesktopView.dll', 'scripts/DesktopViewPanel.lua'].some(has));
+  expect('AC7: the record: complete, no cockpit mod, no DLL override', rec.uevr.rev === 'first-person-1' && !rec.uevr.own && !rec.uevr.missing.length && !rec.overrides);
+  expect('AC7: highest settings still first', text(join(profile, 'user_script.txt')).startsWith('# Ghost VR: highest settings'));
+  expect('AC7: nothing of the cockpit mod', !existsSync(join(path, 'dwmapi.dll')) && !existsSync(paks('~LogicMods')));
+  await go('folder');
+  expect('AC7: a second install fetches nothing', asked.length === 0 && synced.length === 2);
+
+  // an install of 1.0.24: keton's profile only, no rev in its record
+  const recordFile = join(path, 'ghostvr.json');
+  const older = JSON.parse(text(recordFile));
+  delete older.uevr;
+  writeFileSync(recordFile, JSON.stringify(older));
+  rmSync(join(profile, 'scripts'), {recursive: true});
+  rec = await go('folder');
+  expect('AC7: an older install gets the new setup', rec.uevr?.rev === 'first-person-1' && has('scripts/GhostVR_AC7.lua') && has('scripts/GunSight.lua'));
+
+  // strayer's release out of reach: the cockpit still comes, and the record says what is missing
+  globalThis.__gvNoRelease = ['strayer/ac7-uevr-fixes'];
+  rec = await go('vr');
+  expect('AC7: one download missing: the rest is in, and said', rec.uevr.missing.join() === 'strayer/ac7-uevr-fixes' && has('scripts/GhostVR_AC7.lua')
+    && has('plugins/ace_combat_plugin.dll') && !has('scripts/GunSight.lua'));
+  globalThis.__gvNoRelease = null;
+
+  // Kosnag's download, as Nexus names it, in mods/; an older one beside it
+  const mods = join(globalThis.__gvData, 'mods');
+  const download = 'UEVR Compatibility Mod 2387 release-1.2c 2026-07-07T15-44Z QejIcGIPc.zip';
+  put(mods, {'UEVR Compatibility Mod-2387-indev-7-3-1714836084.zip': 'OLD', [download]: 'KOSNAG', 'Other mod.zip': 'x'});
+  rec = await go('vr');
+  expect('AC7 cockpits: UE4SS beside the program, the pak and the small boxes where its readme says', text(join(path, 'dwmapi.dll')) === 'proxy'
+    && text(join(path, 'ue4ss/UE4SS.dll')) === 'ue4ss' && existsSync(join(path, 'ue4ss/Mods/BPModLoaderMod/Scripts/main.lua'))
+    && text(paks('~LogicMods/UEVR_Compatibility_Mod_P.pak')) === 'pak' && text(paks('~mods/~SmallTargetContainer_P.pak')) === 'small' && existsSync(paks('LogicMods')));
+  expect('AC7 cockpits: not the larger hit boxes', !existsSync(paks('~mods/~EnlargedUnguidedWeaponsCollission_P.pak')));
+  expect('AC7 cockpits: its own profile, without keton\'s plugin', text(join(profile, 'config.txt')) === COCKPIT_CONFIG && has('scripts/kosnag.lua') && !has('plugins/ace_combat_plugin.dll'));
+  expect('AC7 cockpits: none of its maker\'s logs, which a report would carry as the player\'s', !has('log.txt') && !has('crash.dmp') && text(join(path, 'ue4ss/UE4SS.log')) === '');
+  expect('AC7 cockpits: not a Mac\'s ._ files from a USB drive', !existsSync(join(path, '._dwmapi.dll')));
+  expect('AC7 cockpits: the views and radio subtitles made for it, and the rest', ['scripts/ThirdPerson.lua', 'scripts/RadioSubtitles.lua', 'scripts/GunSight.lua',
+    'scripts/GhostVR_AC7.lua', 'plugins/AC7_OpaqueMenus.dll'].every(has));
+  const script = text(join(profile, 'user_script.txt'));
+  expect('AC7 cockpits: the profile\'s own commands stay, its optional tweak file isn\'t taken for commands', /r\.Profile 1\n$/.test(script)
+    && script.startsWith('# Ghost VR: highest settings') && !/bUseVrSfxFilter/.test(script));
+  expect('AC7 cockpits: no UE4SS window', /ConsoleEnabled = 0\r\nGuiConsoleEnabled = 0\r\nGuiConsoleVisible = 0\r\n/.test(text(join(path, 'ue4ss/UE4SS-settings.ini'))));
+  expect('AC7 cockpits: the record and the override that loads UE4SS', rec.uevr.own === 'UEVR Compatibility Mod' && rec.overrides === 'dwmapi=n,b' && !rec.uevr.own_error);
+  expect('AC7 cockpits: the profile says whose it is', text(join(profile, '.ghostvr-profile')) === 'UEVR Compatibility Mod\n');
+  expect('AC7 cockpits: no stage left, the download kept', !existsSync(join(path, '.ghostvr-own')) && !existsSync(join(path, '.ghostvr-stage'))
+    && existsSync(join(mods, download)));
+
+  // what the game page says
+  const pack = PACKS['steam:502500'];
+  const lines = info => uevrSetupLines(pack, info).map(([line]) => line).join(' | ');
+  expect('AC7 page: an older install is offered the new setup', uevrSetupBehind(pack, {method: 'uevr'}) && /^New for this game: You fly from the cockpit.*Press Update VR/.test(lines({method: 'uevr'})));
+  expect('AC7 page: the cockpit mod in', !uevrSetupBehind(pack, rec) && /UEVR Compatibility Mod by Kosnag is in: PS VR cockpits/.test(lines(rec)));
+  expect('AC7 page: how to add it, and a download that failed', /download UEVR Compatibility Mod by Kosnag from Nexus Mods, put the file in \/data\/ghostvr\/mods or on a USB drive/
+    .test(lines({method: 'uevr', uevr: {rev: pack.rev, missing: ['strayer/ac7-uevr-fixes']}})) && /Not all of it downloaded \(strayer/.test(lines({method: 'uevr', uevr: {rev: pack.rev, missing: ['strayer/ac7-uevr-fixes']}})));
+  expect('AC7 page: nothing for a game without such a setup', !uevrSetupLines(PACKS['steam:2'], {method: 'uevr'}).length && !uevrSetupBehind(PACKS['steam:2'], {method: 'uevr'}));
+
+  // the download gone (a USB drive unplugged): a reinstall keeps the mod and its profile
+  rmSync(mods, {recursive: true});
+  rec = await go('vr');
+  expect('AC7 cockpits: a reinstall without the download keeps them', rec.uevr.own === 'UEVR Compatibility Mod' && rec.overrides === 'dwmapi=n,b'
+    && text(join(profile, 'config.txt')) === COCKPIT_CONFIG && !has('plugins/ace_combat_plugin.dll') && has('scripts/ThirdPerson.lua')
+    && rec.files.some(file => file.path === 'Game/Content/Paks/~LogicMods/UEVR_Compatibility_Mod_P.pak'));
+
+  // removal: everything out, the player's own mod and the game stay
+  restoreFolder(path);
+  expect('AC7: removal takes all of it', !existsSync(join(path, 'dwmapi.dll')) && !existsSync(join(path, 'ue4ss')) && !existsSync(paks('~LogicMods/UEVR_Compatibility_Mod_P.pak'))
+    && !existsSync(profile) && !existsSync(paks('~mods/~SmallTargetContainer_P.pak')));
+  expect('AC7: removal keeps the game and the player\'s own pak', existsSync(join(path, 'Ace7Game.exe')) && text(paks('~mods/mine_P.pak')) === 'mine');
+
+  // a download that isn't the mod: said, and the game still gets its first person
+  rmSync(recordFile, {force: true});
+  put(mods, {'UEVR_Compatibility_Mod_broken.zip': 'x'});
+  rec = await go('folder');
+  expect('AC7: a wrong download is named, the cockpit comes all the same', /UEVR_Compatibility_Mod_broken\.zip has no UEVR_Compatibility_Mod_P\.pak/.test(rec.uevr.own_error || '')
+    && !rec.uevr.own && has('scripts/GhostVR_AC7.lua') && has('plugins/ace_combat_plugin.dll') && !existsSync(join(path, 'dwmapi.dll')));
+  rmSync(mods, {recursive: true});
+
+  // the mod put in by hand, as its readme says: its DLL is let in, keton's plugin left out
+  put(path, {'dwmapi.dll': 'by hand', 'Game/Content/Paks/~LogicMods/UEVR_Compatibility_Mod_P.pak': 'by hand'});
+  rec = await go('vr');
+  expect('AC7: the mod put in by hand is seen', rec.uevr.own === 'UEVR Compatibility Mod' && rec.overrides === 'dwmapi=n,b'
+    && !has('plugins/ace_combat_plugin.dll') && has('scripts/ThirdPerson.lua') && !rec.files.some(file => /dwmapi|LogicMods/.test(file.path)));
+  expect('AC7: and the HUD can follow the head', /^VR_LoadBlueprintCode=true$/m.test(text(join(profile, 'config.txt'))));
+
+  // Safari unpacks a download by itself: the folder, as it was
+  restoreFolder(path);
+  rmSync(recordFile, {force: true});
+  rmSync(paks('~LogicMods'), {recursive: true, force: true});
+  rmSync(join(path, 'dwmapi.dll'), {force: true});
+  put(join(mods, download.replace(/\.zip$/, '')), KOSNAG);
+  const bootTool = globalThis.__gvBootTool;
+  globalThis.__gvBootTool = async (op, {from, to}) => (op === 'copy' ? cpSync(from, to, {recursive: true}) : {});
+  rec = await go('folder');
+  globalThis.__gvBootTool = bootTool;
+  expect('AC7 cockpits: from the unpacked folder too, which stays', rec.uevr.own === 'UEVR Compatibility Mod' && !rec.uevr.own_error && text(join(profile, 'config.txt')) === COCKPIT_CONFIG
+    && text(paks('~LogicMods/UEVR_Compatibility_Mod_P.pak')) === 'pak' && text(join(mods, download.replace(/\.zip$/, ''), 'UE4SS/ue4ss/UE4SS.log')) === 'Loading mod: PM_KINDLE');
+  rmSync(mods, {recursive: true});
+  globalThis.__gvSync = null;
+}
+
 // No pack at all.
 ({home} = await install(3));
 const onlyOurs = folder => existsSync(folder) && readdirSync(folder).join() === 'user_script.txt';
@@ -235,6 +381,21 @@ expect('a failed profile download costs only the profile', existsSync(join(home,
 // Highest settings for every Unreal game: our block first in user_script.txt, the profile's own after.
 expect('user_script.txt made where no profile has one', text(join(home, 'uevr-profile/user_script.txt')).startsWith('# Ghost VR: highest settings\nsg.ViewDistanceQuality 3'));
 const {withTopSettings, withoutTopSettings, UEVR_TOP_SETTINGS} = await import(url('uevr.mjs'));
+// live fixes against the app's own data: a copy from before a setup doesn't hide it, a newer one is taken
+{
+  writeFileSync(join(stubs, 'uevr-live.mjs'), text(join(source, 'uevr.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = (name, key) => globalThis.__gvLive[key];')
+    .replace("import {DATA_DIR} from './state.js';", "const DATA_DIR = '/data/ghostvr';").replace("import PACKS from './uevrpacks.json';", `const PACKS = ${JSON.stringify(PACKS)};`));
+  const {uevrPack} = await import(url('uevr-live.mjs'));
+  const ac7 = PACKS['steam:502500'];
+  globalThis.__gvLive = {'steam:502500': {profile: ac7.profile}, 'steam:2': {archive: 'Newer.zip'}, 'steam:99': {archive: 'Added.zip'}};
+  expect('live fixes from before the AC7 setup: the app\'s own', uevrPack({k: 'steam:502500'}).rev === ac7.rev);
+  expect('live fixes: still over the app\'s data, and for new games', uevrPack({k: 'steam:2'}).archive === 'Newer.zip' && uevrPack({k: 'steam:99'}).archive === 'Added.zip');
+  const newer = {...ac7, rev: 'first-person-2'};
+  globalThis.__gvLive = {'steam:502500': newer};
+  expect('live fixes: a later setup reaches players without an app update', uevrPack({k: 'steam:502500'}) === newer);
+  globalThis.__gvLive = {};
+  expect('no live fixes: the app\'s data', uevrPack({k: 'steam:502500'}).rev === ac7.rev && uevrPack({k: 'steam:98'}) === null);
+}
 const theirs = 'r.SomeProfileFix 1\n';
 const merged = withTopSettings(theirs);
 expect('profile lines kept after ours', merged.endsWith(theirs) && merged.startsWith(UEVR_TOP_SETTINGS[0]));

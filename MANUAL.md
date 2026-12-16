@@ -288,6 +288,33 @@ pick in the game alone, so you can lower them when a game runs slow.
 
 > **Older copies of RE7, RE2 and RE3.** REFramework has a separate build for older versions of these games, like RE7 from before its ray tracing update. If an older copy closes on its first start because REFramework can't read it, open Ghost VR again and give it a few seconds: it reads which version REFramework found and swaps in the right build. Then press Play.
 
+### Ace Combat 7
+
+With a headset on, Ace Combat 7 starts its missions in third person and ignores the view button. Ghost VR's
+setup puts the views back:
+
+- Each mission starts in the cockpit.
+- A short click of the right stick goes from the cockpit to first person, then third person. The game keeps
+  your pick for the next missions until you close it.
+- The flight HUD (speed, altitude, weapons, radar) is on screen.
+- Menus and the hangar are a flat screen. Missions are in VR.
+
+If you had the game in Ghost VR before 1.0.25, its page shows **Update VR**. Press it once. You don't need to
+download the game again.
+
+**Better cockpits.** The game's own cockpits are the flat game's. Kosnag's
+[UEVR Compatibility Mod](https://www.nexusmods.com/acecombat7skiesunknown/mods/2387) puts PS VR cockpits with
+working instruments in every aircraft. Nexus Mods needs you to sign in, so Ghost VR can't fetch it for you:
+
+1. Download the main file from its **Files** page. Leave it packed.
+2. Put it in `/data/ghostvr/mods` on the PS5, or in the main folder of a USB drive.
+3. Open the game's page in Ghost VR and press **Reinstall VR** (or **Update VR**).
+
+Ghost VR puts in everything from the mod's guide: UE4SS, the mod and its UEVR profile, set up for PS VR2. The
+game's page then says the mod is in. The cockpit then has the instruments, so the flat HUD's panels hide there.
+With this mod you always fly on the Expert controls, and online matches crash the game. Don't add Konan's
+cockpit patch beside it.
+
 Flat2VR packs and other VR mods are in the list too. Ghost VR installs some of those mods itself, and the
 game's page says so. For the rest, add the game with the mod already in its folder.
 

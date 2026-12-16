@@ -18,7 +18,7 @@ import {Hints} from '../../ui.jsx';
 import {familyOf, gameByKey, isConsoleGame, statusOf} from '../catalog/index.js';
 import {TYPES, WHY, typeOf} from '../theme.js';
 import {installInfo, installedVersion, subscribeInstalled, usesEac} from '../data/console.js';
-import {uevrPack} from '../data/uevr.js';
+import {uevrPack, uevrSetupBehind, uevrSetupLines} from '../data/uevr.js';
 import {STEP_LABEL, enqueue, cancel, getJobs, subscribeJobs} from '../data/jobs.js';
 import {launch} from '../data/launch.js';
 import {isFavourite, note, prefs, setPref, subscribe, toggleFavourite, isSwapped, toggleSwapped, sentReports, rememberReport, forgetReport} from '../data/state.js';
@@ -660,7 +660,9 @@ export function GameScreen({params, hide, covered}) {
         }} onBlur={() => setSure(false)} />);
     }
     if (pc) {
-      buttons.push(<Button key="vr" focusKey="act-vr" icon="refresh" label="Reinstall VR" onPress={() => enqueue(game, 'vr', {path: info.path})} />);
+      const behind = uevrSetupBehind(uevrPack(game), info);
+      buttons.push(<Button key="vr" focusKey="act-vr" icon={behind ? 'download' : 'refresh'} label={behind ? 'Update VR' : 'Reinstall VR'}
+        lit={behind ? type.color : null} onPress={() => enqueue(game, 'vr', {path: info.path})} />);
       // The player's own launch arguments, after Ghost VR's (Discord suggestion 1572174627155873842, impurfect)
       if (info.tile && game.t !== 'quest') {
         buttons.push(<Button key="args" focusKey="act-args" icon="sliders" label="Launch arguments" onPress={async () => {
@@ -905,7 +907,7 @@ export function GameScreen({params, hide, covered}) {
 
   const how = recipe ? `A PS5 game made for the TV. ${recipe.mod} by ${recipe.by}, a community mod, puts it in PS VR2. Ghost VR installs ${recipe.mod}, keeps it up to date and starts it with the console.`
     : game.t === 'other' ? OTHER_HOW[game.w] || HOW.other
-    : game.t === 'uevr' && uevrPack(game) ? `${HOW.uevr} This game’s profile comes with the install.` : HOW[game.t];
+    : game.t === 'uevr' && uevrPack(game) ? `${HOW.uevr} This game’s profile comes with the install.${!info && uevrPack(game).says ? ` ${uevrPack(game).says}` : ''}` : HOW[game.t];
   const ids = game.i?.ps4 || game.i?.ps5 || [];
   // What the payload mod needs and has here: [text, tone] (warn, lit or soft).
   const modLines = [];
@@ -929,6 +931,7 @@ export function GameScreen({params, hide, covered}) {
       }
     }
   }
+  if (game.t === 'uevr' && info && !job) modLines.push(...uevrSetupLines(uevrPack(game), info));
   const where = !pc
     ? info ? `On this console as ${info.id}.` : `Not on this console. Install the ${game.t === 'ps5vr' ? 'PS5' : 'PS4'} game (${ids.slice(0, 3).join(', ') || 'found by its name'}) and it shows up here.`
     : info ? `On this console${info.tile ? ` with its own Home tile (${info.tile})` : ''}.` : null;

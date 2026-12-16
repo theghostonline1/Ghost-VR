@@ -18,7 +18,7 @@ import {makeEntry, entryIni, paramJson, withSteamOnline, gameData, programHome, 
 import {tool} from './engine.js';
 import {scanFolder} from './detect.js';
 import {gameBySteam, gameByKey} from '../catalog/index.js';
-import {UEVR_PROFILE, withTopSettings, withoutTopSettings} from './uevr.js';
+import {UEVR_BASE, UEVR_PROFILE, UEVR_WHOSE, uevrPack, withTopSettings, withoutTopSettings} from './uevr.js';
 import {needSpace} from './drives.js';
 import {STREAM_ENV, streams, streamingGames} from './remote.js';
 import {pictureScale, withPictureScale} from './picture.js';
@@ -215,7 +215,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '1.0.22-1';
+const FIX = '1.0.25-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 // The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
 // a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
@@ -231,6 +231,8 @@ const OC32_ZIP = '/app0/data/kit/opencomposite32.zip';
 const ORIGINAL = '.ghostvr-orig';
 const UEVR_LOADER_ZIP = '/app0/data/kit/uevr-loader.zip';
 const REFW_ZIP = '/app0/data/kit/refw-settings.zip';
+// our own UEVR scripts, a folder per game (pc/uevr, uevrpacks.json `kit`)
+const UEVR_SCRIPTS_ZIP = '/app0/data/kit/uevr-scripts.zip';
 const REFW_SETTINGS = 'reframework/autorun/ps5vr_settings.lua';
 const UEVR_DIR = /(^|\/)uevr$/;
 const FIX_MARK = '.ghostvr-fix';
@@ -483,6 +485,46 @@ export function uevrDpadOnce(title, record = readJson(`${GAMES}/${title}/game.js
     FileSystem.writeFile(file, withHeadDpad(FileSystem.exists(file) ? FileSystem.readFile(file) : ''), {sync: true});
   }
   FileSystem.writeFile(mark, `${UEVR_DPAD}\n`, {sync: true});
+  return true;
+}
+
+/** Brings the files UEVR reads for a tile up to the setup just laid beside its game (install.js, a pack with a
+ * `rev`): the shell only fills in what is missing there. A profile of another mod is moved aside whole, so nothing
+ * of the old one runs beside the new one; else the scripts and plugins are replaced and the player's settings stay.
+ * 'new', 'updated' or null (no such setup, or not started yet). */
+export async function syncUevrProfile(title, record) {
+  const files = record?.uevr?.files;
+  const persistent = files ? uevrPersistentDir(title) : null;
+  const home = uevrHomes(record)[0];
+  if (!persistent || home == null || !FileSystem.exists(persistent)) return null;
+  const laid = `${record.dir}/${home ? `${home}/` : ''}${UEVR_PROFILE}`;
+  const whose = folder => textOf(`${folder}/${UEVR_WHOSE}`).trim() || UEVR_BASE;
+  if (whose(laid) !== whose(persistent)) {
+    const aside = `${persistent}.before`;
+    if (FileSystem.exists(aside)) FileSystem.removeTree(aside);
+    FileSystem.rename(persistent, aside);
+    if (FileSystem.exists(`${GAMES}/${title}/${DPAD_MARK}`)) FileSystem.remove(`${GAMES}/${title}/${DPAD_MARK}`);
+    note(`uevr: ${title} takes the profile of ${whose(laid)}, the earlier one is in ${aside}`);
+    return 'new';
+  }
+  for (const folder of new Set(files.filter(file => file.includes('/')).map(file => file.slice(0, file.indexOf('/'))))) {
+    await tool('copy', {from: `${laid}/${folder}`, to: `${persistent}/${folder}`});
+  }
+  return 'updated';
+}
+
+/** Our own scripts for a UEVR game (its pack's `kit`) over the game's profile and the copy UEVR reads; true when laid. */
+export async function layUevrScripts(title, record, scripts) {
+  const kit = record?.key ? uevrPack({k: record.key})?.kit : null;
+  const homes = kit ? uevrHomes(record) : [];
+  if (!homes.length || !FileSystem.exists(`${scripts}/${kit}`)) return false;
+  const folders = homes.map(home => `${record.dir}/${home ? `${home}/` : ''}${UEVR_PROFILE}`);
+  const persistent = uevrPersistentDir(title);
+  if (persistent && FileSystem.exists(persistent)) folders.push(persistent);
+  for (const folder of folders) {
+    FileSystem.mkdir(folder, {recursive: true});
+    await tool('copy', {from: `${scripts}/${kit}`, to: `${folder}/scripts`});
+  }
   return true;
 }
 
@@ -1169,6 +1211,7 @@ export async function applyRuntimeFix() {
       const oc32 = games.some(game => game.dlls.length || game.left32) && FileSystem.exists(OC32_ZIP) ? await staged(OC32_ZIP, 'opencomposite32') : null;
       const refw = games.some(game => game.refw) && FileSystem.exists(REFW_ZIP) ? await staged(REFW_ZIP, 'refw-settings') : null;
       const loader = games.some(game => uevrLoaderDirs(game).length) && FileSystem.exists(UEVR_LOADER_ZIP) ? await staged(UEVR_LOADER_ZIP, 'uevr-loader') : null;
+      const scripts = games.some(game => game.uevr.length) && FileSystem.exists(UEVR_SCRIPTS_ZIP) ? await staged(UEVR_SCRIPTS_ZIP, 'uevr-scripts') : null;
       for (const game of games) {
         const parts = [];
         if (game.left32 && oc32) game.dlls.push(...await openVr32Left(game.title));
@@ -1193,6 +1236,7 @@ export async function applyRuntimeFix() {
         if (game.uevr.length) {
           if (writeUevrScripts(game.title)) parts.push(game.own ? 'UEVR settings (the game\u2019s own graphics)' : 'UEVR settings');
           if (uevrDpadOnce(game.title)) parts.push('UEVR d-pad by the head');
+          if (scripts && await layUevrScripts(game.title, readJson(`${GAMES}/${game.title}/game.json`), scripts)) parts.push('UEVR scripts');
         }
         for (const dir of loader ? uevrLoaderDirs(game) : []) {
           await tool('copy', {from: loader, to: dir});

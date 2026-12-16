@@ -1295,10 +1295,93 @@
 "archive": "FinchGame.zip"
 },
 "steam:502500": {
+"backend": {
+"asset": "uevr.zip",
+"repo": "praydog/UEVR-nightly",
+"tag": "nightly-01143-4ee5c6b6162dee2291fc75f9dfc57667f6d45a2d"
+},
+"kit": "502500",
+"own": {
+"archive": "UEVR Compatibility Mod",
+"blank": [
+"UE4SS/ue4ss/UE4SS.log"
+],
+"by": "Kosnag",
+"config": [
+"VR_HorizontalProjectionOverride=1",
+"VR_VerticalProjectionOverride=1",
+"VR_LoadBlueprintCode=true"
+],
+"copies": [
+{
+"from": "UE4SS",
+"to": ""
+},
+{
+"from": "UEVR_Compatibility_Mod_P.pak",
+"to": "Game/Content/Paks/~LogicMods"
+},
+{
+"from": "Optional modules/~SmallTargetContainer_P.pak",
+"optional": true,
+"to": "Game/Content/Paks/~mods"
+}
+],
+"drop": [
+"plugins/ace_combat_plugin.dll"
+],
+"folders": [
+"Game/Content/Paks/LogicMods"
+],
+"gives": "PS VR cockpits with working instruments in every aircraft",
+"ini": {
+"file": "UE4SS/ue4ss/UE4SS-settings.ini",
+"set": [
+"ConsoleEnabled = 0",
+"GuiConsoleEnabled = 0",
+"GuiConsoleVisible = 0"
+]
+},
+"mark": "UEVR_Compatibility_Mod_P.pak",
+"name": "UEVR Compatibility Mod",
+"overrides": "dwmapi=n,b",
+"page": "https://www.nexusmods.com/acecombat7skiesunknown/mods/2387",
+"parts": [
+{
+"asset": "^ac7-uevr-fixes-.*\\.zip$",
+"files": [
+"scripts/ThirdPerson.lua",
+"scripts/RadioSubtitles.lua"
+],
+"repo": "strayer/ac7-uevr-fixes",
+"tag": "v0.1.0-rc.1"
+}
+],
+"profile": "Profiles/Standard/Ace7Game.zip"
+},
+"parts": [
+{
+"asset": "^ac7-uevr-fixes-.*\\.zip$",
+"files": [
+"scripts/GunSight.lua",
+"scripts/TgtpIndicator.lua",
+"scripts/IntroBanner.lua",
+"scripts/OpaqueMenusPanel.lua",
+"plugins/AC7_OpaqueMenus.dll",
+"ac7-uevr-fixes-LICENSE.txt",
+"ac7-uevr-fixes-THIRD_PARTY.md"
+],
+"repo": "strayer/ac7-uevr-fixes",
+"tag": "v0.1.0-rc.1"
+}
+],
 "profile": {
 "asset": "Ace7Game.zip",
-"repo": "keton/ace-combat-uevr"
-}
+"repo": "keton/ace-combat-uevr",
+"tag": "v0.2.0"
+},
+"rev": "first-person-1",
+"says": "You fly from the cockpit with the flight HUD on screen. A click of the right stick goes to first person, then third person."
 },
 "steam:506900": {
 "archive": "Downward.zip"
