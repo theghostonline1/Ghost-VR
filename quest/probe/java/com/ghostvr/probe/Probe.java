@@ -7,6 +7,7 @@ import android.app.NativeActivity;
 import android.content.Context;
 import android.hardware.SensorPrivacyManager;
 import android.hardware.camera2.CameraManager;
+import android.hardware.display.DisplayManager;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 import android.media.session.MediaSession;
@@ -52,6 +53,10 @@ public final class Probe extends NativeActivity {
         step("usb", () -> {
             UsbManager usb = (UsbManager) getSystemService(Context.USB_SERVICE);
             for (Map.Entry<String, UsbDevice> device : usb.getDeviceList().entrySet()) Log.i(TAG, device.getKey());
+        });
+        step("virtual display", () -> {   // Visual Pinball's VR menu
+            DisplayManager displays = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+            displays.createVirtualDisplay("probe", 640, 360, 160, null, 0).getDisplay().getDisplayId();
         });
         step("appops", () -> {
             AppOpsManager ops = getSystemService(AppOpsManager.class);

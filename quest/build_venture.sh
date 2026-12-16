@@ -22,7 +22,7 @@ zip_sha=${VENTURE_ZIP_SHA256:-4c7c98c61f566c5ec27eafad83d5e4ec5aeae4d6470e020a32
 jdk=${JAVA_HOME:-/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home}
 out=$here/out/venture-0251
 work=${WORK:-$(mktemp -d)}
-build=gv5
+build=gv6
 
 mkdir -p "$work"
 [[ -f $work/Venture-windows64.zip ]] || curl -fsSL -o "$work/Venture-windows64.zip" "$url"

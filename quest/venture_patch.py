@@ -39,6 +39,18 @@ SITES = {
     0x0B8C81: "choose: the arena's end for the first-fit scan",
     0x0B8D1E: "choose: the arena's end for the final bounds check",
 }
+# The game's xrPollEvent: Venture refuses a buffer whose type isn't XR_TYPE_EVENT_DATA_BUFFER or whose next isn't null.
+# Headset runtimes take it, and games rely on that: one that doesn't reset the type after an event never hears that its
+# session is ready, so it draws nothing (Mario 64 MR's Pico build). Venture writes the whole buffer before it reads it.
+CODE = {
+    0x0E3CB5D: ("833810" "750b" "4883780800" "0f848d000000", "833810" "9090" "4883780800" "90e98d000000",
+                "xrPollEvent: take the buffer as it comes"),
+    # sync_fd_chain (hle/vulkan/sync_fd.cpp): Venture serves Android's SYNC_FD itself and takes its bit out of the host's
+    # export request, which leaves one with no handle types. Legal Vulkan, but Wine's win32u (kit012's too) then calls
+    # vkGetFenceFdKHR, which isn't loaded: Open Brush 2.33 died in vkCreateFence. The entry becomes one nobody reads.
+    0x0D3ACF0: ("b8f7ffffff" "eb05" "b8efffffff" "214110", "eb05" "9090909090" "c70100000000" "6690",
+                "sync_fd_chain: no export request for the host"),
+}
 
 
 def main(src, dst):
@@ -52,13 +64,18 @@ def main(src, dst):
         if rex not in (0x48, 0x49) or not 0xB8 <= opcode <= 0xBF or imm != ARENA:
             raise SystemExit(f"offset {offset:#x} ({what}) is not movabs 1 TiB")
         struct.pack_into("<Q", data, offset + 2, NEW_ARENA)
+    for offset, (old, new, what) in CODE.items():
+        old, new = bytes.fromhex(old), bytes.fromhex(new)
+        if data[offset:offset + len(old)] != old:
+            raise SystemExit(f"offset {offset:#x} ({what}) is {data[offset:offset + len(old)].hex()}")
+        data[offset:offset + len(old)] = new
     tmp = dst + ".arena"
     open(tmp, "wb").write(data)
     here = os.path.dirname(os.path.abspath(__file__))
     subprocess.run([sys.executable, os.path.join(here, "jitmap", "add_import.py"), tmp, dst,
                     "ghostvr_jitmap.dll", "ghostvr_jitmap_sections"], check=True)
     os.remove(tmp)
-    print(f"{dst}: arena {NEW_ARENA >> 30} GiB at {len(SITES)} sites, jitmap import added")
+    print(f"{dst}: arena {NEW_ARENA >> 30} GiB at {len(SITES)} sites, {len(CODE)} code changes, jitmap import added")
 
 
 # venture-runtime.exe in Venture-windows64.zip v0.2.5.1 (its release-files.json lists the same hash)

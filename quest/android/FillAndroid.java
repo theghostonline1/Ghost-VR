@@ -521,12 +521,18 @@ public final class FillAndroid implements Opcodes {
     }
 
     /** What a method with no implementation returns. */
+    /** A method that hands out something new, which Android's older API doesn't mark @NonNull: DisplayManager's
+     * createVirtualDisplay (Visual Pinball's VR menu) and the display that comes with it. */
+    static boolean makes(Type t, Member m) {
+        return m.name.matches("(create|obtain|new|build)([A-Z].*)?") || (t.name + "." + m.name).equals("android/hardware/display/VirtualDisplay.getDisplay");
+    }
+
     void answer(MethodVisitor mv, Type t, Member m) {
         String ret = m.desc.substring(m.desc.indexOf(')') + 1);
         if (ret.equals("V")) { mv.visitInsn(RETURN); return; }
         boolean many = ret.startsWith("[") || ret.startsWith("L") && EMPTY.containsKey(ret.substring(1, ret.length() - 1)) && !ret.contains("Bundle");
         if ((m.access & ACC_STATIC) == 0 && ret.equals("L" + t.name + ";") && !m.nullable) mv.visitVarInsn(ALOAD, 0);
-        else if (m.nonNull || many && !m.nullable) object(mv, ret);
+        else if (m.nonNull || !m.nullable && (many || makes(t, m))) object(mv, ret);
         else zero(mv, ret);
         mv.visitInsn(org.objectweb.asm.Type.getType(ret).getOpcode(IRETURN));
     }

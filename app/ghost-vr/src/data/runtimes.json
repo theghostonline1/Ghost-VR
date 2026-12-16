@@ -45,10 +45,10 @@
   ],
   "venture-0251": [
    {
-    "name": "venture-0251-gv5-1.zip",
-    "bytes": 78437630,
-    "sha256": "5fec1445a17a25ce3d344607a4e4aab079f3713a1489592689a265f4c81e5f67",
-    "url": "https://theghostonline.dev/theghostonline/Ghost-VR/releases/download/v1.0.26/venture-0251-gv5-1.zip"
+    "name": "venture-0251-gv6-1.zip",
+    "bytes": 78440234,
+    "sha256": "119a7f391704f0c67344cab672354222d4cb0cae36fe31ce78c00a3a450fb91e",
+    "url": "https://theghostonline.dev/theghostonline/Ghost-VR/releases/download/v1.0.27/venture-0251-gv6-1.zip"
    }
   ]
  },
