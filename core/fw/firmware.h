@@ -58,6 +58,26 @@ static inline const struct fw_profile *fw_profile(unsigned version) {
       .av_record = 1,
     },
     {
+      /* From nas7536's dumps (TGOVR's firmware-6.50 folder, Discord 12-14). A build of its own between
+       * 5.50 and 7.20: the code at every site is 5.50's, its VideoOut sets no globals either (vo_flags
+       * 0). No libSceVrHand: no hand tracking. The folder came without SceSysAvControl.elf (its file
+       * couldn't be decrypted there, mlock ENOMEM), so the AV sites aren't known yet: TGOVR saves the
+       * service from its memory (prepare.c dump_av_live) and stops, until a 6.50 console sends it. */
+      .version = 0x650, .name = "6.50",
+      .libs = {
+        {"libSceAgcDriver",140192,"bad329f2dcb98b0e05c0881ea1d213067519c521030793c668a4f77992870a31"},
+        {"libSceAgc",262552,"0ed3b6ebd2ad26cf33fa7c538831fdd315366ddc141a7a79475e0a46f7e8fa57"},
+        {"libSceHmd2",1767160,"2a575e2d607e714a6ad0c4f9bfc646d62e921850b0e096c6184b10681a3ed8ce"},
+        {"libSceVrTracker2",1284028,"7c7dea0ac64ea4e77637a5b01c01e6cd04f59faa5887db6e66c1f990c651ffa7"},
+        {"libSceVideoOut",224908,"7520ae424da3d099ecd72b96f87f8fbebd4f172a3e797fa013383612d6420ec5"},
+      },
+      .hmd_sdk_plt = 0x1025e0, .hmd_shader_va = 0x17cf00,
+      .hmd_sdk_orig = {0xff,0x25,0xea,0x40,0x07,0},
+      .shader_src_dwords = 4515, .shader_out_dwords = 4934,
+      .vo_layout = 0x31534, .vo_lookup = 0xedd0, .vo_release = 0xed90,
+      .av_record = 1,
+    },
+    {
       /* From Vincenzo's dumps (TGOVR's firmware-7.20 folder, Discord 11-24). Every offset, the
        * Hmd2 shader (byte for byte) and the code at both AV sites match 7.40 and 7.61; only the
        * library builds differ. The dump has no libSceVrHand: no hand tracking. */

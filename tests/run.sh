@@ -244,6 +244,16 @@ cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -Icore -o
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DFREE_AFTER=0 -Ips4/payload \
     -o "$out/test_eboot_keep" tests/ps4/test_eboot_keep.c ps4/payload/eboot_keep.c ps4/payload/fself.c &&
     "$out/test_eboot_keep" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# The AV control service's file from its running process, when it can't be decrypted (ps4/payload/live_elf.c), also on
+# each real one in GVR_FW_DUMPS
+av_dumps=()
+IFS=: read -ra av_dirs <<< "${GVR_FW_DUMPS:-}"
+for d in "${av_dirs[@]}"; do
+  [ -d "$d" ] && while IFS= read -r f; do av_dumps+=("$f"); done < <(find "$d" -name 'SceSysAvControl*.elf' -size -64M)
+done
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ips4/payload \
+    -o "$out/test_live_elf" tests/ps4/test_live_elf.c ps4/payload/live_elf.c &&
+    "$out/test_live_elf" ${av_dumps[@]+"${av_dumps[@]}"} | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # TGOVR's read of the kernel log when a game goes (ps4/payload/kernel_end.c), on a real crash block
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ips4/payload \
     -o "$out/test_kernel_end" tests/ps4/test_kernel_end.c ps4/payload/kernel_end.c &&

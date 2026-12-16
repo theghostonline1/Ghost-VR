@@ -115,6 +115,8 @@ def main():
             print(f'  --   {p["name"]}: no dump here')
             continue
         covered.append(p['name'])
+        if not p['av']:
+            print(f'  --   {p["name"]}: no AV sites yet, TGOVR saves the files and stops')
         for lib, (f, d) in hits:
             size = next(int(s) for l, s, _ in p['libs'] if l == lib)
             check(len(d) == size, f'{p["name"]} {lib} size {len(d)}')
@@ -128,7 +130,7 @@ def main():
                 check(va_to_off(d, p['shader_va']) >= 0, f'{p["name"]} Hmd2 shader at {p["shader_va"]:#x}')
     for f, d in files.values():
         if f.name.endswith('SceSysAvControl.elf'):
-            match = [p for p in profiles() if all(0 <= va_to_off(d, va) and d[va_to_off(d, va):va_to_off(d, va) + n] == o
+            match = [p for p in profiles() if p['av'] and all(0 <= va_to_off(d, va) and d[va_to_off(d, va):va_to_off(d, va) + n] == o
                                                   for va, n, o in p['av'])]
             check(bool(match), f'{f.name}: AV sites match profile {", ".join(p["name"] for p in match) or "none"}')
     print(f'  firmware checked from dumps: {", ".join(covered)}')

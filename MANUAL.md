@@ -715,7 +715,7 @@ from a menu) it does this:
 5. **Become a PS VR2 app.** The system only lets a PS VR2 app switch the output to the headset, so
    TGOVR marks the game as one in the console's own record of it.
 
-> **One profile per firmware.** Every firmware moves things around inside the kernel and the system libraries. TGOVR carries a profile for each of the 21 supported firmware versions, built from that firmware's own files.
+> **One profile per firmware.** Every firmware moves things around inside the kernel and the system libraries. TGOVR carries a profile for each of the 27 supported firmware versions, built from that firmware's own files.
 
 ### Translating the headset
 
@@ -757,7 +757,7 @@ So every light-based device had to be rebuilt from what PS VR2 sees.
 | **Move controllers** | The Sense controllers. The tracked point moves to where a Move's sphere would be, and the motion sensors are turned into the Move's own axes (measured on the console) |
 | **Move speed** | PS VR2's tracker gives the Sense controllers no speed at all, so TGOVR works it out from their positions. That's why Iron Man's punches didn't land at first |
 | **Aim controller** | Both Sense controllers, as one gun: the right hand is the trigger grip, the left the front grip, and the barrel runs between them |
-| **DualShock 4 light bar** | Hand tracking from the headset's cameras (Settings > PS VR games > Hand tracking, off by default: a few games crash the console with it) |
+| **DualShock 4 light bar** | Hand tracking from the headset's cameras (Settings > PS VR games > Hand tracking, off by default: a few games crash the console with it). Firmware 10.60, 11.60, 12.20 and 8.60 and older have no hand tracking yet, and 9.00 to 11.40 need Ghost VR 1.0.28 or newer |
 | **The PS Camera itself** | Games that read the camera's pictures to find the Moves (Dreams) get a camera that draws lit spheres where your Sense controllers are |
 | **Buttons, rumble, triggers** | The Sense controllers. Rumble is only allowed from a PS5 process, so TGOVR sends it as one |
 

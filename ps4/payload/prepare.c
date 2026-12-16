@@ -20,7 +20,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <ps5/kernel.h>
+
 #include "fself.h"
+#include "live_elf.h"
 #include "rdna2gcn.h"
 #include "selfpager.h"
 
@@ -218,16 +221,44 @@ static int dump_lib(const char *src, const char *dir) {
 
 #define VRHAND_LIB "/system/common/lib/libSceVrHand.sprx"
 
-int dump_firmware(const char *dir) {
+static int read_proc(void *ctx, uint64_t va, void *buf, size_t n) {
+  return kernel_proc_copyout(*(pid_t *)ctx, (intptr_t)va, buf, n);
+}
+
+#define AV_SERVICE "/SceSysAvControl.elf"
+
+/* The AV control service from its running process (live_elf.c); 0 when all of its code was saved. */
+static int dump_av_live(const char *dir, pid_t pid) {
+  char path[256], *elf = NULL;
+  uint64_t size = 0;
+  struct live_pages pg;
+  if (pid <= 0)
+    return say("dump: the AV service isn't running"), -1;
+  int fd = open(AV_SERVICE, O_RDONLY);
+  int rc = fd < 0 ? -1 : live_elf(fd, read_proc, &pid, &elf, &size, &pg);
+  if (fd >= 0)
+    close(fd);
+  if (rc != 0)
+    return say("dump: the AV service couldn't be read from pid %d", (int)pid), -1;
+  snprintf(path, sizeof path, "%s" AV_SERVICE, dir);
+  rc = write_file(path, elf, size);
+  free(elf);
+  say("dump: %s from the running service (pid %d): %lu bytes, %u of %u pages read, %u code pages missing%s", path,
+      (int)pid, (unsigned long)size, pg.total - pg.missing, pg.total, pg.text_missing, rc ? ", not written" : "");
+  return rc == 0 && !pg.text_missing ? 0 : -1;
+}
+
+int dump_firmware(const char *dir, pid_t av_pid) {
   static const char *const src[] = {
       "/system/common/lib/libSceAgcDriver.sprx", "/system/common/lib/libSceAgc.sprx",
       "/system/common/lib/libSceHmd2.sprx",      "/system/common/lib/libSceVrTracker2.sprx",
-      "/system/common/lib/libSceVideoOut.sprx",  "/SceSysAvControl.elf",
+      "/system/common/lib/libSceVideoOut.sprx",
   };
   int saved = 0;
   mkdir(dir, 0777);
   for (unsigned i = 0; i < sizeof src / sizeof src[0]; i++)
     saved += dump_lib(src[i], dir) == 0;
+  saved += dump_lib(AV_SERVICE, dir) == 0 || dump_av_live(dir, av_pid) == 0;
   say("dump: %d of 6 files saved in %s", saved, dir);
   /* not needed for a profile, but hand tracking can be added from it */
   dump_lib(VRHAND_LIB, dir);

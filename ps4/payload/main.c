@@ -2781,7 +2781,7 @@ int main(void) {
      * what a profile is made from, decrypted, so the player can send it over. */
     char dir[64];
     snprintf(dir, sizeof dir, OUT_DIR "/firmware-%x.%02x", fw >> 8, fw & 0xff);
-    if (dump_firmware(dir) == 6)
+    if (dump_firmware(dir, find_proc("SceSysAvControl.elf")) == 6)
       notify("TGOVR doesn't support firmware %x.%02x yet. Send the files in %s to theghostonline to get it added.",
              fw >> 8, fw & 0xff, dir);
     else
