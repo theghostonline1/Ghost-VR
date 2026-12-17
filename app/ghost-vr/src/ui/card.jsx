@@ -30,7 +30,7 @@ function Placeholder({game, width, height, color}) {
   return (
     <View className="absolute items-center justify-center px-[12px]"
       style={{left: 0, top: 0, width: px(width), height: px(height),
-        backgroundGradient: {type: 'linear', angle: 160, stops: [{color: `${color}66`}, {color: '#16142aff'}]}}}>
+        backgroundGradient: {type: 'linear', angle: 160, stops: [{color: `${color}66`}, {color: '#0e1428ff'}]}}}>
       <Text numberOfLines={4} className="font-heavy text-[17px] leading-[21px] text-snow text-center">{game.n}</Text>
     </View>
   );
@@ -61,7 +61,7 @@ export const GameCard = memo(function GameCard({game, width = CARD_W, height = C
     <motion.View focusKey={focusKey} autoFocus={autoFocus} onPress={onPress} nextFocusUp={nextFocusUp}
       onFocus={() => { setFocused(true); onFocus?.(game); }} onBlur={() => setFocused(false)}
       whileFocus={{y: -8}} transition={transitions.focus}
-      className={float ? 'rounded-xl overflow-hidden' : 'rounded-xl bg-raised overflow-hidden'}
+      className={float ? 'rounded-xl overflow-hidden' : 'rounded-xl bg-gradient-to-br from-lifted to-panel overflow-hidden'}
       style={{width: px(width), height: px(height)}}>
       {float && focused ? (
         <View className="absolute inset-0 rounded-xl bg-gradient-to-b from-white/10 via-white/5 to-white/10" />
@@ -74,7 +74,7 @@ export const GameCard = memo(function GameCard({game, width = CARD_W, height = C
                 borderRadius: px(RADIUS)}} />
           ) : (
             <Image key={retry} source={{uri: cover.uri}} resizeMode="cover" onError={failed}
-              style={{...box, backgroundColor: '#1f1c36', borderRadius: px(RADIUS)}} />
+              style={{...box, backgroundColor: '#18213c', borderRadius: px(RADIUS)}} />
           )}
       {installed ? (
         <View className="absolute right-[7px]" style={{top: px(float ? gap + 7 : focused ? BAND_H + 7 : 7)}}>
@@ -98,12 +98,15 @@ export const GameCard = memo(function GameCard({game, width = CARD_W, height = C
               <Text numberOfLines={2} className="font-semi text-[12px] leading-[15px] text-snow">{game.n}</Text>
             </View>
           ) : cover ? (
-            <View className="absolute left-0 right-0 bottom-0 h-[76px] px-[9px] pb-[9px] justify-end bg-gradient-to-t from-ink via-ink/80 to-transparent">
+            <View className="absolute left-0 right-0 bottom-0 h-[76px] px-[9px] pb-[9px] justify-end rounded-xl bg-gradient-to-t from-ink via-ink/80 to-transparent">
               <Text numberOfLines={2} className="font-semi text-[13px] leading-[16px] text-snow">{game.n}</Text>
             </View>
           ) : null}
           <View className="absolute left-0 right-0 top-0 flex-row items-center px-[8px] gap-[6px]"
-            style={{height: px(BAND_H), backgroundColor: type.color}}>
+            style={{height: px(BAND_H)}}>
+            {/* Round at the top like the card, square where the picture starts: a radius here is for all four corners. */}
+            <View className="absolute inset-0 rounded-xl" style={{backgroundColor: type.color}} />
+            <View className="absolute left-0 right-0 bottom-0" style={{height: px(BAND_H / 2), backgroundColor: type.color}} />
             {TYPE_LOGO[game.t] ? <View className="flex-1"><Logo name={TYPE_LOGO[game.t]} height={px(9)} color={ink} /></View>
               : <Text numberOfLines={1} style={{color: ink}} className={bandOf(game).length > 8 ? 'flex-1 font-heavy text-[10px] tracking-[0.5px]'
                 : 'flex-1 font-heavy text-[10px] tracking-[1.5px]'}>{bandOf(game)}</Text>}
@@ -124,7 +127,7 @@ export const MoreCard = memo(function MoreCard({count, noun = 'games', color, fo
     <motion.View focusKey={focusKey} onPress={onPress} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
       whileFocus={{y: -8}} transition={transitions.focus}
       className="rounded-xl items-center justify-center gap-[10px] border-2"
-      style={{width: px(width), height: px(height), borderColor: focused ? color : '#332e55', backgroundColor: `${color}1a`}}>
+      style={{width: px(width), height: px(height), borderColor: focused ? color : '#2c3a60', backgroundColor: `${color}1a`}}>
       <View className="w-[48px] h-[48px] rounded-full items-center justify-center" style={{backgroundColor: color}}>
         <Icon name="chevron" size={24} color={inkOn(color)} />
       </View>

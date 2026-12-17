@@ -10,7 +10,7 @@
 // Answer lines: "p <done> <total>" while it works, then "ok <json>" or "fail <reason>".
 //
 //   art     out, color, [cover], [hero], [title] icon0.png, pic0/pic1 .png + .dds in out (+ /user/appmeta/<title>)
-//   copy    from, to                            the folder, each file written whole, all 777
+//   copy    from, to, [names]                   the folder, each file written whole, all 777 (names: only these files of it)
 //   allow   list, titles                        the helper's allow-list, owned by root
 //   remove  title                               takes a title out of the console's inventory
 //   rmtree  path                                deletes a folder; links are removed, not followed
@@ -320,6 +320,22 @@ static int copy_tree(const char *from, const char *to) {
 
 static int do_copy(void) {
   if (!arg("from")[0] || !arg("to")[0]) return fail("copy: from and to are needed");
+  // Only these, into a folder that is there already: the console's own copy of an app's pictures.
+  if (arg("names")[0]) {
+    char names[512], *rest = NULL;
+    snprintf(names, sizeof names, "%s", arg("names"));
+    for (char *name = strtok_r(names, " ", &rest); name; name = strtok_r(NULL, " ", &rest)) {
+      char source[PATH_MAX], target[PATH_MAX];
+      if (strchr(name, '/')) return fail("copy: %s is not a file's name", name);
+      snprintf(source, sizeof source, "%s/%s", arg("from"), name);
+      snprintf(target, sizeof target, "%s/%s", arg("to"), name);
+      if (access(source, R_OK) != 0) continue;
+      if (copy_file(source, target) != 0) return fail("copy: %s: %s", target, strerror(errno));
+      tick();
+    }
+    say("ok {\"files\":%lu}", done_count);
+    return 0;
+  }
   if (copy_tree(arg("from"), arg("to")) != 0) return fail("copy: %s to %s: %s", arg("from"), arg("to"), strerror(errno));
   say("ok {\"files\":%lu}", done_count);
   return 0;

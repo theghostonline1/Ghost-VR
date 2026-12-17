@@ -60,7 +60,7 @@ export function LinkDiscordDialog({color = COLOR.accent, onClose}) {
       try {
         const name = await refreshLink();
         if (!name || closed.current) return;
-        showToast(`Linked as ${name}. Fixes you share have your name on them.`);
+        showToast(`Linked as ${name}`);
         close();
       } catch { /* asked again in a moment */ }
     }, LOOK_MS);
@@ -72,10 +72,9 @@ export function LinkDiscordDialog({color = COLOR.accent, onClose}) {
       <View className="flex-row gap-[26px]">
         <View className="w-[168px] h-[168px] rounded-2xl bg-white items-center justify-center"><QrCode size={qr.size} modules={qr.modules} box={216} /></View>
         <View className="flex-1 gap-[10px] justify-center">
-          <Text className={SMALL}>Type this in any channel of theghostonline’s Discord server. Scan the square with your phone to open it.</Text>
+          <Text className={SMALL}>Type this in theghostonline’s Discord. Scan to open it.</Text>
           {error ? <Text className="font-semi text-[16px] leading-[22px] text-warn">{error}</Text>
             : <Text className="font-heavy text-[34px] leading-[42px] text-snow">{code ? `/link ${code.code}` : 'Getting a code…'}</Text>}
-          <Text className="font-mid text-[14px] leading-[20px] text-muted">This closes by itself once it’s linked. Linking only puts your name on what you share.</Text>
         </View>
       </View>
       <View className="flex-row gap-[12px]">
@@ -112,12 +111,12 @@ export function ShareFixDialog({game, mine, color, onClose}) {
   if (mine.state === 'sent') {
     return (
       <Dialog focusKey="share-sent" title="Your fix is waiting for a check" color={color} onClose={onClose} width={656}>
-        <Text className={SMALL}>{`Someone looks at every fix first. Then everyone with ${game.n} can use it, and Ghost VR tells you.`}</Text>
+        <Text className={SMALL}>{`Then everyone with ${game.n} can use it.`}</Text>
         <FixSettings fix={mine.fix} />
         <View className="flex-row gap-[12px]">
           <Button focusKey="share-ok" icon="check" label="OK" autoFocus onPress={onClose} />
           <Button focusKey="share-back" icon="close" label={busy ? 'Taking it back…' : 'Take it back'} disabled={busy}
-            onPress={() => act(async () => { await takeBackFix(mine.id); showToast('It’s taken back. Your game keeps its settings.'); })} />
+            onPress={() => act(async () => { await takeBackFix(mine.id); showToast('It’s taken back'); })} />
         </View>
       </Dialog>
     );
@@ -126,7 +125,7 @@ export function ShareFixDialog({game, mine, color, onClose}) {
     return (
       <Dialog focusKey="share-refused" title="Your fix wasn’t taken" color={color} onClose={onClose} width={656}>
         <Text className="font-inter text-[16px] leading-[24px] text-snow">{mine.said || 'The reviewer gave no reason.'}</Text>
-        <Text className={SMALL}>Your game keeps its settings. You can change something and share it again.</Text>
+        <Text className={SMALL}>Your game keeps its settings.</Text>
         <View className="flex-row gap-[12px]">
           <Button focusKey="share-ok" icon="check" label="OK" autoFocus onPress={onClose} />
           <Button focusKey="share-again" icon="share" label="Share it again" onPress={() => setAgain(true)} />
@@ -136,17 +135,17 @@ export function ShareFixDialog({game, mine, color, onClose}) {
   }
   return (
     <Dialog focusKey="share-dialog" title="Share my fix" color={color} onClose={onClose} width={860}>
-      <Text className={SMALL}>{`Once someone has checked it, everyone with ${game.n} can use it with one press, and undo it with another. Only these settings go, with what you write, your firmware and Ghost VR’s version.`}</Text>
+      <Text className={SMALL}>{`Everyone with ${game.n} can use it once it’s checked. Only this goes, with your words, firmware and Ghost VR’s version.`}</Text>
       <FixSettings fix={mine.fix} width={804} />
       {words ? <Text numberOfLines={3} className="font-inter text-[16px] leading-[23px] text-snow">{`“${words}”`}</Text>
-        : <Text className="font-semi text-[14px] leading-[20px] text-warn">{`Say what it puts right first (at least ${NOTE_MIN} letters). Others read it before they use it.`}</Text>}
-      <Text className="font-mid text-[14px] leading-[20px] text-muted">{name ? `It has your name on it: ${name}.` : 'Without your Discord name it says “by a player”.'}</Text>
+        : <Text className="font-semi text-[14px] leading-[20px] text-warn">{`Say what it puts right (at least ${NOTE_MIN} letters).`}</Text>}
+      <Text className="font-mid text-[14px] leading-[20px] text-muted">{name ? `By ${name}` : 'By a player. Link Discord to put your name on it.'}</Text>
       <View className="flex-row gap-[12px]">
         <Button focusKey="share-close" icon="back" label="Back" onPress={onClose} />
         {name ? null : <Button focusKey="share-link" icon="chat" label="Link Discord" onPress={() => setLinking(true)} />}
         <Button key="words" focusKey="share-words" icon="subs" label={words ? 'Change what you wrote' : 'Say what it puts right'} autoFocus={!enough} onPress={write} />
         <Button focusKey="share-send" primary color={color} icon="share" label={busy ? 'Sending…' : 'Share it'} autoFocus={enough} disabled={busy || !enough}
-          onPress={() => act(async () => { await sendFix(game, mine.fix, words); showToast('Thanks. Someone checks it, then it’s in the app for everyone.'); })} />
+          onPress={() => act(async () => { await sendFix(game, mine.fix, words); showToast('Thanks, it’s waiting for a check'); })} />
       </View>
     </Dialog>
   );

@@ -2,5 +2,5 @@
 // extended; other scripts use textFonts.
 const glyphs = {glyphs: 'latin-ext', extraGlyphs: '…·•→←✓✕×–’‘“”□△○★☆‹›|±'};
 export default {fonts: {
-  'Inter-Regular': glyphs, 'Inter-Medium': glyphs, 'Inter-SemiBold': glyphs, 'Inter-Bold': glyphs,
+  'Inter-Regular': glyphs, 'Inter-Medium': glyphs, 'Inter-SemiBold': glyphs, 'Outfit-SemiBold': glyphs,
 }};

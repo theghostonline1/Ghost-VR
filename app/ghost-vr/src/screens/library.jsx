@@ -11,7 +11,7 @@ import {View, Text, FocusScope, ScrollView, VirtualList} from '@ps5-react/core';
 import {COLOR, Icon, px} from '../ui/kit.jsx';
 import {SearchStrip, STRIP_H} from '../ui/searchstrip.jsx';
 import {GameCard} from '../ui/card.jsx';
-import {lightFor} from '../ui/backdrop.jsx';
+import {ambient, lightFor} from '../ui/backdrop.jsx';
 import {useNav} from '../ui/nav.jsx';
 import {focusKey} from '../ui/focus.jsx';
 import {Hints} from '../../ui.jsx';
@@ -64,7 +64,7 @@ const SearchField = memo(function SearchField({query, label, onPress, left, down
   return (
     <View focusKey="lib-search" onPress={onPress} nextFocusLeft={left} nextFocusDown={down}
       onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-      className="flex-row items-center h-[40px] px-[14px] gap-[10px] rounded-2xl bg-panel/90 border-2 border-line focused:border-snow focused:bg-raised"
+      className="flex-row items-center h-[40px] px-[14px] gap-[10px] rounded-2xl bg-gradient-to-b from-raised/90 to-panel/90 border-2 border-white/10 focused:border-snow focused:bg-raised"
       style={{width: px(SEARCH_W)}}>
       <Icon name="search" size={18} color={focused ? COLOR.snow : COLOR.muted} />
       {query ? <Text numberOfLines={1} className="flex-1 font-semi text-[16px] text-snow">{query}</Text>
@@ -80,7 +80,7 @@ const SideItem = memo(function SideItem({item, count, selected, onPick}) {
       className={focused ? 'flex-row items-center h-[40px] px-[14px] gap-[10px] rounded-xl bg-raised border-2 border-snow'
         : selected ? 'flex-row items-center h-[40px] px-[14px] gap-[10px] rounded-xl bg-raised/80 border-2 border-transparent'
           : 'flex-row items-center h-[40px] px-[14px] gap-[10px] rounded-xl border-2 border-transparent'}>
-      <View className="w-[4px] h-[18px] rounded-full" style={{backgroundColor: item.color || '#8466ff', opacity: selected || focused ? 1 : 0.5}} />
+      <View className="w-[4px] h-[18px] rounded-full" style={{backgroundColor: item.color || '#5f7dff', opacity: selected || focused ? 1 : 0.5}} />
       <Text numberOfLines={1} className={selected || focused ? 'flex-1 font-semi text-[15px] text-snow' : 'flex-1 font-semi text-[15px] text-muted'}>{item.label}</Text>
       <Text className="font-semi text-[13px] text-muted">{String(count)}</Text>
     </View>
@@ -95,6 +95,8 @@ export function LibraryScreen({hide, covered}) {
   const [searching, setSearching] = useState(false);
   const [version, setVersion] = useState(0);
   const focused = useRef(null);
+  // The light of the game you came from, without its art behind the grid.
+  useEffect(() => { if (!covered) lightFor(focused.current || ambient.get().game); }, [covered]);
   useEffect(() => subscribeInstalled(() => setVersion(v => v + 1)), []);
   useEffect(() => subscribeWorks(() => setVersion(v => v + 1)), []);
   useEffect(() => subscribeFeed(() => setVersion(v => v + 1)), []);
@@ -198,7 +200,7 @@ export function LibraryScreen({hide, covered}) {
           <View className="absolute gap-[10px]" style={{left: px(GRID_X), top: px(gridY + 26)}}>
             <Text className="font-heavy text-[20px] text-snow">{match ? 'No game called that here'
               : list === 'favourites' ? 'No favourites yet' : 'Nothing here yet'}</Text>
-            <Text className="font-mid text-[15px] text-muted">{match ? (anywhere ? 'The counts on the left show which lists have one.' : 'No list has one either.')
+            <Text className="font-mid text-[15px] text-muted">{match ? (anywhere ? 'The lists on the left show where.' : 'No list has one either.')
               : list === 'favourites' ? 'Press Square on a game to add it.' : 'Games you install show up here.'}</Text>
           </View>
         )}

@@ -319,7 +319,7 @@ expect('no pack build means the nightly', asked.some(u => u.endsWith('/repos/pra
   const lines = info => uevrSetupLines(pack, info).map(([line]) => line).join(' | ');
   expect('AC7 page: an older install is offered the new setup', uevrSetupBehind(pack, {method: 'uevr'}) && /^New for this game: You fly from the cockpit.*Press Update VR/.test(lines({method: 'uevr'})));
   expect('AC7 page: the cockpit mod in', !uevrSetupBehind(pack, rec) && /UEVR Compatibility Mod by Kosnag is in: PS VR cockpits/.test(lines(rec)));
-  expect('AC7 page: how to add it, and a download that failed', /download UEVR Compatibility Mod by Kosnag from Nexus Mods, put the file in \/data\/ghostvr\/mods or on a USB drive/
+  expect('AC7 page: how to add it, and a download that failed', /get UEVR Compatibility Mod by Kosnag from Nexus Mods, put it in \/data\/ghostvr\/mods or on a USB drive/
     .test(lines({method: 'uevr', uevr: {rev: pack.rev, missing: ['strayer/ac7-uevr-fixes']}})) && /Not all of it downloaded \(strayer/.test(lines({method: 'uevr', uevr: {rev: pack.rev, missing: ['strayer/ac7-uevr-fixes']}})));
   expect('AC7 page: nothing for a game without such a setup', !uevrSetupLines(PACKS['steam:2'], {method: 'uevr'}).length && !uevrSetupBehind(PACKS['steam:2'], {method: 'uevr'}));
 

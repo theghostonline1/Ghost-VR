@@ -13,7 +13,7 @@ import {inkOn} from '../theme.js';
 
 export const S = 1920 / 1280;
 export const px = v => Math.round(v * S);
-export const COLOR = {ink: '#0d0c16', snow: '#f4f2fa', soft: '#d0cce6', muted: '#9b97b8', accent: '#a08aff',
+export const COLOR = {ink: '#070a15', snow: '#f4f7ff', soft: '#c9d3ec', muted: '#93a1c4', accent: '#8fb0ff',
   white: '#ffffff', good: '#4cc38a', bad: '#ff5d73', warn: '#f5b82e', gold: '#ffcb45'};
 export const CONTENT_X = 56;   // the screens' left edge, logical px
 export const CONTENT_Y = 104;  // below the top bar
@@ -37,16 +37,19 @@ function lighten(hex, k = 0.22) {
  * The main action in the game's colour (or the house purple), with the running light when focused;
  * the others are quiet panel buttons that take a light ring.
  */
-export function Button({icon, label, onPress, primary, color = '#8466ff', autoFocus, focusKey, onFocus, onBlur, disabled, lit}) {
+export function Button({icon, label, onPress, primary, color = '#5f7dff', autoFocus, focusKey, onFocus, onBlur, disabled, lit}) {
   const [focused, setFocused] = useState(false);
   if (primary) {
+    const ink = disabled ? COLOR.white : inkOn(color, 140);   // the fill is lighter than the colour at its top
+    const fill = disabled ? {backgroundColor: '#3a4870'} : {backgroundGradient: {type: 'linear', angle: 180,
+      stops: [{color: lighten(color, focused ? 0.28 : 0.2)}, {color: focused ? lighten(color, 0.1) : color}]}};
     return (
       <View onPress={disabled ? undefined : onPress} autoFocus={autoFocus} focusKey={focusKey}
         onFocus={() => { setFocused(true); onFocus?.(); }} onBlur={() => { setFocused(false); onBlur?.(); }}
         className="flex-row items-center h-[56px] pl-[18px] pr-[26px] gap-[12px] rounded-2xl"
-        style={{backgroundColor: disabled ? '#3a3657' : focused ? lighten(color) : color}}>
-        {icon ? <Icon name={icon} size={22} color={disabled ? COLOR.white : inkOn(color)} /> : null}
-        <Text className="font-heavy text-[17px]" style={{color: disabled ? COLOR.white : inkOn(color)}}>{label}</Text>
+        style={fill}>
+        {icon ? <Icon name={icon} size={22} color={ink} /> : null}
+        <Text className="font-heavy text-[17px]" style={{color: ink}}>{label}</Text>
         {focused && !disabled ? <FocusLight color="#ffffff" radius={px(16)} /> : null}
       </View>
     );
@@ -55,7 +58,7 @@ export function Button({icon, label, onPress, primary, color = '#8466ff', autoFo
   return (
     <View onPress={disabled ? undefined : onPress} autoFocus={autoFocus} focusKey={focusKey}
       onFocus={() => { setFocused(true); onFocus?.(); }} onBlur={() => { setFocused(false); onBlur?.(); }}
-      className="flex-row items-center h-[56px] px-[20px] gap-[10px] rounded-2xl bg-raised/90 border-2 border-line focused:border-snow focused:bg-lifted"
+      className="flex-row items-center h-[56px] px-[20px] gap-[10px] rounded-2xl bg-gradient-to-b from-lifted/85 to-raised/75 border-2 border-white/15 focused:border-snow focused:from-accent/60 focused:to-lifted/90"
       style={rim}>
       {icon ? <Icon name={icon} size={20} color={lit && !focused ? lit : focused ? COLOR.snow : COLOR.soft} /> : null}
       <Text className={focused || lit ? 'font-semi text-[16px] text-snow' : 'font-semi text-[16px] text-soft'}>{label}</Text>
@@ -70,7 +73,7 @@ export function IconButton({icon, onPress, lit, focusKey, autoFocus}) {
   return (
     <View onPress={onPress} autoFocus={autoFocus} focusKey={focusKey}
       onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-      className="w-[56px] h-[56px] items-center justify-center rounded-2xl bg-raised/90 border-2 border-line focused:border-snow focused:bg-lifted"
+      className="w-[56px] h-[56px] items-center justify-center rounded-2xl bg-gradient-to-b from-lifted/85 to-raised/75 border-2 border-white/15 focused:border-snow focused:from-accent/60 focused:to-lifted/90"
       style={rim}>
       <Icon name={icon} size={22} color={lit || (focused ? COLOR.snow : COLOR.soft)} />
     </View>
@@ -90,7 +93,7 @@ export function Segmented({options, value, onPick, width = 112, pickOnFocus, key
   const index = Math.max(0, options.findIndex(option => option.value === value));
   return (
     <FocusScope wrap restoreFocus={false}>
-      <View className="self-start relative flex-row gap-1 p-1 rounded-full bg-ink/80 border border-line">
+      <View className="self-start relative flex-row gap-1 p-1 rounded-full bg-ink/80 border border-white/10">
         <motion.View className="absolute top-1 left-1 h-9 rounded-full bg-gradient-to-b from-accent-hi to-accent"
           style={{width: px(width)}} initial={false} animate={{x: index * (width + 4)}} transition={transitions.focus} />
         {options.map((option, i) => (
@@ -131,7 +134,7 @@ export function Chip({children, tone}) {
     <View className={tone === 'good' ? 'h-[26px] px-[10px] justify-center rounded-full bg-good/20 border border-good/60'
       : tone === 'bad' ? 'h-[26px] px-[10px] justify-center rounded-full bg-bad/20 border border-bad/60'
         : tone === 'warn' ? 'h-[26px] px-[10px] justify-center rounded-full bg-warn/20 border border-warn/60'
-          : 'h-[26px] px-[10px] justify-center rounded-full bg-ink/60 border border-line'}>
+          : 'h-[26px] px-[10px] justify-center rounded-full bg-ink/60 border border-white/10'}>
       <Text className={tone === 'good' ? 'font-semi text-[12px] text-good' : tone === 'bad' ? 'font-semi text-[12px] text-bad'
         : tone === 'warn' ? 'font-semi text-[12px] text-warn' : 'font-semi text-[12px] text-soft'}>{children}</Text>
     </View>
@@ -179,7 +182,7 @@ export function ProgressRing({fraction, color, size = 64, children}) {
   );
 }
 
-export function Spinner({size = 32, color = '#a08aff'}) {
+export function Spinner({size = 32, color = '#8fb0ff'}) {
   return (
     <View className="animate-spin">
       <Svg width={px(size)} height={px(size)} viewBox="0 0 24 24">
@@ -208,7 +211,7 @@ export function Toast({toast}) {
     <AnimatePresence>
       {toast ? (
         <motion.View key={toast.key} className="absolute bottom-[40px] right-[48px] w-[400px] py-4 pl-6 pr-4 rounded-2xl
-          bg-raised border border-line overflow-hidden"
+          bg-raised border border-white/10 overflow-hidden"
           initial={{opacity: 0, y: 24}} animate={{opacity: 1, y: 0}}
           exit={{opacity: 0, y: 12, transition: transitions.exit}} transition={transitions.pop}>
           <View className={toast.error ? 'absolute left-0 top-0 bottom-0 w-[4px] bg-bad' : 'absolute left-0 top-0 bottom-0 w-[4px] bg-accent'} />
@@ -217,6 +220,15 @@ export function Toast({toast}) {
       ) : null}
     </AnimatePresence>
   );
+}
+
+const SHADE = {
+  page: {type: 'linear', angle: 90, stops: [{color: '#070a15b8', offset: 0}, {color: '#070a158c', offset: 0.55}, {color: '#070a151f', offset: 1}]},
+  centre: {type: 'linear', angle: 180, stops: [{color: '#070a158c'}, {color: '#070a15d9'}, {color: '#070a158c'}]},
+};
+/** The dark behind a page (heavier on the left, where its words are) or something in the middle of the screen. */
+export function Shade({kind = 'page'}) {
+  return <View pointerEvents="none" className="absolute inset-0" style={{backgroundGradient: SHADE[kind]}} />;
 }
 
 /** Bytes as "4.2 GB". */

@@ -122,25 +122,25 @@ export function useMod(mod, {look = false} = {}) {
   };
   const playButton = {key: 'play', icon: 'play', label: game.t === 'psvr' ? 'Play in VR' : 'Play', onPress: () => play(game)};
   const installLabel = replaces ? `Use instead of ${titleOf(replaces) === game.n ? 'the UEVR profile' : titleOf(replaces)}` : 'Install';
-  if (replaces) lines.push([`${titleOf(replaces) === game.n ? `${replaces.by}’s UEVR profile` : titleOf(replaces)} is in ${game.n} now. The game takes one at a time, so its files come out first.`, 'warn']);
+  if (replaces) lines.push([`${titleOf(replaces) === game.n ? `${replaces.by}’s UEVR profile` : titleOf(replaces)} is in now and comes out first.`, 'warn']);
 
   if (!here) {
     const pc = !isConsoleGame(game), fix = mod.kind === 'settings';
     primary = {key: 'game', icon: pc ? 'download' : 'info', label: pc ? `Get ${title === game.n ? 'the game' : game.n}` : 'See the game',
       onPress: () => { pick(); nav.push('game', {key: game.k}); }};
     lines.push([pc ? fix ? `Add ${game.n} first, then use the fix.` : `The mod goes in when you add ${game.n}.`
-      : `${game.n} isn’t on this console. Install your own copy (${(game.i?.ps5 || game.i?.ps4 || []).slice(0, 3).join(', ') || 'found by its name'}) and ${fix ? 'you can use the fix' : 'the mod can go in'}.`, 'soft']);
+      : `Install your own ${game.n} first${(game.i?.ps5 || game.i?.ps4 || []).length ? ` (${(game.i?.ps5 || game.i?.ps4).slice(0, 3).join(', ')})` : ''}.`, 'soft']);
   } else if (mod.kind === 'payload') {
     const on = state === 'on';
-    const done = `${mod.name} is installed and running. Turn the PS VR2 on, then start ${game.n}.`;
+    const done = `${mod.name} is running. Turn the PS VR2 on, then start ${game.n}.`;
     const install = () => enqueue(game, 'payloadmod', pickFor({id: here.id, done}));
     const pm = pmState(recipe);
     if (!supports(recipe, here.id)) {
-      lines.push([`${mod.name} works with ${recipe.titles.join(', ')}${recipe.version ? ` version ${recipe.version}` : ''} only, and this console has ${here.id}.`, 'warn']);
+      lines.push([`${mod.name} works with ${recipe.titles.join(', ')}${recipe.version ? ` version ${recipe.version}` : ''} only. This console has ${here.id}.`, 'warn']);
       primary = playButton;
     } else {
       const wrong = firmwareMismatch(recipe, hereFirmware());
-      if (wrong) lines.push([`${mod.name} is made for firmware ${recipe.firmware.join(' or ')}. This console is on ${wrong}, so ${mod.name} keeps VR off.`, 'warn']);
+      if (wrong) lines.push([`Made for firmware ${recipe.firmware.join(' or ')}. This console is on ${wrong}, so VR stays off.`, 'warn']);
       if (!pm.present) lines.push([PM_MISSING, 'warn']);
       if (on) {
         const has = modStatus(recipe);
@@ -148,8 +148,8 @@ export function useMod(mod, {look = false} = {}) {
         primary = playButton;
         others.push({key: 'update', icon: update ? 'download' : 'refresh', label: update ? `Update to ${update.tag}` : 'Reinstall', lit: update ? color : null, onPress: install});
         others.push({key: 'remove', icon: 'close', label: 'Remove', sure: true, onPress: () => enqueue(game, 'payloadmod-remove', {id: here.id,
-          done: `${mod.name} is removed. Restart the console to end the copy that is still running.`})});
-        lines.push([`${mod.name}${has.tag ? ` ${has.tag}` : ''} is installed${pm.autoload ? ' and starts with the console' : '. Start it from Payload Manager after each console start'}.`, 'lit']);
+          done: `${mod.name} is removed. Restart the console to end it.`})});
+        lines.push([`${mod.name}${has.tag ? ` ${has.tag}` : ''} is installed${pm.autoload ? ' and starts with the console' : '. Load it from Payload Manager after each start'}.`, 'lit']);
         const session = lastSession(recipe);
         if (session) lines.push([`Last time with ${mod.name}: ${session}.`, 'soft']);
       } else {
@@ -160,19 +160,19 @@ export function useMod(mod, {look = false} = {}) {
     const recipe5 = mod.install, put = state === 'none' ? null : fileModIn(here.id);
     const why = fileModBlocker(title, recipe5, here.id, files);
     const closes = closesFor(recipe5, files);
-    const install = () => enqueue(game, 'filemod', pickFor({id: here.id, name: title, closes, done: `${title} is in. It’s there from the next time ${game.n} starts.`}));
+    const install = () => enqueue(game, 'filemod', pickFor({id: here.id, name: title, closes, done: `${title} is in from the next start.`}));
     const sure = closes ? 'Press again to close Ghost VR and install' : undefined;
     const remove = {key: 'remove', icon: 'close', label: 'Remove', sure: true, onPress: () => enqueue(game, 'filemod-remove', {id: here.id, mod: mod.id,
       done: `${title} is out. ${game.n} is as it was made.`})};
     if (state === 'off') {
-      lines.push([`${title} didn’t finish going in. Install it again or take it out before you play.`, 'warn']);
+      lines.push(['It didn’t finish going in. Install it again or remove it before you play.', 'warn']);
       primary = why ? playButton : {key: 'install', icon: 'download', label: 'Install again', sure, onPress: install};
       others.push(remove);
     } else if (state === 'on') {
       const newer = hasUpdate(mod);
       primary = playButton;
       if (files?.version && put.version && files.version !== put.version) {
-        lines.push([`${game.n} is version ${files.version} now, and ${title} went in for ${put.version}. ${newer && !why ? 'Update it' : 'Take it out'} before you play.`, 'warn']);
+        lines.push([`Made for ${put.version}, and the game is ${files.version} now. ${newer && !why ? 'Update' : 'Remove'} it before you play.`, 'warn']);
       } else lines.push([`${title} is in.`, 'lit']);
       if (why) lines.push([why, 'warn']);
       else others.push({key: 'update', icon: newer ? 'download' : 'refresh', label: newer ? mod.tag ? `Update to ${mod.tag}` : 'Update' : 'Reinstall', lit: newer ? color : null, sure, onPress: install});
@@ -180,10 +180,10 @@ export function useMod(mod, {look = false} = {}) {
     } else {
       if (why) lines.push([why, 'warn']);
       primary = why ? playButton : {key: 'install', icon: 'download', label: installLabel, sure, onPress: install};
-      if (!why && files?.backport && !replaces) lines.push([`${game.n} has a backport already. The mod goes in beside it.`, 'soft']);
+      if (!why && files?.backport && !replaces) lines.push(['Goes in beside the backport you have.', 'soft']);
     }
     if (files?.shadowmount === false && (state === 'on' || !why)) lines.push([NO_SHADOWMOUNT, 'warn']);
-    if (closes && !why) lines.push(['The game is in an image, which only opens with nothing running. Ghost VR closes while the mod goes in, and opens again after.', 'soft']);
+    if (closes && !why) lines.push(['Ghost VR closes while it goes in, then opens again.', 'soft']);
   } else if (mod.kind === 'ps4files') {
     const set = modSetFor(here.id, {[mod.id]: mod.install});
     const apply = async on => {
@@ -193,11 +193,11 @@ export function useMod(mod, {look = false} = {}) {
       try {
         if (on) pick();
         const now = await setMods(set, on);
-        showToast(now === 'on' ? `${title} is on from the next time ${game.n} starts` : `${game.n} looks as it was made from its next start`);
+        showToast(now === 'on' ? `${title} is on from the next start` : `${title} is off from the next start`);
       } catch (error) { showToast(error.message, {error: true}); } finally { setBusy(false); setTick(t => t + 1); }
     };
     if (!set) {
-      lines.push([`${title} works with ${mod.install.titles.join(', ')}, and this console has ${here.id}.`, 'warn']);
+      lines.push([`Works with ${mod.install.titles.join(', ')}. This console has ${here.id}.`, 'warn']);
       primary = playButton;
     } else if (state === 'none') {
       primary = {key: 'install', icon: 'download', label: busy ? 'Downloading…' : installLabel, onPress: () => apply(true)};
@@ -209,7 +209,7 @@ export function useMod(mod, {look = false} = {}) {
       others.push({key: 'remove', icon: 'close', label: 'Remove', sure: true, onPress: () => {
         removeMods(here.id);
         setTick(t => t + 1);
-        showToast(`${title} is removed. ${game.n} looks as it was made from its next start`);
+        showToast(`${title} is removed`);
       }});
     }
   } else if (mod.kind === 'pcfiles' || mod.kind === 'uevr') {
@@ -242,11 +242,11 @@ export function useMod(mod, {look = false} = {}) {
     const why = state === 'on' ? '' : fixBlocker(mod.install, game, here);
     if (state === 'on') {
       lines.push([`${game.n} has these settings now.`, 'lit']);
-      others.push({key: 'undo', icon: 'back', label: 'Undo', onPress: () => run(() => undoFix(game, here, mod.install), `${game.n} is as it was before the fix from its next start`)});
+      others.push({key: 'undo', icon: 'back', label: 'Undo', onPress: () => run(() => undoFix(game, here, mod.install), 'The fix is undone from the next start')});
     } else if (why) lines.push([why, 'warn']);
-    else if (theirs) lines.push([theirs.maker === mod.maker ? 'Another of their fixes is in use. This one takes its place.' : `A fix by ${byOf(theirs)} is in use. This one takes its place.`, 'soft']);
+    else if (theirs) lines.push([`Takes the place of the fix ${theirs.maker === mod.maker ? 'in use' : `by ${byOf(theirs)}`}.`, 'soft']);
     primary = state === 'on' || why ? playButton : {key: 'use', icon: 'check', label: theirs ? 'Use this one instead' : 'Use this fix',
-      onPress: () => run(() => applyFix(mod, game, here), `${game.n} has the fix from its next start`)};
+      onPress: () => run(() => applyFix(mod, game, here), 'The fix counts from the next start')};
   }
   if (mod.kind === 'settings' && !mod.pulled && sentFix(mod.id)) {
     others.push({key: 'takeback', icon: 'close', label: busy ? 'Taking it off…' : 'Take it off the list', sure: 'Press again to take it off', onPress: async () => {
@@ -254,7 +254,7 @@ export function useMod(mod, {look = false} = {}) {
       setBusy(true);
       try {
         await takeBackFix(mod.id);
-        showToast('Your fix is off the list. Your own game keeps its settings.');
+        showToast('Your fix is off the list');
         refreshFeed();
       } catch (error) { showToast(error.message, {error: true}); } finally { setBusy(false); }
     }});
@@ -321,7 +321,7 @@ const ModRow = memo(function ModRow({mod, choice, onPress}) {
   const {state} = stateOf(mod);
   return (
     <View focusKey={`gamemod-${mod.id}`} onPress={onPress}
-      className="flex-row items-center h-[62px] w-[620px] px-[18px] gap-[14px] rounded-2xl bg-panel/85 border-2 border-line focused:border-snow focused:bg-raised">
+      className="flex-row items-center h-[62px] w-[620px] px-[18px] gap-[14px] rounded-2xl bg-gradient-to-b from-raised/90 to-panel/90 border-2 border-white/10 focused:border-snow focused:bg-raised">
       {choice ? (
         // Which of several goes in with the game
         <View className="w-[22px] h-[22px] rounded-full border-2 items-center justify-center" style={{borderColor: goesIn(mod) ? color : '#6f6a92'}}>

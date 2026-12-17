@@ -5,7 +5,7 @@
 import './src/data/netguard.js';
 import {useCallback, useEffect, useRef, useState, useSyncExternalStore} from 'react';
 import {AppRegistry, View, AnimatePresence, Sound, useController} from '@ps5-react/core';
-import {Splash} from './splash.jsx';
+import {Ground, Splash} from './splash.jsx';
 import {done as doneSound, useFeedback} from './sounds.js';
 import {Navigator, useNav} from './src/ui/nav.jsx';
 import {TopBar} from './src/ui/topbar.jsx';
@@ -41,7 +41,7 @@ import {checkSent} from './src/data/sharefix.js';
 import {resumeEboot, saveCrashes} from './src/data/reports.js';
 import {writeTgovrProfiles, applyAutoloadDefault, settleSwapDefaults, tgovrStale, TGOVR_STALE} from './src/data/tgovr.js';
 import {applyRuntimeFix, refreshAddon} from './src/data/tiles.js';
-import {updateInBackground} from './src/data/update.js';
+import {refreshFace, updateInBackground} from './src/data/update.js';
 
 const SCREENS = {
   home: HomeScreen, library: LibraryScreen, mods: ModsScreen, settings: SettingsScreen,
@@ -195,7 +195,7 @@ function Shell() {
   useStubChecks();
   useEffect(() => { saveCrashes().then(applyRuntimeFix); refreshInstalled(); restoreSteam(); watchWorks(); try { settleSwapDefaults(); } catch {} writeTgovrProfiles(); try { applyAutoloadDefault(); } catch {} refreshFixes().then(() => writeTgovrProfiles()).then(refreshFeed).then(() => sayFileMods()).then(sayPulled).then(saySent); }, []);
   // The app updates itself out of the way, a little after start (data/update.js).
-  useEffect(() => { const id = setTimeout(updateInBackground, 6000); return () => clearTimeout(id); }, []);
+  useEffect(() => { const id = setTimeout(() => refreshFace().then(updateInBackground), 6000); return () => clearTimeout(id); }, []);
   // an eboot.bin a report began sending before the app was closed carries on (reports.js resumeEboot)
   useEffect(() => { const id = setTimeout(resumeEboot, 20000); return () => clearTimeout(id); }, []);
   useEffect(() => appEvents.on('toast', ({message, error}) => showToast(message, {error})), [showToast]);
@@ -218,9 +218,16 @@ function Shell() {
 
 function App() {
   const [phase, setPhase] = useState('splash');
+  const [ground, setGround] = useState(true);   // until the shell's own backdrop is up
   const done = useCallback(() => setPhase('main'), []);
+  useEffect(() => {
+    if (phase !== 'main') return undefined;
+    const id = setTimeout(() => setGround(false), 600);
+    return () => clearTimeout(id);
+  }, [phase]);
   return (
     <View className="w-screen h-screen bg-ink">
+      {ground ? <Ground /> : null}
       <AnimatePresence mode="wait">
         {phase === 'splash' ? <Splash key="splash" onDone={done} /> : <Shell key="main" />}
       </AnimatePresence>

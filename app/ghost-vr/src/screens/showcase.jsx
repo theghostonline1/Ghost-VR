@@ -6,7 +6,7 @@
 // sent says where it is and can be removed.
 import {memo, useCallback, useEffect, useState, useSyncExternalStore} from 'react';
 import {View, Text, Image, FocusScope, ScrollView, motion, transitions} from '@ps5-react/core';
-import {Button, COLOR, Icon, ProgressBar, Spinner, px, size} from '../ui/kit.jsx';
+import {Button, COLOR, Icon, ProgressBar, Shade, Spinner, px, size} from '../ui/kit.jsx';
 import {Dialog} from '../ui/dialog.jsx';
 import {FocusLight, Hints} from '../../ui.jsx';
 import {typeOf} from '../theme.js';
@@ -43,7 +43,7 @@ const ClipCard = memo(function ClipCard({clip, color, autoFocus, onPress, sendin
       onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
       whileFocus={{y: -6}} transition={transitions.focus}
       className="rounded-xl bg-raised overflow-hidden" style={{width: px(CARD_W)}}>
-      <View style={{width: px(CARD_W), height: px(THUMB_H)}} className="items-center justify-center bg-ink">
+      <View style={{width: px(CARD_W), height: px(THUMB_H)}} className="items-center justify-center bg-gradient-to-br from-lifted to-panel">
         {url ? <Image source={{uri: url}} resizeMode="cover" onError={() => setBroken(true)}
           style={{position: 'absolute', left: 0, top: 0, width: px(CARD_W), height: px(THUMB_H)}} />
           : <Icon name="video" size={40} color={COLOR.muted} />}
@@ -52,7 +52,7 @@ const ClipCard = memo(function ClipCard({clip, color, autoFocus, onPress, sendin
         </View>
         {state ? (
           <View className="absolute left-[8px] top-[8px] h-[26px] px-[10px] justify-center rounded-full bg-ink/85 border"
-            style={{borderColor: state.tone === 'good' ? COLOR.good : state.tone === 'warn' ? COLOR.warn : '#3a3657'}}>
+            style={{borderColor: state.tone === 'good' ? COLOR.good : state.tone === 'warn' ? COLOR.warn : '#3a4870'}}>
             <Text className="font-semi text-[12px]" style={{color: state.tone === 'good' ? COLOR.good
               : state.tone === 'warn' ? COLOR.warn : COLOR.soft}}>{state.label}</Text>
           </View>
@@ -78,15 +78,10 @@ const ClipCard = memo(function ClipCard({clip, color, autoFocus, onPress, sendin
 /** Everything sending does, before anything is sent. */
 function SendDialog({game, clip, color, onSend, onClose}) {
   const lines = [
-    ['What’s sent', `This video exactly as your PS5 recorded it (${length(clip.seconds)}, ${size(clip.bytes)}), with its sound. `
-      + 'If your PS5 puts your mic or party chat in clips, that’s in it too, and so is anything on screen, like a notification with your PSN name.'],
-    ['With it', `The game’s name (${game.n}) and how Ghost VR runs it, Ghost VR’s version and the random console ID your reports use. `
-      + 'Not your PSN account. Your IP address isn’t stored.'],
-    ['Where it goes', 'It’s kept on theghostonline.dev. theghostonline watches it first, and if it’s fine it’s posted in #showcase '
-      + 'on the theghostonline Discord, where anyone can watch it.'],
-    ['Only this game', 'Ghost VR sends a clip only from the page of the game it was recorded in. The PS5 files every clip '
-      + 'under its game, and that’s checked before a byte goes.'],
-    ['Taking it back', 'Open this panel and pick the clip to remove it. It’s deleted from the server and from Discord.'],
+    ['What’s sent', `The video (${length(clip.seconds)}, ${size(clip.bytes)}) with its sound, and anything in it: party chat, your mic, notifications with your PSN name.`],
+    ['With it', 'The game, how Ghost VR runs it, its version and your reports’ random console ID. Not your PSN account.'],
+    ['Where it goes', 'theghostonline watches it first, then it’s public in #showcase on Discord.'],
+    ['Taking it back', 'Pick the clip here again. It’s deleted everywhere.'],
   ];
   return (
     <Dialog focusKey="showcase-send" title="Send this clip to the showcase?" color={color} onClose={onClose} width={720}>
@@ -124,9 +119,9 @@ function SentDialog({clip, color, onClose}) {
       showToast(error.message, {error: true});
     }
   }, [clip, onClose, sure]);
-  const text = record?.state === 'public' ? `It’s on the theghostonline Discord in #showcase, and at ${record.page.replace('https://', '')}.`
-    : record?.state === 'uploading' ? 'It stopped before it was all sent. Pick it again to carry on from where it stopped.'
-      : 'It’s on theghostonline.dev, waiting for theghostonline to watch it. Then it goes on Discord in #showcase.';
+  const text = record?.state === 'public' ? `In #showcase on Discord, and at ${record.page.replace('https://', '')}`
+    : record?.state === 'uploading' ? 'It stopped part way. Pick it again to carry on.'
+      : 'Waiting for theghostonline to watch it.';
   return (
     <Dialog focusKey="showcase-sent" title={STATE[record?.state]?.label || 'Sent'} color={color} onClose={onClose}>
       <Text className="font-inter text-[16px] leading-[24px] text-soft">{text}</Text>
@@ -183,7 +178,8 @@ export function ShowcasePanel({game, onClose}) {
   }, [send, sending]);
 
   return (
-    <View className="absolute inset-0 bg-ink/70">
+    <View className="absolute inset-0">
+      <Shade />
       <FocusScope autoFocus trap focusKey="showcase" inert={Boolean(picked)} onBack={() => {
         if (sending) showToast('The clip is still sending. Pick it to stop it.');
         else onClose();
@@ -197,7 +193,7 @@ export function ShowcasePanel({game, onClose}) {
                 <Text className="font-heavy text-[32px] text-snow tracking-[-0.5px]">Showcase</Text>
               </View>
               <Text className="font-mid text-[16px] text-soft">
-                {`Clips you recorded in ${game.n}. Pick one to send it to the theghostonline Discord.`}
+                {`Your clips of ${game.n}. Pick one to share it on Discord.`}
               </Text>
             </View>
             {error ? <Text className="font-semi text-[15px] text-bad">{`Couldn’t read your clips: ${error}`}</Text>
@@ -207,9 +203,9 @@ export function ShowcasePanel({game, onClose}) {
                   <Text className="font-mid text-[15px] text-soft">Reading your clips</Text>
                 </View>
               ) : !clips.length ? (
-                <View className="gap-[14px] p-[22px] rounded-2xl bg-panel/85 border border-line w-[740px]">
+                <View className="gap-[14px] p-[22px] rounded-2xl bg-gradient-to-b from-raised/90 to-panel/90 border border-white/10 w-[740px]">
                   <Text className="font-inter text-[15px] leading-[22px] text-soft">
-                    {`No clips of ${game.n} yet. While you play, press Create on your controller and save a video clip, then come back here.`}
+                    {'No clips yet. Press Create while you play to save one.'}
                   </Text>
                   <View className="flex-row"><Button focusKey="showcase-empty-back" icon="back" label="Back" autoFocus onPress={onClose} /></View>
                 </View>

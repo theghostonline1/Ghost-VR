@@ -14,13 +14,13 @@ export const LIST_TYPES = {uevr: ['uevr', 'mod']};
 
 export const TYPES = {
   psvr: {label: 'PS VR', band: 'PS VR', color: '#3d7dff', rgb: [61, 125, 255], section: 'PS VR'},
-  ps5vr: {label: 'PS VR2', band: 'PS VR2', color: '#ffffff', rgb: [255, 255, 255], section: 'PS VR2', ink: '#0d0c16'},
+  ps5vr: {label: 'PS VR2', band: 'PS VR2', color: '#ffffff', rgb: [255, 255, 255], section: 'PS VR2', ink: '#070a15'},
   openvr: {label: 'OpenVR', band: 'OPENVR', color: '#2bd46b', rgb: [43, 212, 107], section: 'OpenVR'},
   openxr: {label: 'OpenXR', band: 'OPENXR', color: '#18c6d0', rgb: [24, 198, 208], section: 'OpenXR'},
   uevr: {label: 'UEVR', band: 'UEVR', color: '#ff8a1f', rgb: [255, 138, 31], section: 'UEVR and VR mods'},
   refw: {label: 'REFramework', band: 'REFRAMEWORK', color: '#f04848', rgb: [240, 72, 72], section: 'REFramework'},
   realvr: {label: 'R.E.A.L. VR', band: 'R.E.A.L. VR', color: '#f0479a', rgb: [240, 71, 154], section: 'R.E.A.L. VR'},
-  mod: {label: 'VR mod', band: 'VR MOD', color: '#c6e03a', rgb: [198, 224, 58], section: 'VR mods (Flat2VR)', ink: '#0d0c16'},
+  mod: {label: 'VR mod', band: 'VR MOD', color: '#c6e03a', rgb: [198, 224, 58], section: 'VR mods (Flat2VR)', ink: '#070a15'},
   quest: {label: 'Quest', band: 'QUEST', color: '#a77bff', rgb: [167, 123, 255], section: 'Quest'},
   other: {label: 'Other', band: 'OTHER', color: '#f5b82e', rgb: [245, 184, 46], section: 'More VR'},
 };
@@ -32,9 +32,9 @@ export const typeOf = game => TYPES[game?.t] || TYPES.other;
 /** The colour for words and icons on a type's colour. */
 export const inkOf = type => type?.ink || '#ffffff';
 /** The same for any '#rrggbb' colour: dark on a light colour, white otherwise. */
-export function inkOn(hex) {
+export function inkOn(hex, limit = 186) {
   const n = parseInt(String(hex).slice(1, 7), 16);
-  return 0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255) > 186 ? '#0d0c16' : '#ffffff';
+  return 0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255) > limit ? '#070a15' : '#ffffff';
 }
 export const bandOf = game => (game?.t === 'other' && OTHER_BAND[game.w]) || typeOf(game).band;
 
@@ -68,9 +68,9 @@ export function mix(hex, target, k) {
   return `#${c.map(v => v.toString(16).padStart(2, '0')).join('')}`;
 }
 
-// No game in focus: the app icon's own gradient (blue, teal, mauve, green, orange), back to blue so the
-// ring has no seam.
-const HOUSE = ['#5aafd8', '#27c3c8', '#a97bb1', '#2cc691', '#e5922c', '#5aafd8'];
+// No game in focus: the logo's own coating (app/tools/logo.py), once round and back to the start, so the ring has
+// no seam.
+const HOUSE = ['#46d4ff', '#4676ff', '#8e5cff', '#fa4aa8', '#ffb25c', '#46d4ff'];
 // PS VR2's white: pearl to silver, so the white ghost on the mark still shows
 const WHITE = ['#eeecf6', '#ffffff', '#b9b4cd', '#e4e1f0', '#8d88a7', '#eeecf6'];
 

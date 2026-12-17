@@ -182,7 +182,7 @@ export function tgovrLine(text = null) {
 }
 
 export const TGOVR_STALE = 'The TGOVR that\'s running isn\'t the one that came with this Ghost VR, so PS4 games miss its fixes. '
-  + 'Restart the console so Payload Manager loads the new one. If you load TGOVR another way, load the tgovr.elf from the newest release.';
+  + 'Restart the console to load it.';
 
 // Games whose data now takes Move 0 as the left hand (DEEMO -Reborn- 398 "swap hands", Arashi 167 "hands are
 // swapped": both read Move 0 as the left, TGOVR gave it the right). Swap hands turns the data's choice round, so a

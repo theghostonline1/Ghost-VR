@@ -25,7 +25,7 @@ const Shot = memo(function Shot({uri, index}) {
   const [gone, setGone] = useState(false);
   if (gone) return null;
   return (
-    <View focusable focusKey={`mod-shot-${index}`} className="rounded-xl overflow-hidden bg-raised border-2 border-line focused:border-snow"
+    <View focusable focusKey={`mod-shot-${index}`} className="rounded-xl overflow-hidden bg-raised border-2 border-white/10 focused:border-snow"
       style={{width: px(368), height: px(209)}}>
       <Image source={{uri}} resizeMode="cover" onError={() => setGone(true)} style={{width: px(364), height: px(205)}} />
     </View>
@@ -61,7 +61,7 @@ function About({mod}) {
     mod.license ? ['LICENCE', mod.license] : null,
   ].filter(Boolean);
   return (
-    <View focusable focusKey="mod-about" className="gap-[18px] p-[22px] rounded-2xl bg-panel/85 border border-line focused:border-snow w-[760px]">
+    <View focusable focusKey="mod-about" className="gap-[18px] p-[22px] rounded-2xl bg-gradient-to-b from-raised/90 to-panel/90 border border-white/10 focused:border-snow w-[760px]">
       <Text className="font-inter text-[15px] leading-[22px] text-soft">{KIND[mod.kind].how}</Text>
       {facts.length ? (
         <View className="flex-row gap-[36px]">
@@ -73,9 +73,10 @@ function About({mod}) {
         <View className="gap-[8px]">
           <Head>THANKS TO</Head>
           {mod.credits.map(credit => (
-            <Text key={credit.name + credit.for} numberOfLines={2} className="font-inter text-[15px] leading-[21px] text-soft">
-              <Text className="font-semi text-snow">{credit.name}</Text>{credit.for ? `  ${credit.for}` : ''}
-            </Text>
+            <View key={credit.name + credit.for} className="flex-row gap-[8px]">
+              <Text className="font-semi text-[15px] leading-[21px] text-snow">{credit.name}</Text>
+              {credit.for ? <Text numberOfLines={2} className="flex-1 font-inter text-[15px] leading-[21px] text-soft">{credit.for}</Text> : null}
+            </View>
           ))}
         </View>
       ) : null}

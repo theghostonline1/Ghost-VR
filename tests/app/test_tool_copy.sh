@@ -36,4 +36,12 @@ check 'a short file from a stopped run is replaced' 'diff -r "$work/from" "$work
 
 out=$(printf 'GVT1\ncopy\nfrom=%s\nto=%s\n\n' "$work/nothing" "$work/to2" | "$work/gv-tool" || true)
 check 'a missing source fails' '[[ $out == "fail copy:"* ]]'
+
+mkdir -p "$work/meta" && printf old > "$work/meta/icon0.png" && printf keep > "$work/meta/param.json"
+printf new > "$work/from/icon0.png" && printf theirs > "$work/from/param.json"
+only() { printf 'GVT1\ncopy\nfrom=%s\nto=%s\nnames=%s\n\n' "$work/from" "$1" "$2" | "$work/gv-tool" || true; }
+out=$(only "$work/meta" 'icon0.png pic0.dds')
+check 'only the named files that are there' '[[ $out == *"ok {\"files\":1}"* && $(cat "$work/meta/icon0.png") == new && $(cat "$work/meta/param.json") == keep && $(ls "$work/meta" | wc -l) -eq 2 ]]'
+check 'a missing folder is not made' '[[ $(only "$work/meta2" icon0.png) == "fail copy:"* && ! -e "$work/meta2" ]]'
+check 'a name is not a path' '[[ $(only "$work/meta" ../x) == "fail copy:"* ]]'
 echo 'tool copy: all passed'

@@ -22,8 +22,8 @@ const WORK = '/data/ghostvr/payloadmods';
 const RECORD = 'ghostvr.json';
 const START_WAIT_MS = 30000;
 
-export const PM_MISSING = 'Payload Manager isn’t on this console. The mod runs as payloads, and Ghost VR sets them up in Payload Manager.';
-export const PM_DOWN = 'Payload Manager isn’t answering. Open it once (or restart the console so it loads), then try again.';
+export const PM_MISSING = 'Needs Payload Manager, which isn’t on this console.';
+export const PM_DOWN = 'Payload Manager isn’t answering. Open it once, then try again.';
 
 // The console, or the desktop preview's stand-in for one: its files under a folder of the app's data, and the
 // Payload Manager tests/app/dev_bridge.py simulates. Tests set their own.

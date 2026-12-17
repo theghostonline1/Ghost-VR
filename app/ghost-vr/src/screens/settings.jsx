@@ -9,7 +9,7 @@ import {cloneElement, memo, useCallback, useEffect, useState, useSyncExternalSto
 import {View, Text, Image, FocusScope, ScrollView} from '@ps5-react/core';
 import {lightFor} from '../ui/backdrop.jsx';
 import {TYPES} from '../theme.js';
-import {COLOR, Icon, Switch, px, size} from '../ui/kit.jsx';
+import {COLOR, Icon, Shade, Switch, px, size} from '../ui/kit.jsx';
 import {useNav} from '../ui/nav.jsx';
 import {focusKey} from '../ui/focus.jsx';
 import {Hints} from '../../ui.jsx';
@@ -38,7 +38,7 @@ export const Row = memo(function Row({icon, label, detail, on, selected, onPress
   const [focused, setFocused] = useState(false);
   return (
     <View focusKey={key} autoFocus={autoFocus} nextFocusLeft={nextFocusLeft} onPress={onPress} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-      className="flex-row items-center h-[64px] px-[20px] gap-[16px] rounded-2xl bg-panel/90 border-2 border-line focused:border-snow focused:bg-raised"
+      className="flex-row items-center h-[64px] px-[20px] gap-[16px] rounded-2xl bg-gradient-to-b from-raised/90 to-panel/90 border-2 border-white/10 focused:border-snow focused:bg-raised"
       style={{width: px(width)}}>
       <Icon name={icon} size={22} color={focused ? COLOR.snow : COLOR.accent} />
       <View className="flex-1 gap-[2px]">
@@ -65,11 +65,12 @@ export function DownloadSettingsScreen({hide, covered}) {
   const current = preferredDrive(list);
   return (
     <FocusScope autoFocus trap restoreFocus focusKey="settings-downloads" inert={covered} onBack={() => { nav.pop(); return true; }}>
-      <View className={hide ? 'hidden' : 'absolute inset-0 bg-ink/80'}>
+      <View className={hide ? 'hidden' : 'absolute inset-0'}>
+        <Shade />
         <View className="absolute gap-[12px]" style={{left: px(LEFT + 60), top: px(96)}}>
           <Text className="font-heavy text-[26px] text-snow">Downloads</Text>
           <Text className="font-inter text-[16px] leading-[24px] text-soft" style={{width: px(WIDTH)}}>
-            Where games from Steam and from links go. A game plays from the drive it’s on; games already here stay where they are.
+            For new games. Games already here stay where they are.
           </Text>
           <Heading>DOWNLOAD TO</Heading>
           {list.map(drive => (
@@ -77,7 +78,6 @@ export function DownloadSettingsScreen({hide, covered}) {
               focusKey={`drive-${drive.key}`} autoFocus={drive.key === current.key}
               onPress={() => { chooseDrive(drive); showToast(`New games download to ${drive.label}`); }} />
           ))}
-          {list.length === 1 ? <Text className="font-mid text-[14px] text-muted">An M.2 drive shows up here once the console has one.</Text> : null}
         </View>
       </View>
     </FocusScope>
@@ -88,15 +88,15 @@ export function DownloadSettingsScreen({hide, covered}) {
 function streamDetail() {
   let games = [], headsets = [];
   try { games = streamingGames(); headsets = pairedHeadsets(); } catch { /* the page itself says */ }
-  if (!games.length && !headsets.length) return 'Play PC games on a Quest over your network, instead of PS VR2';
+  if (!games.length && !headsets.length) return 'Play PC games on a Quest over Wi-Fi';
   const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
-  return `${count(games.length, 'game')} set to stream, ${count(headsets.length, 'paired headset')}. PIN and pairing here`;
+  return `${count(games.length, 'game')} set to stream  ·  ${count(headsets.length, 'paired headset')}`;
 }
 
 /** Asks for the PC's address and keeps it ('' = let the headset find the PC); null when cancelled. */
 async function askPcAddress(nav, value) {
   const text = await askText(nav, {title: 'Your PC’s address', value, kind: 'address',
-    placeholder: 'As the WiVRn server on the PC shows it, like 192.168.1.20 (empty: find it)'});
+    placeholder: '192.168.1.20, or empty to find it'});
   if (text === null) return null;
   const address = text.trim();
   setPref('sfpcAddress', address);
@@ -156,33 +156,34 @@ export function SettingsScreen({hide, covered}) {
   const pick = useCallback(key => {
     setSection(key);
     const type = SECTIONS.find(item => item.key === key)?.type;
-    if (type) lightFor({k: `type:${type}`, t: type, n: TYPES[type].section});
+    lightFor(type ? {k: `type:${type}`, t: type, n: TYPES[type].section} : null);   // the lens's own colours for the app's own settings
   }, []);
+  useEffect(() => { if (!covered) pick(section); }, [covered]); // eslint-disable-line react-hooks/exhaustive-deps
   const {prefs} = state;
   const W = PANE_W;
 
   const rows = {
     feel: [
-      <Row key="sounds" width={W} icon="audio" label="Sounds" detail="A tick on every move, a chime when a game is ready" on={prefs.sounds}
+      <Row key="sounds" width={W} icon="audio" label="Sounds" on={prefs.sounds}
         focusKey="set-sounds" onPress={() => toggle('sounds')} />,
-      <Row key="vibration" width={W} icon="phone" label="Vibration" detail="The controller taps as you move around" on={prefs.vibration}
+      <Row key="vibration" width={W} icon="phone" label="Vibration" on={prefs.vibration}
         focusKey="set-vibration" onPress={() => toggle('vibration')} />,
-      <Row key="motion" width={W} icon="layers" label="Background motion" detail="The glow behind the games drifts when you move" on={prefs.motion}
+      <Row key="motion" width={W} icon="layers" label="Background fades" on={prefs.motion}
         focusKey="set-motion" onPress={() => toggle('motion')} />,
-      <Row key="light" width={W} icon="moon" label="Controller light" detail="The light bar takes the colour of the game you’re on" on={prefs.lightBar}
+      <Row key="light" width={W} icon="moon" label="Controller light" detail="The colour of the game you’re on" on={prefs.lightBar}
         focusKey="set-light" onPress={() => toggle('lightBar')} />,
     ],
     psvr: [
       autoload.possible ? (
-        <Row key="tgovr" width={W} icon="play" label="Start TGOVR with the console" detail="Payload Manager loads it once at start-up; off: load it by hand" on={autoload.on}
+        <Row key="tgovr" width={W} icon="play" label="Start TGOVR with the console" on={autoload.on}
           focusKey="set-tgovr" onPress={() => {
             const on = !autoload.on;
             try { setTgovrAutoload(on); setPref('tgovrAutoload', on); } catch (error) { showToast(error.message, {error: true}); return; }
             setAutoload(tgovrAutoload());
-            showToast(on ? 'TGOVR loads on its own from the next console start' : 'Load TGOVR by hand again from the next console start');
+            showToast(on ? 'TGOVR starts with the console' : 'Load TGOVR by hand from the next start');
           }} />
       ) : null,
-      <Row key="hands" width={W} icon="person" label="Hand tracking" detail="For games that followed the DualShock 4’s light bar. A few games crash with it on, so it starts off"
+      <Row key="hands" width={W} icon="person" label="Hand tracking" detail="A few games crash with it on"
         on={hands} focusKey="set-hands" onPress={() => {
           let on;
           try { on = setHands(!hands); } catch (error) { showToast(error.message, {error: true}); return; }
@@ -192,16 +193,16 @@ export function SettingsScreen({hide, covered}) {
     ],
     quest: [
       meta ? (
-        <Row key="meta" width={W} icon="person" label={`Meta: signed in as ${meta.alias}`} detail="Press to sign out of Meta on this console"
+        <Row key="meta" width={W} icon="person" label={`Meta: signed in as ${meta.alias}`} detail="Press to sign out"
           focusKey="set-meta" onPress={() => { signOutMeta(); showToast('Signed out of Meta'); }} />
       ) : (
-        <Row key="meta" width={W} icon="person" label="Sign in to Meta" detail="Quest store games need it to start. It doesn’t download them: you add your own APK" focusKey="set-meta"
+        <Row key="meta" width={W} icon="person" label="Sign in to Meta" detail="Quest store games need it to start" focusKey="set-meta"
           onPress={() => nav.push('add', {mode: 'meta'})} />
       ),
     ],
     pc: [
       steam.signedIn ? (
-        <Row key="steam" width={W} icon="person" label={`Steam: signed in as ${steam.account}`} detail="Press to sign out of Steam on this console"
+        <Row key="steam" width={W} icon="person" label={`Steam: signed in as ${steam.account}`} detail="Press to sign out"
           focusKey="set-steam" onPress={() => {
             signOutSteam();
             // Steam online (G3): a sign-out also takes the account out of every game's bottle and Valve's client folder.
@@ -215,28 +216,28 @@ export function SettingsScreen({hide, covered}) {
       // Steam online (G3, features.txt online-steam): Playden's three choices for Valve's client beside a game.
       ...(onlineFeature() ? [
         <Row key="steam-keep" width={W} icon="home" label="Steam online: sign in from Home too"
-          detail="Off: a game set to Steam online signs in when you start it here. On: also from the PS5 Home screen, and your Steam session stays in that game's folder"
+          detail="Your Steam session then stays in that game’s folder"
           on={!!prefs.steamKeep} focusKey="set-steam-keep" onPress={() => {
             const on = !prefs.steamKeep;
             setPref('steamKeep', on);
             if (!on) clearAllSignIns(gameTitles());
-            showToast(on ? 'From the next Play, Steam online games sign in from Home too' : 'Steam online games sign in only when started here');
+            showToast(on ? 'Steam online games sign in from Home too' : 'Steam online games sign in only from here');
           }} />,
         <Row key="steam-notice" width={W} icon="person" label="Steam online: say who's signed in"
-          detail="When a game set to Steam online starts: Online on Steam as your name" on={prefs.steamNotice !== false}
+          on={prefs.steamNotice !== false}
           focusKey="set-steam-notice" onPress={() => setPref('steamNotice', prefs.steamNotice === false)} />,
         <Row key="steam-invisible" width={W} icon="globe" label="Steam online: appear offline"
-          detail="Friends see you offline while you play a game set to Steam online" on={!!prefs.steamInvisible}
+          on={!!prefs.steamInvisible}
           focusKey="set-steam-invisible" onPress={() => setPref('steamInvisible', !prefs.steamInvisible)} />,
       ] : []),
-      <Row key="tvsound" width={W} icon="audio" label="Game sound on the TV too" detail="Off: only in the headset (or the controller with nothing plugged in)" on={!!prefs.tvSound}
+      <Row key="tvsound" width={W} icon="audio" label="Game sound on the TV too" on={!!prefs.tvSound}
         focusKey="set-tvsound" onPress={() => {
           const on = !prefs.tvSound;
           setPref('tvSound', on);
           try { refreshSound(undefined, on); } catch (error) { showToast(error.message, {error: true}); return; }
-          showToast(on ? 'PC games play on the TV and the headset from their next start' : 'PC games play in the headset only from their next start');
+          showToast(on ? 'On the TV too, from the next start' : 'Headset only, from the next start');
         }} />,
-      <Row key="custom" width={W} icon="plus" label="Add a game that isn’t listed" detail="Name it, then add its folder or a link, as for any PC game"
+      <Row key="custom" width={W} icon="plus" label="Add a game that isn’t listed"
         focusKey="set-custom" onPress={async () => {
           const name = await askText(nav, {title: 'The game’s name', value: '', placeholder: 'As you want it on Home'});
           const game = name ? addCustomGame(name) : null;
@@ -245,7 +246,7 @@ export function SettingsScreen({hide, covered}) {
     ],
     streaming: [
       <Row key="stream" width={W} icon="cast" label="Stream to headset" detail={streamDetail()} focusKey="set-stream" onPress={() => nav.push('stream')} />,
-      <Row key="sfpc" width={W} icon="server" label="Stream from PC" detail={`Use PS VR2 as a headset for a PC VR game over the network (WiVRn). Start the WiVRn server on the PC first${prefs.sfpcAddress ? `, then this connects to ${prefs.sfpcAddress}` : ''}`}
+      <Row key="sfpc" width={W} icon="server" label="Stream from PC" detail="PS VR2 as your PC’s headset. Start the WiVRn server on the PC first"
         focusKey="set-stream-from-pc" onPress={async () => {
           let address = prefs.sfpcAddress;
           if (address === undefined) {
@@ -254,19 +255,19 @@ export function SettingsScreen({hide, covered}) {
           }
           try { await streamFromPc(address); } catch (error) { showToast(error.message, {error: true}); }
         }} />,
-      <Row key="sfpc-address" width={W} icon="drive" label="PC to stream from" detail={prefs.sfpcAddress || 'None set: the headset lists the WiVRn servers it finds'}
+      <Row key="sfpc-address" width={W} icon="drive" label="PC to stream from" detail={prefs.sfpcAddress || 'Finds it on its own'}
         focusKey="set-sfpc-address" onPress={() => { askPcAddress(nav, prefs.sfpcAddress || ''); }} />,
     ],
     view: [
-      <Row key="osd" width={W} icon="info" label="Show the resolution" detail="In both eyes: the size the game draws, what goes to the headset, frames a second"
+      <Row key="osd" width={W} icon="info" label="Show the resolution" detail="With the frame rate, in both eyes"
         on={osd} focusKey="set-osd" onPress={() => {
           let on;
           try { on = setOsd(!osd); } catch (error) { showToast(error.message, {error: true}); return; }
           setOsdState(on);
-          showToast(on ? 'PC games show it at once, PS VR games from their next start' : 'Resolution view off');
+          showToast(on ? 'PS VR games show it from their next start' : 'Resolution view off');
         }} />,
       <Row key="rumble" width={W} icon="phone" label={`Rumble in games: ${rumble ? `${rumble}%` : 'off'}`}
-        detail="The Sense controllers’ rumble. 100% is the game’s own strength. Press to change"
+        detail="Press to change"
         focusKey="set-rumble" onPress={() => {
           let pct;
           try { pct = setRumbleStrength(nextRumble(rumble)); } catch (error) { showToast(error.message, {error: true}); return; }
@@ -282,10 +283,10 @@ export function SettingsScreen({hide, covered}) {
     ],
     discord: [
       linkedName() ? (
-        <Row key="linked" width={W} icon="person" label={`Linked as ${linkedName()}`} detail="Fixes you share from this console have this name on them. Press to unlink"
-          focusKey="set-linked" onPress={() => { showToast('Unlinking…'); unlink().then(() => showToast('Unlinked. Fixes already on the list keep the name they have.'), error => showToast(error.message, {error: true})); }} />
+        <Row key="linked" width={W} icon="person" label={`Linked as ${linkedName()}`} detail="Press to unlink"
+          focusKey="set-linked" onPress={() => { showToast('Unlinking…'); unlink().then(() => showToast('Unlinked'), error => showToast(error.message, {error: true})); }} />
       ) : (
-        <Row key="link" width={W} icon="chat" label="Link this PS5 to your Discord name" detail="Your name goes on the fixes you share, and you can earn the VR Fixer role"
+        <Row key="link" width={W} icon="chat" label="Link this PS5 to your Discord name" detail="Puts your name on the fixes you share"
           focusKey="set-link" onPress={() => setLinking(true)} />
       ),
       <Heading key="fixes-heading">FIXES YOU SHARED</Heading>,
@@ -294,26 +295,25 @@ export function SettingsScreen({hide, covered}) {
           detail={now === 'listed' ? 'In the app for everyone' : now === 'refused' ? 'Not taken. Its page says why' : 'Waiting for a check'}
           onPress={() => (now === 'listed' ? nav.push('mod', {id}) : nav.push('game', {key}))} />
       )) : [<Text key="none" className="font-inter text-[15px] leading-[22px] text-soft" style={{width: px(W)}}>
-        None yet. When you change something on a game’s page and it plays properly, its page offers Share my fix.
+        None yet
       </Text>]),
     ],
     about: [
-      <Row key="welcome" width={W} icon="star" label={`What’s in Ghost VR ${VERSION_NAME}`} detail="What it plays, what the icons mean and how to tell me about a game"
+      <Row key="welcome" width={W} icon="star" label="Guide"
         focusKey="set-beta" onPress={() => nav.push('beta')} />,
       // Both cards take focus so the list scrolls down to them.
-      <View key="about" focusKey="set-about" onPress={() => {}} className="gap-[8px] p-[20px] rounded-2xl bg-panel/90 border-2 border-line focused:border-snow"
+      <View key="about" focusKey="set-about" onPress={() => {}} className="gap-[8px] p-[20px] rounded-2xl bg-gradient-to-b from-raised/90 to-panel/90 border-2 border-white/10 focused:border-snow"
         style={{width: px(W)}}>
         <Text className="font-heavy text-[18px] text-snow">{`Ghost VR ${VERSION_LABEL}`}</Text>
-        <Text className="font-inter text-[14px] text-soft">{`${String(GAMES.length).replace(/\B(?=(\d{3})+(?!\d))/g, ',')} VR games in the list, updated ${BUILT}.`}</Text>
-        <Text className="font-inter text-[14px] text-soft">{`Community fixes: ${fixesVersion()}`}</Text>
+        <Text className="font-inter text-[14px] text-soft">{`${String(GAMES.length).replace(/\B(?=(\d{3})+(?!\d))/g, ',')} VR games  ·  ${BUILT}  ·  fixes ${fixesVersion()}`}</Text>
       </View>,
       <View key="donate" focusKey="set-donate" onPress={() => {}}
-        className="flex-row items-center gap-[24px] p-[20px] rounded-2xl bg-panel/90 border-2 border-line focused:border-snow"
+        className="flex-row items-center gap-[24px] p-[20px] rounded-2xl bg-gradient-to-b from-raised/90 to-panel/90 border-2 border-white/10 focused:border-snow"
         style={{width: px(W)}}>
         <Image source={donateQr} className="w-[88px] h-[88px]" />
         <View className="flex-1 gap-[6px]">
           <Text className="font-heavy text-[18px] text-snow">Buy Me a Coffee</Text>
-          <Text className="font-inter text-[14px] text-soft">If Ghost VR got a game into your headset, scan this with your phone.</Text>
+          <Text className="font-inter text-[14px] text-soft">Scan it with your phone</Text>
           <Text className="font-semi text-[13px] text-muted">buymeacoffee.com/theghostonline</Text>
         </View>
       </View>,
@@ -347,7 +347,7 @@ export function SettingsScreen({hide, covered}) {
             </View>
           </ScrollView>
         </FocusScope>
-        <View className="absolute left-0 bottom-0 w-screen h-[80px] bg-gradient-to-t from-ink to-transparent" />
+        <View className="absolute left-0 bottom-0 w-screen h-[80px] bg-gradient-to-t from-ink/90 to-transparent" />
         <View className="absolute right-[56px] bottom-[18px]">
           <Hints items={section === 'downloads' && jobs.length
             ? [['square', 'Stop'], ['triangle', 'Clear finished'], ['shoulders', 'Tabs']] : [['shoulders', 'Tabs']]} />

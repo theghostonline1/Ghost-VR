@@ -1,33 +1,54 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
-// Splash (Ghost Play's): the colour plate is on screen from the first frame (sce_sys/pic1.png is
-// that frame), the VR ghost materialises on it, one light crosses the plate, the wordmark rises.
-// About 1.6 s; any button skips.
+// Splash: the night behind the lens is on screen from the first frame (sce_sys/pic1.png is that frame). The lens
+// lights up, its colours run round the ring, the headset settles in front of it, one light crosses the shell and
+// the name rises. Under two seconds; any button skips.
 import {useEffect, useRef} from 'react';
-import {View, Text, Image, motion, useController} from '@ps5-react/core';
-import plate from './assets/splash-plate.png';
-import ghost from './assets/splash-ghost.png';
-import corners from './assets/splash-corners.png';
+import {View, Text, Image, Animated, Easing, useAnimatedValue, motion, useController} from '@ps5-react/core';
+import night from './assets/bg-night.png';
+import coat from './assets/bg-coat.png';
+import halo from './assets/splash-halo.png';
+import ring from './assets/splash-ring.png';
+import visor from './assets/splash-visor.png';
+import flare from './assets/splash-flare.png';
+import word from './assets/splash-word.png';
 import {SPLASH} from './art.js';
-import {Wordmark} from './ui.jsx';
 
-export const SPLASH_MS = 1600;
+export const SPLASH_MS = 2000;
 const SKIP_AFTER_MS = 150;  // ignore a button still held from launching the title
 
-const PX = 1920 / 1280;     // render px per logical px: motion x/y are logical, style boxes are render px
-const {plate: P, ghost: G} = SPLASH;
-const GROUP_W = 600;
-const BAND = 54;            // light band width, render px
+const {left, top, size, halo: H, word: W} = SPLASH;
+const GROOVE = Math.round(size * 0.318) * 2;   // the lit line on the ring's inner edge
+const box = (x, y, width, height = width) => ({position: 'absolute', left: x, top: y, width, height});
+const fill = box(0, 0, size);
 
-const appear = {type: 'tween', duration: 0.24, ease: 'easeOut', delay: 0.08};
-const sweep = {type: 'tween', duration: 0.5, ease: 'easeInOut', delay: 0.3};
-const word = {type: 'tween', duration: 0.3, ease: 'easeOut', delay: 0.45};
+const ease = (duration, delay) => ({type: 'tween', duration, ease: 'easeOut', delay});
+// Leaving, the logo fades where it is: never fade or move the full-screen picture behind it.
+const group = {shown: {opacity: 1}, gone: {opacity: 0, transition: {type: 'tween', duration: 0.18, ease: 'easeIn'}}};
+const still = {shown: {opacity: 1}, gone: {opacity: 1, transition: {duration: 0.18}}};
 
-// Leaving, the content moves left and the centre group fades: never fade the full-screen node.
-const screen = {shown: {x: 0}, gone: {x: -24, transition: {type: 'tween', duration: 0.2, ease: 'easeIn'}}};
-const group = {shown: {opacity: 1}, gone: {opacity: 0, transition: {type: 'tween', duration: 0.16, ease: 'easeIn'}}};
+// One turn of light round the lens: bright at its head, gone half way round.
+const RUN = {type: 'conic', width: 7, stops: [{color: '#ffffff00', offset: 0}, {color: '#46d4ff00', offset: 0.45},
+  {color: '#8e5cffb0', offset: 0.7}, {color: '#fa4aa8e0', offset: 0.88}, {color: '#ffffffff', offset: 0.99}, {color: '#ffffff00', offset: 1}]};
 
-const box = (left, top, width, height) => ({position: 'absolute', left, top, width, height});
+/** The picture behind everything, as the app's backdrop draws it with no game in focus. */
+export function Ground() {
+  return (
+    <View className="absolute inset-0 bg-ink">
+      <Image source={night} style={box(0, 0, 1920, 1080)} />
+      <Image source={coat} style={box(0, 0, 1920, 1080)} />
+    </View>
+  );
+}
+
+function Runner() {
+  const angle = useAnimatedValue(-60);
+  useEffect(() => {
+    Animated.timing(angle, {toValue: 420, duration: SPLASH_MS - 200, easing: Easing.cubicOut}).start();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return <Animated.View style={{...box((size - GROOVE) / 2, (size - GROOVE) / 2, GROOVE), borderRadius: GROOVE / 2,
+    borderGradient: RUN, borderGradientAngle: angle}} />;
+}
 
 export function Splash({onDone}) {
   const shown = useRef(Date.now());
@@ -40,32 +61,32 @@ export function Splash({onDone}) {
   });
 
   return (
-    <motion.View className="absolute inset-0" variants={screen} initial="shown" animate="shown" exit="gone">
-      <motion.View variants={group} className="items-center" style={box((1920 - GROUP_W) / 2, P.top, GROUP_W)}>
-        <View style={{width: P.size, height: P.size}}>
-          <Image source={plate} style={box(0, 0, P.size, P.size)} />
-          {/* The ghost fades in as it floats up into place; a small box, so the fade is cheap. */}
-          <motion.View style={box(G.left, G.top, G.width, G.height)}
-            initial={{opacity: 0, y: 8}} animate={{opacity: 1, y: 0}} transition={appear}>
-            <Image source={ghost} style={{width: G.width, height: G.height}} />
-          </motion.View>
-          {/* The light is clipped to the plate's rectangle; the corner mask on top repaints the
-              rounded corners in the background colour, so it never shows outside the plate. */}
-          <View className="overflow-hidden" style={box(0, 0, P.size, P.size)}>
-            <motion.View className="bg-gradient-to-r from-transparent via-white/35 to-transparent"
-              style={box(0, -40, BAND, P.size + 80)}
-              initial={{x: -BAND / PX - 30, rotate: 16}} animate={{x: (P.size + BAND) / PX + 10, rotate: 16}}
-              transition={sweep} />
-          </View>
-          <Image source={corners} style={box(0, 0, P.size, P.size)} />
-        </View>
-        <motion.View className="mt-[26px]" initial={{opacity: 0, y: 8}} animate={{opacity: 1, y: 0}} transition={word}>
-          <Wordmark big />
+    <motion.View className="absolute inset-0" variants={still} initial="shown" animate="shown" exit="gone">
+      <motion.View variants={group} style={box(0, 0, 1920, 1080)}>
+        <motion.View style={box(left + (size - H) / 2, top + (size - H) / 2, H)} initial={{opacity: 0}} animate={{opacity: 1}} transition={ease(0.5, 0.1)}>
+          <Image source={halo} style={box(0, 0, H)} />
         </motion.View>
-      </motion.View>
-      <motion.View className="absolute bottom-[36px] left-0 right-0 items-center"
-        initial={{opacity: 0}} animate={{opacity: 0.7}} transition={{duration: 0.4, delay: 0.9}}>
-        <Text className="font-semi text-[12px] text-muted tracking-[3px]">THEGHOSTONLINE</Text>
+        <View style={box(left, top, size)}>
+          <motion.View style={fill} initial={{opacity: 0}} animate={{opacity: 1}} transition={ease(0.35, 0.05)}>
+            <Image source={ring} style={fill} />
+            <Runner />
+          </motion.View>
+          <motion.View style={fill} initial={{opacity: 0, y: 34}} animate={{opacity: 1, y: 0}}
+            transition={{...ease(0.5, 0.3), opacity: ease(0.16, 0.3)}}>
+            <Image source={visor} style={fill} />
+          </motion.View>
+          <motion.View style={fill} initial={{opacity: 0}} animate={{opacity: 0.8}}
+            transition={{type: 'tween', duration: 0.26, ease: 'easeInOut', delay: 0.85, repeat: 1, repeatType: 'reverse'}}>
+            <Image source={flare} style={fill} />
+          </motion.View>
+        </View>
+        <motion.View style={box((1920 - W[0]) / 2, top + size + 44, W[0], W[1])} initial={{opacity: 0, y: 12}} animate={{opacity: 1, y: 0}}
+          transition={ease(0.4, 0.6)}>
+          <Image source={word} style={box(0, 0, W[0], W[1])} />
+        </motion.View>
+        <motion.View className="absolute bottom-[40px] left-0 right-0 items-center" initial={{opacity: 0}} animate={{opacity: 0.75}} transition={ease(0.4, 0.95)}>
+          <Text className="font-semi text-[12px] text-soft tracking-[4px]">THEGHOSTONLINE</Text>
+        </motion.View>
       </motion.View>
     </motion.View>
   );

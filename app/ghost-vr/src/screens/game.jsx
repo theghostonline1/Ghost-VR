@@ -57,80 +57,79 @@ const LEFT = 56;
 
 // How Ghost VR runs each type, in a sentence or two.
 const HOW = {
-  psvr: 'Plays the PS4 game itself. TGOVR turns its PS VR picture and controls into PS VR2 and Sense.',
-  ps5vr: 'A PS5 game made for PS VR2, so Ghost VR adds nothing. Play starts the game itself from here; it needs no Home tile.',
-  openvr: 'A SteamVR game. Ghost VR puts OpenComposite in, so it talks to PS VR2 instead of SteamVR.',
-  openxr: 'An OpenXR game. It talks to PS VR2 through Ghost VR’s runtime as it is.',
-  uevr: 'An Unreal Engine game made for flat screens. Ghost VR adds UEVR, which the Flat2VR community’s VR profiles run on.',
-  refw: 'An RE Engine game made for flat screens. Ghost VR adds REFramework, which has the VR mode.',
-  realvr: 'A flat game with Luke Ross’s R.E.A.L. VR mod. The mod is yours to bring, in the game’s folder.',
-  mod: 'A flat game with a community VR mod. Ghost VR fetches the mod from its maker’s release page and puts it beside the game.',
-  quest: 'A Meta Quest game: Ghost VR runs its Android build in Venture, the Quest emulator, on PS VR2. Bring your own copy: the APK and its OBB files, from your Quest or your Meta library.',
+  psvr: 'PS4 game, played through TGOVR.',
+  ps5vr: 'PS VR2 game. Ghost VR adds nothing to it.',
+  openvr: 'SteamVR game, through OpenComposite.',
+  openxr: 'OpenXR game. It runs as it is.',
+  uevr: 'Flat Unreal game, in VR with UEVR.',
+  refw: 'Flat RE Engine game, in VR with REFramework.',
+  realvr: 'Flat game, with your copy of the R.E.A.L. VR mod.',
+  mod: 'Flat game, with a community VR mod.',
+  quest: 'Quest game, through Venture. Bring your own APK and OBB files.',
   other: 'Ghost VR doesn’t run this kind of game.',
 };
 
 const OTHER_HOW = {
-  viveport: 'A Viveport game. Add your own copy and Ghost VR runs it like a SteamVR game.',
-  libovr: 'This game only speaks the Oculus SDK, which Ghost VR can’t run.',
-  quest: 'A Quest game. Add your own APK and its OBB files with Add from a folder, and Ghost VR runs it in Venture, the Quest emulator. Store games also need a Meta account.',
-  mod: 'This game needs a community VR mod that Ghost VR doesn’t install. Add the game with the mod in place to try it.',
+  viveport: 'Viveport game. Add your own copy.',
+  libovr: 'It only speaks the Oculus SDK, so it can’t run.',
+  quest: 'Quest game, through Venture. Add your own APK and OBB files. Store games need a Meta account.',
+  mod: 'Needs a VR mod Ghost VR doesn’t install. Add the game with the mod in place.',
 };
 
 // How a game is started and what to try when it doesn't work, by how Ghost VR runs it.
 const PC_PLAY = [
-  'Start it from its tile on Home, or with Play here: Ghost VR closes and the game starts.',
-  'The first start sets the game up and can take a minute or two. Later starts are quicker.',
-  'Put the headset on and turn both Sense controllers on before the game reaches its menu.',
+  'Press Play, or start it from Home.',
+  'The first start can take a minute or two.',
+  'Turn both Sense controllers on before the menu.',
 ];
+const STUCK = 'Still not right: Report a problem.';
 const PC_FIX = [
-  'Back on Home straight away: press Reinstall VR here, then start it again.',
-  'Nothing in the headset: wear the headset when the game starts, then start it again.',
-  'Controllers do nothing: turn both Sense controllers on, then start the game again.',
-  'Still not right: Report a problem. It sends the log of the last run so it can be fixed.',
+  'Back on Home at once: Reinstall VR.',
+  'Nothing in the headset: wear it as the game starts.',
+  'Controllers do nothing: turn both on, then start it again.',
+  STUCK,
 ];
 const PC_EXTRA = {
-  uevr: 'UEVR joins the game once it has started. Give the menu a few seconds to come up in the headset.',
-  realvr: 'R.E.A.L. VR’s files have to be in the game’s folder before you add it.',
-  quest: 'The first start turns the game’s Java into a form the PS5 can run and copies its data files once, so it can take a while. Keep the OBB files beside the APK or in a folder named after the game’s package, as a Quest and most releases keep them. Store games need a Meta account: Sign in to Meta.',
+  uevr: 'UEVR’s menu takes a few seconds to come up.',
+  realvr: 'Put R.E.A.L. VR’s files in the game’s folder first.',
+  quest: 'The first start converts the game, which takes a while. Keep the OBB files beside the APK.',
 };
 const GUIDE = {
   psvr: {
     play: [
-      'Load TGOVR once after the console starts, before any PS VR game.',
-      'Start the game from Home or with Play in VR, then put the headset on: the game waits until it is worn.',
-      'Use the controller the game asks for. Sense controllers stand in for PS Move.',
+      'Load TGOVR once after the console starts.',
+      'Start the game, then put the headset on: it waits for you.',
+      'Sense controllers stand in for PS Move.',
     ],
     fix: [
-      'Back on Home: close the game, check TGOVR is still loaded, then start it again.',
-      'Nothing in the headset: wear it and give the game a few seconds after its logo.',
-      'Buttons ignored: put the headset on properly. A PS VR2 notice can hold the controller.',
-      'Left hand is the right one in the game: press Swap hands, then start it again.',
-      'Still not right: Report a problem. It sends TGOVR’s log of this run so it can be fixed.',
+      'Back on Home: check TGOVR is loaded, then start it again.',
+      'Nothing in the headset: wear it and wait a few seconds.',
+      'Buttons ignored: put the headset on fully.',
+      'Left and right the wrong way round: Swap hands.',
+      STUCK,
     ],
   },
   ps5vr: {
-    play: ['Press Play here or start it from Home. It is a PS VR2 game, so it runs as it is.'],
-    fix: ['Ghost VR adds nothing to PS VR2 games, so a problem here is the game’s own.'],
+    play: ['Press Play, or start it from Home.'],
+    fix: ['Ghost VR adds nothing here, so a problem is the game’s own.'],
   },
 };
-// A PS VR game that found its DualShock 4 by the light bar, through the PS Camera.
-const HANDS = 'Hand tracking: where PS VR’s camera followed the DualShock 4’s light bar, the PS VR2 headset’s own cameras follow your hands and put the controller in them.';
-const HANDS_PLAY = 'When the game shows the controller in VR, hold it in both hands in front of you: the headset finds your hands and the controller follows them.';
+// A PS VR game that found its DualShock 4 by the light bar, through the PS Camera: the PS VR2 headset's own cameras
+// follow the hands instead and put the controller in them.
+const HANDS_PLAY = 'Hold the controller in both hands in front of you.';
 // Off (the default: a few other games took the console down starting it), the controller hangs in front of the
 // head and turns by its own motion sensors, whose heading drifts: Statik's player (report 393) recentred every
 // two minutes and called it "controller and head position quickly decalibrate".
-const HANDS_OFF = 'Hand tracking is off, so the controller stays in front of you and its heading drifts. Turn it on below. It starts off because a few other games crashed with it.';
+const HANDS_OFF = 'Hand tracking is off, so the controller drifts. Turn it on below; a few games crash with it.';
 // A PS5 game with a payload mod (data/payloadmods.js): how its mod gets in, then the mod's own lines from its recipe.
 const logDir = path => path.slice(0, path.lastIndexOf('/'));
 function payloadGuide(recipe) {
   const needs = [recipe.firmware?.length ? `firmware ${recipe.firmware.join(' or ')}` : '',
     `the game’s ${recipe.titles.join(' or ')}${recipe.version ? ` version ${recipe.version}` : ''}`].filter(Boolean).join(' and ');
   return {
-    play: [`Press Install ${recipe.mod} once. Ghost VR gets its newest release from ${recipe.by}’s page, sets it up in Payload Manager and starts it. From then on it starts with the console.`,
-      ...(recipe.play || [])],
-    fix: [`The game stays flat in the headset: ${recipe.mod} didn’t start. It needs ${needs}.`, ...(recipe.fix || []),
-      `${recipe.mod}’s own page, below the buttons here, has Update when there’s a newer release, and Remove.`,
-      `Still not right: press Report a problem. ${recipe.mod} is ${recipe.by}’s mod${recipe.resident.log ? `, its logs are in ${logDir(recipe.resident.log)}` : ''}, and its own page is ${recipe.page.replace(/^https:\/\//, '')}.`],
+    play: [`Press Install ${recipe.mod} once. It starts with the console from then on.`, ...(recipe.play || [])],
+    fix: [`Flat in the headset: ${recipe.mod} didn’t start. It needs ${needs}.`, ...(recipe.fix || []),
+      `${STUCK} ${recipe.mod}’s logs are in ${logDir(recipe.resident.log || recipe.once?.log || '/data/')}.`],
   };
 }
 const guideFor = game => (payloadMod(game) && game.t === 'ps5vr' ? payloadGuide(payloadMod(game)) : null) || (GUIDE[game.t] && game.f?.includes('h')
@@ -195,7 +194,7 @@ function ReportDialog({game, failed, color, onClose}) {
   });
   const write = useCallback(async () => {
     const text = await askText(nav, {title: `${game.n}: what exactly happened?`, value: words,
-      placeholder: 'What you did, what you saw, and when (at the start, in a level, after a menu...)'});
+      placeholder: 'What you did, what you saw and when'});
     if (text != null) setWords(text.trim().slice(0, 2000));
   }, [nav, game, words]);
   useEffect(() => {
@@ -229,7 +228,7 @@ function ReportDialog({game, failed, color, onClose}) {
       }
       showToast(`Report sent${shots ? ` with ${shots === 1 ? 'a screenshot' : `${shots} screenshots`}` : ''}${clip
         ? `${shots ? ',' : ''} the clip is on its way` : ''}. It’s on ${REPORTS_PAGE}.${ebootSendingNow()
-        ? ' Keep Ghost VR open a minute: the game’s eboot.bin is still sending (it carries on next time you open Ghost VR).' : ''}`);
+        ? ' The game’s eboot.bin is still sending: keep Ghost VR open a minute.' : ''}`);
       onClose();
     } catch (error) {
       setSending(false);
@@ -261,9 +260,9 @@ function ReportDialog({game, failed, color, onClose}) {
     return (
       <Dialog focusKey="report-maker" title={`Send ${toMaker.name}’s log to ${toMaker.by}?`} color={color} onClose={() => setToMaker(null)}>
         <Text className="font-inter text-[16px] leading-[24px] text-soft">
-          {`${toMaker.by} makes ${toMaker.name}. With your yes they get the mod’s own log, what you wrote, your firmware and the versions, in private on Discord. That’s all they get. Network addresses are taken out.`}
+          {`${toMaker.by} makes ${toMaker.name}. They would get the mod’s own log, what you wrote, your firmware and the versions, in private on Discord.`}
         </Text>
-        <Text className="font-inter text-[16px] leading-[24px] text-soft">The report goes to theghostonline either way.</Text>
+        <Text className="font-inter text-[16px] leading-[24px] text-soft">Your report goes to theghostonline either way.</Text>
         <View className="h-[4px]" />
         <View className="gap-[10px]">
           <Button focusKey="maker-no" icon="lock" label={sending ? 'Sending…' : 'No, only to theghostonline'} autoFocus disabled={sending} onPress={() => send(false)} />
@@ -275,30 +274,30 @@ function ReportDialog({game, failed, color, onClose}) {
   return (
     <Dialog focusKey="report-send" title={problem.label} color={color} onClose={install ? onClose : () => setProblem(null)} width={820}>
       <Text className="font-inter text-[16px] leading-[24px] text-soft">
-        {`The report goes on ${REPORTS_PAGE} for everyone to see. ${install ? 'The app’s log of the install' : 'These logs from the last run'} go with it, and only theghostonline reads them. Network addresses are taken out.`}
+        {`Public on ${REPORTS_PAGE}. Only theghostonline reads the ${install ? 'install log' : 'logs'}.`}
       </Text>
       {logs['eboot.txt'] && !left.has('eboot.txt') ? (
         <Text className="font-inter text-[15px] leading-[22px] text-soft">
-          {`The game’s eboot.bin (${ebootMb(logs['eboot.txt'])}) goes too, the first time this version is reported, so a crash can be found in its code. It sends in the background and only theghostonline gets it.`}
+          {`The game’s eboot.bin (${ebootMb(logs['eboot.txt'])}) goes to theghostonline too, the first time this version is reported.`}
         </Text>
       ) : null}
       <View className="flex-row flex-wrap gap-[8px]">
         {Object.keys(logs).map(name => (
           <View key={name} focusKey={`report-log-${name}`} onPress={() => toggleLog(name)} onFocus={() => setAbout(name)}
-            className={`h-[30px] px-[12px] justify-center rounded-full border-2 focused:border-snow ${left.has(name) ? 'bg-transparent border-line' : 'bg-raised border-line'}`}>
+            className={`h-[30px] px-[12px] justify-center rounded-full border-2 focused:border-snow ${left.has(name) ? 'bg-transparent border-white/10' : 'bg-raised border-white/10'}`}>
             <Text className={`font-semi text-[13px] ${left.has(name) ? 'text-muted' : 'text-soft'}`}>{left.has(name) ? `${name} (left out)` : name}</Text>
           </View>
         ))}
       </View>
       <Text className="font-inter text-[14px] leading-[20px] text-muted" numberOfLines={2}>
-        {about ? `${about}: ${LOG_ABOUT[about] || 'A log from the run.'}${about === ALWAYS_SENT ? '' : ' Press to leave it out or put it back.'}` : 'Move onto a log to see what it holds; press it to leave it out.'}
+        {about ? `${about}: ${LOG_ABOUT[about] || 'A log from the run.'}${about === ALWAYS_SENT ? '' : ' Press to leave it out.'}` : 'Press a log to leave it out.'}
       </Text>
       {words ? (
         <Text className="font-inter text-[15px] leading-[22px] text-white" numberOfLines={3}>{`“${words}”`}</Text>
       ) : null}
       {!noteEnough(words) ? (
         <Text className="font-semi text-[14px] leading-[20px]" style={{color: COLOR.warn}}>
-          {`Say exactly what happened before it sends (at least ${NOTE_MIN} letters): what you did, what you saw and when.`}
+          {`Say what you did, what you saw and when (at least ${NOTE_MIN} letters).`}
         </Text>
       ) : null}
       {!install ? (
@@ -307,7 +306,7 @@ function ReportDialog({game, failed, color, onClose}) {
             {`SCREENSHOTS AND CLIPS${picked.length ? ` · ${picked.length} PICKED` : ''}`}
           </Text>
           {items === null ? (
-            <Text className="font-inter text-[14px] text-muted">Looking for this game’s screenshots and clips…</Text>
+            <Text className="font-inter text-[14px] text-muted">Looking…</Text>
           ) : items.length ? (
             <>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{width: px(760)}}>
@@ -319,12 +318,12 @@ function ReportDialog({game, failed, color, onClose}) {
                 </View>
               </ScrollView>
               <Text className="font-inter text-[13px] leading-[19px] text-muted">
-                {`Press one to send it with the report: up to ${SHOTS_MAX} screenshots and one clip. Only theghostonline sees them.`}
+                {`Up to ${SHOTS_MAX} screenshots and one clip. Only theghostonline sees them.`}
               </Text>
             </>
           ) : (
             <Text className="font-inter text-[14px] leading-[20px] text-muted">
-              {`No screenshots or clips of ${game.n} yet. If it still runs, press Create in the game to take a screenshot or save a clip, then report again: a picture shows the problem best.`}
+              {'None yet. Press Create in the game to take one.'}
             </Text>
           )}
         </View>
@@ -360,7 +359,7 @@ function UnreportDialog({id, color, onClose}) {
   }, [id, busy, onClose]);
   return (
     <Dialog focusKey="unreport-dialog" title={`Delete report #${id}?`} color={color} onClose={onClose}>
-      <Text className="font-inter text-[16px] leading-[24px] text-soft">{`It comes off ${REPORTS_PAGE}, and its logs are deleted on the server.`}</Text>
+      <Text className="font-inter text-[16px] leading-[24px] text-soft">{'Its logs are deleted from the server too.'}</Text>
       <View className="flex-row gap-[12px]">
         <Button focusKey="unreport-keep" icon="back" label="Keep it" autoFocus onPress={onClose} />
         <Button focusKey="unreport-confirm" primary color={color} icon="close" label={busy ? 'Deleting…' : 'Delete it'} onPress={remove} disabled={busy} />
@@ -392,12 +391,15 @@ function Steps({title, steps, color}) {
 function PlayGuide({game, color, how, where}) {
   const guide = guideFor(game);
   return (
-    <View focusable focusKey="guide" className="gap-[16px] p-[22px] rounded-2xl bg-panel/85 border border-line focused:border-snow w-[740px]">
+    <View focusable focusKey="guide" className="gap-[16px] p-[22px] rounded-2xl bg-gradient-to-b from-raised/90 to-panel/90 border border-white/10 focused:border-snow w-[740px]">
       <View className="flex-row items-center gap-[10px]">
         <View className="w-[4px] h-[18px] rounded-full" style={{backgroundColor: color}} />
         <Text className="font-heavy text-[16px] text-snow">Playing it</Text>
       </View>
-      <Text className="font-inter text-[14px] leading-[21px] text-muted">{where ? `${how} ${where}` : how}</Text>
+      {/* a text each: one holds 255 bytes, and all of it is longer (Ace Combat 7's ended mid-word) */}
+      <View className="gap-[4px]">
+        {[...how.split('\n'), where].filter(Boolean).map(text => <Text key={text} className="font-inter text-[14px] leading-[21px] text-muted">{text}</Text>)}
+      </View>
       {guide ? (
         <View className="flex-row gap-[24px]">
           <Steps title="HOW TO PLAY" steps={guide.play} color={color} />
@@ -432,10 +434,7 @@ function ConfirmDialog({game, since, fix, color, onClose, onBroken}) {
   return (
     <Dialog focusKey="confirm-dialog" title="Did it work?" color={color} onClose={done}>
       <Text className="font-inter text-[16px] leading-[24px] text-soft">
-        {fix ? `You used a fix by ${byOf(fix)} for ${game.n}, and you just played it.` : `${game.n} got a fix in Ghost VR ${since}, and you just played it.`}
-      </Text>
-      <Text className="font-inter text-[16px] leading-[24px] text-soft">
-        If it plays properly now, say so and the fix counts as working for everyone. If not, send a report with this run's log so it gets looked at again.
+        {fix ? `You played ${game.n} with ${byOf(fix)}’s fix.` : `${game.n} got a fix in Ghost VR ${since}.`}
       </Text>
       <View className="h-[4px]" />
       <View className="flex-row gap-[12px]">
@@ -467,14 +466,14 @@ function WorksDialog({game, color, onClose}) {
   return (
     <Dialog focusKey="works-dialog" title="Does it really work?" color={color} onClose={onClose}>
       <Text className="font-inter text-[16px] leading-[24px] text-soft">
-        {`This puts ${game.n} in Community tested for everyone who uses Ghost VR, and other players will get it expecting it to play.`}
+        {`${game.n} goes in Community tested for everyone.`}
       </Text>
       <Text className="font-inter text-[16px] leading-[24px] text-soft">
-        Only confirm if it plays properly in the headset: picture, tracking and controls, from start to playing.
+        Confirm only if picture, tracking and controls all work.
       </Text>
       {mods.length ? (
         <Text numberOfLines={3} className="font-semi text-[15px] leading-[22px]" style={{color}}>
-          {`It also counts for ${mods.map(mod => (mod.kind === 'settings' ? `the fix by ${byOf(mod)}` : titleOf(mod) === game.n ? `${mod.by}’s VR profile` : `${titleOf(mod)} by ${mod.by}`)).join(' and ')} on your firmware.`}
+          {`Counts for ${mods.map(mod => (mod.kind === 'settings' ? `the fix by ${byOf(mod)}` : titleOf(mod) === game.n ? `${mod.by}’s VR profile` : `${titleOf(mod)} by ${mod.by}`)).join(' and ')} on your firmware.`}
         </Text>
       ) : null}
       <View className="h-[4px]" />
@@ -493,18 +492,17 @@ function StreamDialog({game, color, onClose}) {
   return (
     <Dialog focusKey="stream-dialog" title="Stream to headset" color={color} onClose={onClose} width={700}>
       <Text className="font-inter text-[16px] leading-[24px] text-soft" style={{width: px(644)}}>
-        {`From its next start, ${game.n} plays on a Quest instead of PS VR2. The PS5 runs it and sends it over your network.`}
+        {`${game.n} plays on a Quest from its next start.`}
       </Text>
       <View className="flex-row items-end gap-[16px]">
         <Text className="font-heavy text-[15px] text-muted tracking-[2px] mb-[8px]">PIN</Text>
         <Text className="font-heavy text-[44px] leading-[50px] tracking-[6px]" style={{color}}>{pin}</Text>
       </View>
-      {[`1. On the Quest, install ${CLIENT_NAME} (it comes with each Ghost VR release).`,
-        `2. Start ${game.n} from its tile on Home. It waits for the headset.`,
-        `3. Open ${CLIENT_NAME} on the Quest, pick Ghost VR and type the PIN. Only the first time.`].map(step => (
+      {[`1. Install ${CLIENT_NAME} on the Quest (it comes with each release).`,
+        `2. Start ${game.n} from its tile on Home.`,
+        `3. Open ${CLIENT_NAME}, pick Ghost VR and type the PIN once.`].map(step => (
         <Text key={step} className="font-inter text-[15px] leading-[22px] text-soft" style={{width: px(644)}}>{step}</Text>
       ))}
-      <Text className="font-mid text-[14px] text-muted" style={{width: px(644)}}>The PIN, paired headsets and the last stream are in Settings › Stream to headset.</Text>
       <View className="h-[4px]" />
       <View className="flex-row gap-[12px]">
         <Button focusKey="stream-ok" primary color={color} icon="check" label="OK" autoFocus onPress={onClose} />
@@ -525,11 +523,10 @@ function AstroExtrasDialog({id, color, onClose}) {
   return (
     <Dialog focusKey="astro-dialog" title="Astro Bot extras" color={color} onClose={onClose} width={780}>
       <Text className="font-inter text-[16px] leading-[24px] text-soft" style={{width: px(724)}}>
-        {'From AstroBotVR2 by mtp: sharper eyes, adaptive triggers that follow the gadget in hand, the triggers '
-          + 'working the touchpad, the headset buzzing when something hits your head, water and fire in both eyes.'}
+        {'By mtp: sharper eyes, adaptive triggers, headset rumble, and water and fire in both eyes.'}
       </Text>
       <Text className="font-mid text-[14px] text-muted" style={{width: px(724)}}>
-        Only ASTRO BOT Rescue Mission 1.00 (CUSA12392). Changes count from its next start.
+        Version 1.00 (CUSA12392) only. Counts from its next start.
       </Text>
       <View className="flex-row flex-wrap gap-[12px]" style={{width: px(724)}}>
         <Button focusKey="astro-on" primary={!on} color={color} icon="sliders" label={settingLabel(ASTRO_EXTRAS, on ? 'on' : null)}
@@ -551,7 +548,7 @@ function AstroExtrasDialog({id, color, onClose}) {
 function DownloadsTo() {
   const drive = preferredDrive(drives());
   const free = drive.total ? `, ${size(drive.free)} free` : '';
-  return <Text className="font-mid text-[14px] text-muted">{`Downloads to ${drive.label}${free}. Change it in Settings › Downloads.`}</Text>;
+  return <Text className="font-mid text-[14px] text-muted">{`Downloads to ${drive.label}${free}`}</Text>;
 }
 
 export function GameScreen({params, hide, covered}) {
@@ -586,7 +583,7 @@ export function GameScreen({params, hide, covered}) {
   // A PS5 game's payload mod, as VIVR for GTA VI: the one thing about its mods the page itself offers is getting it.
   const recipe = game?.t === 'ps5vr' ? payloadMod(game) : null;
   const payload = useMod(recipe ? modsFor(game).find(mod => mod.install === recipe) || null : null);
-  useEffect(() => { if (game && !covered) lightFor(game); }, [game, covered]);
+  useEffect(() => { if (game && !covered) lightFor(game, {bright: true}); }, [game, covered]);
   useEffect(() => { note(`game page ${params.key}`); }, [params.key]);
 
   const job = jobs.find(j => j.key === game?.k && (j.state === 'queued' || j.state === 'running')) || null;
@@ -872,16 +869,16 @@ export function GameScreen({params, hide, covered}) {
     buttons.push(<Button key="unreport" focusKey="act-unreport" icon="close" label={`Delete my report #${reported.id}`} onPress={() => setUnreporting(reported.id)} />);
   }
 
-  const how = recipe ? `A PS5 game made for the TV. ${recipe.mod} by ${recipe.by}, a community mod, puts it in PS VR2. Ghost VR installs ${recipe.mod}, keeps it up to date and starts it with the console.`
+  const how = recipe ? `PS5 game, in VR with ${recipe.mod} by ${recipe.by}.`
     : game.t === 'other' ? OTHER_HOW[game.w] || HOW.other
-    : game.t === 'uevr' && uevrPack(game) ? `${HOW.uevr} This game’s profile comes with the install.${!info && uevrPack(game).says ? ` ${uevrPack(game).says}` : ''}` : HOW[game.t];
+    : game.t === 'uevr' && uevrPack(game) ? `${HOW.uevr}${!info && uevrPack(game).says ? `\n${uevrPack(game).says}` : ''}` : HOW[game.t];
   const ids = game.i?.ps4 || game.i?.ps5 || [];
   // What a mod still needs here: [text, tone]. The rest is on the mod's page.
   const modLines = info && !job && payload ? payload.lines.filter(([, tone]) => tone === 'warn') : [];
   if (game.t === 'uevr' && info && !job) modLines.push(...uevrSetupLines(uevrPack(game), info));
   const where = !pc
-    ? info ? `On this console as ${info.id}.` : `Not on this console. Install the ${game.t === 'ps5vr' ? 'PS5' : 'PS4'} game (${ids.slice(0, 3).join(', ') || 'found by its name'}) and it shows up here.`
-    : info ? `On this console${info.tile ? ` with its own Home tile (${info.tile})` : ''}.` : null;
+    ? info ? null : `Install your own ${game.t === 'ps5vr' ? 'PS5' : 'PS4'} copy${ids.length ? ` (${ids.slice(0, 3).join(', ')})` : ''} and it shows up here.`
+    : null;
 
   return (
     <FocusScope autoFocus restoreFocus focusKey={`game-${game.k}`} inert={covered} onAction={onAction}
@@ -905,13 +902,12 @@ export function GameScreen({params, hide, covered}) {
             ) : null}
             {game.drm ? <Text className="font-mid text-[15px] text-warn">{`Has ${game.drm}. Add your own copy.`}</Text> : null}
             {/* research/08-viveport.md: without the Viveport app the SDK's licence check never answers. */}
-            {info?.viveport_drm ? <Text className="font-mid text-[15px] text-warn">This copy has Viveport’s licence check, which waits for the Viveport app. A PS5 can’t run that app, so the game may stop before its menu.</Text> : null}
+            {info?.viveport_drm ? <Text className="font-mid text-[15px] text-warn">This copy has Viveport’s licence check, so it may stop before its menu.</Text> : null}
             {/* install.js programOf: Steam's DRM wrapper (SteamStub) where the program starts. install.js unwraps it on a copy downloaded with the player's Steam account (unwrapSteamStub); running Steam's own client in the tile is planned (PLAN G3). */}
             {info?.steamstub ? <Text numberOfLines={3} className="font-mid text-[15px] text-warn">{info.source === 'steam'
-              ? 'This copy is wrapped in Steam’s DRM, which needs the Steam client running, so it closes as it starts. Ghost VR couldn’t unwrap it: press Report a problem so the log comes to us.'
-              : 'This copy is wrapped in Steam’s DRM, which needs the Steam client running, so it closes as it starts. Sign in to Steam in Ghost VR with the account that owns the game, and Ghost VR unwraps your copy.'}</Text> : null}
-            {info?.steamstub && onlineFeature() && !isOnline(game) ? <Text numberOfLines={2} className="font-mid text-[15px] text-soft">Or set Steam: online (experimental): Valve’s own Steam client then runs beside the game, as on a PC.</Text> : null}
-            {info?.unwrapped ? <Text numberOfLines={2} className="font-mid text-[15px] text-soft">Ghost VR unwrapped Steam’s DRM on your own copy so it runs without the Steam client.</Text> : null}
+              ? 'Steam’s DRM closes this copy as it starts, and it couldn’t be unwrapped. Please report it.'
+              : 'Steam’s DRM closes this copy as it starts. Sign in to Steam with the account that owns it.'}</Text> : null}
+            {info?.steamstub && onlineFeature() && !isOnline(game) ? <Text numberOfLines={2} className="font-mid text-[15px] text-soft">Or turn on Steam: online (experimental).</Text> : null}
             {game.x?.length && !modsFor(game).length ? <Text numberOfLines={2} className="font-mid text-[15px] text-soft">
               {`VR mod: ${game.x.map(([name, author]) => (author ? `${name} by ${author}` : name)).join(', ')}`}
             </Text> : null}
@@ -919,7 +915,6 @@ export function GameScreen({params, hide, covered}) {
               <Text key={text} numberOfLines={3} className={tone === 'warn' ? 'font-mid text-[15px] text-warn' : tone === 'soft' ? 'font-mid text-[15px] text-soft' : 'font-semi text-[15px]'}
                 style={tone === 'lit' ? {color: type.color} : undefined}>{text}</Text>
             ))}
-            {game.f?.includes('h') ? <Text numberOfLines={3} className="font-semi text-[15px]" style={{color: type.color}}>{HANDS}</Text> : null}
             {game.f?.includes('h') && game.t === 'psvr' && !hands ? <Text numberOfLines={3} className="font-mid text-[15px] text-warn">{HANDS_OFF}</Text> : null}
             <View className="h-[6px]" />
             {job ? <JobPanel job={job} color={type.color} /> : null}
@@ -928,7 +923,7 @@ export function GameScreen({params, hide, covered}) {
             ) : null}
             {streaming && !job ? (
               <Text numberOfLines={2} className="font-semi text-[15px]" style={{color: type.color}}>
-                {`Streams to a headset: start it from its tile, then open ${CLIENT_NAME} on the Quest. PIN ${ensurePin()}.`}
+                {`Streams to ${CLIENT_NAME} on the Quest. PIN ${ensurePin()}`}
               </Text>
             ) : null}
             {!job && !failed && ended ? (

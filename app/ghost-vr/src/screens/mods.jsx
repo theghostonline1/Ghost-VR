@@ -57,7 +57,7 @@ const Banner = memo(function Banner({store}) {
         <ModMarks mod={mod} />
       </View>
       <Text numberOfLines={title.length > 34 ? 2 : 1} className={title.length > 34 ? 'font-heavy text-[30px] leading-[35px] text-snow tracking-[-0.5px]'
-        : 'font-heavy text-[42px] leading-[48px] text-snow tracking-[-0.5px]'}>{title}</Text>
+        : 'font-heavy text-[46px] leading-[52px] text-snow tracking-[-0.5px]'}>{title}</Text>
       <Text numberOfLines={1} className="font-mid text-[16px] text-soft">{factsOfMod(mod)}</Text>
       <Text numberOfLines={1} className="font-mid text-[16px] text-snow">{mod.summary || factsOf(mod.game) || ' '}</Text>
       <View className="h-[4px]" />
@@ -104,7 +104,7 @@ export function ModsScreen({hide, covered}) {
   spot.current ??= createStore((rows.find(row => row.key === 'popular') || rows[0]).mods?.[0] || null);
   const timer = useRef(null);
   const focused = useRef(spot.current.get());
-  // Leaving the tab hands the backdrop back to the other tabs' softer one.
+  // Leaving the tab hands the backdrop back without the art.
   useEffect(() => () => { clearTimeout(timer.current); lightFor(ambient.get().game); }, []);
   const light = useCallback(mod => { if (mod) lightFor(mod.game, {banner: mod.banner, bright: true}); }, []);
   // The banner keeps showing the same mod when the list is made again, as it is now (its count, its state).
@@ -147,7 +147,7 @@ export function ModsScreen({hide, covered}) {
           <VirtualList data={rows} keyExtractor={row => row.key} renderItem={renderRow} itemHeight={ROW_H} rowGap={0} />
           <View style={{height: px(720 - ROWS_Y - ROW_H)}} />
         </ScrollView>
-        <View className="absolute left-0 bottom-0 w-screen h-[64px] bg-gradient-to-t from-ink to-transparent" />
+        <View className="absolute left-0 bottom-0 w-screen h-[72px] bg-gradient-to-t from-ink/90 to-transparent" />
         <View className="absolute right-[56px] bottom-[18px]">
           <Hints items={[['square', 'Favourite'], ['shoulders', 'Tabs']]} />
         </View>

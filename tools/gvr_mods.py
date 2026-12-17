@@ -367,7 +367,8 @@ class Mods:
                  ('Works for', f'{mod["works"]} player{"" if mod["works"] == 1 else "s"}' if mod['works'] else ''), ('Licence', mod['license'])]
         names = {'source': 'Source', 'discord': 'Their Discord', 'donate': 'Support them', 'page': 'Web page'}
         links = ''.join(f'<a class="btn" rel="noopener" href="{esc(url)}">{names[name]}</a>' for name, url in mod['links'].items() if url and name in names)
-        credits = ''.join(f'<li><b>{esc(one["name"])}</b> {esc(one.get("for", ""))}</li>' for one in mod['credits'])
+        named = lambda one: f'<a href="{esc(one["url"])}" rel="noopener">{esc(one["name"])}</a>' if str(one.get('url', '')).startswith('https://') else esc(one['name'])
+        credits = ''.join(f'<li><b>{named(one)}</b> {esc(one.get("for", ""))}</li>' for one in mod['credits'])
         shots = ''.join(f'<img src="{esc(url)}" alt="" loading="lazy">' for url in mod.get('shots') or [])
         said = ''.join(f'<tr><td>{esc(row["fw"])}</td><td>{row["works"] or ""}</td><td>{row["fails"] or ""}</td></tr>' for row in mod['results'])
         text = (f'<header class="hero"{bg(wide)}><div class="wrap"><span class="kind" style="--c:{COLOUR[mod["kind"]]}">{esc(label)}</span><h1>{esc(title)}</h1>'

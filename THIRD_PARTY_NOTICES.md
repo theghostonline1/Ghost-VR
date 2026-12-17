@@ -23,6 +23,8 @@ https://github.com/half144/ps5-react
 | jxrlib, the JPEG XR codec (Copyright © Microsoft Corp.) | `engine/third_party/jxrlib/` | BSD-2-Clause |
 | Mozilla's CA certificate list (2026-09-25) | `data/kit/cacert.pem` | MPL-2.0 (notice in the file) |
 | Noto Emoji, Noto Sans Symbols 2, Inter | the title's `fonts/` | SIL Open Font License 1.1 |
+| Outfit (Copyright 2021 The Outfit Project Authors) | headings, baked into `eboot.bin` | SIL Open Font License 1.1 |
+| Unbounded (Copyright 2022 The Unbounded Project Authors) | the name in the logo, drawn as a picture | SIL Open Font License 1.1 |
 
 Steam online downloads Valve's Steam client from Valve on the player's console (client-update.akamai.steamstatic.com). Ghost VR doesn't ship any of Valve's files.
 

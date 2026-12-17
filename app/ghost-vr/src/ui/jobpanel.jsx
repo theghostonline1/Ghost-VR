@@ -10,7 +10,7 @@ export function JobPanel({job, color}) {
   const step = job.steps[job.step];
   const whole = (job.step + job.progress) / job.steps.length;
   return (
-    <View className="flex-row items-center gap-[18px] h-[84px] px-[18px] rounded-2xl bg-panel/90 border border-line w-[620px]">
+    <View className="flex-row items-center gap-[18px] h-[84px] px-[18px] rounded-2xl bg-gradient-to-b from-raised/90 to-panel/90 border border-white/10 w-[620px]">
       <ProgressRing fraction={whole} color={color} size={60}>
         <Text className="font-heavy text-[14px] text-snow">{`${Math.round(whole * 100)}%`}</Text>
       </ProgressRing>

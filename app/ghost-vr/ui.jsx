@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
-// Ghost VR's shared pieces, from Ghost Play: the mark and wordmark, controller hints, the focus light
+// Ghost VR's shared pieces, from Ghost Play: controller hints, the focus light
 // and the page motion. The screens' other building blocks are in src/ui/kit.jsx.
 import {useEffect} from 'react';
 import {View, Text, Image, Animated, Easing, useAnimatedValue, transitions} from '@ps5-react/core';
-import markSmall from './assets/mark-small.png';
 import btnCross from './assets/btn-cross.png';
 import btnCircle from './assets/btn-circle.png';
 import btnTriangle from './assets/btn-triangle.png';
 import btnSquare from './assets/btn-square.png';
-import {BUTTON, SMALL_MARK} from './art.js';
+import {BUTTON} from './art.js';
 import {BETA} from './src/version.js';
 
 export const rise = {
@@ -18,25 +17,14 @@ export const rise = {
   gone: {opacity: 0, transition: transitions.exit},
 };
 
-export function Mark() {
-  return <Image source={markSmall} style={{width: SMALL_MARK, height: SMALL_MARK}} />;
-}
-
 /** "Beta" in small glass lettering, beside the wordmark while the app is a beta. */
-export function BetaTag({big}) {
+export function BetaTag() {
   if (!BETA) return null;
   return (
-    <View className={big ? 'h-[28px] px-[12px] rounded-full bg-white/10 border border-white/25 justify-center'
-      : 'h-[22px] px-[9px] rounded-full bg-white/10 border border-white/25 justify-center'}>
-      <Text className={big ? 'font-heavy text-[13px] text-snow tracking-[2.5px]' : 'font-heavy text-[11px] text-snow tracking-[2px]'}>BETA</Text>
+    <View className="h-[22px] px-[9px] rounded-full bg-white/10 border border-white/25 justify-center">
+      <Text className="font-heavy text-[11px] text-snow tracking-[2px]">BETA</Text>
     </View>
   );
-}
-
-export function Wordmark({big}) {
-  return big
-    ? <View className="flex-row items-center gap-[14px]"><Text className="font-heavy text-[44px] text-snow tracking-[-0.5px]">Ghost VR</Text><BetaTag big /></View>
-    : <View className="flex-row items-center gap-[10px]"><Text className="font-heavy text-[20px] text-snow">Ghost VR</Text><BetaTag /></View>;
 }
 
 const shoulder = 'h-[22px] px-[5px] rounded-md border-2 border-soft justify-center';

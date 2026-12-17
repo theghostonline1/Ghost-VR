@@ -21,7 +21,7 @@ const Key = memo(function Key({label, icon, glyph, width = KEY_W, onPress, focus
   return (
     <View onPress={onPress} focusKey={key} nextFocusUp={nextFocusUp} nextFocusLeft={nextFocusLeft}
       onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-      className="flex-row gap-[7px] rounded-xl bg-panel/90 border-2 border-line items-center justify-center focused:bg-accent focused:border-accent-hi"
+      className="flex-row gap-[7px] rounded-xl bg-gradient-to-b from-raised/90 to-panel/90 border-2 border-white/10 items-center justify-center focused:bg-accent focused:border-accent-hi"
       style={{width: px(width), height: px(KEY_H)}}>
       {icon ? <Icon name={icon} size={20} color={ink} />
         : <Text className={focused ? 'font-heavy text-[17px] text-white' : 'font-semi text-[17px] text-soft'}>{label}</Text>}

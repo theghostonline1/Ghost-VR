@@ -143,7 +143,7 @@ export function uevrSetupLines(pack, info) {
   if (error) lines.push([`${own.name}: ${error}.`, 'warn']);
   if (pack.says) lines.push([pack.says, 'soft']);
   if (own && has) lines.push([`${own.name} by ${own.by} is in: ${own.gives}.`, 'lit']);
-  else if (own) lines.push([`For ${own.gives}, download ${own.name} by ${own.by} from Nexus Mods, put the file in ${DATA_DIR}/mods or on a USB drive, then press Reinstall VR.`, 'soft']);
+  else if (own) lines.push([`For ${own.gives}: get ${own.name} by ${own.by} from Nexus Mods, put it in ${DATA_DIR}/mods or on a USB drive, then Reinstall VR.`, 'soft']);
   return lines;
 }
 

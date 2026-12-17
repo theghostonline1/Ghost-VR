@@ -68,7 +68,7 @@ const Spotlight = memo(function Spotlight({store}) {
     <>
       <View className="absolute w-[620px] gap-[12px]" style={{left: px(CONTENT_X), top: px(SPOT_Y + 22)}}>
         <Badges game={game} here={here} />
-        <Text numberOfLines={2} className="font-heavy text-[40px] leading-[46px] text-snow tracking-[-0.5px]">{game.n}</Text>
+        <Text numberOfLines={2} className="font-heavy text-[46px] leading-[52px] text-snow tracking-[-0.5px]">{game.n}</Text>
         {facts ? <Text numberOfLines={1} className="font-mid text-[16px] text-soft">{facts}</Text> : null}
         {game.w ? <Text numberOfLines={1} className="font-mid text-[15px] text-warn">{WHY[game.w]}</Text> : null}
       </View>
@@ -144,8 +144,10 @@ export function HomeScreen({hide, covered}) {
   const onFocusGame = useCallback(game => {
     focused.current = game;
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => { spot.set(game); lightFor(game); }, spot.get() ? SETTLE_MS : 0);
+    timer.current = setTimeout(() => { spot.set(game); lightFor(game, {bright: true}); }, spot.get() ? SETTLE_MS : 0);
   }, [spot]);
+  // Coming back from a tab or a page that lit the lens its own way: the game that had focus lights it again.
+  useEffect(() => { if (!covered && spot.get()) lightFor(spot.get(), {bright: true}); }, [covered, spot]);
   const open = useCallback(game => nav.push('game', {key: game.k}), [nav]);
   const more = useCallback(type => openList(nav, type), [nav]);   // the row's whole list in the Library
 
@@ -173,7 +175,7 @@ export function HomeScreen({hide, covered}) {
           <VirtualList data={rows} keyExtractor={row => row.key} renderItem={renderRow} itemHeight={ROW_H} rowGap={0} />
           <View style={{height: px(720 - ROWS_Y - ROW_H)}} />
         </ScrollView>
-        <View className="absolute left-0 bottom-0 w-screen h-[64px] bg-gradient-to-t from-ink to-transparent" />
+        <View className="absolute left-0 bottom-0 w-screen h-[72px] bg-gradient-to-t from-ink/90 to-transparent" />
         <View className="absolute right-[56px] bottom-[18px]">
           <Hints items={[['square', 'Favourite'], ['shoulders', 'Tabs']]} />
         </View>

@@ -1,226 +1,40 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 theghostonline
-"""Bake Ghost VR's brand art.
+"""Bake Ghost VR's brand art: the logo (logo.py), the backgrounds (night.py), the wordmark and the status icons.
 
-Ghost VR is Ghost Play's sibling: the same theghostonline.dev ghost, with "VR" cut through the
-body where Ghost Play has its play triangle, on a plate in the colours of the VR types the app
-shows (PS VR blue, OpenVR green, OpenXR teal, UEVR orange, REFramework red, R.E.A.L. VR pink,
-other amber). Everything is drawn once at the render-pixel size the app shows it. Outputs:
+Everything is drawn once at the render-pixel size the app shows it (the soft backgrounds at half of it). Outputs:
 
-  ghost-vr/assets/*.png         splash plate, ghost, corner mask, small mark
-  ghost-vr/art.js               splash placement and sizes (render px), generated
-  ghost-vr/sce_sys/*.png        icon0 (512), pic0 and pic1 (1920x1080)
+  ghost-vr/assets/*.png         backgrounds, splash pieces, top bar mark, wordmark, lettering, icons
+  ghost-vr/art.js               placement and sizes (render px), generated
+  ghost-vr/sce_sys/icon0.png    the app icon (512)
+  ghost-vr/sce_sys/pic1.png     the splash screen's first frame (1920x1080), and pic1.dds from it (3840x2160 BC7)
 
-  gen_art.py [--plate spectrum|bands|mesh] [--preview <png>]
-
---preview draws every plate style side by side as the home screen shows tiles, for picking one.
-Run with a Python that has Pillow, e.g. the ps5-react venv:
-  <ps5-react>/.venv/bin/python app/tools/gen_art.py
+The PS5 Home screen's background (pic0) is gen_home_bg.py's. Needs Pillow and numpy, the Unbounded typeface (OFL,
+fonts/Unbounded.ttf beside this file: only the wordmark is drawn with it) and engine/out/mkdds:
+  cc -O2 -Iengine/third_party -o engine/out/mkdds engine/mkdds.c -lm
 """
-import argparse
 import json
 import math
+import subprocess
 from pathlib import Path
 
+import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+
+import logo
+import night
 
 HERE = Path(__file__).resolve().parent
 APP = HERE.parent / "ghost-vr"
-SS = 8  # supersampling: drawn large, box-filtered down
+ROOT = APP.parents[1]
 
-BG = (13, 12, 22)
-INK = (244, 242, 250)
-SOFT = (206, 202, 224)
-GHOST_TOP = (252, 251, 255)
-GHOST_BOTTOM = (233, 230, 248)
-SHADOW = (20, 12, 50)
-TILE_RADIUS = 15 / 64
-
-# The VR types, in the order the app lists them (src/theme.js holds the same values).
-TYPES = [
-    ("psvr", (61, 125, 255)),
-    ("openvr", (43, 212, 107)),
-    ("openxr", (24, 198, 208)),
-    ("uevr", (255, 138, 31)),
-    ("refw", (240, 72, 72)),
-    ("realvr", (240, 71, 154)),
-    ("other", (245, 184, 46)),
-]
-BRAND = (132, 102, 255)
-
-RENDER = json.loads((APP / "app.json").read_text())["render"] if (APP / "app.json").exists() else {
-    "width": 1920, "height": 1080}
-SPLASH_PLATE = 216
-SPLASH_LEFT = (RENDER["width"] - SPLASH_PLATE) // 2
-SPLASH_TOP = 354
-SMALL_MARK = 48
-
-
-def down(img, size):
-    return img.resize(size, Image.Resampling.BOX)
-
-
-def rounded_mask(size, radius):
-    m = Image.new("L", size, 0)
-    ImageDraw.Draw(m).rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), radius=radius, fill=255)
-    return m
-
-
-def lerp(a, b, k):
-    return tuple(round(x + (y - x) * k) for x, y in zip(a, b))
-
-
-def ramp(stops, t):
-    """Colour at t (0..1) along evenly spaced stops."""
-    t = min(max(t, 0.0), 1.0) * (len(stops) - 1)
-    i = min(int(t), len(stops) - 2)
-    return lerp(stops[i], stops[i + 1], t - i)
-
-
-# Hue order reads as one sweep: pink, red, orange, amber, green, teal, blue.
-SWEEP = [dict(TYPES)[k] for k in ("realvr", "refw", "uevr", "other", "openvr", "openxr", "psvr")]
-
-
-def plate_spectrum(s):
-    """A smooth diagonal sweep through the type colours, top left to bottom right."""
-    small = 256
-    img = Image.new("RGB", (small, small))
-    px = img.load()
-    for y in range(small):
-        for x in range(small):
-            px[x, y] = ramp(SWEEP, (x + y) / (2 * (small - 1)))
-    return img.resize((s, s), Image.Resampling.BICUBIC).convert("RGBA")
-
-
-def plate_bands(s):
-    """Seven diagonal bands, one per type, with soft seams."""
-    small = 512
-    img = Image.new("RGB", (small, small))
-    px = img.load()
-    n = len(SWEEP)
-    for y in range(small):
-        for x in range(small):
-            t = (x + y) / (2 * (small - 1)) * n
-            i = min(int(t), n - 1)
-            f = t - i
-            c = SWEEP[i]
-            if f > 0.88 and i + 1 < n:  # a short blend into the next band
-                c = lerp(c, SWEEP[i + 1], (f - 0.88) / 0.12)
-            px[x, y] = c
-    return img.resize((s, s), Image.Resampling.BICUBIC).convert("RGBA")
-
-
-def plate_mesh(s):
-    """A deep violet plate lit by glows in the type colours from every side."""
-    img = Image.new("RGBA", (s, s), (30, 18, 78, 255))
-    t = dict(TYPES)
-    for (cx, cy), rgb, r in (((0.05, 0.0), t["psvr"], 0.62), ((0.95, 0.02), t["realvr"], 0.58),
-                             ((1.0, 0.62), t["refw"], 0.42), ((0.9, 1.0), t["uevr"], 0.55),
-                             ((0.42, 1.05), t["other"], 0.36), ((0.0, 0.95), t["openvr"], 0.55),
-                             ((0.0, 0.48), t["openxr"], 0.4)):
-        g = Image.new("L", (s, s), 0)
-        rr = r * s
-        ImageDraw.Draw(g).ellipse((cx * s - rr, cy * s - rr, cx * s + rr, cy * s + rr), fill=255)
-        g = g.filter(ImageFilter.GaussianBlur(rr * 0.5))
-        layer = Image.new("RGBA", (s, s), rgb + (255,))
-        layer.putalpha(g)
-        img = Image.alpha_composite(img, layer)
-    return img
-
-
-PLATES = {"spectrum": plate_spectrum, "bands": plate_bands, "mesh": plate_mesh}
-
-
-def plate_layer(s, style, radius_k=TILE_RADIUS):
-    body = PLATES[style](s)
-    # Soft light from the upper left, as Ghost Play's plate.
-    light = Image.new("L", (s, s), 0)
-    ImageDraw.Draw(light).ellipse((-0.25 * s, -0.55 * s, 0.85 * s, 0.45 * s), fill=46)
-    light = light.filter(ImageFilter.GaussianBlur(s * 0.12))
-    body = Image.composite(Image.new("RGBA", (s, s), (255, 255, 255, 255)), body, light)
-    mask = rounded_mask((s, s), round(s * radius_k)) if radius_k else Image.new("L", (s, s), 255)
-    body.putalpha(mask)
-    return body, mask
-
-
-# theghostonline.dev's ghost in its 64-unit tile: a domed head over a zig-zag hem.
-GHOST_HEAD = (32, 31, 16)
-GHOST_HEM = [(48, 52.5), (42.67, 48.5), (37.33, 52.5), (32, 48.5), (26.67, 52.5), (21.33, 48.5), (16, 52.5)]
-VR_CY = 34.0 / 64  # the letters sit where Ghost Play's play triangle sits
-VR_H = 0.205       # cap height as a share of the tile
-
-
-def font(weight, px):
-    return ImageFont.truetype(str(APP / "assets" / f"Inter-{weight}.ttf"), px)
-
-
-def vr_mask(s):
-    """"VR" in Inter Bold, centred on the ghost's face, as a coverage mask."""
-    m = Image.new("L", (s, s), 0)
-    d = ImageDraw.Draw(m)
-    size = round(s * VR_H / 0.727)  # Inter's cap height is about 0.727 em
-    f = font("Bold", size)
-    track = -0.02 * size
-    widths = [d.textlength(ch, font=f) for ch in "VR"]
-    total = sum(widths) + track
-    x = s / 2 - total / 2
-    top, bottom = f.getbbox("V")[1], f.getbbox("V")[3]
-    y = s * VR_CY - (top + bottom) / 2
-    for ch, w in zip("VR", widths):
-        d.text((x, y), ch, font=f, fill=255)
-        x += w + track
-    return m
-
-
-def ghost_mask(s):
-    k = s / 64
-    cx, cy, r = GHOST_HEAD
-    head = [(cx + r * math.cos(a), cy + r * math.sin(a)) for a in (math.pi + math.pi * i / 96 for i in range(97))]
-    m = Image.new("L", (s, s), 0)
-    ImageDraw.Draw(m).polygon([(x * k, y * k) for x, y in head + GHOST_HEM], fill=255)
-    return ImageChops.subtract(m, vr_mask(s))
-
-
-def vertical(size, top, bottom):
-    w, h = size
-    col = Image.new("RGBA", (1, h))
-    for y in range(h):
-        col.putpixel((0, y), lerp(top, bottom, y / max(1, h - 1)) + (255,))
-    return col.resize((w, h))
-
-
-def shape_layer(s, mask, shadow=True):
-    out = Image.new("RGBA", (s, s), SHADOW + (0,))
-    if shadow:
-        sh = mask.filter(ImageFilter.GaussianBlur(s * 0.022))
-        out.putalpha(ImageChops.offset(sh, 0, round(s * 0.016)).point(lambda v: int(v * 0.45)))
-    fill = vertical((s, s), GHOST_TOP, GHOST_BOTTOM)
-    fill.putalpha(mask)
-    return Image.alpha_composite(out, fill)
-
-
-def mark(size, style, ghost=True, radius_k=TILE_RADIUS):
-    s = size * SS
-    body, _ = plate_layer(s, style, radius_k)
-    if ghost:
-        body = Image.alpha_composite(body, shape_layer(s, ghost_mask(s)))
-    return down(body, (size, size))
-
-
-def glow(size, center, radius, rgb, alpha):
-    g = Image.new("L", size, 0)
-    cx, cy = center
-    ImageDraw.Draw(g).ellipse((cx - radius, cy - radius, cx + radius, cy + radius), fill=round(255 * alpha))
-    g = g.filter(ImageFilter.GaussianBlur(radius * 0.45))
-    layer = Image.new("RGBA", size, rgb + (255,))
-    layer.putalpha(g)
-    return layer
-
-
-def snap_box(alpha):
-    l, t, r, b = alpha.getbbox()
-    return l, t, r, b
+RENDER = json.loads((APP / "app.json").read_text())["render"]
+SPLASH = 624                    # the splash screen's logo tile
+SPLASH_LEFT = (RENDER["width"] - SPLASH) // 2
+SPLASH_TOP = 136
+HALO = 1248                     # the light behind it, drawn at a third and scaled up
+MARK = 72                       # the top bar's mark
 
 
 # --- the PlayStation-style lettering ---------------------------------------------------------
@@ -370,115 +184,81 @@ def mask_png(mask):
     return out
 
 
-def wordmark_parts(px_size):
-    """The wordmark in pieces the app colours itself: "Ghost" in white, and "VR" as two white masks,
-    one solid and one fading out to the right, so two tints over each other make a gradient."""
-    s = 4
-    f = font("Bold", px_size * s)
+def display(px_size, weight):
+    f = ImageFont.truetype(str(HERE / "fonts" / "Unbounded.ttf"), px_size)
+    f.set_variation_by_axes([weight])
+    return f
+
+
+def wordmark(cap, s=6):
+    """GHOST in a light weight and VR in a heavy one, `cap` render px tall: white masks, cropped to their ink, with
+    where VR starts. A second VR mask fades out to the right, so two tints over each other make a gradient."""
+    size = round(cap * s / 0.70)
+    light, heavy = display(size, 400), display(size, 800)
+    track = 0.045 * size
     probe = ImageDraw.Draw(Image.new("L", (1, 1)))
-    ghost_w = probe.textlength("Ghost ", font=f)
-    asc, desc = f.getmetrics()
-    h = asc + desc
 
-    def mask(text, x):
-        w = round(probe.textlength(text, font=f)) + 2 * s
-        m = Image.new("L", (w, h), 0)
-        ImageDraw.Draw(m).text((0, 0), text, font=f, fill=255)
+    def word(text, f):
+        w = sum(probe.textlength(ch, font=f) + track for ch in text)
+        m = Image.new("L", (math.ceil(w) + 4 * s, size * 2), 0)
+        d, x = ImageDraw.Draw(m), 2 * s
+        for ch in text:
+            d.text((x, size * 1.4), ch, font=f, fill=255, anchor="ls")
+            x += probe.textlength(ch, font=f) + track
         return m
-
-    ghost = mask("Ghost", 0)
-    vr = mask("VR", 0)
-    ramp_img = Image.new("L", vr.size)
-    for x in range(vr.width):
-        v = round(255 * (1 - x / max(1, vr.width - 1)))
-        for y in range(vr.height):
-            ramp_img.putpixel((x, y), v)
-    fade = ImageChops.multiply(vr, ramp_img)
-
-    def png(m):
-        m = m.resize((round(m.width / s), round(m.height / s)), Image.Resampling.BOX)
-        out = Image.new("RGBA", m.size, (255, 255, 255, 0))
-        out.putalpha(m)
-        return out
-
-    images = {"word-ghost": png(ghost), "word-vr": png(vr), "word-vr-fade": png(fade)}
-    layout = {"ghost": list(images["word-ghost"].size), "vr": list(images["word-vr"].size), "vrLeft": round(ghost_w / s)}
-    return {"images": images, "layout": layout}
+    top, bottom = round(size * 1.4 - cap * s - s), round(size * 1.4 + s)
+    ghost, vr = (word(t, f) for t, f in (("GHOST", light), ("VR", heavy)))
+    out = {}
+    for name, m in (("ghost", ghost), ("vr", vr)):
+        l, _, r, _ = m.getbbox()
+        m = m.crop((l, top, r, bottom))
+        out[name] = m.resize((math.ceil(m.width / s), math.ceil(m.height / s)), Image.Resampling.BOX)
+    a = np.asarray(out["vr"], np.float32)
+    out["fade"] = Image.fromarray((a * np.linspace(1, 0, a.shape[1])[None, :] + 0.5).astype(np.uint8))
+    return out, out["ghost"].width + round(cap * 0.62)
 
 
-def grid_floor(width=1920, height=460):
-    """A VR room's floor: a perspective grid of white lines that fades toward the horizon. The app
-    tints it with the focused game's colour (tint), so one bake serves every type."""
-    s = 2
-    w, h = width * s, height * s
-    img = Image.new("L", (w, h), 0)
-    d = ImageDraw.Draw(img)
-    horizon = -h * 0.35          # vanishing point above the image, so the lines fan out
-    cx = w / 2
-    line = max(1, round(1.4 * s))
-    for i in range(-26, 27):     # rays from the vanishing point
-        x_bottom = cx + i * w / 15
-        d.line([(cx + (x_bottom - cx) * (0 - horizon) / (h - horizon), 0), (x_bottom, h)], fill=255, width=line)
-    z = 1.0
-    while z < 40:                # rows closer together toward the horizon
-        y = horizon + (h - horizon) / z
-        if 0 <= y <= h:
-            d.line([(0, y), (w, y)], fill=255, width=line)
-        z *= 1.32
-    img = img.resize((width, height), Image.Resampling.BOX)
-    fade = Image.new("L", (1, height))
-    for y in range(height):
-        t = y / (height - 1)
-        fade.putpixel((0, y), round(255 * (t ** 1.6)))
-    alpha = ImageChops.multiply(img, fade.resize((width, height)))
-    out = Image.new("RGBA", (width, height), (255, 255, 255, 0))
-    out.putalpha(alpha)
-    return out
-
-
-def preview(path):
-    """Every plate style as the home screen shows tiles, on the console's dark home colour."""
-    styles = list(PLATES)
-    sheet = Image.new("RGBA", (180 + 300 * len(styles), 470), (24, 24, 30, 255))
-    d = ImageDraw.Draw(sheet)
-    f = font("SemiBold", 26)
-    for i, style in enumerate(styles):
-        x = 90 + i * 300
-        icon = mark(256, style, radius_k=0)
-        icon.putalpha(ImageChops.multiply(icon.getchannel("A"), rounded_mask((256, 256), 30)))
-        sheet.alpha_composite(icon, (x, 60))
-        small = mark(96, style, radius_k=0)
-        small.putalpha(ImageChops.multiply(small.getchannel("A"), rounded_mask((96, 96), 12)))
-        sheet.alpha_composite(small, (x + 80, 330))
-        label = f"{chr(65 + i)}  {style}"
-        d.text((x + 128 - d.textlength(label, font=f) / 2, 14), label, font=f, fill=SOFT)
-    sheet.convert("RGB").save(path)
+def splash_word(cap):
+    """The splash screen's wordmark in one picture: GHOST in pearl, VR in the coating's colours."""
+    parts, left = wordmark(cap)
+    w, h = left + parts["vr"].width, parts["ghost"].height
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    white = Image.new("RGBA", parts["ghost"].size, (243, 246, 253, 255))
+    white.putalpha(parts["ghost"])
+    img.paste(white, (0, 0))
+    vw = parts["vr"].width
+    x = np.linspace(0.02, 0.60, vw, dtype=np.float32)
+    col = logo.coat(x) * 0.80 + 0.20
+    rgb = np.repeat((col * 255).astype(np.uint8)[None], h, 0)
+    vr = Image.fromarray(np.dstack([rgb, np.asarray(parts["vr"])]), "RGBA")
+    img.paste(vr, (left, 0))
+    return img
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--plate", default="spectrum", choices=list(PLATES))
-    parser.add_argument("--preview", type=Path, help="write the plate styles side by side and stop")
-    args = parser.parse_args()
-    if args.preview:
-        preview(args.preview)
-        return
-    style = args.plate
     assets, sce = APP / "assets", APP / "sce_sys"
-    sce.mkdir(exist_ok=True)
 
-    s = SPLASH_PLATE * SS
-    body, cover = plate_layer(s, style)
-    down(body, (SPLASH_PLATE,) * 2).save(assets / "splash-plate.png")
-    ghost = down(shape_layer(s, ghost_mask(s)), (SPLASH_PLATE,) * 2)
-    box = snap_box(ghost.getchannel("A"))
-    ghost.crop(box).save(assets / "splash-ghost.png")
-    corners = Image.new("RGBA", (SPLASH_PLATE,) * 2, BG + (255,))
-    corners.putalpha(ImageChops.invert(down(cover, (SPLASH_PLATE,) * 2)))
-    corners.save(assets / "splash-corners.png")
-    mark(SMALL_MARK, style).save(assets / "mark-small.png")
+    grounds = night.build()
+    for name, img in grounds.items():
+        img.save(assets / f"{name}.png", optimize=True)
 
-    grid_floor().save(assets / "grid-floor.png")
+    n = SPLASH * 3
+    layers = {"splash-ring": logo.ring(n), "splash-visor": logo.visor(n), "splash-flare": logo.flare(n)}
+    ring, visor = layers["splash-ring"], layers["splash-visor"]
+    ring.over((0.0, 0.004, 0.02), logo.shadow(visor.a, n, 0.018, 0.022, 0.80) * np.clip(ring.a, 0, 1))
+    for name, layer in layers.items():
+        layer.image(SPLASH).save(assets / f"{name}.png", optimize=True)
+    del layers, ring, visor
+    logo.halo(HALO // 3 + 1).save(assets / "splash-halo.png", optimize=True)
+    word = splash_word(52)
+    word.save(assets / "splash-word.png", optimize=True)
+
+    for name, img in logo.mark(MARK).items():
+        img.save(assets / f"{name}.png", optimize=True)
+    parts, left = wordmark(19)
+    for name, m in (("word-ghost", parts["ghost"]), ("word-vr", parts["vr"]), ("word-vr-fade", parts["fade"])):
+        mask_png(m).save(assets / f"{name}.png", optimize=True)
+
     for name, fn in (("vr2", icon_vr2), ("ps5", icon_ps5), ("question", icon_question), ("video", icon_video)):
         mask_png(fn(36)).save(assets / "i" / f"{name}.png")
         mask_png(fn(60)).save(assets / "ib" / f"{name}.png")
@@ -486,33 +266,24 @@ def main():
     logotype("PS5", 48).save(assets / "logo-ps5.png")
     logotype("PS VR", 48).save(assets / "logo-psvr.png")
     logotype("PS VR2", 48).save(assets / "logo-psvr2.png")
-    parts = wordmark_parts(30)
-    for name, img in parts["images"].items():
-        img.save(assets / f"{name}.png")
-    ghost_layer = down(shape_layer(SMALL_MARK * SS, ghost_mask(SMALL_MARK * SS)), (SMALL_MARK, SMALL_MARK))
-    ghost_layer.save(assets / "mark-ghost.png")
 
+    size = lambda img: [img.width, img.height]
     (APP / "art.js").write_text(
         "// Generated by app/tools/gen_art.py - do not edit. Render px at the "
         f"{RENDER['width']}x{RENDER['height']} render.\n"
-        f"export const SPLASH = {{plate: {{left: {SPLASH_LEFT}, top: {SPLASH_TOP}, size: {SPLASH_PLATE}}}, "
-        f"ghost: {{left: {box[0]}, top: {box[1]}, width: {box[2] - box[0]}, height: {box[3] - box[1]}}}}};\n"
-        f"export const SMALL_MARK = {SMALL_MARK};\n"
-        f"export const WORD_PARTS = {json.dumps(parts['layout'])};\n"
+        f"export const SPLASH = {json.dumps({'left': SPLASH_LEFT, 'top': SPLASH_TOP, 'size': SPLASH, 'halo': HALO, 'word': size(word)})};\n"
+        f"export const MARK = {MARK};\n"
+        f"export const WORD_PARTS = {json.dumps({'ghost': size(parts['ghost']), 'vr': size(parts['vr']), 'vrLeft': left})};\n"
         "export const BUTTON = 33;\n")
 
-    icon0 = mark(512, style, radius_k=0)
-    icon0.convert("RGB").save(sce / "icon0.png")
-    W, H = 1920, 1080
-    pic0 = Image.new("RGBA", (W, H), BG + (255,))
-    for (x, y), name in (((1180, 380), "psvr"), ((1560, 640), "uevr"), ((1380, 220), "realvr"), ((1520, 860), "openvr")):
-        pic0 = Image.alpha_composite(pic0, glow((W, H), (x, y), 420, dict(TYPES)[name], 0.16))
-    pic0.alpha_composite(mark(420, style), (1380 - 210, 470 - 210))
-    pic0.convert("RGB").save(sce / "pic0.png")
-    pic1 = Image.new("RGBA", (W, H), BG + (255,))
-    pic1.alpha_composite(Image.open(assets / "splash-plate.png"), (SPLASH_LEFT, SPLASH_TOP))
-    pic1.convert("RGB").save(sce / "pic1.png")
-    print("plate", style, "splash ghost box", box)
+    logo.icon(512, ss=4).convert("RGB").save(sce / "icon0.png", optimize=True)
+    # The console shows pic1 while the app loads; the app's first frame is the same picture.
+    first = night.compose(grounds)
+    first.save(sce / "pic1.png", optimize=True)
+    big = Path("/tmp") / "ghostvr-pic1-4k.png"
+    first.resize((3840, 2160), Image.Resampling.BICUBIC).save(big)
+    subprocess.run([str(ROOT / "engine" / "out" / "mkdds"), str(big), str(sce / "pic1.dds")], check=True)
+    big.unlink()
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@
 // the games set to stream (data/remote.js; the game itself is in PS5XR's remote backend).
 import {useEffect, useState} from 'react';
 import {View, Text, FocusScope, ScrollView} from '@ps5-react/core';
-import {COLOR, px} from '../ui/kit.jsx';
+import {COLOR, Shade, px} from '../ui/kit.jsx';
 import {useNav} from '../ui/nav.jsx';
 import {Heading, LEFT, Row, WIDTH} from './settings.jsx';
 import {showToast} from '../app/events.js';
@@ -15,10 +15,10 @@ const TONE = {good: COLOR.good, warn: COLOR.warn, bad: COLOR.bad};
 
 // A text node holds at most 255 bytes (screens/beta.jsx): one step per line.
 const STEPS = [
-  `On the Quest: turn on developer mode and install ${CLIENT_NAME}. The file and how to install it are on each Ghost VR release.`,
-  'Here: press Stream to headset on a PC game’s page, then start the game from its tile. It waits for the headset.',
-  `On the Quest: open ${CLIENT_NAME}. It finds this PS5 as Ghost VR. Pick it and type the PIN, once per headset.`,
-  'Works best with the PS5 on a cable and the Quest on 5 GHz Wi-Fi near the router.',
+  `1. Install ${CLIENT_NAME} on the Quest. It comes with each Ghost VR release.`,
+  '2. Press Stream to headset on a PC game’s page, then start the game.',
+  `3. Open ${CLIENT_NAME}, pick Ghost VR and type the PIN once.`,
+  'Best with the PS5 on a cable and the Quest on 5 GHz Wi-Fi.',
 ];
 
 const read = () => {
@@ -53,25 +53,25 @@ export function StreamScreen({hide, covered}) {
   const minutes = Math.max(1, Math.ceil((settings.pairUntil - now) / 60));
   return (
     <FocusScope autoFocus trap restoreFocus focusKey="settings-stream" inert={covered} onBack={() => { nav.pop(); return true; }}>
-      <View className={hide ? 'hidden' : 'absolute inset-0 bg-ink/85'}>
+      <View className={hide ? 'hidden' : 'absolute inset-0'}>
+        <Shade />
         <ScrollView className="absolute inset-0" style={{left: px(LEFT + 60)}}>
           <View className="gap-[12px] pb-[160px]" style={{paddingTop: px(96)}}>
             <Text className="font-heavy text-[26px] text-snow">Stream to headset</Text>
-            <Para>{`Play a PC game on a Quest 3 instead of PS VR2. The PS5 runs the game and sends it over your network to ${CLIENT_NAME} on the headset.`}</Para>
 
             <View focusKey="stream-pin" autoFocus onPress={() => {}}
-              className="flex-row items-center gap-[28px] px-[24px] py-[16px] rounded-2xl bg-panel/90 border-2 border-line focused:border-snow"
+              className="flex-row items-center gap-[28px] px-[24px] py-[16px] rounded-2xl bg-gradient-to-b from-raised/90 to-panel/90 border-2 border-white/10 focused:border-snow"
               style={{width: px(WIDTH)}}>
               <View className="gap-[2px]">
                 <Text className="font-heavy text-[13px] text-muted tracking-[2px]">PIN</Text>
                 <Text className="font-heavy text-[48px] leading-[56px] tracking-[8px] text-snow">{settings.pin || '------'}</Text>
               </View>
               <Text className="flex-1 font-inter text-[14px] leading-[20px] text-soft">
-                {`${CLIENT_NAME} asks for it once, the first time a headset connects to this PS5.`}
+                {'Asked once per headset'}
               </Text>
             </View>
             <Row icon="refresh" label={newPin ? 'Press again for a new PIN' : 'New PIN'} focusKey="stream-newpin"
-              detail="Headsets already paired keep working; a new headset needs the new one"
+              detail="Paired headsets keep working"
               onPress={() => {
                 if (!newPin) { setNewPin(true); return; }
                 setNewPin(false);
@@ -82,14 +82,14 @@ export function StreamScreen({hide, covered}) {
             <Heading>PAIRING</Heading>
             {rule === 'first' ? (
               <Row icon="lock" label="Open for the first headset" focusKey="stream-pairing" onPress={() => {}} selected={false}
-                detail="The first headset to type the PIN pairs. After that, only paired headsets connect" />
+                detail="The first to type the PIN pairs" />
             ) : rule === 'window' ? (
               <Row icon="lock" label={`Pairing open for ${minutes} more minutes`} focusKey="stream-pairing"
-                detail="Start a game that streams, then type the PIN on the new headset. Press to close it"
+                detail="Press to close it"
                 onPress={() => { try { closePairing(); } catch (error) { showToast(error.message, {error: true}); } again(); }} />
             ) : (
               <Row icon="plus" label="Pair another headset" focusKey="stream-pairing"
-                detail={`Lets one more headset pair in the next ${PAIR_MINUTES} minutes`}
+                detail={`Open for ${PAIR_MINUTES} minutes`}
                 onPress={() => {
                   try { openPairing(); showToast('Start a game that streams, then type the PIN on the new headset'); } catch (error) { showToast(error.message, {error: true}); }
                   again();
@@ -99,7 +99,7 @@ export function StreamScreen({hide, covered}) {
             <Heading>PAIRED HEADSETS</Heading>
             {headsets.length ? headsets.map(headset => (
               <Row key={headset.key} icon="vr2" label={headset.name} focusKey={`stream-headset-${headset.key.slice(-12)}`}
-                detail={forget === headset.key ? 'Press again to remove it. It can pair again with the PIN'
+                detail={forget === headset.key ? 'Press again to remove it'
                   : `Last connected ${headset.last ? ago(headset.last) : 'never'}`}
                 onPress={() => {
                   if (forget !== headset.key) { setForget(headset.key); return; }
@@ -107,12 +107,12 @@ export function StreamScreen({hide, covered}) {
                   try { forgetHeadset(headset.key); showToast(`${headset.name} removed`); } catch (error) { showToast(error.message, {error: true}); }
                   again();
                 }} />
-            )) : <Para color={COLOR.muted}>None yet.</Para>}
+            )) : <Para color={COLOR.muted}>None yet</Para>}
 
             <Heading>LAST STREAM</Heading>
             {status ? status.lines.map((line, i) => (
               <Para key={line} color={i === 0 && status.tone ? TONE[status.tone] : COLOR.soft}>{line}</Para>
-            )) : <Para color={COLOR.muted}>No game has streamed on this PS5 yet.</Para>}
+            )) : <Para color={COLOR.muted}>None yet</Para>}
 
             <Heading>GAMES SET TO STREAM</Heading>
             {games.length ? games.map(game => (
@@ -122,7 +122,7 @@ export function StreamScreen({hide, covered}) {
                   try { setStreams(game.title, false); showToast(`${game.name} plays on PS VR2 again from its next start`); } catch (error) { showToast(error.message, {error: true}); }
                   again();
                 }} />
-            )) : <Para color={COLOR.muted}>None yet. Press Stream to headset on a PC game’s page.</Para>}
+            )) : <Para color={COLOR.muted}>None yet</Para>}
 
             <Heading>HOW IT WORKS</Heading>
             {STEPS.map(step => <Para key={step}>{step}</Para>)}

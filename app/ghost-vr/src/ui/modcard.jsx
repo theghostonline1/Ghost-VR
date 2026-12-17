@@ -32,13 +32,13 @@ export const ModCard = memo(function ModCard({mod, on, width = LAND_W, height = 
     <motion.View focusKey={focusKey} autoFocus={autoFocus} onPress={onPress} nextFocusUp={nextFocusUp}
       onFocus={() => { setFocused(true); onFocus?.(mod); }} onBlur={() => setFocused(false)}
       whileFocus={{y: -8}} transition={transitions.focus}
-      className="rounded-xl bg-raised overflow-hidden" style={{width: px(width), height: px(height)}}>
+      className="rounded-xl bg-gradient-to-br from-lifted to-panel overflow-hidden" style={{width: px(width), height: px(height)}}>
       {uri ? dormant ? null : (
         <Image key={`${broken}-${retry}`} source={{uri}} resizeMode="cover" onError={failed}
-          style={{position: 'absolute', left: 0, top: 0, width: px(width), height: px(height), backgroundColor: '#1f1c36', borderRadius: px(RADIUS)}} />
+          style={{position: 'absolute', left: 0, top: 0, width: px(width), height: px(height), backgroundColor: '#18213c', borderRadius: px(RADIUS)}} />
       ) : (
         <View className="absolute inset-0 items-center justify-center px-[16px]"
-          style={{backgroundGradient: {type: 'linear', angle: 160, stops: [{color: `${type.color}66`}, {color: '#16142aff'}]}}}>
+          style={{backgroundGradient: {type: 'linear', angle: 160, stops: [{color: `${type.color}66`}, {color: '#0e1428ff'}]}}}>
           <Text numberOfLines={2} className="font-heavy text-[17px] leading-[21px] text-snow text-center">{mod.game.n}</Text>
         </View>
       )}

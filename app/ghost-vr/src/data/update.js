@@ -10,6 +10,7 @@
 import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';
 import {DATA_DIR, note} from './state.js';
 import {needSpace} from './drives.js';
+import {tool} from './engine.js';
 import {showToast} from '../app/events.js';
 import {VERSION} from '../version.js';
 
@@ -110,6 +111,21 @@ function swapInto(staged, target, backup) {
       if (replaced) FileSystem.rename(`${backup}/${name}`, `${target}/${name}`);
     }
     throw error;
+  }
+}
+
+/** The PS5's Home shows its own copy of the app's icon and pictures, made when the app was installed, and an update
+ * only changes the app's folder: each version puts its own there once, as a game tile's new art goes in. */
+export async function refreshFace() {
+  if (!ON_CONSOLE) return;
+  const mark = `${DATA_DIR}/home-face`, shown = `/user/appmeta/${TITLE}`;
+  try {
+    if (!FileSystem.exists(`${shown}/icon0.png`) || (FileSystem.exists(mark) && FileSystem.readFile(mark).trim() === VERSION)) return;
+    await tool('copy', {from: `${appFolder()}/sce_sys`, to: shown, names: 'icon0.png pic0.png pic0.dds pic1.png pic1.dds'});
+    FileSystem.writeFile(mark, VERSION);
+    note(`home: ${VERSION}'s icon and pictures are in`);
+  } catch (error) {
+    note(`home: ${error.message}`);
   }
 }
 

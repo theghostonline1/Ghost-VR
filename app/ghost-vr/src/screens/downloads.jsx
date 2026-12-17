@@ -36,8 +36,8 @@ const JobRow = memo(function JobRow({job, index, width, nextFocusLeft, onOpen, o
           .filter(Boolean).join('  ·  ');
   return (
     <View focusKey={`job-${index}`} nextFocusLeft={nextFocusLeft} onPress={() => onOpen(job)} onFocus={() => { setFocused(true); onFocus(index); }} onBlur={() => setFocused(false)}
-      className="flex-row items-center h-[92px] px-[20px] gap-[20px] rounded-2xl bg-panel/90 border-2"
-      style={{width: px(width), borderColor: focused ? type.color : '#332e55'}}>
+      className="flex-row items-center h-[92px] px-[20px] gap-[20px] rounded-2xl bg-gradient-to-b from-raised/90 to-panel/90 border-2"
+      style={{width: px(width), borderColor: focused ? type.color : '#2c3a60'}}>
       <ProgressRing fraction={whole} color={job.state === 'failed' ? COLOR.bad : type.color} size={60}>
         {job.state === 'done' ? <Icon name="check" size={22} color={COLOR.good} />
           : job.state === 'failed' ? <Icon name="close" size={22} color={COLOR.bad} />
@@ -87,10 +87,7 @@ export function JobList({width, nextFocusLeft, after}) {
   }, [ordered, after]);
   if (!ordered.length) {
     return (
-      <View className="gap-[4px] pt-[4px]">
-        <Text className="font-heavy text-[18px] text-snow">Nothing downloading</Text>
-        <Text className="font-mid text-[14px] text-muted" style={{width: px(width)}}>Games you get from Steam, a folder or a link show up here while they install.</Text>
-      </View>
+      <View className="pt-[4px]"><Text className="font-mid text-[16px] text-muted">Nothing downloading</Text></View>
     );
   }
   return (

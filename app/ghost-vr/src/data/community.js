@@ -22,12 +22,12 @@ import ABOUT from './modabout.json';   // what each of the app's own mods is, fr
 
 /** What each kind is called and how it gets in, for a mod's page. */
 export const KIND = {
-  payload: {label: 'PS5 mod', how: 'Runs beside the PS5 game as a payload, through Payload Manager.'},
-  ps5files: {label: 'PS5 mod', how: 'ShadowMount lays its files over the game’s own while it runs. The game itself isn’t changed.'},
-  ps4files: {label: 'PS4 mod', how: 'TGOVR gives the game these files while it runs. The game itself isn’t changed.'},
-  pcfiles: {label: 'PC VR mod', how: 'Goes beside the PC game when Ghost VR sets it up.'},
-  uevr: {label: 'UEVR profile', how: 'Comes with the game when Ghost VR sets it up with UEVR.'},
-  settings: {label: 'Fix', how: 'Settings only, no files. Undo brings back what you had before it.'},
+  payload: {label: 'PS5 mod', how: 'Runs as a payload, through Payload Manager.'},
+  ps5files: {label: 'PS5 mod', how: 'Goes over the game while it runs. The game isn’t changed.'},
+  ps4files: {label: 'PS4 mod', how: 'TGOVR adds it while the game runs. The game isn’t changed.'},
+  pcfiles: {label: 'PC VR mod', how: 'Goes in with the game’s VR files.'},
+  uevr: {label: 'UEVR profile', how: 'Goes in with UEVR.'},
+  settings: {label: 'Fix', how: 'Settings only. Undo brings yours back.'},
 };
 
 export const slugOf = text => String(text || '').normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'mod';

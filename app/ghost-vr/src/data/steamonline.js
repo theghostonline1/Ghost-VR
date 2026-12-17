@@ -54,10 +54,10 @@ export const iniValue = (text, key) => new RegExp(`^${key}[ \\t]*=[ \\t]*(.*)$`,
 /** Why a game can't be set to Steam online, in the player's words, or '' when it can. entry: its entry.ini text. */
 export function onlineBlocker(game, info, entryText, {signedIn = steamState().signedIn, eac = usesEac(game)} = {}) {
   if (!info || info.kind !== 'pc' || !info.tile) return 'Steam online is for PC games with a Home tile.';
-  if (!iniValue(entryText, 'steam_appid')) return 'This copy has no Steam app ID, so Steam can\u2019t tell which game it is.';
+  if (!iniValue(entryText, 'steam_appid')) return 'This copy has no Steam app ID.';
   if (iniValue(entryText, 'method') === 'quest') return 'Quest games don\u2019t use Steam.';
   const runtime = iniValue(entryText, 'runtime');
-  if (!runsHelper(runtime)) return `This game\u2019s Windows runtime (${runtime || 'none'}) can\u2019t run Steam beside it yet. A Ghost VR update brings one that can.`;
+  if (!runsHelper(runtime)) return `This game\u2019s runtime (${runtime || 'none'}) can\u2019t run Steam beside it yet.`;
   if (eac) return 'Easy Anti-Cheat still won\u2019t run, Steam or not.';
   if (!signedIn) return 'Sign in to Steam first (Get from Steam).';
   return '';

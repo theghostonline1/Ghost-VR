@@ -689,10 +689,10 @@ Settings has its sections down the left. Move onto one and its options show on t
 
 | Setting | What it does |
 |---|---|
-| **Sounds, vibration, background motion, controller light** | How the app itself feels |
+| **Sounds, vibration, background fades, controller light** | How the app itself feels |
 | **Download to** | Where downloads go: the console's storage or an M.2 drive |
 | **Installs** | Every game being installed, with its progress. Square stops one, Triangle clears the finished ones. While something installs, the Settings tab shows how many and opens here |
-| **What's in Ghost VR** | The whole welcome guide: what Ghost VR plays, what the icons mean and how to tell me about a game. The app shows a short version once, on its first start |
+| **Guide** | What Ghost VR plays, what the icons mean and the two buttons that tell me about a game. A shorter one shows once, on the app's first start |
 
 
 ## When something goes wrong

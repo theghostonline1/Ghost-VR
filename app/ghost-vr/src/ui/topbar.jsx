@@ -9,8 +9,11 @@
 // have a newer version.
 import {memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore} from 'react';
 import {View, Text, Image, FocusScope, Animated, Easing, useAnimatedValue, motion, transitions} from '@ps5-react/core';
-import {SMALL_MARK, WORD_PARTS} from '../../art.js';
-import markGhost from '../../assets/mark-ghost.png';
+import {MARK, WORD_PARTS} from '../../art.js';
+import markVisor from '../../assets/mark-visor.png';
+import markRing from '../../assets/mark-ring.png';
+import markRingFade from '../../assets/mark-ring-fade.png';
+import markLine from '../../assets/mark-line.png';
 import wordGhost from '../../assets/word-ghost.png';
 import wordVr from '../../assets/word-vr.png';
 import wordVrFade from '../../assets/word-vr-fade.png';
@@ -32,7 +35,7 @@ const TAB_W = 136, GAP = 6;
 const STEP = TAB_W + GAP;
 
 const ring = colors => ({type: 'conic', width: 3, stops: colors.map((color, i) => ({color, offset: i / (colors.length - 1)}))});
-const FADE_RADIUS = {borderRadius: Math.round(SMALL_MARK * 15 / 64)};
+const AT = {position: 'absolute', left: 0, top: 0, width: MARK, height: MARK};
 
 // Home, Library and Mods follow the focused game; Settings has none, so it shows the app's colours instead of
 // whichever game was focused last.
@@ -44,24 +47,25 @@ function usePalette(tab) {
   return useMemo(() => paletteFor(own, color), [own, color]);
 }
 
-/** The mark and the wordmark, coloured like the tab ring and fading with it. */
+/** The mark and the wordmark, coloured like the tab ring and fading with it: the lens behind the headset and the
+ * light line in its shell take the colours, the headset stays white. */
 function Brand({tab}) {
   const palette = usePalette(tab);
   const {ghost, vr, vrLeft} = WORD_PARTS;
   return (
-    <View className="flex-row items-center gap-[12px]">
-      <View style={{width: SMALL_MARK, height: SMALL_MARK}}>
+    <View className="flex-row items-center gap-[10px]">
+      <View style={{width: MARK, height: MARK}}>
         <ColorFade value={palette} render={p => (
-          <View className="absolute inset-0" style={{...FADE_RADIUS, backgroundGradient: {type: 'linear', angle: 135,
-            stops: [{color: p[0]}, {color: p[2]}, {color: p[4]}]}}} />
+          <>
+            <Image source={markRing} style={{...AT, tintColor: p[0]}} />
+            <Image source={markRingFade} style={{...AT, tintColor: p[3]}} />
+          </>
         )} />
-        <Image source={markGhost} style={{position: 'absolute', left: 0, top: 0, width: SMALL_MARK, height: SMALL_MARK}} />
-        {/* a white gloss over the mark, from the top */}
-        <View className="absolute inset-0" style={{...FADE_RADIUS, backgroundGradient: {type: 'linear', angle: 180,
-          stops: [{color: '#ffffff66', offset: 0}, {color: '#ffffff14', offset: 0.5}, {color: '#ffffff00', offset: 1}]}}} />
+        <Image source={markVisor} style={AT} />
+        <ColorFade value={palette} render={p => <Image source={markLine} style={{...AT, tintColor: p[2]}} />} />
       </View>
       <View style={{width: vrLeft + vr[0], height: ghost[1]}}>
-        <Image source={wordGhost} style={{position: 'absolute', left: 0, top: 0, width: ghost[0], height: ghost[1], tintColor: '#f4f2fa'}} />
+        <Image source={wordGhost} style={{position: 'absolute', left: 0, top: 0, width: ghost[0], height: ghost[1], tintColor: '#f4f7ff'}} />
         <ColorFade value={palette} style={{position: 'absolute', left: vrLeft, top: 0, width: vr[0], height: vr[1]}} render={p => (
           <>
             <Image source={wordVr} style={{position: 'absolute', left: 0, top: 0, width: vr[0], height: vr[1], tintColor: p[1]}} />
@@ -99,7 +103,8 @@ function Pill({focused, tab}) {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <View className="absolute inset-0">
-      <View className="absolute inset-0" style={{borderRadius: px(21), backgroundColor: focused ? '#2b2650' : '#1f1c3a'}} />
+      <View className="absolute inset-0" style={{borderRadius: px(21), backgroundGradient: {type: 'linear', angle: 180,
+        stops: focused ? [{color: '#ffffff47'}, {color: '#ffffff1f'}] : [{color: '#ffffff26'}, {color: '#ffffff0d'}]}}} />
       <ColorFade value={palette} render={p => (
         <Animated.View pointerEvents="none" style={{position: 'absolute', left: 0, top: 0, right: 0, bottom: 0,
           borderRadius: px(21), borderGradient: ring(p), borderGradientAngle: angle}} />
@@ -143,12 +148,12 @@ export const TopBar = memo(function TopBar({tab, onSelect}) {
   const index = Math.max(0, TABS.indexOf(tab));
   return (
     <>
-      <View className="absolute left-0 right-0 top-0 h-[120px] bg-gradient-to-b from-ink/85 via-ink/40 to-transparent" pointerEvents="none" />
+      <View className="absolute left-0 right-0 top-0 h-[110px] bg-gradient-to-b from-ink/70 via-ink/30 to-transparent" pointerEvents="none" />
       <View className="absolute left-[56px] right-[56px] top-[24px] h-[54px] flex-row items-center gap-[12px]">
         <Brand tab={tab} />
-        <View className="w-[20px]" />
+        <View className="w-[8px]" />
         <FocusScope focusKey="tabs" wrap>
-          <View className="relative flex-row p-[5px] rounded-full bg-ink/60 border border-white/10" style={{gap: px(GAP)}}>
+          <View className="relative flex-row p-[5px] rounded-full bg-gradient-to-b from-white/10 to-white/[0.03] border border-white/15" style={{gap: px(GAP)}}>
             <motion.View className="absolute top-[5px] left-[5px] h-[42px]" style={{width: px(TAB_W)}}
               initial={false} animate={{x: index * STEP}} transition={transitions.focus}>
               <Pill focused={Boolean(focused)} tab={tab} />
@@ -161,7 +166,7 @@ export const TopBar = memo(function TopBar({tab, onSelect}) {
         </FocusScope>
         <View className="flex-1" />
         {steam.signedIn ? (
-          <View className="flex-row items-center gap-[8px] h-[34px] px-[12px] rounded-full bg-ink/60 border border-white/10">
+          <View className="flex-row items-center gap-[8px] h-[34px] px-[12px] rounded-full bg-gradient-to-b from-white/10 to-white/[0.03] border border-white/15">
             <Icon name="person" size={16} color={COLOR.soft} />
             <Text numberOfLines={1} className="font-semi text-[14px] text-soft">{steam.account}</Text>
           </View>

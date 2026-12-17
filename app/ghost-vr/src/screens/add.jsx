@@ -9,7 +9,7 @@
 //   meta    sign in to Meta for Quest store games (data/meta.js): Meta's page in the console's browser
 import {memo, useCallback, useEffect, useMemo, useState} from 'react';
 import {View, Text, FocusScope, ScrollView, FileSystem} from '@ps5-react/core';
-import {Button, COLOR, Icon, Spinner, px} from '../ui/kit.jsx';
+import {Button, COLOR, Icon, Shade, Spinner, px} from '../ui/kit.jsx';
 import {TypeBadge} from '../ui/badges.jsx';
 import {QrCode} from '../ui/qr.jsx';
 import {useNav} from '../ui/nav.jsx';
@@ -58,15 +58,15 @@ function SteamSignIn({game, onDone}) {
     <View className="flex-row gap-[40px] items-start">
       <View className="w-[260px] h-[260px] rounded-2xl bg-snow items-center justify-center" style={{backgroundColor: '#ffffff'}}>
         {code ? <QrCode size={code.size} modules={code.modules} />
-          : error ? <Icon name="warning" size={40} color={COLOR.bad} /> : <Spinner color="#16142a" />}
+          : error ? <Icon name="warning" size={40} color={COLOR.bad} /> : <Spinner color="#0e1428" />}
       </View>
       <View className="w-[520px] gap-[14px]">
         <Text className="font-heavy text-[26px] text-snow">Sign in to Steam</Text>
         <Text className="font-inter text-[16px] leading-[24px] text-soft">
-          Open the Steam app on your phone, tap the shield, then scan this code. Ghost VR keeps the sign-in on this console only.
+          In the Steam app, tap the shield and scan this. The sign-in stays on this console.
         </Text>
         {error ? <Text className="font-semi text-[15px] text-bad">{error}</Text> : null}
-        {game ? <Text className="font-mid text-[15px] text-muted">{`After that, ${game.n} downloads from your library.`}</Text> : null}
+        {game ? <Text className="font-mid text-[15px] text-muted">{`Then ${game.n} downloads`}</Text> : null}
       </View>
     </View>
   );
@@ -76,9 +76,7 @@ function SteamSignIn({game, onDone}) {
 
 const META_STEPS = {
   start: 'Asking Meta for a sign-in…',
-  browser: 'Meta’s page is open in the browser. Sign in, or make an account there, then press Continue. ' +
-    'The browser then says “This data isn’t supported by the PS5”: that’s the sign-in arriving. Press OK, close the ' +
-    'browser and wait here a few seconds.',
+  browser: 'Sign in on Meta’s page and press Continue. When the browser says the data isn’t supported, press OK and close it.',
   verify: 'Checking the account with Meta…',
 };
 
@@ -101,9 +99,7 @@ function MetaSignIn({onDone}) {
     <View className="w-[760px] gap-[16px]">
       <Text className="font-heavy text-[26px] text-snow">Sign in to Meta</Text>
       <Text className="font-inter text-[16px] leading-[24px] text-soft">
-        This doesn’t download games: you bring each game’s own APK. Quest store games check for a Meta account when they
-        start, as on a Quest, and one sign-in covers all of them. It stays on this console. A game you don’t own on that
-        account may stop at Meta’s ownership check.
+        Quest store games check for an account that owns them. The sign-in stays on this console.
       </Text>
       {step ? (
         <View className="flex-row gap-[14px] items-center">
@@ -166,7 +162,7 @@ const FolderRow = memo(function FolderRow({name, onPress, autoFocus, index, icon
   const [focused, setFocused] = useState(false);
   return (
     <View onPress={onPress} autoFocus={autoFocus} focusKey={`folder-${index}`} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-      className="flex-row items-center h-[50px] px-[16px] gap-[14px] rounded-xl bg-panel/85 border-2 border-line focused:border-snow focused:bg-raised w-[760px]">
+      className="flex-row items-center h-[50px] px-[16px] gap-[14px] rounded-xl bg-gradient-to-b from-raised/90 to-panel/90 border-2 border-white/10 focused:border-snow focused:bg-raised w-[760px]">
       <Icon name={icon} size={20} color={focused ? COLOR.snow : COLOR.accent} />
       <Text numberOfLines={1} className="flex-1 font-semi text-[15px] text-snow">{name}</Text>
       <Icon name="chevron" size={18} color={COLOR.muted} />
@@ -212,10 +208,10 @@ function FolderPicker({game, onPicked}) {
       <View className="gap-[12px]">
         <Text className="font-heavy text-[26px] text-snow">{choosing ? 'Pick the program' : 'Add from a folder'}</Text>
         <Text className="font-inter text-[16px] leading-[24px] text-soft w-[760px]">
-          {choosing ? `The .exe Ghost VR starts for ${game.n}. Its VR files go in beside it. A shortcut or .bat gives its program and launch arguments.`
-            : path && game.t === 'quest' ? `Open the folder that holds ${game.n}’s .apk and its OBB files, then pick Use this folder.`
-            : path ? `Open the folder that holds ${game.n}’s .exe, then pick Use this folder. To choose the program yourself, pick Pick the .exe.`
-              : 'Copy the game’s folder to the console or a drive first, by FTP or from a PC. Then find it here.'}
+          {choosing ? 'The .exe that starts the game, or a shortcut or .bat.'
+            : path && game.t === 'quest' ? 'The folder with the .apk and its OBB files'
+            : path ? 'The folder with the game’s .exe'
+              : 'Copy the game to the console or a drive first.'}
         </Text>
         {path && !choosing ? (
           <View className="flex-row items-center gap-[14px]">
@@ -263,9 +259,9 @@ function LinkEntry({game, onDone}) {
     <View className="gap-[14px] w-[760px]">
       <Text className="font-heavy text-[26px] text-snow">Paste a link</Text>
       <Text className="font-inter text-[16px] leading-[24px] text-soft">
-        A direct link to your own copy of the game as a zip, 7z or rar. Ghost VR downloads it, unpacks it and adds the VR build.
+        A direct link to your own copy: zip, 7z or rar.
       </Text>
-      <View className="h-[56px] px-[18px] justify-center rounded-2xl bg-panel/90 border-2 border-line">
+      <View className="h-[56px] px-[18px] justify-center rounded-2xl bg-gradient-to-b from-raised/90 to-panel/90 border-2 border-white/10">
         <Text numberOfLines={1} className={url ? 'font-semi text-[16px] text-snow' : 'font-mid text-[16px] text-muted'}>{url || 'No link yet'}</Text>
       </View>
       {url && !ok ? <Text className="font-semi text-[14px] text-bad">That doesn’t look like a web link</Text> : null}
@@ -289,7 +285,8 @@ export function AddScreen({params, hide, covered}) {
   }, [nav, game]);
   return (
     <FocusScope autoFocus trap restoreFocus focusKey={`add-${params.mode}`} inert={covered} onBack={() => { nav.pop(); return true; }}>
-      <View className={hide ? 'hidden' : 'absolute inset-0 bg-ink/80'}>
+      <View className={hide ? 'hidden' : 'absolute inset-0'}>
+        <Shade />
         <View className="absolute gap-[24px]" style={{left: px(LEFT + 60), top: px(90)}}>
           {game ? (
             <View className="flex-row items-center gap-[10px]">
