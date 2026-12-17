@@ -169,6 +169,7 @@ const bad = [
   ['a repo that isn\'t owner/name', {...recipe, repo: 'https://evil.example/x'}],
   ['a title that isn\'t a PS5 ID', {...recipe, titles: ['CUSA12392']}],
   ['an unknown field', {...recipe, run: 'rm -rf /'}],
+  ['a one-time step nobody could undo', {...recipe, once: {asset: 'vr-enable.elf', log: recipe.once.log, done: ['x'], ok: ['x']}}],
 ];
 for (const [what, entry] of bad) {
   expect(`the live fixes drop a payload mod with ${what}`, checkFixes({version: 't', payloadmods: {[KEY]: entry}}).dropped === 1);
@@ -353,6 +354,24 @@ expect('Remove VR again, with nothing installed: fine', !result.error && result.
 result = await run(m.installPayloadMod);
 expect('and Install VR after a removal: the bit and the launcher come back', !result.error
   && attribute3(root, 'PPSA38500').join() === String(8192 | 0x400) && pm.running().length === 1);
+
+// --- a mod of one payload, with no one-time step and no log ---------------------------------------
+await run(m.removePayloadMod);
+const one = {game: recipe.game, ids: recipe.ids, titles: recipe.titles, mod: 'One', by: 'maker', page: 'https://github.com/thenayr/vivr', repo: recipe.repo,
+  resident: {asset: 'one.elf'}};
+expect('the live fixes take a mod of one payload', checkFixes({version: 't', payloadmods: {[KEY]: one}}).dropped === 0);
+globalThis.__gvLive = {payloadmods: {[KEY]: one}};
+const oneBytes = Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 9]), Buffer.from('one')]);
+served.set('https://github.com/thenayr/vivr/releases/download/one/one.elf', oneBytes);
+releases = [{tag_name: 'one', published_at: '2026-12-16T09:00:00Z', draft: false, prerelease: false, html_url: 'https://github.com/thenayr/vivr',
+  assets: [{name: 'one.elf', size: oneBytes.length, digest: `sha256:${sha(oneBytes)}`, browser_download_url: 'https://github.com/thenayr/vivr/releases/download/one/one.elf'}]}];
+pm.loads.length = 0;
+result = await run(m.installPayloadMod);
+expect('a mod of one payload installs, is started and starts with the console', !result.error && m.modStatus(one).installed && m.modStatus(one).tag === 'one'
+  && pm.loads.length === 1 && pm.loads[0].endsWith('/one/one.elf') && m.pmState(one).autoload);
+expect('… with no last session to tell', m.lastSession(one) === null);
+result = await run(m.removePayloadMod);
+expect('… and comes out again', !result.error && !m.modStatus(one).installed && !m.pmState(one).autoload && !existsSync(at(m.folderOf('one.elf'))));
 
 await pm.close();
 rmSync(temp, {recursive: true, force: true});

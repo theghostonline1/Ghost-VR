@@ -30,6 +30,7 @@ globalThis.__gv = {
   chmods: [],
   Http: {request: async () => ({json: () => ({status: 0, games})})},
   notes: [],
+  prefs: {},
   tools: [],
   streaming: [],
 };
@@ -49,7 +50,7 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
     "const {FileSystem, Http} = globalThis.__gv, Archives = {}, Downloads = {}, Platform = {OS: 'ps5'};")
   .replace("import {coverOf, loadHero} from '../art.js';", 'const coverOf = () => null, loadHero = () => null;')
   .replace("import {typeOf} from '../theme.js';", 'const typeOf = () => ({color: "#8a8f9c"});')
-  .replace("import {DATA_DIR, note, prefs} from './state.js';", "const DATA_DIR = '/data/ghostvr', note = text => globalThis.__gv.notes.push(text), prefs = {};")
+  .replace("import {DATA_DIR, note, prefs} from './state.js';", "const DATA_DIR = '/data/ghostvr', note = text => globalThis.__gv.notes.push(text), prefs = globalThis.__gv.prefs;")
   .replace("import {isOnline, sweepOnline} from './steamonline.js';", 'const isOnline = () => false, sweepOnline = () => [];')
   .replace("import {lastRunEnd} from './reports.js';", 'const lastRunEnd = tile => globalThis.__gv.runEnd?.[tile] ?? null;')
   .replace("import {cleanArgs} from './launchfile.js';", "const cleanArgs = text => String(text ?? '').replace(/[\\u0000-\\u001f]+/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 500);")
@@ -59,9 +60,10 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {tool} from './engine.js';", 'const tool = async (name, args) => { globalThis.__gv.tools.push([name, args]); return globalThis.__gv.onTool?.(name, args); };')
   .replace("import {extendedGame, scanFolder} from './detect.js';", 'const extendedGame = globalThis.__gv.extendedGame; const scanFolder = async dir => globalThis.__gv.scan?.(dir) || {openvr: []};')
   .replace("import {gameBySteam, gameByKey} from '../catalog/index.js';", 'const gameBySteam = () => null; const gameByKey = () => null;')
-  .replace("import {UEVR_BASE, UEVR_PROFILE, UEVR_WHOSE, uevrPack, withTopSettings, withoutTopSettings} from './uevr.js';", "const UEVR_PROFILE = 'uevr-profile', UEVR_BASE = 'base', UEVR_WHOSE = '.ghostvr-profile', uevrPack = game => (game.k === 'steam:502500' ? {kit: '502500'} : null), withTopSettings = x => `TOP\\n${x.replace(/^TOP\\n/, '')}`, withoutTopSettings = x => x.replace(/^TOP\\n/, '');")
+  .replace("import {UEVR_BASE, UEVR_PROFILE, UEVR_WHOSE, nextConfig, uevrPack, withTopSettings, withoutTopSettings} from './uevr.js';", "const nextConfig = (mine, last, next, keep) => `${mine}|${last}|${next}|${keep}`, UEVR_PROFILE = 'uevr-profile', UEVR_BASE = 'base', UEVR_WHOSE = '.ghostvr-profile', uevrPack = game => (game.k === 'steam:502500' ? {kit: '502500'} : null), withTopSettings = x => `TOP\\n${x.replace(/^TOP\\n/, '')}`, withoutTopSettings = x => x.replace(/^TOP\\n/, '');")
   .replace("import {STREAM_ENV, streams, streamingGames} from './remote.js';", "const STREAM_ENV = 'PW_GV_REMOTE=1', streams = () => false, streamingGames = () => globalThis.__gv.streaming;")
   .replace("import {pictureScale, withPictureScale} from './picture.js';", 'const pictureScale = () => null, withPictureScale = x => x;')
+  .replace("import {handOffset, withHandOffset} from './handangle.js';", 'const handOffset = () => null, withHandOffset = x => x;')
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {runtimes: {kit020: [], pw020: []}};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
 const {SHADOWMOUNT_DOWN, UNIX_FIXES, registration, freeTitle, listTilesInIndex, refreshWinedebug, newUnrealCrash, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshExtended, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, PE_FIXES, peFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, openVr32Left, is32Bit, OPENVR_0911, markOpenVr0911, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, syncUevrProfile, layUevrScripts, withHeadDpad, UEVR_DPAD, staleStages, ventureMoves, switchVenture, retiredVentures} = await import(join(temp, 'tiles.mjs'));
@@ -651,6 +653,38 @@ expect('UEVR loader: no version.dll there, nothing laid', uevrLoaderDirs({dir: '
   expect('AC7: our script over an installed copy, in both places', await layUevrScripts('FAKE79030', {...record, uevr: undefined}, '/cache/uevr-scripts') === true
     && copies().join() === `/cache/uevr-scripts/502500 > /mnt/usb1/AC7/uevr-profile/scripts,/cache/uevr-scripts/502500 > ${persistent}/scripts`);
   expect('AC7: no script for another game', await layUevrScripts('FAKE79030', {...record, key: 'steam:1'}, '/cache/uevr-scripts') === false);
+}
+// A maker's own UEVR profile (1.1): its next version, another maker's, and a download that failed
+{
+  const laid = '/mnt/usb1/SNOW/uevr-profile';
+  const persistent = '/data/prospero-win/prefixes/fake79031/drive_c/users/prospero/AppData/Roaming/UnrealVRMod/Snow';
+  const put = (dir, all) => { for (const [name, text] of Object.entries(all)) files.set(`${dir}/${name}`, text); };
+  const record = {key: 'steam:77', dir: '/mnt/usb1/SNOW', files: [{path: 'uevr'}, {path: 'uevr-profile'}],
+    uevr: {rev: 'two', missing: [], files: ['config.txt', 'cameras.txt', 'scripts/new.lua', 'data/kept.json']}};
+  const last = {files: ['config.txt', 'cameras.txt', 'scripts/old.lua', 'data/kept.json'], config: 'OLD', cameras: 'cam 1'};
+  dirs.set('/mnt/usb1/SNOW/uevr', []);
+  dirs.set(persistent, []);
+  files.set('/data/ghostvr/games/FAKE79031/entry.ini', 'method = uevr\nprofile = fake79031\nexe = Snow.exe\n');
+  put(laid, {'.ghostvr-profile': 'maker/snow\n', 'config.txt': 'NEXT', 'cameras.txt': 'cam 2', 'scripts/new.lua': 'n', 'data/kept.json': '{}'});
+  put(persistent, {'.ghostvr-profile': 'maker/snow\n', 'config.txt': 'MINE', 'cameras.txt': 'cam 1', 'scripts/old.lua': 'o', 'scripts/mine.lua': 'm', 'data/kept.json': '{"mine":1}'});
+  globalThis.__gv.prefs.fixesUsed = {'steam:77': {id: 'fix-x', where: 'FAKE79031', set: {uevr: {VR_AimMethod: '2'}}}};
+  globalThis.__gv.tools.length = 0;
+  expect('a maker\'s next version goes where UEVR reads it', await syncUevrProfile('FAKE79031', record, last) === 'updated'
+    && globalThis.__gv.tools.map(([name, args]) => `${name} ${args.to}`).join() === `copy ${persistent}/scripts`);
+  expect('a script it no longer has goes, the player\'s own stays', !files.has(`${persistent}/scripts/old.lua`) && files.has(`${persistent}/scripts/mine.lua`));
+  expect('its settings are brought up, without the d-pad and a fix in use', files.get(`${persistent}/config.txt`) === 'MINE|OLD|NEXT|VR_DPadShiftingMethod,VR_AimMethod');
+  expect('cameras nobody moved follow too, what scripts saved stays', files.get(`${persistent}/cameras.txt`) === 'cam 2' && files.get(`${persistent}/data/kept.json`) === '{"mine":1}');
+  files.set(`${persistent}/cameras.txt`, 'moved by hand');
+  files.set(`${persistent}/scripts/old.lua`, 'o');
+  await syncUevrProfile('FAKE79031', {...record, uevr: {...record.uevr, missing: ['maker/snow']}}, last);
+  expect('the player\'s cameras stay, and a failed download takes no script away', files.get(`${persistent}/cameras.txt`) === 'moved by hand' && files.has(`${persistent}/scripts/old.lua`));
+  files.delete(`${laid}/.ghostvr-profile`);   // the app's own profile again: no version, no mark
+  const {rename} = globalThis.__gv.FileSystem;
+  const moved = [];
+  globalThis.__gv.FileSystem.rename = (from, to) => { moved.push(`${from} ${to}`); };
+  expect('back to the app\'s own profile moves the maker\'s aside', await syncUevrProfile('FAKE79031', {...record, uevr: undefined}) === 'new' && moved[0] === `${persistent} ${persistent}.before`);
+  globalThis.__gv.FileSystem.rename = rename;
+  delete globalThis.__gv.prefs.fixesUsed;
 }
 // U12: unpacked kits of earlier fix levels leave the cache; showcase thumbnails and the current level stay
 expect('U12: stale unpacked kits go, clips and this level stay',

@@ -10,7 +10,7 @@ import {CONTENT_X, SectionTitle, px} from '../ui/kit.jsx';
 import {Badges} from '../ui/badges.jsx';
 import {GameCard, MoreCard} from '../ui/card.jsx';
 import {lightFor} from '../ui/backdrop.jsx';
-import {useNav} from '../ui/nav.jsx';
+import {openList, useNav} from '../ui/nav.jsx';
 import {focusKey} from '../ui/focus.jsx';
 import {Hints} from '../../ui.jsx';
 import {gameByKey, gamesOfList, worksList} from '../catalog/index.js';
@@ -147,16 +147,7 @@ export function HomeScreen({hide, covered}) {
     timer.current = setTimeout(() => { spot.set(game); lightFor(game); }, spot.get() ? SETTLE_MS : 0);
   }, [spot]);
   const open = useCallback(game => nav.push('game', {key: game.k}), [nav]);
-  // The row's whole list in the Library. Through the Library tab's own focus, which selects it (topbar.jsx):
-  // switching the tab first dropped focus into the bar as Home went, and the tab it landed on selected
-  // itself (minjushka 11-08: Settings opened, then the card did nothing). The side item is focused once
-  // the Library has drawn it.
-  const more = useCallback(type => {
-    if (!focusKey('tab:library')) nav.selectTab('library');
-    const until = Date.now() + 2000;
-    const step = () => { if (!focusKey(`side:${type}`) && Date.now() < until) setTimeout(step, 30); };
-    setTimeout(step, 30);
-  }, [nav]);
+  const more = useCallback(type => openList(nav, type), [nav]);   // the row's whole list in the Library
 
   const onAction = useCallback(action => {
     const game = focused.current;

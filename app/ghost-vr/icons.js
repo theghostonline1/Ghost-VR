@@ -1,4 +1,4 @@
-// White icon masks (Ghost Play's gen_art.py set, plus vr2, ps5, question and video from Ghost VR's);
+// White icon masks (Ghost Play's gen_art.py set, plus vr2, ps5, question, video and chat from Ghost VR's);
 // tint them with tint-* classes or tintColor.
 import addon from './assets/i/addon.png';
 import audio from './assets/i/audio.png';
@@ -7,6 +7,7 @@ import backTen from './assets/i/back10.png';
 import backspace from './assets/i/backspace.png';
 import cast from './assets/i/cast.png';
 import chapters from './assets/i/chapters.png';
+import chat from './assets/i/chat.png';
 import check from './assets/i/check.png';
 import chevron from './assets/i/chevron.png';
 import clock from './assets/i/clock.png';
@@ -66,6 +67,7 @@ import backTenBig from './assets/ib/back10.png';
 import backspaceBig from './assets/ib/backspace.png';
 import castBig from './assets/ib/cast.png';
 import chaptersBig from './assets/ib/chapters.png';
+import chatBig from './assets/ib/chat.png';
 import checkBig from './assets/ib/check.png';
 import chevronBig from './assets/ib/chevron.png';
 import clockBig from './assets/ib/clock.png';
@@ -138,6 +140,7 @@ export const ICONS = {
   backspace: [backspace, backspaceBig],
   cast: [cast, castBig],
   chapters: [chapters, chaptersBig],
+  chat: [chat, chatBig],
   check: [check, checkBig],
   chevron: [chevron, chevronBig],
   clock: [clock, clockBig],

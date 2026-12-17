@@ -86,7 +86,7 @@ writeFileSync(join(stubs, 'entry.mjs'), 'export const gameData = () => ({});');
 writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: Boolean(globalThis.__gvSignedIn)}), ownsApp = () => true, verifiedOwned = async () => globalThis.__gvOwned ?? null;');
 writeFileSync(join(stubs, 'mods.mjs'), text(join(source, 'mods.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;').replace("import {DATA_DIR} from './state.js';", "const DATA_DIR = '/data/ghostvr';").replace("import RECIPES from './modrecipes.json';", 'const RECIPES = {};'));
 // The real uevr.js, with its JSON as the test's (the app's bundler resolves the bare import).
-writeFileSync(join(stubs, 'uevr.mjs'), text(join(source, 'uevr.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;').replace("import {DATA_DIR} from './state.js';", "const DATA_DIR = '/data/ghostvr';")
+writeFileSync(join(stubs, 'uevr.mjs'), text(join(source, 'uevr.js')).replace("import {feedFix, liveFix} from './fixes.js';", 'const feedFix = () => undefined, liveFix = () => undefined;').replace("import {DATA_DIR} from './state.js';", "const DATA_DIR = '/data/ghostvr';")
   .replace("import PACKS from './uevrpacks.json';", 'const PACKS = {};'));
 writeFileSync(join(stubs, 'install.mjs'), text(join(source, 'install.js'))
   .replace("'@ps5-react/core'", `'${url('core.mjs')}'`)

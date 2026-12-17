@@ -20,7 +20,8 @@ const STEP_MS = 250;
 
 export const queueFull = error => /queue is full/i.test(String(error?.message ?? error));
 
-function deadline(ms, setTimer, clearTimer) {
+/** A signal for a request that's given up after `ms`: {signal, clear}. */
+export function deadline(ms, setTimer = setTimeout, clearTimer = clearTimeout) {
   const listeners = new Set();
   const signal = {
     aborted: false,

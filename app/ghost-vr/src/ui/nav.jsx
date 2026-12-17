@@ -10,8 +10,18 @@ import {focusKey} from './focus.jsx';
 const NavContext = createContext(null);
 export const useNav = () => useContext(NavContext);
 
-// Search lives in the Library and Downloads in Settings (Discord suggestion 12-12), so three tabs.
-export const TABS = ['home', 'library', 'settings'];
+// Search lives in the Library and Downloads in Settings (Discord suggestion 12-12).
+export const TABS = ['home', 'library', 'mods', 'settings'];
+
+/** Opens one of the Library's lists. Through the Library tab's own focus, which selects it (topbar.jsx): switching the
+ * tab first dropped focus into the bar as Home went, and the tab it landed on selected itself (minjushka 11-08: Settings
+ * opened, then the card did nothing). The side item is focused once the Library has drawn it. */
+export function openList(nav, key) {
+  if (!focusKey('tab:library')) nav.selectTab('library');
+  const until = Date.now() + 2000;
+  const step = () => { if (!focusKey(`side:${key}`) && Date.now() < until) setTimeout(step, 30); };
+  setTimeout(step, 30);
+}
 
 export function Navigator({screens, initialTab = 'home', onTabChange, chrome, children}) {
   const ids = useRef(0);

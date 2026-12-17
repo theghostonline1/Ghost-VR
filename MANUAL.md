@@ -49,7 +49,7 @@ what was built to make it possible. Use the menu on the left, or the buttons at 
 Ghost VR is made on **13.60**. PS4 games are set up for every firmware below. Players run PC games on
 9.00 and up as well; on another firmware, send a report either way.
 
-13.60, 13.42, 13.40, 13.20, 13.00, 12.70, 12.60, 12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 11.00, 10.60, 10.20, 10.01, 9.60, 9.40, 9.05, 9.00, 8.60, 8.40, 7.61, 7.40, 7.20, 5.50
+13.60, 13.42, 13.40, 13.20, 13.00, 12.70, 12.60, 12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 11.00, 10.60, 10.40, 10.20, 10.01, 9.60, 9.40, 9.20, 9.05, 9.00, 8.60, 8.40, 7.61, 7.40, 7.20, 5.50
 
 > **Not sure what you have?.** Your firmware is in the PS5's **Settings > System > System Software**. The jailbreak tools you use will also tell you.
 
@@ -338,12 +338,14 @@ game's page says so. For the rest, add the game with the mod already in its fold
 
 ## PS5 games with VR mods
 
-Some PS5 games made for the TV get a VR mode from a community mod. The mod runs next to the game as a
-payload. Ghost VR installs it from its maker's page, keeps it up to date and starts it with the console.
+Some PS5 games made for the TV get a VR mode from a community mod. Some of these mods run next to the game as a
+payload, and others change the game's files. Ghost VR installs both from their maker's page and keeps them up to date.
 
 | Game | Mod | Made by |
 |---|---|---|
 | **Grand Theft Auto VI** | [VIVR](https://github.com/thenayr/vivr) | thenayr |
+
+New ones show up in the app's **Mods** tab as their makers add them. Made one yourself? See [Add your VR mod](https://theghostonline.dev/manual/ghost-vr/make-mods.html).
 
 ### Grand Theft Auto VI with VIVR
 
@@ -357,14 +359,29 @@ It needs:
   another one.
 - **Payload Manager.** VIVR starts from it at every console start.
 
-1. **Install VR.** Open the game's page in Ghost VR and press **Install VR**. Ghost VR gets VIVR's newest release, puts it in Payload Manager and starts it.
+1. **Install VIVR.** Open the game's page in Ghost VR and press **Install VIVR**. Ghost VR gets its newest release, puts it in Payload Manager and starts it.
 2. **Headset on.** Turn the PS VR2 on before you start the game. With it off, the game plays on the TV as usual.
 3. **Start the game.** The first time, accept VIVR's notice with Cross. Hold the touchpad to open VIVR's menu, and hold Options to recentre.
 
-When thenayr puts out a new VIVR, the game's page shows **Update VR**. **Remove VR** takes VIVR off again.
-Restart the console after it so the copy that's still running ends. VIVR's own settings stay in /data/vivr.
+Everything else is on VIVR's own page: open it from **Mods** on the game's page, or from the Mods tab. When there's a new
+version it has **Update**, and **Remove** takes VIVR off again. Restart the console after that so the copy that's still
+running ends. VIVR's own settings stay in /data/vivr.
 
-> **Problems with VIVR.** VIVR is thenayr's, so report VIVR problems on [its page](https://github.com/thenayr/vivr/issues) or its Discord, with the logs from /data/vivr. A notification that says "no VR this time" means the game lost its PS VR2 mark: press **Reinstall VR** and start the game again.
+> **Problems with VIVR.** A notification that says "no VR this time" means the game lost its PS VR2 mark: press **Reinstall** on VIVR's page and start the game again. For anything else, press **Report a problem**. VIVR is thenayr's, so you can also ask on [its page](https://github.com/thenayr/vivr/issues) or its Discord.
+
+### Mods that change the game's files
+
+You need your own copy of the game, in the version the mod's page names. Press **Install** on the mod's page: Ghost VR gets
+the mod and puts its files together with your copy's. ShadowMount+ lays them over the game while it runs, so your game's own
+files are never changed. **Remove** takes out what the mod put in and nothing else.
+
+- **The game is a folder or an image in ShadowMount.** An installed package only takes mods that add files. The mod's page says
+  which one yours is and whether it can go in.
+- **The game is in an image?** An image only opens with nothing running, so Ghost VR closes while the mod goes in and opens
+  again when it's done.
+- **You have a backport for the game already?** The mod goes in beside it. If both change the same file, Ghost VR leaves your
+  backport as it is and says so.
+- **The game got an update?** Take the mod out, or update it when its maker has a version for the new one. The mod's page tells you.
 
 
 ## Quest games
@@ -563,7 +580,8 @@ headset lists the WiVRn servers it finds on the network instead.
 
 - **Home**: Your games in rows: Favourites, what works for other players, what's on your console.
 - **Library**: Every game, in lists down the left. Search finds games in the list you're on.
-- **A game's page**: Its versions (PS4, PC, PS5), install and play, It works and Report a problem.
+- **Mods**: VR mods and players' fixes, with who made them. The ones for your games come first.
+- **A game's page**: Its versions (PS4, PC, PS5), its mods, install and play, It works and Report a problem.
 - **Works**: Games other players marked as working. It updates every 30 seconds.
 - **Settings**: How Ghost VR and your games behave. See [Settings](https://theghostonline.dev/manual/ghost-vr/settings.html).
 
@@ -577,8 +595,35 @@ headset lists the WiVRn servers it finds on the network instead.
 - **It works** tells everyone the game runs for you. It goes to the shared list other players see.
 - **Report a problem** sends what Ghost VR logged about the game's last run. See
   [Sending a report](https://theghostonline.dev/manual/ghost-vr/reports.html).
+- **Mods** and **Fixes from players** list what others made for this game. Each opens its own page.
+- **Share my fix** shows up when you changed something that got the game going. See [Share a fix](https://theghostonline.dev/manual/ghost-vr/app.html#share-a-fix).
 - **Last time it ended** (PC games) says why the last run stopped, in plain words, when there was a
   reason: out of memory, a missing file, Wine stopped it, or Steam's DRM.
+
+### Mods
+
+The Mods tab has every VR mod Ghost VR can install. The picture at the top is the mod you're on, and **Install** or **Play**
+is right there. **More** opens its page:
+
+- what it does, screenshots, the game versions and firmware it's for, and what players on each firmware said,
+- **Update** when its maker has a new version, **Reinstall** and **Remove**,
+- the maker's name, which opens everything they made,
+- their Discord, donation page and source, each as a code for your phone.
+
+The number on the Mods tab is how many of your mods have a new version. A game takes one mod at a time. Pick another one and
+Ghost VR takes the first one out before it puts the new one in.
+
+### Share a fix
+
+Got a game going by changing something on its page? Press **Share my fix**. You see exactly what would be sent, and it's only
+settings: launch arguments, the program, the Steam version, the picture size, the hand angle, what you changed in UEVR or a
+PS4 game's options. Never a file or a log.
+
+Say what it puts right, then press **Share it**. Someone checks it first. After that everyone with the game sees it under
+**Fixes from players**: **Use this fix** sets it and **Undo** brings back what they had. You can take yours off the list whenever
+you want.
+
+It says "by a player" unless you link your Discord, in [Settings](https://theghostonline.dev/manual/ghost-vr/settings.html) or right there. Then it has your name on it.
 
 ### Searching
 
@@ -633,6 +678,13 @@ Settings has its sections down the left. Move onto one and its options show on t
 | **Show the resolution** | Both eyes show the size the game draws each eye at, what goes to the headset, the frame rate and the refresh. PC games show it at once, PS4 games from their next start |
 | **Rumble in games** | How strong the Sense controllers rumble in games: 100%, 75%, 50%, 25% or off. Some PS4 games rumble harder than you'd like next to PS VR2 games, so turn it down here. PS4 games take it from their next start |
 
+### Link Discord
+
+| Setting | What it does |
+|---|---|
+| **Link Discord** | Shows a code. Type `/link` and the code on theghostonline's [Discord](https://discord.gg/PU9Er858Qp), and the fixes you share have your name on them. Nothing else changes, and you never need it to install or play. Press it again to unlink |
+| **Fixes you shared** | Each one and where it stands: waiting for a check, in the app, or not taken and why |
+
 ### Feel, downloads and about
 
 | Setting | What it does |
@@ -681,6 +733,16 @@ Nothing here helps? [Send a report](https://theghostonline.dev/manual/ghost-vr/r
 
 > **Your logs and captures stay private.** Logs, screenshots and clips sent with a report are only visible to the Ghost VR account, never on the public list or Discord. You can delete your own report later from the same page, and they go with it.
 
+### When the game has a mod
+
+If the game runs with a mod whose maker can be reached, Ghost VR asks whether they may have the report too. It asks every
+time, and No is as good an answer as Yes: the report goes to theghostonline either way.
+
+With a yes, the maker gets the mod's own log, what you wrote, your firmware and the versions, in private on Discord. They never
+get the app's log, your games, or your screenshots and clips.
+
+### What works
+
 The public list at [theghostonline.dev/gvr](https://theghostonline.dev/gvr) shows what works and what
 needs fixing. When a release fixes a game, its reports there say so.
 
@@ -690,6 +752,311 @@ When a release fixes a game, Ghost VR notices the next time you open it after pl
 game's page asks **Did it work?** Press **It works** and the fix counts as working for everyone on the
 public list. **Still broken** opens **Report a problem**, so that run's log gets looked at.
 **Not now** asks again with the next release.
+
+A fix from another player asks the same thing once you've played with it. Your answer shows the next player whether it works.
+
+
+## Add your VR mod
+
+Made a VR mod for a PS5, PS4 or PC game? Put it in Ghost VR and players install it with one press. It stays
+your mod: your repository, your releases, your name, your links.
+
+- **One press to install**: Ghost VR gets your release, puts every file where it goes and takes it out again.
+- **Updates reach players**: Publish a release on GitHub as you always do. Ghost VR shows your players there's a new version.
+- **Your name on it**: "by you" everywhere, your own page in the app, and codes to your Discord, donation page and source.
+- **Players who tell you**: What works on which firmware, and your mod's log with a report when the player agrees.
+
+### How it goes
+
+1. **Put a file called `ghostvr.json` in your repository**, next to your README. It says which game the mod is for
+   and where the files go. There's one for each kind of mod below.
+2. **Send the repository in** at [theghostonline.dev/gvr/mods/submit](https://theghostonline.dev/gvr/mods/submit), or
+   with **Add a mod** in #make-mods on Discord. With no file yet, it writes you one to begin with.
+3. **It's checked at once.** Anything to put right is listed, with the line it's about. Change it and send it in again.
+4. **A reviewer looks at it**, then it's in the app for everyone.
+
+Your repository has to be on GitHub and public, with the mod's files attached to a release.
+
+> **Is your mod in Ghost VR already?.** Some mods were added before this existed. Send your repository in all the same: you get a `ghostvr.json` that says what Ghost VR does now, and once it's in your repository the entry is yours to change.
+
+### A PC VR mod
+
+Files that go beside the game's program. Ghost VR puts them there when a player adds the game.
+
+```json
+{
+  "schema": 1,
+  "name": "Example VR",
+  "author": "you",
+  "discord": "yourname",
+  "summary": "Full VR with motion controls and a holster on your hip.",
+  "games": ["1465360"],
+  "kind": "pcfiles",
+  "install": {
+    "exe": "SnowRunner.exe",
+    "vr": "openxr",
+    "overrides": ["dxgi"],
+    "log": "ExampleVR/log.txt",
+    "downloads": [{ "asset": "ExampleVR-*.zip", "keep": ["ExampleVR/settings.ini"] }]
+  },
+  "banner": "media/banner.jpg",
+  "links": { "discord": "https://discord.gg/example", "donate": "https://ko-fi.com/example" },
+  "license": "MIT"
+}
+```
+
+| In `install` | What it is |
+|---|---|
+| `exe` | The game's program, like `Game.exe`. Your files go in its folder |
+| `vr` | What your mod talks to: `openxr` or `openvr` |
+| `downloads` | The release files to put there, in order. See [Downloads](https://theghostonline.dev/manual/ghost-vr/make-mods.html#downloads) |
+| `overrides` | DLLs of yours the game has to load instead of Windows' own, without `.dll`: `["dxgi"]`, `["winhttp"]` |
+| `args` | Launch arguments the game needs |
+| `log` | The log your mod writes in the game's folder. It goes with a report, see [Reports from players](https://theghostonline.dev/manual/ghost-vr/make-mods.html#reports-from-players) |
+
+### A UEVR profile
+
+```json
+{
+  "schema": 1,
+  "name": "Example first person",
+  "author": "you",
+  "summary": "First person with your own hands, and menus that stay put.",
+  "games": ["1013140"],
+  "kind": "uevr",
+  "install": { "profile": "Example-*.zip" }
+}
+```
+
+| In `install` | What it is |
+|---|---|
+| `profile` | The release file with the profile, as UEVR exports it. Scripts and plugins can be in it |
+| `uevr` | Only when the profile needs one certain UEVR build: `{"repo": "praydog/UEVR-nightly", "tag": "...", "asset": "uevr.zip"}`. Left out, it gets the newest |
+| `says` | One line for the game's page on what the setup does |
+| `downloads` | More files that go in the profile's folder. See [Downloads](https://theghostonline.dev/manual/ghost-vr/make-mods.html#downloads) |
+
+An update replaces your scripts and plugins. UEVR settings the player changed themselves stay, the others follow your new
+version. What your scripts save in `data/` stays too.
+
+### A PS4 PS VR game's files
+
+Files that take the place of the game's own while it plays: models, textures, sounds. The game itself isn't changed,
+and the player can turn your mod off.
+
+```json
+{
+  "schema": 1,
+  "name": "Example skins",
+  "author": "you",
+  "summary": "New colours for the whole crew.",
+  "games": ["CUSA12431"],
+  "kind": "ps4files",
+  "install": { "asset": "example-skins-*.zip", "label": "Skins" }
+}
+```
+
+| In `install` | What it is |
+|---|---|
+| `asset` | The zip in your release. The folders in it are the ones in the game, from the top (beside `eboot.bin`), with only the files you made |
+| `label` | What its switch is called, up to 40 letters. Left out, it's the mod's name |
+
+List every region your files fit in `games`: the ids can differ, and so can the files.
+
+### A PS5 game's files
+
+A mod that changes or adds files of a PS5 game. Players keep their own copy of the game, and your mod is only what you made:
+never put the game, or a repack of it, on a release.
+
+[gvmod.py](https://theghostonline.dev/theghostonline/Ghost-VR/src/branch/main/tools/gvmod.py) makes the zip for your
+release on Windows, Mac or Linux. It needs Python 3.8 or newer and nothing else:
+
+```
+python3 gvmod.py make "the game's folder" "your modded folder" Example-1.0.zip
+python3 gvmod.py try Example-1.0.zip "the game's folder" "a new folder"
+```
+
+The modded folder can be a whole copy of the game or only the files you changed and added. gvmod.py looks for pieces of the
+game in your files. Your new data goes in the zip, and the rest is a list of what to take from the player's copy. `try`
+puts the files together the way the console does, so you can see they come out right.
+
+```json
+{
+  "schema": 1,
+  "name": "Example PS5 files",
+  "author": "you",
+  "summary": "Native PS VR2 with Sense controls.",
+  "games": ["PPSA04405"],
+  "gameName": "Example Game",
+  "gameVersions": ["01.000.000"],
+  "kind": "ps5files",
+  "install": { "asset": "Example-*.zip" }
+}
+```
+
+`asset` is the zip gvmod.py made. It writes a first `ghostvr.json` beside it too, with the title and version filled in.
+
+Good to know:
+
+- It goes in with the game version you made it from, and with the same files. Another region or version that has the same
+  files can be added: `--title PPSA12345`, `--version 01.002.000`.
+- A mod can change and add files. It can't take one away.
+- A changed `eboot.bin` is fine as a change to the player's own. A whole new one isn't taken.
+- Programs for the console, changed or yours, are looked at by theghostonline as well.
+- Mods that change files need the game as a folder or an image in ShadowMount. One that only adds files works with an
+  installed package too, up to 256 of them.
+
+### A PS5 payload mod
+
+A payload that runs beside a PS5 game. Ghost VR puts it in Payload Manager, starts it now and with every console start,
+and knows from its log whether that worked.
+
+```json
+{
+  "schema": 1,
+  "name": "Example PS5 VR",
+  "author": "you",
+  "summary": "Stereo 3D at 90 Hz with head tracking.",
+  "games": ["PPSA38500"],
+  "gameVersions": ["01.002.001"],
+  "firmware": ["13.60"],
+  "kind": "payload",
+  "install": {
+    "once": {
+      "asset": "example-setup.elf",
+      "log": "/data/example/setup.txt",
+      "undo": "/data/example/setup-undo",
+      "done": ["setup finished", "setup failed"],
+      "ok": ["setup finished"]
+    },
+    "resident": {
+      "asset": "example-vr.elf",
+      "log": "/data/example/vr.txt",
+      "ready": "waiting for the game",
+      "stop": "/data/example/stop",
+      "lock": "/data/example/vr.pid",
+      "closed": "the game closed"
+    },
+    "play": ["Turn the PS VR2 on before you start the game."],
+    "fix": ["The game stays flat: start it again with the headset already on."]
+  }
+}
+```
+
+| In `resident` | What it is |
+|---|---|
+| `asset` | The payload that stays running beside the game |
+| `log` | The log it writes. Ghost VR deletes the last one before it starts the payload |
+| `ready` | Text in that log that says it's up. With no `log` and `ready`, Ghost VR starts it and can't tell whether it worked |
+| `stop`, `lock` | How it's told to end when the player removes the mod: Ghost VR makes the `stop` file and deletes the `lock` file your payload keeps while it runs. It needs both |
+| `closed` | Text in the log for the end of a game, so the mod's page can say how the last one went |
+
+| In `once` | What it is |
+|---|---|
+| `asset` | A payload that runs one time with the game closed, when yours needs it. Leave `once` out if it doesn't |
+| `log` | The log it writes |
+| `done` | Any of these in the log means it finished, well or not |
+| `ok` | Any of these in the log means it worked |
+| `undo` | A file Ghost VR makes before running it again to undo the step, when the player removes the mod |
+
+`play` is how to play, a line each, and `fix` is what to do when it doesn't work. Both are on the game's page.
+
+The [Ghost VR kit](https://theghostonline.dev/theghostonline/Ghost-VR-Kit) has Ghost VR's own PS VR2 code and the places it needs
+in each firmware, a small sample that also runs on your computer, and a log writer whose lines fit `ready` and `closed`. New
+firmwares come to it with each Ghost VR version, so you don't have to find them yourself.
+
+Every path has to sit in one folder of your own, like `/data/example/`. Fill in `firmware` as well: a player on another one
+is told before they install.
+
+### Every other line
+
+| Line | What it is |
+|---|---|
+| `schema` | Always `1` |
+| `name` | The mod's name, up to 60 letters |
+| `author` | Your name as you want it shown |
+| `summary` | One line on what it does for the player, up to 140 letters |
+| `games` | The title id (`PPSA12345`, `CUSA12345`) or the number in the game's Steam page's address. Up to 12 games |
+| `kind` | `pcfiles`, `uevr`, `ps4files`, `ps5files` or `payload` |
+| `id` | The mod's address, like `example-vr`. Left out, it's made from the name |
+| `discord` | Your Discord username. You get your own thread for questions, your players' logs and the VR Creator role |
+| `gameVersions` | The game versions it works with, shown on the mod's page. A payload mod names one |
+| `firmware` | The firmwares it was tested on, like `13.60` |
+| `gameName` | Only for a PS5 game Ghost VR doesn't have yet: what it's called |
+| `banner` | A wide picture in your repository, 16:9, 1280x720 or bigger. It fills the top of the Mods tab, so a shot from the game without text looks best |
+| `card` | A picture for the small card, 16:9. Left out, it's the banner |
+| `shots` | Up to 6 screenshots for the mod's page |
+| `links` | `source`, `discord`, `donate` and `page`, each an https address. Players get them as a code for their phone |
+| `credits` | People who helped: `{"name": "...", "for": "...", "url": "..."}` |
+| `license` | Your licence, like `GPL-3.0-or-later` |
+
+Pictures are JPEG, PNG or WebP, up to 8 MB each.
+
+### Downloads
+
+Each one is a file of a release. `*` stands for the part of its name that changes, so a new version still fits.
+
+| Line | What it is |
+|---|---|
+| `asset` | The file's name in the release, like `ExampleVR-*.zip`. A zip is unpacked, any other file is placed as it is |
+| `from` | Only this folder of the zip: what's in it goes in, without the folder itself |
+| `only` | Only these files or folders of it |
+| `keep` | Files a player changes, like your settings. An update leaves them as they are. Not for a UEVR profile |
+| `repo`, `tag` | A file from someone else's repository, like BepInEx, with the release you tested |
+
+For a PC VR mod, a zip with everything in one folder is opened as that folder.
+
+### Check it on your own PC
+
+With Python 3.8 or newer and nothing else to install, [gvr_recipes.py](https://theghostonline.dev/theghostonline/Ghost-VR/src/branch/main/tools/gvr_recipes.py)
+does the same checks as the site. For a PS5 game's files, keep gvmod.py beside it:
+
+```
+python3 gvr_recipes.py --start you/your-mod            a ghostvr.json to begin with
+python3 gvr_recipes.py you/your-mod my/ghostvr.json    checks a file that isn't in the repository yet
+python3 gvr_recipes.py you/your-mod                    checks the one that is
+```
+
+### When you release
+
+Publish a release on GitHub as usual. Ghost VR looks every 10 minutes and checks the new files the same way. Then the mod shows
+a new version to everyone who has it, and one press installs it.
+
+A reviewer looks first when:
+
+- files changed under a release tag that was already out,
+- the mod installs in another way than before,
+- it has code that runs on the console itself, until theghostonline trusts your updates.
+
+Until then, players keep getting the version that's live. Players install the exact files that were checked, never
+something that changed afterwards.
+
+### Reports from players
+
+When something goes wrong, the player can send a report from the game's page. Ghost VR asks them, every time, whether you may
+have it too. With a yes, your thread on Discord gets your mod's own log, what they wrote, their firmware and the versions.
+Nothing else goes to you.
+
+For this, put your username in `discord`, and say where the mod's log is (`log`). A UEVR profile needs no `log`: UEVR
+writes its own.
+
+### Taking it down
+
+Your thread on Discord has **Take it off the list**. It works at once and needs nobody's yes. Players who have the mod see
+what you write there and keep it until they remove it. Deleting your repository or the `ghostvr.json` does the same a day later.
+
+### What can't go in
+
+- A full game, or files that are the game's own.
+- A game's program. A PS5 game's files are the one exception: there the zip has your changes to it, never the program.
+- Keys, licence files, firmware files and the console's own libraries.
+- Someone else's mod without their OK, or a licence that allows it.
+
+### No repository?
+
+If you only changed a game's settings to make it work, press **Share my fix** on the game's page in the app. See
+[The app](https://theghostonline.dev/manual/ghost-vr/app.html).
+
+Just starting on a mod? Ask in #workshop on [Discord](https://discord.gg/PU9Er858Qp). People there can help and test it.
 
 
 ## Two tracks

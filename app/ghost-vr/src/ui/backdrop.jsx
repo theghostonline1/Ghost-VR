@@ -24,24 +24,37 @@ function createStore(initial) {
   };
 }
 
-/** {game, color, hero, step}: the game the light comes from, its art colour, its hero art, and a
- * counter for the glide. */
-export const ambient = createStore({game: null, color: null, hero: null, step: 0});
+/** {game, color, hero, bright, step}: the game the light comes from, its art colour, its hero art (or a mod's own
+ * banner), whether the art shows at full strength (the Mods tab), and a counter for the glide. */
+export const ambient = createStore({game: null, color: null, hero: null, banner: '', bright: false, step: 0});
 
 const colors = new Map();
 let pending = null;
 
-/** Lights the backdrop for a game (call when focus settles on it). */
-export function lightFor(game) {
+const broken = new Set();   // banners that didn't load
+function gameArt(game, banner) {
+  loadHero(game).then(art => {
+    const now = ambient.get();
+    if (now.game?.k === game.k && now.banner === banner) ambient.set({...now, hero: art?.hero || null});
+  });
+}
+/** A picture that didn't load: a mod's own banner gives way to its game's art. */
+function failedHero() {
+  const {game, hero, banner} = ambient.get();
+  if (!banner || hero !== banner) return;
+  broken.add(banner);
+  gameArt(game, banner);
+}
+
+/** Lights the backdrop for a game (call when focus settles on it); `banner` is a mod's own picture in place of the
+ * game's, `bright` shows the art at full strength. */
+export function lightFor(game, {banner = '', bright = false} = {}) {
   const current = ambient.get();
-  if (current.game?.k === game?.k) return;
+  if (current.game?.k === game?.k && current.bright === bright && current.banner === banner) return;
   const known = game ? colors.get(game.k) : null;
-  ambient.set({game, color: known ?? null, hero: null, step: current.step + 1});
-  if (game) {
-    loadHero(game).then(art => {
-      if (ambient.get().game?.k === game.k) ambient.set({...ambient.get(), hero: art?.hero || null});
-    });
-  }
+  const own = broken.has(banner) ? '' : banner;
+  ambient.set({game, color: known ?? null, hero: own || null, banner, bright, step: current.step + 1});
+  if (game && !own) gameArt(game, banner);
   if (prefs.lightBar && game) {
     const [r, g, b] = typeOf(game).rgb;
     try { Controller.setLightBar({r, g, b}); } catch { /* a nicety */ }
@@ -65,7 +78,7 @@ const box = (left, top, size) => ({position: 'absolute', left: px(left), top: px
 const GLIDE = {type: 'spring', stiffness: 60, damping: 18};
 
 export const Backdrop = memo(function Backdrop() {
-  const {game, color, hero, step} = useSyncExternalStore(ambient.subscribe, ambient.get);
+  const {game, color, hero, bright, step} = useSyncExternalStore(ambient.subscribe, ambient.get);
   const type = typeOf(game);
   const art = color || type.color;
   const nudge = step % 2 ? 1 : -1;
@@ -74,9 +87,20 @@ export const Backdrop = memo(function Backdrop() {
     <View className="absolute inset-0 bg-ink overflow-hidden" pointerEvents="none">
       {hero ? (
         <View className="absolute inset-0">
-          <Image key={hero} source={{uri: hero}} resizeMode="cover" className="absolute inset-0 opacity-60" />
-          <View className="absolute inset-0 bg-gradient-to-r from-ink from-10% via-ink/60 via-45% to-transparent" />
-          <View className="absolute left-0 right-0 bottom-0 h-[460px] bg-gradient-to-t from-ink from-30% to-transparent" />
+          {bright ? (
+            // The Mods tab: the art takes the right two thirds of the top, clear, and fades into the text and the rows.
+            <>
+              <Image key={hero} source={{uri: hero}} resizeMode="cover" onError={failedHero} className="absolute right-0 top-0 w-[1000px] h-[562px]" />
+              <View className="absolute left-[280px] top-0 w-[620px] h-[562px] bg-gradient-to-r from-ink via-ink/70 via-40% to-transparent" />
+              <View className="absolute left-[280px] right-0 top-[260px] h-[304px] bg-gradient-to-t from-ink via-ink/60 via-45% to-transparent" />
+            </>
+          ) : (
+            <>
+              <Image key={hero} source={{uri: hero}} resizeMode="cover" className="absolute inset-0 opacity-60" />
+              <View className="absolute inset-0 bg-gradient-to-r from-ink from-10% via-ink/60 via-45% to-transparent" />
+              <View className="absolute left-0 right-0 bottom-0 h-[460px] bg-gradient-to-t from-ink from-30% to-transparent" />
+            </>
+          )}
         </View>
       ) : null}
       <motion.View style={{...box(500, -560, 1200), backgroundGradient: glow(art, game ? 0.55 : 0.25)}}
@@ -84,8 +108,8 @@ export const Backdrop = memo(function Backdrop() {
       <motion.View style={{...box(-460, 220, 1100), backgroundGradient: glow(game ? type.color : '#8466ff', game ? 0.4 : 0.2)}}
         initial={false} animate={{x: prefs.motion ? -nudge * 16 : 0, y: prefs.motion ? nudge * 12 : 0}} transition={GLIDE} />
       <View style={{...box(300, 300, 700), backgroundGradient: glow('#8466ff', 0.14)}} />
-      <Image source={gridFloor} style={{position: 'absolute', left: 0, bottom: 0, width: 1920, height: 460,
-        tintColor: game ? type.color : '#8466ff', opacity: 0.3}} />
+      {bright ? null : <Image source={gridFloor} style={{position: 'absolute', left: 0, bottom: 0, width: 1920, height: 460,
+        tintColor: game ? type.color : '#8466ff', opacity: 0.3}} />}
       <View className="absolute left-0 right-0 bottom-0 h-[120px] bg-gradient-to-t from-ink/70 to-transparent" />
     </View>
   );

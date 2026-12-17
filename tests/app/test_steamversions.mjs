@@ -21,6 +21,7 @@ const files = {
   'steam.mjs': 'export const downloadApp = async (job, appid, path, report, options) => { globalThis.__calls.push({appid, path, options}); }, steamState = () => ({signedIn: true}), ownsApp = () => true, verifiedOwned = async () => null;',
   'drives.mjs': "export const drives = () => [], preferredDrive = () => ({base: '/mnt/ext1/ghostvr'});",
   'payloadmods.mjs': 'export const installPayloadMod = async () => ({}), removePayloadMod = async () => {};',
+  'ps5files.mjs': 'export const installFileMod = async () => ({}), removeFileMod = async () => {};',
 };
 for (const [name, text] of Object.entries(files)) writeFileSync(join(stubs, name), text);
 const url = name => pathToFileURL(join(stubs, name)).href;
@@ -28,7 +29,7 @@ const code = readFileSync(join(source, 'jobs.js'), 'utf8')
   .replace("'@ps5-react/core'", `'${url('core.mjs')}'`).replace("'../catalog/index.js'", `'${url('catalog.mjs')}'`)
   .replace("'./console.js'", `'${url('console.mjs')}'`).replace("'./install.js'", `'${url('install.mjs')}'`)
   .replace("'./state.js'", `'${url('state.mjs')}'`).replace("'./steam.js'", `'${url('steam.mjs')}'`)
-  .replace("'./drives.js'", `'${url('drives.mjs')}'`).replace("'./payloadmods.js'", `'${url('payloadmods.mjs')}'`);
+  .replace("'./drives.js'", `'${url('drives.mjs')}'`).replace("'./payloadmods.js'", `'${url('payloadmods.mjs')}'`).replace("'./ps5files.js'", `'${url('ps5files.mjs')}'`);
 writeFileSync(join(stubs, 'jobs.mjs'), code);
 const {enqueue, getJobs} = await import(url('jobs.mjs'));
 let failed = 0;

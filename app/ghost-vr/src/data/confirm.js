@@ -5,11 +5,14 @@
 // counts a Works from this version or newer, compat_server.py report_states); Still broken opens Report a
 // problem with the run's logs. Which games wait for that comes from /gvr/v1/confirm.json.
 //
+// The same question once for a shared fix the player put on that game (data/sharefix.js): their answer counts for it.
+//
 // Played since the last start: the newest session log of prospero-win's ring (a PC game, from its tile) or
 // TGOVR's agent.log (a PS4 game, from its last "PS VR game:" line) changed since the app last looked. Only
 // changes count, so no clock is compared, and the first start of this version only looks.
 import {FileSystem, Http} from '@ps5-react/core';
 import {getState, setPref, note} from './state.js';
+import {fixToAsk} from './sharefix.js';
 import {VERSION} from '../version.js';
 
 const SERVER = 'https://theghostonline.dev/gvr/v1';
@@ -80,7 +83,7 @@ export function shouldAsk(key, listed, asked, version = VERSION) {
   return Boolean(entry && atLeast(version, entry.since) && asked[key] !== version);
 }
 
-/** At start: the game to ask about, or null. Remembers what it looked at and that it asked. */
+/** At start: the game to ask about ({key, since} or {key, fix}), or null. Remembers what it looked at and that it asked. */
 export async function gameToConfirm(installed) {
   const saved = getState().prefs.fixCheck;
   const seen = saved && saved.version === VERSION ? saved : null;
@@ -88,6 +91,11 @@ export async function gameToConfirm(installed) {
   const asked = saved?.asked || {};
   setPref('fixCheck', {version: VERSION, ...marks, asked});
   if (!key) return null;
+  const fix = fixToAsk(key);
+  if (fix) {
+    note(`confirm: asking about ${fix.id} in ${key}`);
+    return {key, fix: fix.id};
+  }
   const listed = await confirmList();
   if (!shouldAsk(key, listed, asked)) return null;
   note(`confirm: asking about ${key} (${listed[key].state} since ${listed[key].since})`);

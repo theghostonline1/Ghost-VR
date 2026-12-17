@@ -644,9 +644,23 @@ function pcLogs(entry) {
   return logs;
 }
 
-/** The logs a report of this game sends, or why there are none: {logs, missing}. */
-export function collectLogs(game, failed) {
+/** The logs a report of this game sends, or why there are none: {logs, missing}. `played` is what its community mods add
+ * (modlogs.js playedWith): their own logs, and a line each for context.txt. */
+export function collectLogs(game, failed, played = {mods: [], logs: {}, lines: []}) {
   const info = installInfo(game);
+  if (game.t === 'ps5vr') {   // it plays by itself: a report is about the mod in it
+    const mod = played.mods[0];
+    const extra = [`title ${info?.id || '?'}`, ...played.lines];
+    if (!mod) return {logs: null, missing: 'There’s no mod in it, and Ghost VR adds nothing to a PS5 game, so a problem here is the game’s own.'};
+    if (failed) {
+      const app = tail('/data/ghostvr/app.log', 64 * 1024) || '';
+      return app ? {logs: {'app.log': app, ...played.logs, 'context.txt': context(game, [`install ${failed.source} stopped: ${failed.error}`, ...extra])}, install: true}
+        : {logs: null, missing: 'The app’s log is missing, so there’s nothing to send.'};
+    }
+    if (!played.logs['mod.log']) return {logs: null, missing: `${mod.name} has written no log here, so there’s nothing to send. Play it once first, or tell ${mod.by} on its own page.`};
+    const kernel = info && kernelCrash([info.id]);
+    return {logs: {...played.logs, ...(kernel ? {'kernel.txt': kernel} : {}), 'context.txt': context(game, extra)}};
+  }
   if (!info && failed) {
     const app = withoutMetaAccount(tail('/data/ghostvr/app.log', 64 * 1024) || '');
     if (!app) return {logs: null, missing: 'The app’s log is missing, so there’s nothing to send.'};
@@ -669,7 +683,7 @@ export function collectLogs(game, failed) {
   if (game.t === 'psvr') {
     const agent = agentRun(info.id);
     if (!agent) return {logs: null, missing: 'Play it once with TGOVR running first: the report sends TGOVR’s log of that run.'};
-    const logs = {'agent.log': agent, 'context.txt': context(game, [`title ${info.id}`, tgovrLine()])};
+    const logs = {'agent.log': agent, ...played.logs, 'context.txt': context(game, [`title ${info.id}`, tgovrLine(), ...played.lines])};
     const kernel = kernelCrash([info.id]);
     if (kernel) logs['kernel.txt'] = kernel;
     const eboot = tail(`${EBOOTS}/${info.id}.txt`, 4096);
@@ -699,16 +713,16 @@ export function collectLogs(game, failed) {
   // write its own end, and gv-tool keeps only crash blocks still in the 128 KB buffer when the app next starts.
   const ends = tail(`${ENDS}/${tile}.txt`, 16 * 1024);
   if (ends) logs['ends.txt'] = ends;
+  Object.assign(logs, played.logs);
   logs['context.txt'] = context(game, [`tile ${tile}`, `method ${iniValue(entry, 'method')}`, `runtime ${iniValue(entry, 'runtime')}`,
     ...freeSpace(iniValue(entry, 'dir')),
     `runtime release ${tail(`/data/ghostvr/runtime/${iniValue(entry, 'runtime')}/.ghostvr-runtime`, 256) || 'dev'}`,
-    ...(ended ? [`ended ${ended.text}`] : [])]);
+    ...(ended ? [`ended ${ended.text}`] : []), ...played.lines]);
   // Venture prints its log on the session's output too, and a game can print who plays it
   if (iniValue(entry, 'method') === 'quest') for (const name of Object.keys(logs)) logs[name] = withoutMetaAccount(logs[name]);
   return {logs};
 }
 
-/** Sends the report; resolves with its number on the list. */
 /** What each log a report can carry holds, for the send screen (Leonard, 11-06: say what app.log has, let
  * players leave logs out). context.txt always goes: the report means nothing without it. */
 export const LOG_ABOUT = {
@@ -749,6 +763,8 @@ export const LOG_ABOUT = {
   'reframework.log': 'REFramework’s log (RE Engine games).',
   'reframework-vr.txt': 'REFramework’s VR and error lines from its whole log (RE Engine games).',
   'uevr.log': 'UEVR’s log (Unreal games).',
+  'mod.log': 'The mod’s own log of its last run.',
+  'mod-setup.log': 'The mod’s own log of its one-time step.',
   'ue4ss.log': 'UE4SS’s log (Unreal games with a mod it loads).',
   'unity.txt': 'A Unity game’s plugin files, the VR systems it lists and its data files’ Unity versions (Unity games).',
   'unreal.log': 'The game’s own Unreal log.',
@@ -786,9 +802,12 @@ export function reportBody(head, logs) {
   return body;
 }
 
-export async function sendReport(game, problem, logs) {
+/** Sends the report; resolves with its number on the list. `mods` are the community mods it was played with; `share` is the
+ * player's yes to the mod's maker getting the mod's own log. */
+export async function sendReport(game, problem, logs, {mods = [], share = false} = {}) {
+  const fw = /^\d{1,2}\.\d{2}/.exec(consoleFirmware() || '')?.[0];
   const body = reportBody({key: game.k, name: game.n, type: game.t, problem, console: consoleId(), app: APP_VERSION,
-    fixes: fixesVersion()}, logs);
+    fixes: fixesVersion(), ...(fw ? {fw} : {}), ...(mods.length ? {mod: mods.join(',')} : {}), ...(share ? {share} : {})}, logs);
   const response = await Http.request(`${SERVER}/report`, {method: 'POST', body, maxBytes: 64 * 1024,
     headers: {'Content-Type': 'application/json'}});
   let reply = {};

@@ -33,6 +33,8 @@ const ZIPS = {
   'Racer-Win64-Shipping.zip': {'config.txt': 'racer', 'scripts/cockpit.lua': 'lua'},
   'Nested-Win64-Shipping.zip': {'Nested-Win64-Shipping/cameras.txt': 'nested'},
   'NotAProfile.zip': {'readme.md': 'hello'},
+  // a maker's own profile and its next version, with a file from someone else's release
+  'Maker-1.zip': {'config.txt': 'VR_A=1', 'scripts/one.lua': '1'}, 'Maker-2.zip': {'config.txt': 'VR_A=2', 'scripts/two.lua': '2'}, 'Extra.zip': {'pack/scripts/extra.lua': 'x', 'pack/readme.md': 'r', 'other.txt': 'o'},
   'uevr-loader.zip': {'version.dll': 'loader'},
   // Ace Combat 7 (12-16): the files of keton's profile, strayer's fixes and Kosnag's mod as their releases hold them
   'Ace7Game.zip': {'config.txt': 'VR_2DScreenMode=false\nVR_LoadBlueprintCode=false\n', 'cameras.txt': 'c', 'ace_combat_plugin.ini': 'i', 'imgui.ini': 'i', 'plugins/ace_combat_plugin.dll': 'keton'},
@@ -105,7 +107,7 @@ writeFileSync(join(stubs, 'entry.mjs'), 'export const gameData = () => ({});');
 writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false}), ownsApp = () => true, verifiedOwned = async () => globalThis.__gvOwned ?? null;');
 writeFileSync(join(stubs, 'mods.mjs'), text(join(source, 'mods.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;').replace("import {DATA_DIR} from './state.js';", "const DATA_DIR = '/data/ghostvr';").replace("import RECIPES from './modrecipes.json';", 'const RECIPES = {};'));
 // The real uevr.js, with its JSON as the test's (the app's bundler resolves the bare import).
-writeFileSync(join(stubs, 'uevr.mjs'), text(join(source, 'uevr.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;').replace("import {DATA_DIR} from './state.js';", "const DATA_DIR = '/data/ghostvr';")
+writeFileSync(join(stubs, 'uevr.mjs'), text(join(source, 'uevr.js')).replace("import {feedFix, liveFix} from './fixes.js';", 'const feedFix = (name, key) => globalThis.__gvFeed?.[key], liveFix = () => undefined;').replace("import {DATA_DIR} from './state.js';", "const DATA_DIR = '/data/ghostvr';")
   .replace("import PACKS from './uevrpacks.json';", `const PACKS = ${JSON.stringify(PACKS)};`));
 writeFileSync(join(stubs, 'install.mjs'), text(join(source, 'install.js'))
   .replace("'@ps5-react/core'", `'${url('core.mjs')}'`)
@@ -383,7 +385,7 @@ expect('user_script.txt made where no profile has one', text(join(home, 'uevr-pr
 const {withTopSettings, withoutTopSettings, UEVR_TOP_SETTINGS} = await import(url('uevr.mjs'));
 // live fixes against the app's own data: a copy from before a setup doesn't hide it, a newer one is taken
 {
-  writeFileSync(join(stubs, 'uevr-live.mjs'), text(join(source, 'uevr.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = (name, key) => globalThis.__gvLive[key];')
+  writeFileSync(join(stubs, 'uevr-live.mjs'), text(join(source, 'uevr.js')).replace("import {feedFix, liveFix} from './fixes.js';", 'const feedFix = () => undefined, liveFix = (name, key) => globalThis.__gvLive[key];')
     .replace("import {DATA_DIR} from './state.js';", "const DATA_DIR = '/data/ghostvr';").replace("import PACKS from './uevrpacks.json';", `const PACKS = ${JSON.stringify(PACKS)};`));
   const {uevrPack} = await import(url('uevr-live.mjs'));
   const ac7 = PACKS['steam:502500'];
@@ -395,6 +397,41 @@ const {withTopSettings, withoutTopSettings, UEVR_TOP_SETTINGS} = await import(ur
   expect('live fixes: a later setup reaches players without an app update', uevrPack({k: 'steam:502500'}) === newer);
   globalThis.__gvLive = {};
   expect('no live fixes: the app\'s data', uevrPack({k: 'steam:502500'}).rev === ac7.rev && uevrPack({k: 'steam:98'}) === null);
+}
+// A maker's own profile from the community list (1.1): a version, extra files, its next release, and the app's own again
+{
+  const synced = [];
+  globalThis.__gvSync = async (tile, record, last) => { synced.push({rev: record.uevr?.rev, last}); };
+  const pack = (n, extra) => ({profile: {repo: 'maker/racer', tag: `v${n}`, asset: `Maker-${n}.zip`, sha256: String(n).repeat(64)}, parts: [{repo: 'other/extra', tag: 'v1', asset: '^Extra\\.zip$', sha256: 'e'.repeat(64), ...extra}]});
+  const go = async source_ => { const job = await install('feed', source_); return {rec: job.record, dir: join(job.home, 'uevr-profile')}; };
+  globalThis.__gvFeed = {'steam:feed': pack(1, {from: 'pack', files: ['scripts']})};
+  let {rec, dir} = await go('folder');
+  expect('a maker’s profile and its extra file from a folder of a zip', text(join(dir, 'scripts/one.lua')) === '1' && text(join(dir, 'scripts/extra.lua')) === 'x' && !existsSync(join(dir, 'pack')) && !existsSync(join(dir, 'readme.md')));
+  expect('the record has its version and files, the folder says whose it is', rec.uevr.rev && rec.uevr.files.includes('scripts/one.lua') && rec.uevr.files.includes('config.txt') && text(join(dir, '.ghostvr-profile')) === 'maker/racer\n');
+  const first = rec.uevr.rev;
+  globalThis.__gvFeed = {'steam:feed': pack(2, {from: 'pack', files: ['scripts']})};
+  ({rec, dir} = await go('vr'));
+  expect('its next release goes in, with what the last one said kept for the player’s copy', rec.uevr.rev !== first && text(join(dir, 'config.txt')) === 'VR_A=2' && !existsSync(join(dir, 'scripts/one.lua'))
+    && synced.at(-1).last.config === 'VR_A=1' && synced.at(-1).last.files.includes('scripts/one.lua'));
+  const second = rec.uevr.rev;
+  globalThis.__gvNoRelease = ['maker/racer'];
+  globalThis.__gvFeed = {'steam:feed': {...pack(1), parts: []}};
+  ({rec, dir} = await go('vr'));
+  expect('one that doesn’t download leaves the last one in, and it’s offered again', rec.uevr.rev === second && rec.uevr.missing.join() === 'maker/racer' && text(join(dir, 'config.txt')) === 'VR_A=2');
+  globalThis.__gvNoRelease = null;
+  globalThis.__gvFeed = null;
+  PACKS['steam:feed'] = null;
+  ({rec, dir} = await go('vr'));
+  expect('back to the app’s own way: no version, and nothing of the maker’s left', !rec.uevr && rec.mod === undefined && !existsSync(join(dir, '.ghostvr-profile')) && !existsSync(join(dir, 'scripts')));
+  globalThis.__gvSync = null;
+}
+{
+  const {nextConfig} = await import(url('uevr.mjs'));
+  const mine = 'Frontend_RequestedRuntime=openxr_loader.dll\nVR_AimMethod=2\nVR_WorldScale=1.000000\nVR_SnapTurn=true\nVR_DecoupledPitch=false\nVR_CameraUpOffset=5.000000\n';
+  const next = nextConfig(mine, 'VR_AimMethod=1\nVR_WorldScale=1.0\nVR_CameraUpOffset=5\n', 'VR_AimMethod=3\nVR_WorldScale=1.2\nVR_DecoupledPitch=true\nVR_SnapTurn=false\n');
+  expect('an update: the player’s aim and snap turn stay, what they never set follows, an option the maker dropped goes to UEVR’s own',
+    next === 'Frontend_RequestedRuntime=openxr_loader.dll\nVR_AimMethod=2\nVR_WorldScale=1.2\nVR_SnapTurn=true\nVR_DecoupledPitch=true\nVR_CameraUpOffset=0\n');
+  expect('nothing new, nothing written; what’s kept is left alone', nextConfig(mine, 'VR_WorldScale=1', 'VR_WorldScale=1') === mine && nextConfig(mine, 'VR_WorldScale=1', 'VR_WorldScale=2', ['VR_WorldScale']) === mine);
 }
 const theirs = 'r.SomeProfileFix 1\n';
 const merged = withTopSettings(theirs);

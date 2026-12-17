@@ -17,10 +17,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SHA = 'a' * 40
-FILES = {'gamedata': {'steam:1': {'exe': 'a.exe'}}, 'modrecipes': {'steam:1465360': {'game': 'SnowRunner'}}, 'uevrpacks': {}}
+VIVR = {'game': 'GTA VI', 'mod': 'VIVR', 'by': 'thenayr', 'repo': 'thenayr/vivr', 'page': 'https://github.com/thenayr/vivr'}
+FILES = {'gamedata': {'steam:1': {'exe': 'a.exe'}}, 'modrecipes': {'steam:1465360': {'game': 'SnowRunner', 'mod': 'SnowRunner VR', 'by': 'Timguin-87'}},
+         'uevrpacks': {}, 'payloadmods': {'ps5:PPSA38500': VIVR}, 'titlemods': {}, 'modabout': {'vivr': {'summary': 'In stereo'}}}
 MAIN = {'sha': SHA, 'files': FILES}   # what main holds now; the test moves it
-CATALOG = {'games': [{'k': 'steam:2', 'n': 'Racer', 't': 'uevr', 'a': '', 'i': {'steam': 2}}]}
-STEAM_ITEMS = {'response': {'store_items': [{'appid': 2, 'success': 1, 'assets': {'library_hero': 'abc123/library_hero.jpg'}}]}}
+CATALOG = {'games': [{'k': 'steam:2', 'n': 'Racer', 't': 'uevr', 'a': '', 'i': {'steam': 2}},
+                     {'k': 'steam:3', 'n': 'Flyer', 't': 'openvr', 's': 'untested', 'p': 50, 'a': '', 'i': {'steam': 3}},
+                     {'k': 'ps4:noid-held', 'n': 'Held Back', 't': 'psvr', 's': 'parked', 'w': 'noid', 'a': ''},
+                     {'k': 'ps5:PPSA00001', 'n': 'Native', 't': 'ps5vr', 's': 'works', 'p': 900, 'a': 'ap/n/cover.png|ap/n/hero.jpg',
+                      'v': [{'k': 'ps4:CUSA00002', 'n': 'Native', 't': 'psvr', 's': 'untested', 'a': '=ps5:PPSA00001'}]}]}
+# Steam's store API: app 2 has only a hero, app 3 its own capsule name
+STEAM_ASSETS = {2: {'library_hero': 'abc123/library_hero.jpg'}, 3: {'library_capsule': 'cap3/library_capsule.jpg', 'header': 'header.jpg'}}
 OWNER_TOKEN = 'owner-token'
 AS_OWNER = {'Authorization': f'token {OWNER_TOKEN}'}
 RELEASED = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 10))
@@ -41,8 +48,10 @@ class Forgejo(BaseHTTPRequestHandler):
             body = {'commit': {'id': sha}}
         elif self.path == f'/theghostonline/Ghost-VR/raw/commit/{sha}/app/ghost-vr/src/catalog/catalog.json':
             body = CATALOG
-        elif self.path.startswith('/steam/?input_json='):   # Steam's store API, asked for app 2
-            body = STEAM_ITEMS if [{'appid': 2}] == json.loads(urllib.parse.unquote(self.path.split('=', 1)[1]))['ids'] else {}
+        elif self.path.startswith('/steam/?input_json='):   # Steam's store API
+            ids = [item['appid'] for item in json.loads(urllib.parse.unquote(self.path.split('=', 1)[1]))['ids']]
+            body = {'response': {'store_items': [{'appid': appid, 'success': 1, 'assets': STEAM_ASSETS[appid]}
+                                                 for appid in ids if appid in STEAM_ASSETS]}}
         elif self.path == '/api/v1/repos/theghostonline/Ghost-VR/releases?limit=50':
             body = [{'tag_name': 'v0.9.4-beta', 'published_at': RELEASED, 'prerelease': True, 'draft': False},
                     {'tag_name': 'v0.9.5-beta', 'published_at': None, 'prerelease': True, 'draft': True}]
@@ -129,6 +138,48 @@ def until(test, seconds=5):
     return False
 
 
+def makers(base, expect):
+    """What makers and players send for the community mods (gvr_desk.py), through the real server."""
+    who = {'X-Forwarded-For': '203.0.113.20'}
+    expect('the page to send a mod in', '<form' in call(f'{base}/mods/submit?repo=%22%3E%3Cscript%3E')[1] and '"><script>' not in call(f'{base}/mods/submit?repo=%22%3E%3Cscript%3E')[1])
+    code, body = call(f'{base}/v1/mods/submit', b'{"repo": "my mod"}', headers=who)
+    expect('what isn\'t a repository is said', code == 422 and 'github.com/you/your-mod' in json.loads(body)['error'])
+    code, body = call(f'{base}/v1/mods/submit', b'{"repo": "https://github.com/nobody/nothing-here"}', headers=who)
+    expect('a repository is put in line', code == 200 and json.loads(body)['state'] == 'checking')
+    said = lambda: json.loads(call(f'{base}/v1/mods/submit?repo=nobody/nothing-here')[1])
+    expect('and how it stands can be asked', until(lambda: said()['state'] == 'problems') and 'no public repository' in said()['problems'][0] and json.loads(call(f'{base}/v1/mods/submit?repo=a/b')[1])['state'] == 'unknown')
+    expect('an unsigned press isn\'t from Discord', call(f'{base}/v1/discord', b'{"type": 1}')[0] == 401 and call(f'{base}/v1/discord')[0] == 405)
+    console = '1' * 32
+    code, body = call(f'{base}/v1/link?console={console}', b'', headers=who)
+    expect('a console gets a code to link with', code == 200 and re.fullmatch('[A-Z2-9]{6}', json.loads(body)['code']) and json.loads(call(f'{base}/v1/link?console={console}')[1])['name'] == '' and call(f'{base}/v1/link?console=x')[0] == 400)
+    fix = {'key': 'steam:2', 'console': console, 'set': {'args': '-vr'}, 'words': 'Starts in VR', 'app': '1.1.0', 'fw': '13.60'}
+    expect('a player\'s fix is taken, a made-up setting isn\'t', call(f'{base}/v1/mods/fix', json.dumps(fix).encode(), headers=who)[0] == 200
+           and call(f'{base}/v1/mods/fix?id=fix-steam-2-1&console={console}')[0] == 200 and call(f'{base}/v1/mods/fix?id=fix-steam-2-1&console={"2" * 32}')[0] == 404
+           and call(f'{base}/v1/mods/fix?id=fix-steam-2-1&console={"2" * 32}', method='DELETE')[0] == 404 and call(f'{base}/v1/mods/fix?id=fix-steam-2-1&console={console}', method='DELETE')[0] == 200
+           and call(f'{base}/v1/mods/fix', json.dumps({**fix, 'set': {'env': 'X=1'}}).encode(), headers=who)[0] == 422 and call(f'{base}/v1/mods/fix', json.dumps({**fix, 'console': ''}).encode(), headers=who)[0] == 400)
+    call(f'{base}/v1/works?key=ps5:PPSA38500&console={console}&name=GTA&type=ps5vr&app=1.1.0&mod=vivr&fw=13.60', b'', headers=who)
+    spec = importlib.util.spec_from_file_location('compat_server', ROOT / 'tools/compat_server.py')
+    own = importlib.util.module_from_spec(spec); spec.loader.exec_module(own)
+    store = own.Store(tempfile.mkdtemp(prefix='gvr-store-'))
+    for n, fw in enumerate(('13.60', '13.60', '9.00')):
+        store.add_mod_works('vivr', str(n) * 32, fw)
+    expect('a mod and a fix on it count each, what isn\'t an id doesn\'t', own.mod_ids('vivr,fix-gta-1,vivr,../x') == ['vivr', 'fix-gta-1'] and own.mod_ids(None) == [])
+    store.db.execute("INSERT INTO reports (key, mod, fw, console, added, hidden) VALUES ('k', 'vivr,fix-gta-1', '13.60', ?, ?, 0), ('k', 'vivr', '10.01', 'z', 5, 0), ('k', '', '10.01', 'z', 5, 0)", (own._hash('1' * 32), int(time.time()) + 9))
+    expect('what players say of a mod, by firmware, each console\'s newest word once', store.mod_results() == {'fix-gta-1': [{'fw': '13.60', 'works': 0, 'fails': 1}], 'vivr': [{'fw': '13.60', 'works': 1, 'fails': 1}, {'fw': '10.01', 'works': 0, 'fails': 1}, {'fw': '9.00', 'works': 1, 'fails': 0}]})
+    expect('a Works with a mod counts for the mod', call(f'{base}/v1/works?key=ps5:PPSA38500&console={"2" * 32}&mod=../x&fw=13.60', b'', headers=who)[0] == 200)
+    report = {'key': 'ps5:PPSA38500', 'name': 'GTA', 'type': 'ps5vr', 'problem': 'crash', 'console': console, 'app': '1.1.0', 'fw': '13.60', 'mod': 'vivr', 'share': True,
+              'logs': {'mod.log': 'resident up\nSECRET-LINE from 10.0.0.7', 'note.txt': 'It crashes in the first mission'}}
+    code, body = call(f'{base}/v1/report', json.dumps(report).encode(), headers=who)
+    expect('a PS5 game\'s report is taken when a mod ran in it', code == 200)
+    expect('without a mod, or without its log, it isn\'t', all(call(f'{base}/v1/report', json.dumps(one).encode(), headers=who)[0] == 422 for one in ({**report, 'mod': ''}, {**report, 'logs': {'note.txt': 'It crashes in the first mission'}})))
+    rid = json.loads(body)['id']
+    expect('its log is the owner\'s to read', call(f'{base}/v1/reports/{rid}/mod.log')[0] == 403 and 'x.x.x.x' in call(f'{base}/v1/reports/{rid}/mod.log', headers=AS_OWNER)[1])
+    pages = ['/', '/mods', '/mods/vivr', '/mods/submit', '/v1/mods.json', '/v1/reports.json', '/v1/works.json', '/v1/confirm.json', '/v1/games.json', '/v1/mods/submit?repo=thenayr/vivr',
+             '/mods/vivr/mod.log', f'/mods/art/{rid}.json.gz', '/mods/art/../../logs/1.json.gz', '/mods/art/..%2f..%2flogs%2f1.json.gz', '/v1/mods/vivr/logs']
+    expect('no other page or address says a word of it', not any('SECRET-LINE' in call(base + path, raw=True)[1].decode('utf-8', 'replace') or console in call(base + path, raw=True)[1].decode('utf-8', 'replace') for path in pages))
+    call(f'{base}/v1/reports/{rid}?console={console}', method='DELETE')
+
+
 def main():
     fake = ThreadingHTTPServer(('127.0.0.1', 0), Forgejo)
     threading.Thread(target=fake.serve_forever, daemon=True).start()
@@ -142,7 +193,9 @@ def main():
                                '--fixes-repo', f'http://127.0.0.1:{fake.server_port}/theghostonline/Ghost-VR',
                                '--discord', str(conf), '--discord-api', f'http://127.0.0.1:{discord.server_port}/api',
                                '--showcase-every', '0.1', '--fixes-every', '0.2', '--disk-floor', '0', '--forgejo', f'127.0.0.1:{fake.server_port}',
-                               '--steam-api', f'http://127.0.0.1:{fake.server_port}/steam/'],
+                               '--steam-api', f'http://127.0.0.1:{fake.server_port}/steam/', '--no-art-check',
+                               '--github-api', f'http://127.0.0.1:{fake.server_port}/none', '--github-git', f'http://127.0.0.1:{fake.server_port}/none',
+                               '--github-raw', f'http://127.0.0.1:{fake.server_port}/none', '--desk-every', '0.2'],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     base = f'http://127.0.0.1:{port}/gvr'
     failed = 0
@@ -160,6 +213,10 @@ def main():
                 pass
             time.sleep(0.1)
         fixes = json.loads(call(f'{base}/v1/fixes.json')[1])
+        mods = json.load(urllib.request.urlopen(f'{base}/v1/mods.json'))
+        expect('the community mods\' file is served', mods['schema'] == 1 and len(mods['version']) == 12 and mods['mods'] == {} and mods['makers']['thenayr']['name'] == 'thenayr')
+        page = urllib.request.urlopen(f'{base}/mods/vivr').read().decode()
+        expect('and a page for each mod', 'In stereo' in page and 'GTA VI' in page)
         expect('fixes built from main with its commit', fixes['version'] == SHA[:12] and fixes['modrecipes'] == FILES['modrecipes'])
         report = {'key': 'steam:1465360', 'name': 'SnowRunner', 'type': 'mod', 'problem': 'start', 'console': 'c' * 32,
                   'app': '0.9.0', 'fixes': SHA[:12], 'logs': {'session.log': 'tile entry: FAKE79010\nfrom 192.168.0.5'}}
@@ -189,6 +246,8 @@ def main():
         expect('its sender deletes it', call(f'{base}/v1/reports/{json.loads(body).get("id")}?console={"c" * 32}', method='DELETE')[0] == 200)
         quest['logs'] = {'venture.log': 'NoClassDefFoundError'}
         expect('a Quest report without its run is not', call(f'{base}/v1/report', json.dumps(quest).encode(), headers=player)[0] not in (200, 429))
+        every_game(base, expect)
+        makers(base, expect)
         # the sender deletes its own report; another console can't, and the logs go with it
         mine = json.loads(call(f'{base}/v1/report', json.dumps({**report, 'key': 'steam:9', 'name': 'Mine'}).encode())[1])['id']
         expect('another console can\'t delete it', call(f'{base}/v1/reports/{mine}?console={"d" * 32}', method='DELETE')[0] == 404)
@@ -215,6 +274,8 @@ def main():
         previews(base, data, expect)
         eboots(base, data, expect)
         floor(expect)
+        art_checks(expect)
+        fixes_checks(expect, fake.server_port)
         cloud(expect, fake.server_port)
     finally:
         server.terminate()
@@ -384,7 +445,8 @@ def cloud(expect, forgejo_port):
         port = 18792
         server = subprocess.Popen([sys.executable, '-I', str(ROOT / 'tools/compat_server.py'), '--data', str(folder),
                                    '--port', str(port), '--cloud', str(remote), '--rclone', rclone, '--ffmpeg', '',
-                                   '--disk-floor', '0', '--fixes-every', '60', '--forgejo', f'127.0.0.1:{forgejo_port}',
+                                   '--disk-floor', '0', '--fixes-every', '60', '--forgejo', f'127.0.0.1:{forgejo_port}', '--no-art-check',
+                                   '--github-api', f'http://127.0.0.1:{forgejo_port}/none',
                                    '--fixes-repo', f'http://127.0.0.1:{forgejo_port}/theghostonline/Ghost-VR'],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         base = f'http://127.0.0.1:{port}/gvr'
@@ -419,6 +481,88 @@ def cloud(expect, forgejo_port):
         shutil.rmtree(remote, ignore_errors=True)
 
 
+def every_game(base, expect):
+    """User 12-01: every game the app lists is on the page, a works one labelled Community tested. The games players
+    sent something on are in the page; games.json has every game and version of the catalog with its pictures and the
+    app's status, a Steam game's by the names Steam's store API gives."""
+    page = call(f'{base}/')[1]
+    games = json.loads(call(f'{base}/v1/games.json')[1])
+    keys = {g['k'] for head in CATALOG['games'] for g in [head] + head.get('v', [])}
+    expect('games.json lists every game and version the app has', {g[0] for g in games['games']} == keys)
+    flyer = next(g for g in games['games'] if g[0] == 'steam:3')
+    expect('a Steam game\'s cover by the name Steam gives', until(lambda: next(
+        g for g in json.loads(call(f'{base}/v1/games.json')[1])['games'] if g[0] == 'steam:3')[6] == 's3/cap3/library_capsule.jpg'))
+    expect('its status is the app\'s', flyer[3] == 'untested' and flyer[4] == 50)
+    tracked = {r['key'] for r in json.loads(call(f'{base}/v1/reports.json')[1])['reports']}
+    tracked |= set(json.loads(call(f'{base}/v1/works.json')[1])['games'])
+    listed = int(re.search(r'<b>([\d,]+)</b><span>games listed', page)[1].replace(',', ''))
+    expect('every game is counted, players\' and the catalog\'s', listed == len(keys | tracked))
+    native = row(page, 'Native')
+    expect('a game the app says works is Community tested', '<span class="pill ok">Community tested</span>' in native)
+    expect('no game says just Works', '<span class="pill ok">Works</span>' not in page)
+    held = row(page, 'Held Back')
+    expect('a game the app holds back says so and why', 'On hold' in held and 'Not in the PlayStation title list' in held)
+    expect('the page asks for the games list by its version', f'/gvr/v1/games.json?v={games["version"]}' in page)
+    expect('the PS4 version is its own card with its PS5 version\'s art',
+           'image.api.playstation.com/vulcan/ap/n/cover.png' in row(page, 'Native').replace('&amp;', '&') or
+           any(g[0] == 'ps4:CUSA00002' and g[6] == 'pap/n/cover.png' for g in games['games']))
+
+
+def fixes_checks(expect, forgejo_port):
+    """A server that starts to serve more of the recipe files: they come in without a new commit, and what they always
+    said isn't taken for a fix that just went in."""
+    spec = importlib.util.spec_from_file_location('compat_server', ROOT / 'tools/compat_server.py')
+    cs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cs)
+    folder = Path(tempfile.mkdtemp(prefix='gvr-fixes-'))
+    try:
+        (folder / 'fixes.json').write_text(json.dumps({'schema': 1, 'version': SHA[:12], 'commit': SHA, 'gamedata': FILES['gamedata'],
+                                                       'modrecipes': {}, 'uevrpacks': {}}))
+        fixes = cs.Fixes(folder, f'http://127.0.0.1:{forgejo_port}/theghostonline/Ghost-VR')
+        expect('payload mods join the fixes on the same commit', fixes.refresh() and fixes.get()['payloadmods'] == FILES['payloadmods'])
+        expect('a file served for the first time isn\'t a fix', list(fixes.changed()) == ['steam:1465360'])
+        expect('what the pages say is kept apart from the fixes', fixes.extra()['modabout'] == FILES['modabout'] and 'modabout' not in fixes.get()
+               and cs.Fixes(folder, 'http://x/a/b').extra() == fixes.extra())
+        expect('the same commit isn\'t built twice', fixes.refresh() is False)
+    finally:
+        shutil.rmtree(folder)
+
+
+def art_checks(expect):
+    """A picture that is gone is passed over for the game's next one (a Steam capsule for its header), the games
+    list's version moves with it, and art found by hand (gvr_art.json) is used as it says."""
+    spec = importlib.util.spec_from_file_location('compat_server', ROOT / 'tools/compat_server.py')
+    cs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cs)
+    folder = Path(tempfile.mkdtemp(prefix='gvr-art-'))
+    try:
+        class NoFixes:
+            def get(self):
+                return {}
+        art = cs.Art(folder, 'http://127.0.0.1:1/x', NoFixes(), check=False, by_hand=folder / 'none.json')
+        art.games = {'steam:5': ['openvr', '', 5, '', '']}
+        art.list = [['steam:5', 'Five', 'openvr', 'untested', 0, '']]
+        art.steam = {'5': ['cap/library_capsule.jpg', 'hero/library_hero.jpg', 'header.jpg', int(time.time())]}
+        expect('a Steam game shows Steam\'s capsule and hero', art.of('steam:5')['cover_raw'] == cs.STEAM + '5/cap/library_capsule.jpg'
+               and art.of('steam:5')['wide_raw'] == cs.STEAM + '5/hero/library_hero.jpg')
+        before = art.version()
+        gone = {cs.STEAM + '5/cap/library_capsule.jpg'}
+        art.fetch_status = lambda url: 404 if url in gone else 200
+        checked = art.check_pictures(now=time.time() + 1)
+        pics = art.of('steam:5')
+        expect('a gone capsule is passed over for the header', checked == 3 and pics['cover_raw'] == cs.STEAM + '5/header.jpg'
+               and pics['shape'] == 'wide' and pics['wide_raw'] == cs.STEAM + '5/hero/library_hero.jpg')
+        expect('the games list moves on with it', art.version() != before and json.loads(art.listing()[1])['games'][0][6] == 's5/header.jpg')
+        expect('each picture is fetched once a month', art.check_pictures(now=time.time() + 2) == 0)
+        (folder / 'by-hand.json').write_text(json.dumps({'games': {'steam:5': ['https://example.org/five.png', 'square', '']}}))
+        hand = cs.Art(folder, 'http://127.0.0.1:1/x', NoFixes(), check=False, by_hand=folder / 'by-hand.json')
+        hand.games, hand.list = art.games, art.list
+        expect('art found by hand is used as it says', hand.of('steam:5') and hand.of('steam:5')['cover_raw'] == 'https://example.org/five.png'
+               and hand.of('steam:5')['shape'] == 'square' and hand.of('steam:5')['wide'] is None)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def row(page, name):
     m = re.search(rf'<article [^>]*data-name="{re.escape(name.lower())}"[^>]*>.*?</article>', page, re.S)
     return m.group(0) if m else ''
@@ -447,7 +591,7 @@ def confirmed(base, data, cli, expect):
     page = call(f'{base}/')[1]
     racer = row(page, 'Racer')
     expect('the same console pressing again on the fixed release confirms it',
-           'Try it again' not in racer and '<span class="pill ok">Works</span>' in racer and 'Fixed in 0.9.4</small>' in racer
+           'Try it again' not in racer and '<span class="pill ok">Community tested</span>' in racer and 'Fixed in 0.9.4</small>' in racer
            and 'Works now (fixed in 0.9.4)' in racer and counts(page, 'fixed, try again') == before)
     expect('a press again is no new player', json.loads(call(f'{base}/v1/works.json')[1])['games'].get('steam:2') == 1)
     expect('confirmed: the app stops asking', 'steam:2' not in json.loads(call(f'{base}/v1/confirm.json')[1])['games'])

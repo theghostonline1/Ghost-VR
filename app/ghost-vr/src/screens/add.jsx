@@ -11,6 +11,7 @@ import {memo, useCallback, useEffect, useMemo, useState} from 'react';
 import {View, Text, FocusScope, ScrollView, FileSystem} from '@ps5-react/core';
 import {Button, COLOR, Icon, Spinner, px} from '../ui/kit.jsx';
 import {TypeBadge} from '../ui/badges.jsx';
+import {QrCode} from '../ui/qr.jsx';
 import {useNav} from '../ui/nav.jsx';
 import {gameByKey} from '../catalog/index.js';
 import {typeOf} from '../theme.js';
@@ -26,37 +27,6 @@ import {LAUNCH_FILE, readLaunchFile} from '../data/launchfile.js';
 const LEFT = 56;
 
 // --- Steam ------------------------------------------------------------------------------------
-
-const QR_BOX = 228;   // the code inside the white square, whose margin is its quiet zone
-
-/** The code as one row of runs per line: far fewer views than one per module. */
-const QrCode = memo(function QrCode({size, modules}) {
-  const cell = Math.floor(QR_BOX / size);
-  const rows = useMemo(() => {
-    const lines = [];
-    for (let y = 0; y < size; y++) {
-      const runs = [];
-      let start = 0;
-      for (let x = 1; x <= size; x++) {
-        if (x === size || modules[y * size + x] !== modules[y * size + start]) {
-          runs.push({dark: modules[y * size + start] === '1', cells: x - start});
-          start = x;
-        }
-      }
-      lines.push(runs);
-    }
-    return lines;
-  }, [size, modules]);
-  return (
-    <View>
-      {rows.map((runs, y) => (
-        <View key={y} className="flex-row" style={{height: cell}}>
-          {runs.map((run, x) => <View key={x} style={{width: run.cells * cell, height: cell, backgroundColor: run.dark ? '#000000' : '#ffffff'}} />)}
-        </View>
-      ))}
-    </View>
-  );
-});
 
 function SteamSignIn({game, onDone}) {
   const [code, setCode] = useState(null);

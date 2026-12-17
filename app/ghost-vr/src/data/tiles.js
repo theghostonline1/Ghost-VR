@@ -18,10 +18,11 @@ import {makeEntry, entryIni, paramJson, withSteamOnline, gameData, programHome, 
 import {tool} from './engine.js';
 import {extendedGame, scanFolder} from './detect.js';
 import {gameBySteam, gameByKey} from '../catalog/index.js';
-import {UEVR_BASE, UEVR_PROFILE, UEVR_WHOSE, uevrPack, withTopSettings, withoutTopSettings} from './uevr.js';
+import {UEVR_BASE, UEVR_PROFILE, UEVR_WHOSE, nextConfig, uevrPack, withTopSettings, withoutTopSettings} from './uevr.js';
 import {needSpace} from './drives.js';
 import {STREAM_ENV, streams, streamingGames} from './remote.js';
 import {pictureScale, withPictureScale} from './picture.js';
+import {handOffset, withHandOffset} from './handangle.js';
 import RELEASE from './runtimes.json';
 import {isOnline, sweepOnline} from './steamonline.js';
 import {lastRunEnd} from './reports.js';
@@ -215,7 +216,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '1.0.29-1';
+const FIX = '1.1.0-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 // The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
 // a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
@@ -491,13 +492,13 @@ export function uevrDpadOnce(title, record = readJson(`${GAMES}/${title}/game.js
   return true;
 }
 
-/** Brings the files UEVR reads for a tile up to the setup just laid beside its game (install.js, a pack with a
- * `rev`): the shell only fills in what is missing there. A profile of another mod is moved aside whole, so nothing
- * of the old one runs beside the new one; else the scripts and plugins are replaced and the player's settings stay.
- * 'new', 'updated' or null (no such setup, or not started yet). */
-export async function syncUevrProfile(title, record) {
-  const files = record?.uevr?.files;
-  const persistent = files ? uevrPersistentDir(title) : null;
+/** Brings the files UEVR reads for a tile up to the setup just laid beside its game (install.js): the shell only fills in
+ * what is missing there. Another mod's or another maker's profile is moved aside whole, so nothing of the old one runs
+ * beside the new one. The same one's next version (a pack with a `rev`) replaces the scripts and plugins, and the settings
+ * its player never changed; `last` is what the version before it said (install.js laidProfile).
+ * 'new', 'updated' or null (nothing to bring, or not started yet). */
+export async function syncUevrProfile(title, record, last = null) {
+  const persistent = record ? uevrPersistentDir(title) : null;
   const home = uevrHomes(record)[0];
   if (!persistent || home == null || !FileSystem.exists(persistent)) return null;
   const laid = `${record.dir}/${home ? `${home}/` : ''}${UEVR_PROFILE}`;
@@ -510,9 +511,23 @@ export async function syncUevrProfile(title, record) {
     note(`uevr: ${title} takes the profile of ${whose(laid)}, the earlier one is in ${aside}`);
     return 'new';
   }
-  for (const folder of new Set(files.filter(file => file.includes('/')).map(file => file.slice(0, file.indexOf('/'))))) {
-    await tool('copy', {from: `${laid}/${folder}`, to: `${persistent}/${folder}`});
+  const files = record.uevr?.files;
+  if (!files) return null;
+  // A script the new version no longer has would still run. Not after a failed download, when it's only missing here.
+  for (const file of record.uevr.missing?.length ? [] : last?.files || []) {
+    if (/^(scripts|plugins)\//.test(file) && !FileSystem.exists(`${laid}/${file}`) && FileSystem.exists(`${persistent}/${file}`)) FileSystem.remove(`${persistent}/${file}`);
   }
+  for (const folder of new Set(files.filter(file => file.includes('/')).map(file => file.slice(0, file.indexOf('/'))))) {
+    // data/ is where scripts keep what the player set in them
+    if (folder !== 'data') await tool('copy', {from: `${laid}/${folder}`, to: `${persistent}/${folder}`});
+  }
+  const config = textOf(`${persistent}/config.txt`), cameras = textOf(`${laid}/cameras.txt`);
+  if (last?.config && config) {
+    const fix = prefs.fixesUsed?.[record.key];   // a shared fix on top of the profile (sharefix.js), and the d-pad we set
+    const next = nextConfig(config, last.config, textOf(`${laid}/config.txt`), [UEVR_DPAD.split('=')[0], ...Object.keys((fix?.where === title && fix.set.uevr) || {})]);
+    if (next !== config) FileSystem.writeFile(`${persistent}/config.txt`, next, {sync: true});
+  }
+  if (last?.cameras && cameras && textOf(`${persistent}/cameras.txt`) === last.cameras) FileSystem.writeFile(`${persistent}/cameras.txt`, cameras, {sync: true});
   return 'updated';
 }
 
@@ -1391,6 +1406,13 @@ async function fetchRuntime(name, progress, probe) {
   note(`runtime ${name} ${version} installed`);
 }
 
+/** A new entry.ini with the picture size (picture.js) and the hand angle (handangle.js) the player set on the tile. */
+export function withPlayersOwn(text, title) {
+  const scale = pictureScale(title), angle = handOffset(title);
+  const sized = scale ? withPictureScale(text, scale) : text;
+  return angle === null ? sized : withHandOffset(sized, angle);
+}
+
 async function buildTile(game, record, title, progress) {
   const home = `${GAMES}/${title}`;
   const tile = `${HOMEBREW}/${title}`;
@@ -1402,15 +1424,14 @@ async function buildTile(game, record, title, progress) {
   const face = faceOf();
   const installed = record.tile ? await registration(title).catch(() => null) === 'ready' : false;
 
-  // Stream to headset (remote.js) and the picture size (picture.js) are the player's: a tile made again keeps them.
+  // Stream to headset (remote.js) is the player's: a tile made again keeps it, as it does their picture and hands.
   const streaming = streams(title);
-  const scale = pictureScale(title);
   // Steam online (steamonline.js) is the player's too: a tile made again keeps it.
   const entry = withSteamOnline(makeEntry(game, {...record, tile: title}, RUNTIMES), isOnline(game));
   if ((prefs.tvSound || streaming) && !entry.env.includes(TV_SOUND)) entry.env = [...entry.env, TV_SOUND];
   // First in [env]: the shell keeps at most 12 lines and drops the rest.
   if (streaming && !entry.env.includes(STREAM_ENV)) entry.env = [STREAM_ENV, ...entry.env];
-  const ini = scale ? withPictureScale(entryIni(entry), scale) : entryIni(entry);
+  const ini = withPlayersOwn(entryIni(entry), title);
   FileSystem.writeFile(`${home}/entry.ini`, ini, {sync: true});
   progress(0.1);
 

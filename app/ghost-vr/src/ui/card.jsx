@@ -118,7 +118,7 @@ export const GameCard = memo(function GameCard({game, width = CARD_W, height = C
 });
 
 /** The last box on a shelf: opens the whole list in the Library. */
-export const MoreCard = memo(function MoreCard({count, color, focusKey, onPress, width = CARD_W, height = CARD_H}) {
+export const MoreCard = memo(function MoreCard({count, noun = 'games', color, focusKey, onPress, width = CARD_W, height = CARD_H}) {
   const [focused, setFocused] = useState(false);
   return (
     <motion.View focusKey={focusKey} onPress={onPress} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
@@ -129,7 +129,7 @@ export const MoreCard = memo(function MoreCard({count, color, focusKey, onPress,
         <Icon name="chevron" size={24} color={inkOn(color)} />
       </View>
       <Text className="font-heavy text-[15px] text-snow">See all</Text>
-      <Text className="font-semi text-[13px] text-muted">{`${count} games`}</Text>
+      <Text className="font-semi text-[13px] text-muted">{`${count} ${noun}`}</Text>
     </motion.View>
   );
 });

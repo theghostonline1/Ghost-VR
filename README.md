@@ -16,10 +16,13 @@ and marked as working from the console.
 - **PC VR games:** Half-Life: Alyx, Beat Saber, Pistol Whip, The Lab, Google Earth VR and many more
   from Steam, a folder or a link. Each game gets its own Home tile with its cover and background.
 - **Flat PC games in VR:** UEVR games like Stray, and Resident Evil 7 and Resident Evil 2 through
-  REFramework. Flat2VR profiles and community VR mods install with the game.
-- **PS5 games with a VR mod:** Grand Theft Auto VI, with thenayr's [VIVR](https://github.com/thenayr/vivr).
-  Install VR on the game's page gets VIVR's newest release, sets it up in Payload Manager and keeps it up
-  to date. VIVR needs firmware 13.60 and the game's PPSA38500 copy.
+  REFramework.
+- **Community mods:** the Mods tab has them all, with their makers' names and links, and installs, updates
+  and removes them. [Add yours](https://theghostonline.dev/manual/ghost-vr/make-mods.html).
+- **PS5 games with a mod:** Grand Theft Auto VI, with thenayr's [VIVR](https://github.com/thenayr/vivr).
+  The mod's page gets VIVR's newest release, sets it up in Payload Manager and keeps it up to date. VIVR
+  needs firmware 13.60 and the game's PPSA38500 copy. Mods that change a PS5 game's own files go over
+  your copy of it and come off again.
 - **Quest games:** the whole Meta Quest store is in the library, played through Venture, the Quest
   emulator, from your own APK and OBB files or your Meta account.
 - **Streaming to a Quest:** PC VR games play on a Meta Quest over your home network instead of PS VR2,
@@ -39,7 +42,7 @@ Can't run:
 - Easy Anti-Cheat games. They're marked in the library and never run.
 - Oculus Store games, and Viveport games that use Viveport's licence check. Viveport games without it
   run like any PC game.
-- 32-bit games and Windows Vulkan games.
+- Windows Vulkan games.
 
 If a game is cracked, the crack may be why it doesn't work. A legit copy may work.
 
@@ -49,7 +52,7 @@ If a game is cracked, the crack may be why it doesn't work. A legit copy may wor
   ShadowMount+ (it installs the app and each PC game's Home tile)
 - PS VR2 and its Sense controllers, set up
 - Firmware: made on **13.60**. PS4 games are set up for 13.60, 13.42, 13.40, 13.20, 13.00, 12.70, 12.60,
-  12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 11.00, 10.60, 10.20, 10.01, 9.60, 9.40, 9.05, 9.00, 8.60, 8.40, 7.61,
+  12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 11.00, 10.60, 10.40, 10.20, 10.01, 9.60, 9.40, 9.20, 9.05, 9.00, 8.60, 8.40, 7.61,
   7.40, 7.20 and 5.50. Players run PC games on 9.00 and up.
 - For PC games, the game itself: from your Steam account, a folder on the console or a link
 
@@ -86,6 +89,9 @@ installing to playing, page by page, and explains how it all works under the hoo
 | Reports | [theghostonline.dev/gvr](https://theghostonline.dev/gvr/), every game players have marked or reported |
 | Hand tracking | Settings > PS VR games. Off by default: a few games crash the console with it on |
 | Show the resolution | Settings > In the headset. The game's size, what goes to the headset and the frame rate, in both eyes |
+| Mods | The Mods tab, or the list on a game's page |
+| Share my fix | On a game's page, after you changed something that got it working |
+| Link Discord | Settings. A short code to type on Discord, for your name on your fixes and your role there |
 | What's in 1.0 | Settings > About |
 
 ## Updates
@@ -96,18 +102,19 @@ updated too and loads with the next console start.
 
 Fixes for single games come even quicker, see below.
 
-## Add a fix
+## Add your mod or fix
 
-Got a game working with a tweak? Add it and everyone gets it the next time they open the app,
-no update needed. Fixes are data, in `app/ghost-vr/src/data/`:
+**A fix:** got a game working with a changed setting? Press **Share my fix** on its page. You see what would
+be sent, and then others can use it with one button, with your name on it.
 
-- `gamedata.json`: a game's launch details (exe, arguments, DLL overrides, environment),
-  keyed by its store id, like `steam:546560`
-- `modrecipes.json`: a community VR mod, installed from its maker's GitHub release
-- `uevrpacks.json`: a UEVR game's profile and, if it needs them, its own UEVR build, scripts and extra files
+**A mod:** put a `ghostvr.json` in your own repository. Your releases, Discord and donation page stay
+yours, and Ghost VR lists it, installs it and keeps it up to date. The
+[guide](https://theghostonline.dev/manual/ghost-vr/make-mods.html) has an example for each kind: PC VR mods, UEVR
+profiles, PS4 and PS5 game files and payloads. The [Ghost VR kit](https://theghostonline.dev/theghostonline/Ghost-VR-Kit)
+has the PS VR2 code and firmware tables for mods of your own.
 
-Open a pull request with the change and the report it fixes. Once it's merged the app picks
-it up on its next start. A merged fix gets you the Contributor role on Discord.
+**Code:** pull requests are welcome, [CONTRIBUTING.md](CONTRIBUTING.md) says how. Your name goes on the
+commit, in the release notes and in [CONTRIBUTORS.md](CONTRIBUTORS.md).
 
 ## Your firmware
 
@@ -136,6 +143,8 @@ Every release gets posted on Discord, and it's the quickest place to get help:
 [#ghost-vr](https://discord.gg/EDgef9yqbF).
 
 ## Credits
+
+The people whose work is in Ghost VR: [CONTRIBUTORS.md](CONTRIBUTORS.md).
 
 The app runs on PS5 React, created by half144 and PS5 React contributors
 (https://github.com/half144/ps5-react).

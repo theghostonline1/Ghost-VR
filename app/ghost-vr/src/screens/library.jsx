@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
 // The library: every game as boxes in a grid, with Playden's sidebar of lists on the left (what's on
-// this console, all, favourites, what works, then each VR type, VR mods sharing UEVR's). Moving along the
+// this console, all, favourites, what works, every game with a mod, then each VR type, VR mods sharing UEVR's). Moving along the
 // sidebar shows that list, and a VR type's list takes its colour; Triangle changes the order; Square adds
 // the focused game to Favourites. The search field searches the list that's picked, live as letters go in,
 // and the sidebar's counts become each list's matches (Discord suggestion 12-12: search and the Library in
@@ -20,6 +20,8 @@ import {LIST_ORDER, TYPES} from '../theme.js';
 import {installedGames, isInstalled, subscribeInstalled} from '../data/console.js';
 import {getState, subscribe, toggleFavourite} from '../data/state.js';
 import {subscribeWorks} from '../data/works.js';
+import {moddedGames} from '../data/community.js';
+import {subscribeFeed} from '../data/modfeed.js';
 import {appEvents, showToast} from '../app/events.js';
 
 const LEFT = 56, TOP = 100, SIDE_W = 230, GRID_X = LEFT + SIDE_W + 26;
@@ -35,6 +37,7 @@ const LISTS = [
   {key: 'all', label: 'All games'},
   {key: 'favourites', label: 'Favourites', color: '#f5b82e'},
   {key: 'works', label: 'Community tested', color: '#4cc38a'},
+  {key: 'mods', label: 'Community mods', color: '#ffcb45'},
   ...LIST_ORDER.map(type => ({key: type, label: TYPES[type].section, color: TYPES[type].color})),
 ];
 
@@ -43,6 +46,7 @@ function gamesFor(list) {
   if (list === 'all') return GAMES;
   if (list === 'favourites') return getState().favourites.map(gameByKey).filter(Boolean);
   if (list === 'works') return worksList();
+  if (list === 'mods') return moddedGames();
   return gamesOfList(list);
 }
 
@@ -73,9 +77,9 @@ const SideItem = memo(function SideItem({item, count, selected, onPick}) {
   const [focused, setFocused] = useState(false);
   return (
     <View focusKey={`side:${item.key}`} onFocus={() => { setFocused(true); onPick(item.key); }} onBlur={() => setFocused(false)}
-      className={focused ? 'flex-row items-center h-[44px] px-[14px] gap-[10px] rounded-xl bg-raised border-2 border-snow'
-        : selected ? 'flex-row items-center h-[44px] px-[14px] gap-[10px] rounded-xl bg-raised/80 border-2 border-transparent'
-          : 'flex-row items-center h-[44px] px-[14px] gap-[10px] rounded-xl border-2 border-transparent'}>
+      className={focused ? 'flex-row items-center h-[40px] px-[14px] gap-[10px] rounded-xl bg-raised border-2 border-snow'
+        : selected ? 'flex-row items-center h-[40px] px-[14px] gap-[10px] rounded-xl bg-raised/80 border-2 border-transparent'
+          : 'flex-row items-center h-[40px] px-[14px] gap-[10px] rounded-xl border-2 border-transparent'}>
       <View className="w-[4px] h-[18px] rounded-full" style={{backgroundColor: item.color || '#8466ff', opacity: selected || focused ? 1 : 0.5}} />
       <Text numberOfLines={1} className={selected || focused ? 'flex-1 font-semi text-[15px] text-snow' : 'flex-1 font-semi text-[15px] text-muted'}>{item.label}</Text>
       <Text className="font-semi text-[13px] text-muted">{String(count)}</Text>
@@ -93,6 +97,7 @@ export function LibraryScreen({hide, covered}) {
   const focused = useRef(null);
   useEffect(() => subscribeInstalled(() => setVersion(v => v + 1)), []);
   useEffect(() => subscribeWorks(() => setVersion(v => v + 1)), []);
+  useEffect(() => subscribeFeed(() => setVersion(v => v + 1)), []);
   useEffect(() => subscribe(() => setVersion(v => v + 1)), []);
 
   const match = useMemo(() => nameMatcher(query), [query]);
@@ -152,11 +157,11 @@ export function LibraryScreen({hide, covered}) {
     <FocusScope restoreFocus focusKey="screen-library" inert={covered} onAction={onAction}
       onBack={() => { focusKey('tab:library'); return true; }}>
       <View className={hide ? 'hidden' : 'absolute inset-0'}>
-        <View className="absolute w-[230px] gap-[4px]" style={{left: px(LEFT), top: px(TOP)}}>
+        <View className="absolute w-[230px] gap-[2px]" style={{left: px(LEFT), top: px(TOP)}}>
           <FocusScope focusKey="library-side" restoreFocus>
             {LISTS.map((item, index) => (
               <View key={item.key}>
-                {index === 4 ? <View className="h-[1px] bg-line my-[8px] mx-[10px]" /> : null}
+                {index === 5 ? <View className="h-[1px] bg-line my-[6px] mx-[10px]" /> : null}
                 <SideItem item={item} count={counts[item.key]} selected={item.key === list} onPick={pick} />
               </View>
             ))}

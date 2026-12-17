@@ -15,7 +15,7 @@ import {DATA_DIR, note} from './state.js';
 import {SHIPPING, chooseSteamDir, detectGame, extendedGame, questObbs, scanFolder, scanSummary, vrBuild} from './detect.js';
 import {REAL_VR_DLL, matchRealVr, realVrRules, realVrSection} from './realvr.js';
 import {gameData} from './entry.js';
-import {UEVR_BASE, UEVR_BUILD, UEVR_PROFILE, UEVR_WHOSE, isOwnDownload, isUevrProfile, profileUrl, uevrPack, uploadedAt,
+import {UEVR_BASE, UEVR_BUILD, UEVR_PROFILE, UEVR_WHOSE, isOwnDownload, isUevrProfile, profileUrl, setupOf, uevrPack, uevrPicked, uploadedAt,
   withIni, withTopSettings} from './uevr.js';
 import {isArchive, keeps, modRecipe, pickAsset, recipeExe, takes} from './mods.js';
 import {OPENVR_0911, is32Bit, publishTile, removeTile, unityVrArg, hmdArgFor, syncUevrProfile, uevrDpadOnce, writeUevrScripts} from './tiles.js';
@@ -141,13 +141,18 @@ async function latestRelease(repo, tag, pre = false) {
 }
 
 /** A release file, downloaded once and kept under <data>/mods/<repo>/<tag>. */
-async function fetchAsset(job, release, name, repo, report) {
+async function fetchAsset(job, release, name, repo, report, pin = '') {
   const asset = release.assets.find(item => item.name.toLowerCase() === name.toLowerCase());
   if (!asset) throw new Error(`${repo} ${release.tag_name} has no ${name}`);
+  // A community mod's recipe names the file it was checked with (data/modfeed.js)
+  const digest = /^sha256:([0-9a-f]{64})$/.exec(asset.digest || '')?.[1];
+  if (pin && digest && digest !== pin) {
+    throw new Error(`${asset.name} in ${release.tag_name} changed since it was checked, so it isn’t installed until it’s checked again`);
+  }
   const folder = `${DATA_DIR}/mods/${repo.split('/')[1]}/${release.tag_name}`;
   FileSystem.mkdir(folder, {recursive: true});
   const destination = `${folder}/${asset.name}`;
-  const sha256 = /^sha256:([0-9a-f]{64})$/.exec(asset.digest || '')?.[1];
+  const sha256 = pin || digest;   // GitHub has no checksum for files from before mid-2025: the download is held to the pin
   await follow(job, Downloads.enqueue({url: asset.browser_download_url, destination, rejectHtml: true, recoverCompleted: true,
     expectedBytes: asset.size, ...(sha256 ? {sha256} : {})}), snap => {
     report('vr', snap.total ? snap.written / snap.total : 0, {bytes: snap.written, total: snap.total});
@@ -343,8 +348,8 @@ async function putUevrProfile(job, pack, root, home, update, report, placed) {
       report('vr', snap.total ? snap.written / snap.total : 0, {bytes: snap.written, total: snap.total});
     });
   } else {
-    const {repo, tag, asset} = pack.profile;
-    zip = await fetchAsset(job, await latestRelease(repo, tag), asset, repo, report);
+    const {repo, tag, asset, sha256} = pack.profile;
+    zip = await fetchAsset(job, await latestRelease(repo, tag), asset, repo, report, sha256);
   }
   await layUevrProfile(job, zip, root, home, placed);
 }
@@ -435,6 +440,14 @@ async function putOwnMod(job, own, source, root, home, placed, replace) {
   }
 }
 
+/** A part's download, opened in the staging folder: an archive unpacked, any other file as it is. */
+async function stagePart(job, asset, file, stage) {
+  clear(stage);
+  if (isArchive(asset.name)) { await unzip(job, file, stage); return; }
+  FileSystem.mkdir(stage, {recursive: true});
+  FileSystem.rename(file, `${stage}/${asset.name}`);
+}
+
 /** The files a pack adds to the profile: of other releases (as a mod recipe's parts) and our own scripts. Returns
  * what it put there and which downloads failed; one that fails costs its own files only. */
 async function putUevrParts(job, pack, parts, root, home, report) {
@@ -460,8 +473,10 @@ async function putUevrParts(job, pack, parts, root, home, report) {
       const release = await latestRelease(part.repo, part.tag);
       const asset = pickAsset(release, part);
       if (!asset) throw new Error(`${part.repo} ${release.tag_name} has no file like ${part.asset}`);
-      await unzip(job, await fetchAsset(job, release, asset.name, part.repo, report), stage);
-      walk(part, stage, '');
+      await stagePart(job, asset, await fetchAsset(job, release, asset.name, part.repo, report, part.sha256), stage);
+      const from = part.from ? `${stage}/${part.from}` : stage;
+      if (!FileSystem.exists(from)) throw new Error(`${asset.name} has no ${part.from}`);
+      walk(part, from, '');
     } catch (error) {
       if (job.state !== 'running') throw error;
       missing.push(part.repo);
@@ -475,6 +490,17 @@ async function putUevrParts(job, pack, parts, root, home, report) {
     clear(stage);
   }
   return {files, missing};
+}
+
+const filesUnder = (dir, inner = '') => list(inner ? `${dir}/${inner}` : dir).flatMap(entry =>
+  (entry.isDirectory ? filesUnder(dir, join(inner, entry.name)) : [join(inner, entry.name)]));
+
+/** The profile an earlier install laid beside the game, for syncUevrProfile to tell the player's own changes by: its files and
+ * what its settings said; null without one. */
+function laidProfile(root, record) {
+  const laid = (record?.files || []).find(file => file.path.split('/').pop() === UEVR_PROFILE);
+  const dir = laid && `${root}/${laid.path}`;
+  return dir && FileSystem.exists(dir) ? {files: filesUnder(dir), config: readText(`${dir}/config.txt`), cameras: readText(`${dir}/cameras.txt`)} : null;
 }
 
 function putUevrTopSettings(root, home, placed) {
@@ -496,7 +522,7 @@ async function putUevr(job, game, root, found, update, report, placed) {
   const was = found.before?.uevr;
   // a setup of an older version of this pack is laid again, as by Reinstall VR
   if (pack?.rev && was?.rev !== pack.rev) update = true;
-  let setup = was;
+  let setup = pack?.rev ? was : null;
   if (!pack?.rev || update || !FileSystem.exists(profile)) {
     const missing = [];
     // The player's own mod first: it brings its own profile. One that is in the game already stays as it is.
@@ -532,9 +558,11 @@ async function putUevr(job, game, root, found, update, report, placed) {
     if (pack?.rev) {
       const parts = await putUevrParts(job, pack, [...(pack.parts || []), ...(own ? pack.own.parts || [] : [])], root, home, report);
       FileSystem.mkdir(profile, {recursive: true});
-      FileSystem.writeFile(`${profile}/${UEVR_WHOSE}`, `${own ? pack.own.name : UEVR_BASE}\n`);
+      FileSystem.writeFile(`${profile}/${UEVR_WHOSE}`, `${own ? pack.own.name : pack.whose || UEVR_BASE}\n`);
       if (!placed.some(file => file.path === join(home, UEVR_PROFILE))) placed.push({path: join(home, UEVR_PROFILE), original: false});
-      setup = {rev: pack.rev, own: own ? pack.own.name : undefined, own_error: failed || undefined, files: parts.files,
+      // a maker's profile that didn't download stays the version it was, so it's offered again
+      setup = {rev: pack.whose && missing.length ? was?.rev : pack.rev, own: own ? pack.own.name : undefined, own_error: failed || undefined,
+        files: pack.whose ? filesUnder(profile) : parts.files,
         missing: [...missing, ...parts.missing]};
     }
   }
@@ -543,9 +571,9 @@ async function putUevr(job, game, root, found, update, report, placed) {
   if (setup?.own && pack?.own?.overrides) found.uevrOverrides = pack.own.overrides;
   const backend = join(root, home, 'uevr');
   if (!update && FileSystem.exists(`${backend}/UEVRBackend.dll`)) return null;
-  const {repo, tag, asset} = pack?.backend || UEVR_BUILD;
+  const {repo, tag, asset, sha256} = pack?.backend || UEVR_BUILD;
   const release = await latestRelease(repo, tag);
-  const zip = await fetchAsset(job, release, asset, repo, report);
+  const zip = await fetchAsset(job, release, asset, repo, report, sha256);
   await unzip(job, zip, backend);
   // uevr_loader: UEVR tries OpenVR first, so it must find no openvr_api.dll here. The debug symbols are 149 MB.
   for (const name of ['openvr_api.dll', 'UEVRBackend.pdb']) {
@@ -566,12 +594,20 @@ async function putUevr(job, game, root, found, update, report, placed) {
   return release.tag_name;
 }
 
+/** One part of a recipe: its release, the file it wants from it, and that file downloaded. */
+async function fetchPart(job, part, report) {
+  const release = await latestRelease(part.repo, part.tag, part.pre);
+  const asset = pickAsset(release, part);
+  if (!asset) throw new Error(`${part.repo} ${release.tag_name} has no file like ${part.asset}`);
+  return {release, asset, file: await fetchAsset(job, release, asset.name, part.repo, report, part.sha256)};
+}
+
 /** A community mod, as its recipe says: each part's release, then the files it takes beside the game's
  * program. An OpenVR mod's openvr_api.dll gives way to OpenComposite, as a SteamVR game's does. */
 async function putMod(job, game, root, found, update, report, placed) {
   const recipe = modRecipe(game);
   if (!recipe) throw new Error(`No VR mod recipe for ${game.n}`);
-  if (!update && found.before?.method === 'mod' && found.before.version) return found.before.version;
+  if (!update && found.before?.method === 'mod' && found.before.version) { found.kept = true; return found.before.version; }
   const home = dirOf(found.exe);
   // What an earlier install put here is replaced, not kept as the game's original.
   const ours = new Set((found.before?.files || []).filter(file => !file.original).map(file => file.path));
@@ -593,13 +629,9 @@ async function putMod(job, game, root, found, update, report, placed) {
     }
   };
   for (const part of recipe.parts) {
-    const release = await latestRelease(part.repo, part.tag, part.pre);
-    const asset = pickAsset(release, part);
-    if (!asset) throw new Error(`${part.repo} ${release.tag_name} has no file like ${part.asset}`);
-    const file = await fetchAsset(job, release, asset.name, part.repo, report);
-    clear(stage);
+    const {release, asset, file} = await fetchPart(job, part, report);
+    await stagePart(job, asset, file, stage);
     if (isArchive(asset.name)) {
-      await unzip(job, file, stage);
       // A zip of one folder: the part is that folder's contents.
       let from = stage;
       const entries = list(from).filter(entry => !entry.name.startsWith('.'));
@@ -607,11 +639,7 @@ async function putMod(job, game, root, found, update, report, placed) {
       if (part.from) from = `${from}/${part.from}`;
       if (!FileSystem.exists(from)) throw new Error(`${asset.name} has no ${part.from}`);
       walk(part, from, '');
-    } else {
-      FileSystem.mkdir(stage, {recursive: true});
-      FileSystem.rename(file, `${stage}/${asset.name}`);
-      walk(part, stage, '');
-    }
+    } else walk(part, stage, '');
     clear(stage);
     tags.push(release.tag_name);
   }
@@ -1130,9 +1158,9 @@ export async function runInstall(job, game, report) {
   if (!found.method && (game.t === 'openvr' || game.t === 'openxr'))
     throw new Error(`${game.n} is a native ${game.t === 'openvr' ? 'OpenVR' : 'OpenXR'} game, but no ${game.t === 'openvr' ? 'openvr_api.dll' : 'openxr_loader.dll'} was found in ${root}`);
   if (!found.method) throw new Error(`No VR files in ${root}, and it isn’t an Unreal or RE Engine game`);
-  // The program the player picked by hand (Add from a folder, Pick the .exe) wins over every rule, and
-  // a reinstall or update keeps it.
-  let picked = [job.detail.exe, earlier?.picked_exe].find(path => path && FileSystem.exists(`${root}/${path}`)) || null;
+  // The program the player picked by hand (Add from a folder, Pick the .exe; or a shared fix, where '' lets Ghost VR
+  // choose again) wins over every rule, and a reinstall or update keeps it.
+  let picked = [job.detail.exe, job.detail.exe === '' ? null : earlier?.picked_exe].find(path => path && FileSystem.exists(`${root}/${path}`)) || null;
   if (picked) note(`install ${game.k}: the player's own pick ${picked}`);
   // ...except a script extender's loader, which starts the game as a second program (extendedGame): the game goes,
   // and the extender starts inside it.
@@ -1189,7 +1217,15 @@ export async function runInstall(job, game, report) {
   report('vr', 0);
   // Set up for another method before (Roboquest VR went to UEVR, and is native VR): that method's files
   // come out first, or UEVR's loader would still start over the game's own VR.
-  const moved = earlier && earlier.method !== found.method;
+  // The same for another mod of the same kind, which the player picked over the one that's in (data/modfeed.js).
+  const mod = recipe?.mod || (found.method === 'uevr' ? uevrPicked(game) : undefined);
+  const other = Boolean(earlier && earlier.method === found.method && earlier.files?.length && earlier.mod !== mod
+    && (found.method === 'uevr' || (found.method === 'mod' && earlier.mod)));
+  if (other) note(`install ${game.k}: ${earlier.mod || 'the app’s own setup'} comes out for ${mod || 'the app’s own setup'}`);
+  // Everything the new one needs is here before the old one's files go: a download that fails changes nothing.
+  if (recipe && earlier && (other || earlier.method !== 'mod')) for (const part of recipe.parts) await fetchPart(job, part, report);
+  const moved = earlier && (earlier.method !== found.method || other);
+  const laid = laidProfile(root, earlier);
   if (moved) restoreFolder(root);
   let before = moved ? {...earlier, files: [], version: null} : earlier;
   const start = {...found, exe: chosen, before};
@@ -1222,6 +1258,8 @@ export async function runInstall(job, game, report) {
     overrides: recipe?.overrides || start.uevrOverrides || undefined,
     // what a game's own UEVR setup put in (uevr.js packs): its version, the player's mod, what didn't download
     uevr: start.uevr || undefined,
+    mod,   // the community mod that's in, so another one can take its place cleanly
+    mod_setup: start.kept ? before?.mod_setup : setupOf(recipe),   // and which version of its maker's recipe (a profile's is in uevr)
     ...await programOf(root, exe),
     eac: found.scan.eac || undefined,
     // Viveport's licence check, which asks the Viveport client (never on a PS5): recorded for the game page.
@@ -1239,7 +1277,7 @@ export async function runInstall(job, game, report) {
   report('tile', 0);
   record.tile = await publishTile(game, record, progress => report('tile', progress));
   // a reinstall keeps the player's graphics choice (putUevrTopSettings wrote ours; tiles.js setOwnGraphics)
-  if (record.tile && record.uevr) await syncUevrProfile(record.tile, record);
+  if (record.tile && found.method === 'uevr') await syncUevrProfile(record.tile, record, laid);
   if (before?.tile && found.method === 'uevr') writeUevrScripts(record.tile, record);
   // the head-gesture d-pad (tiles.js uevrDpadOnce): a new UEVR tile gets it before its first start
   if (record.tile && found.method === 'uevr') uevrDpadOnce(record.tile, record);

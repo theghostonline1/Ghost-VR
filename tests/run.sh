@@ -440,6 +440,8 @@ node --no-warnings tests/app/test_net.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] 
 node --no-warnings tests/app/test_confirm.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_tgovr.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_titlemods.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+node --no-warnings tests/app/test_community.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+node --no-warnings tests/app/test_sharefix.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_jobs.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_steamversions.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_handangle.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
@@ -447,6 +449,19 @@ node --no-warnings tests/app/test_console.mjs | tail -1; [ "${PIPESTATUS[0]}" = 
 node --no-warnings tests/app/test_fixes.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_update.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 python3 -I tests/app/test_compat_server.py | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# The community mods' feed, download counts and pages (tools/gvr_mods.py)
+python3 -I tests/app/test_gvr_mods.py | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# ghostvr.json, what a maker writes: the app's own rules, the release's files, what may never be in a mod (tools/gvr_recipes.py)
+python3 -I tests/app/test_gvr_recipes.py | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# PS5 game file mods: the pack (tools/gvmod.py), the console's side (engine/gv_mod.h) and the app's (data/ps5files.js)
+python3 -I tests/app/test_gvmod.py | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# The kit for mod makers (tools/make_kit.py): builds on its own, its sample draws what the null headset sees
+python3 tests/test_kit.py || fail=1
+node --no-warnings tests/app/test_ps5files.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# What makers send in: checks, review cards, who may tick what, updates, a player's fix (tools/gvr_desk.py)
+python3 -I tests/app/test_gvr_desk.py | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# Everyone whose commits are in a release is named by it (tools/contributors.py)
+python3 -I tests/app/test_contributors.py | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_realvr.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_uevr.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 tests/uevr_ac7/run.sh >"$out/uevr_ac7.txt" 2>&1 || { grep FAIL "$out/uevr_ac7.txt"; fail=1; }

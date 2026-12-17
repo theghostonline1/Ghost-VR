@@ -17,6 +17,7 @@ globalThis.__gvNotes = [];
 globalThis.__gvDownloads = [];
 globalThis.__gvFs = {
   writeFile: (path, text) => writeFileSync(path, text),
+  readFile: path => readFileSync(path, 'utf8'),
   mkdir: path => mkdirSync(path, {recursive: true}),
   exists: path => existsSync(path),
   remove: path => rmSync(path, {recursive: true, force: true}),
@@ -35,6 +36,7 @@ globalThis.__gvArchives = {extract: ({destination}) => {
 const files = {
   'core.mjs': "export const FileSystem = globalThis.__gvFs, Downloads = globalThis.__gvDownloadsApi, Archives = globalThis.__gvArchives, Platform = {OS: 'macos'};",
   'state.mjs': "export const DATA_DIR = '/data/ghostvr', note = text => globalThis.__gvNotes.push(text);",
+  'fixes.js': 'export const liveFixes = () => ({});',
   'sets.json': JSON.stringify({s: {label: 'DualSense', titles: ['CUSA12392', 'CUSA12431'], url: 'https://x/s.zip', bytes: 3, sha256: 'ab'},
     nohash: {label: 'X', titles: ['CUSA00001'], url: 'u', bytes: 1, sha256: ''}}),
 };
@@ -45,7 +47,7 @@ const code = readFileSync(join(app, 'data/titlemods.js'), 'utf8')
   .replace("'./state.js'", `'${url('state.mjs')}'`)
   .replace("import SETS from './titlemods.json';", `import SETS from '${url('sets.json')}' with {type: 'json'};`);
 writeFileSync(join(stubs, 'titlemods.mjs'), code);
-const {MODS, modSetFor, modState, setMods} = await import(url('titlemods.mjs'));
+const {MODS, modSetFor, modState, removeMods, setIn, setMods} = await import(url('titlemods.mjs'));
 const real = JSON.parse(readFileSync(join(app, 'data/titlemods.json'), 'utf8'));
 
 let failed = 0;
@@ -68,6 +70,17 @@ expect('off: writes <TITLEID>.off, keeps the files', await setMods(set, false, r
   && existsSync(join(root, MODS, 'CUSA12431.off')) && existsSync(join(root, MODS, 'CUSA12431/data')));
 expect('on again: no second download, the .off goes', await setMods(set, true, root) === 'on'
   && globalThis.__gvDownloads.length === 1 && !existsSync(join(root, MODS, 'CUSA12431.off')));
+expect('it says which set is in', setIn('CUSA12431', root).name === 's' && setIn('CUSA12392', root) === null);
+// Another mod for the same game, and Remove.
+writeFileSync(join(root, MODS, 'CUSA12431/data/first.txt'), 'the first set');
+const other = {...set, name: 'other', sha256: 'cd'};
+expect('another set takes its place, nothing of the first stays', await setMods(other, true, root) === 'on' && globalThis.__gvDownloads.length === 2
+  && setIn('CUSA12431', root).name === 'other' && !existsSync(join(root, MODS, 'CUSA12431/data/first.txt'))
+  && existsSync(join(root, MODS, 'CUSA12431/data/multi_platformer/gfx/mup_controller.jxm')));
+await setMods(other, false, root);
+removeMods('CUSA12431', root);
+expect('Remove leaves nothing', modState('CUSA12431', root) === 'none' && readdirSync(join(root, MODS)).length === 0 && setIn('CUSA12431', root) === null);
+expect('a copy from before records counts as the app’s own', (mkdirSync(join(root, MODS, 'CUSA12431/data'), {recursive: true}), setIn('CUSA12431', root).sha256 === 'ab'));
 expect('the desktop preview touches nothing', await setMods(set, true) === 'none' && modState(set.id) === 'none');
 
 rmSync(temp, {recursive: true, force: true});

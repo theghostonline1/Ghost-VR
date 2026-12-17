@@ -1,0 +1,23 @@
+{
+ "_about": "Who wrote what in Ghost VR, for CONTRIBUTORS.md and the credit in each public release (tools/contributors.py). Only names people already use in public, and what they chose to be called. commits: their author name in this repo's history. email goes into Co-authored-by, so only an address they gave for it or their theghostonline.dev noreply one; without one they're named in the commit's text. firmware: who sent the files a firmware needed, by the name they sent them under.",
+ "people": [
+  {"name": "F4b11", "email": "F4b11@noreply.theghostonline.dev", "url": "https://theghostonline.dev/F4b11", "commits": ["F4b11"],
+   "for": "Half-Life: Alyx: the current Steam version draws again, left-handed play, and the City 17 loading screen"},
+  {"name": "asylumexp", "email": "asylumexp@noreply.theghostonline.dev", "url": "https://theghostonline.dev/asylumexp", "commits": ["asylumexp"],
+   "for": "Sense controller rumble in PC games"},
+  {"name": "mtp", "email": "mtp@noreply.theghostonline.dev", "url": "https://theghostonline.dev/mtp", "commits": ["mtp"],
+   "for": "firmware 12.40 with hand tracking, and Astro Bot's sharper picture, 120 fps and DualSense triggers"},
+  {"name": "yamahadx7", "commits": ["yamahadx7"], "for": "DiRT Rally VR no longer asking to recalibrate the camera"},
+  {"name": "milpugeda", "commits": ["milpugeda"], "for": "Sense trigger effects on firmware 12.40"},
+  {"name": "playsamay4", "email": "playsamay4@noreply.theghostonline.dev", "url": "https://theghostonline.dev/playsamay4", "for": "firmware 11.60 and Astro Bot's black levels"},
+  {"name": "ivmreg", "email": "ivmreg@noreply.theghostonline.dev", "url": "https://theghostonline.dev/ivmreg", "for": "firmware 9.05, and the notice that says why PS VR2 didn't start"}
+ ],
+ "firmware": {
+  "5.50": ["HeadsetHero5.50", "rmznoky"], "7.20": ["Vincenzo", "tertiumndatur"], "7.40": ["PRINC3 ALI"], "7.61": ["tvk-source (TVK)"], "8.40": ["Vorenu5"],
+  "8.60": ["Slim Jack"], "9.00": ["HAKIM", "vnall"], "9.05": ["ivmreg"], "9.20": ["ps5retroagogo"], "9.40": ["salshaikh"], "9.60": ["marrinerwolverine", "BrivsMekis"],
+  "10.00": ["hu601"], "10.01": ["starman", "S4m1n9"], "10.20": ["GametimeUK", "PerfectKiki"], "10.40": ["astrobot", "ytc44"], "10.60": ["Micael Azevedo", "hsv2049cs"],
+  "11.00": ["Cosmo099"], "11.40": ["scrdcow", "impurfect"], "11.60": ["playsamay4", "jimicaoo"], "12.00": ["sagacity"], "12.02": ["Vince559"],
+  "12.20": ["Und3adShr3d", "mschifino"], "12.40": ["mtp"], "12.60": ["My2centsURwelcome"], "12.70": ["Charley", "Dark", "H1Vltg3"],
+  "13.00": ["deadhead", "fwadfthy", "Dmullen96"], "13.20": ["Izzysin", "Gitlizard2"], "13.40": ["damimimi", "jarmster"], "13.42": ["js"]
+ }
+}

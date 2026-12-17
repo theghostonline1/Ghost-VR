@@ -2,7 +2,7 @@
 // Copyright (C) 2026 theghostonline
 // PS5 payload mods: a community mod for a PS5 game that runs as payloads beside the game, as VIVR (thenayr) puts
 // GTA VI in PS VR2. A recipe (payloadmods.json) says where the mod's releases are, which of its files runs once
-// with the game closed, which one stays resident, and the log lines each writes.
+// with the game closed (`once`, when it has one), which one stays resident, and the log lines each writes.
 //   Install VR takes the mod's newest release at the time of the press, checks each file against the SHA-256
 // GitHub lists for it, and puts the files in Payload Manager's own folder, where PM's upload would (PM loads only
 // from there). The resident file goes in PM's autoload, so it starts with the console as its README asks. Then
@@ -34,6 +34,8 @@ export const setPayloadEnv = next => { env = {...env, ...next}; };
 
 const later = ms => new Promise(resolve => { setTimeout(resolve, ms); });
 const readText = path => { try { return FileSystem.readFile(path); } catch { return null; } };
+/** A file a mod keeps under /data, its log for one; null when it isn't there. */
+export const readOwn = path => readText(at(path));
 const base = path => path.slice(path.lastIndexOf('/') + 1);
 const stem = name => name.replace(/\.elf$/i, '');
 const at = path => `${env.root}${path}`;
@@ -56,6 +58,8 @@ export const supports = (recipe, id) => Boolean(recipe && id && recipe.titles.in
 /** Where Payload Manager keeps a payload file (its own upload puts <name>.elf in local/<name>/), and its autoload line. */
 export const folderOf = asset => `${PM_PAYLOADS}/local/${stem(asset)}`;
 export const entryOf = asset => `local/${stem(asset)}`;
+/** The release files a recipe installs: the one-time payload when there is one, and the resident one. */
+const filesOf = recipe => [recipe.once?.asset, recipe.resident.asset].filter(Boolean);
 const elfOf = asset => `${folderOf(asset)}/${asset}`;
 
 /** "13.60" from "13.60", "13.600.000" or "13.600.001"; null for anything else. */
@@ -146,9 +150,10 @@ async function runOnce(recipe, undo = false) {
   }
 }
 
-/** Starts the resident payload and resolves once its log says it's resident. */
+/** Starts the resident payload and resolves once its log says it's resident (at once for one that writes no log). */
 async function startResident(recipe) {
   const {resident} = recipe;
+  if (!resident.log || !resident.ready) return pmLoad(elfOf(resident.asset));
   // A new launcher writes its log from the top; an old line must not count as this start.
   if (FileSystem.exists(at(resident.log))) FileSystem.remove(at(resident.log));
   await pmLoad(elfOf(resident.asset));
@@ -177,29 +182,34 @@ export async function newestRelease(recipe) {
     throw new Error('GitHub is turning away requests from this network for now (its hourly limit). Try again later.');
   }
   if (!response.ok) throw new Error(`GitHub said ${response.status} for ${recipe.repo}`);
-  const wanted = [recipe.once.asset, recipe.resident.asset];
+  const wanted = filesOf(recipe);
   const releases = (await response.json())
     .filter(release => release && !release.draft && (recipe.pre || !release.prerelease))
     .sort((a, b) => String(b.published_at || '').localeCompare(String(a.published_at || '')));
   for (const release of releases) {
+    if (recipe.tag && release.tag_name !== recipe.tag) continue;   // a community mod installs the release it was checked with
     const assets = wanted.map(name => (release.assets || []).find(asset => asset.name === name));
     if (assets.some(asset => !asset)) continue;   // a release with notes only, or other files
     const files = {};
     for (const asset of assets) {
       const sha256 = /^sha256:([0-9a-f]{64})$/.exec(asset.digest || '')?.[1];
       if (!sha256) throw new Error(`${recipe.repo} ${release.tag_name}: GitHub lists no checksum for ${asset.name}, so it isn’t installed`);
+      const pin = (recipe.pins || []).find(item => item.asset === asset.name);
+      if (pin && pin.sha256 !== sha256) {
+        throw new Error(`${asset.name} in ${release.tag_name} changed since ${recipe.mod} was checked, so it isn’t installed until it’s checked again`);
+      }
       files[asset.name] = {url: asset.browser_download_url, size: asset.size, sha256};
     }
     return {tag: release.tag_name, published: release.published_at || '', page: release.html_url || recipe.page, files};
   }
-  throw new Error(`${recipe.repo} has no release with ${wanted.join(' and ')}`);
+  throw new Error(`${recipe.repo} has no release ${recipe.tag ? `${recipe.tag} ` : ''}with ${wanted.join(' and ')}`);
 }
 
 // --- state --------------------------------------------------------------------------------------
 
 /** What's on the console: {installed, tag, published} (tag '' for files put there by hand), from PM's folder. */
 export function modStatus(recipe) {
-  const installed = [recipe.once.asset, recipe.resident.asset].every(asset => FileSystem.exists(at(elfOf(asset))));
+  const installed = filesOf(recipe).every(asset => FileSystem.exists(at(elfOf(asset))));
   let record = {};
   try { record = JSON.parse(readText(at(`${folderOf(recipe.resident.asset)}/${RECORD}`)) || '{}') || {}; } catch { record = {}; }
   return {installed, tag: installed ? record.tag || '' : '', published: installed ? record.published || '' : ''};
@@ -226,7 +236,7 @@ export async function lookNewest(recipe, fresh = false) {
 
 /** How the game's last session with the mod ended, from the resident payload's log ("frame generation ran"). */
 export function lastSession(recipe) {
-  const mark = recipe.resident.closed;
+  const mark = recipe.resident.log && recipe.resident.closed;
   const line = mark ? lines(readText(at(recipe.resident.log))).filter(item => item.includes(mark)).pop() : null;
   if (!line) return null;
   const text = line.slice(line.indexOf(mark) + mark.length);
@@ -297,7 +307,7 @@ export async function installPayloadMod(job, game, report) {
   report('vr', 1);
 
   report('start', 0);
-  await runOnce(recipe);
+  if (recipe.once) await runOnce(recipe);
   report('start', 0.5);
   await startResident(recipe);
   const record = {mod: recipe.mod, tag: release.tag, published: release.published, page: release.page,
@@ -318,7 +328,7 @@ export async function removePayloadMod(job, game, report) {
   report('remove', 0);
   // The undo first: with Payload Manager down nothing changes, so Remove VR can be pressed again once it's up.
   let undone = false;
-  if (FileSystem.exists(at(elfOf(recipe.once.asset)))) {
+  if (recipe.once && FileSystem.exists(at(elfOf(recipe.once.asset)))) {
     try {
       await runOnce(recipe, true);
       undone = true;
@@ -330,8 +340,8 @@ export async function removePayloadMod(job, game, report) {
   const stopped = FileSystem.exists(at(elfOf(recipe.resident.asset))) && stopResident(recipe);
   report('remove', 0.6);
   setAutoload(recipe, false);
-  for (const asset of [recipe.resident.asset, recipe.once.asset]) removeTree(at(folderOf(asset)));
+  for (const asset of filesOf(recipe)) removeTree(at(folderOf(asset)));
   report('remove', 1);
-  note(`payloadmods: ${recipe.mod} removed (${stopped ? 'asked to stop' : 'was not installed'}, one-time step ${undone ? 'undone' : 'not undone'})`);
+  note(`payloadmods: ${recipe.mod} removed (${stopped ? 'asked to stop' : 'was not installed'}, ${recipe.once ? `one-time step ${undone ? 'undone' : 'not undone'}` : 'no one-time step'})`);
   return {stopped, undone};
 }

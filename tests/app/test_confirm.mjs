@@ -13,6 +13,7 @@ const temp = mkdtempSync(join(tmpdir(), 'gv-confirm-'));
 writeFileSync(join(temp, 'confirm.mjs'), readFileSync(join(source, 'confirm.js'), 'utf8')
   .replace("import {FileSystem, Http} from '@ps5-react/core';", 'const FileSystem = {}, Http = {};')
   .replace("import {getState, setPref, note} from './state.js';", 'const getState = () => ({prefs: {}}), setPref = () => {}, note = () => {};')
+  .replace("import {fixToAsk} from './sharefix.js';", 'const fixToAsk = () => null;')
   .replace("import {VERSION} from '../version.js';", "const VERSION = '1.0.10';"));
 const {playedSince, shouldAsk, atLeast} = await import(join(temp, 'confirm.mjs'));
 

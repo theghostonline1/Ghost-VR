@@ -9,15 +9,15 @@ import {DATA_DIR, note} from './state.js';
 import {VERSION} from '../version.js';
 
 const SERVER = 'https://theghostonline.dev/gvr/v1';
-const FILE = `${DATA_DIR}/works.json`;   // {games: {key: consoles}, mine: [keys this console sent]}
+const FILE = `${DATA_DIR}/works.json`;   // {games: {key: consoles}, mine: [keys this console sent], mods: {key: the mods it was played with then}}
 const ID_FILE = `${DATA_DIR}/console-id`;
 
 function read() {
   try {
     const saved = JSON.parse(FileSystem.readFile(FILE));
-    return {games: saved.games || {}, mine: saved.mine || []};
+    return {games: saved.games || {}, mine: saved.mine || [], mods: saved.mods || {}};
   } catch {
-    return {games: {}, mine: []};
+    return {games: {}, mine: [], mods: {}};
   }
 }
 
@@ -42,7 +42,8 @@ export const worksVersion = () => version;
 export const subscribeWorks = listener => { listeners.add(listener); return () => listeners.delete(listener); };
 /** Whether players say the game works: someone pressed It works for it. */
 export const playersSayWorks = key => Boolean(saved.games[key]) || saved.mine.includes(key);
-export const sentWorks = key => saved.mine.includes(key);
+/** Whether this console said so already; said again counts for a mod or a fix that has come in since. */
+export const sentWorks = (key, mods = []) => saved.mine.includes(key) && mods.every(id => (saved.mods[key] || []).includes(id));
 
 export function consoleId() {
   try {
@@ -90,17 +91,17 @@ export function watchWorks() {
   timer ??= setInterval(refreshWorks, EVERY_MS);
 }
 
-/** Tells everyone the game works on this console. */
-export async function sendWorks(game) {
+/** Tells everyone the game works on this console, with these community mods in it. */
+export async function sendWorks(game, mods = [], firmware = '') {
   // The app's version goes with it (1.0.10 on): a Works from the release that fixed a game confirms that fix on
   // /gvr, and the same console can press again for a later fix ("did it work?", data/confirm.js)
   const query = `key=${encodeURIComponent(game.k)}&console=${consoleId()}&name=${encodeURIComponent(game.n)}&type=${game.t}`
-    + `&app=${VERSION}`;
+    + `&app=${VERSION}${mods.length ? `&mod=${mods.join(',')}` : ''}${/^\d{1,2}\.\d{2}$/.test(firmware) ? `&fw=${firmware}` : ''}`;
   const response = await Http.request(`${SERVER}/works?${query}`, {method: 'POST', maxBytes: 64 * 1024});
   if (!response.ok) throw new Error(response.status === 429 ? 'Too many at once. Try again in a few minutes.'
     : 'Couldn’t reach theghostonline.dev. Try again later.');
   const added = saved.mine.includes(game.k) ? 0 : 1;
-  change({games: {...saved.games, [game.k]: (saved.games[game.k] || 0) + added},
+  change({games: {...saved.games, [game.k]: (saved.games[game.k] || 0) + added}, mods: {...saved.mods, [game.k]: [...new Set([...(saved.mods[game.k] || []), ...mods])]},
     mine: added ? [...saved.mine, game.k] : saved.mine});
   note(`works sent ${game.k}`);
 }

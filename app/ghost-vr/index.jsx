@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
 // Ghost VR: every VR game for PS VR2 in one library. Ghost Play's splash, sounds and top bar over a
-// backdrop lit by the focused game, then Home, the Library (with its search) and Settings (with Downloads).
+// backdrop lit by the focused game, then Home, the Library (with its search), Mods and Settings (with Downloads).
 import './src/data/netguard.js';
 import {useCallback, useEffect, useRef, useState, useSyncExternalStore} from 'react';
 import {AppRegistry, View, AnimatePresence, Sound, useController} from '@ps5-react/core';
@@ -16,10 +16,14 @@ import {HomeScreen} from './src/screens/home.jsx';
 import {LibraryScreen, openLibrarySearch} from './src/screens/library.jsx';
 import {DownloadSettingsScreen, SettingsScreen} from './src/screens/settings.jsx';
 import {GameScreen} from './src/screens/game.jsx';
+import {ModsScreen} from './src/screens/mods.jsx';
+import {ModScreen} from './src/screens/mod.jsx';
+import {MakerScreen} from './src/screens/maker.jsx';
 import {KeyboardScreen} from './src/screens/keyboard.jsx';
 import {AddScreen} from './src/screens/add.jsx';
 import {appEvents, showToast} from './src/app/events.js';
 import {getJobs, subscribeJobs} from './src/data/jobs.js';
+import {gameByKey, gameByPs5} from './src/catalog/index.js';
 import {getState, prefs, setPref} from './src/data/state.js';
 import {restoreSteam, steamState, subscribeSteam} from './src/data/steam.js';
 import {recheckReframeworkBuilds, recheckSteamStubs} from './src/data/install.js';
@@ -30,14 +34,18 @@ import {BetaScreen} from './src/screens/beta.jsx';
 import {StreamScreen} from './src/screens/stream.jsx';
 import {VERSION} from './src/version.js';
 import {refreshFixes} from './src/data/fixes.js';
+import {refreshFeed} from './src/data/modfeed.js';
+import {finishFileMods} from './src/data/ps5files.js';
+import {modById, pulledHere, titleOf} from './src/data/community.js';
+import {checkSent} from './src/data/sharefix.js';
 import {resumeEboot, saveCrashes} from './src/data/reports.js';
 import {writeTgovrProfiles, applyAutoloadDefault, settleSwapDefaults, tgovrStale, TGOVR_STALE} from './src/data/tgovr.js';
 import {applyRuntimeFix, refreshAddon} from './src/data/tiles.js';
 import {updateInBackground} from './src/data/update.js';
 
 const SCREENS = {
-  home: HomeScreen, library: LibraryScreen, settings: SettingsScreen,
-  game: GameScreen, keyboard: KeyboardScreen, add: AddScreen, downloadSettings: DownloadSettingsScreen, beta: BetaScreen, stream: StreamScreen,
+  home: HomeScreen, library: LibraryScreen, mods: ModsScreen, settings: SettingsScreen,
+  game: GameScreen, mod: ModScreen, maker: MakerScreen, keyboard: KeyboardScreen, add: AddScreen, downloadSettings: DownloadSettingsScreen, beta: BetaScreen, stream: StreamScreen,
 };
 
 // The welcome's short card (screens/beta.jsx), over Home on the app's first start only. An update no longer
@@ -53,6 +61,37 @@ function WelcomeNotice() {
     if (!seen) nav.push('beta', {brief: true});
   }, [nav]);
   return null;
+}
+
+// A mod on this console that was taken off the list since: said once, and on its game's page until it's out
+function sayPulled() {
+  const seen = prefs.pulledSeen || [];
+  const mods = pulledHere().filter(mod => !seen.includes(mod.id));
+  if (!mods.length) return;
+  setPref('pulledSeen', [...seen, ...mods.map(mod => mod.id)].slice(-50));
+  showToast(`${titleOf(mods[0])} for ${mods[0].game.n} was taken off the list. Its page says why.`, {error: true});
+}
+
+// A PS5 game's mod that went in while Ghost VR was closed (data/ps5files.js): how it went, or that it's still going in
+function sayFileMods(told = false) {
+  let busy = null;
+  for (const {id, state, text} of finishFileMods()) {
+    const game = gameByPs5(id), mod = modById(text), title = mod ? titleOf(mod) : 'The mod';
+    if (state === 'ok') showToast(`${title} is in. It’s there from the next time ${game?.n || 'the game'} starts.`);
+    else if (state === 'fail') showToast(`The mod for ${game?.n || id} didn’t go in: ${text}`, {error: true});
+    else busy = `${title} is still going into ${game?.n || 'the game'}. You can keep using Ghost VR.`;
+  }
+  if (busy && !told) showToast(busy);
+  if (busy) setTimeout(() => sayFileMods(true), 5000);
+  else if (told) refreshInstalled();   // its page shows it's in
+}
+
+// What became of a fix this console shared (data/sharefix.js): said once; the game's page has the reason too
+async function saySent() {
+  for (const {key, ok} of await checkSent()) {
+    const name = gameByKey(key)?.n || 'a game';
+    showToast(ok ? `Your fix for ${name} is in the app for everyone now. Thank you.` : `Your fix for ${name} wasn’t taken. Its page says why.`);
+  }
 }
 
 // The TGOVR that's running isn't this app's (data/tgovr.js tgovrStale): said once for each TGOVR start it sees
@@ -87,7 +126,7 @@ function FixCheck() {
       try {
         const installed = installedGames().map(game => ({key: game.k, tile: installInfo(game)?.tile}));
         const due = await gameToConfirm(installed);
-        if (due) nav.push('game', {key: due.key, confirm: due.since});
+        if (due) nav.push('game', {key: due.key, confirm: due.since, fix: due.fix});
       } catch { /* the next start looks again */ }
     }, 4000);
     return () => clearTimeout(id);
@@ -154,7 +193,7 @@ function Shell() {
   const [toast, showToast] = useToast();
   useFeedback();
   useStubChecks();
-  useEffect(() => { saveCrashes().then(applyRuntimeFix); refreshInstalled(); restoreSteam(); watchWorks(); try { settleSwapDefaults(); } catch {} writeTgovrProfiles(); try { applyAutoloadDefault(); } catch {} refreshFixes().then(() => writeTgovrProfiles()); }, []);
+  useEffect(() => { saveCrashes().then(applyRuntimeFix); refreshInstalled(); restoreSteam(); watchWorks(); try { settleSwapDefaults(); } catch {} writeTgovrProfiles(); try { applyAutoloadDefault(); } catch {} refreshFixes().then(() => writeTgovrProfiles()).then(refreshFeed).then(() => sayFileMods()).then(sayPulled).then(saySent); }, []);
   // The app updates itself out of the way, a little after start (data/update.js).
   useEffect(() => { const id = setTimeout(updateInBackground, 6000); return () => clearTimeout(id); }, []);
   // an eboot.bin a report began sending before the app was closed carries on (reports.js resumeEboot)

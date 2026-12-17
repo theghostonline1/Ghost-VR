@@ -17,8 +17,11 @@ usage: compat_server.py --data <folder> [--port 8791] [--fixes-repo <Forgejo rep
   GET  /gvr/v1/works.json                        {schema, games: {key: consoles}}
   GET  /gvr/v1/confirm.json                      {schema, games: {key: {state, since}}}: games whose fix or ask waits
                                                  for a Works from release `since` or newer (the app asks "did it work?")
-  POST /gvr/v1/works?key=steam:450390&console=<id>&name=The%20Lab&type=openvr  it works on a console
-  POST /gvr/v1/report                            JSON {key, name, type, problem, console, app, logs}
+  POST /gvr/v1/works?key=steam:450390&console=<id>&name=The%20Lab&type=openvr  it works on a console, also with
+                                                 &mod=<id,id>&fw=13.60 for the mods and the fix it's played with
+  POST /gvr/v1/report                            JSON {key, name, type, problem, console, app, logs}, also {mod: "id,id",
+                                                 share}: with share, the mod's own log (mod*.log) and the player's
+                                                 words go to its maker's thread on Discord, and nothing else does
   DELETE /gvr/v1/reports/<id>?console=<id>       the sender takes its own report down (logs and evidence too)
   POST /gvr/v1/reports/<id>/screenshot?console=<id>  JSON {data: base64 JPEG}: a screenshot the player picked as
                                                  evidence, from the console that sent the report, within 2 hours,
@@ -34,8 +37,12 @@ usage: compat_server.py --data <folder> [--port 8791] [--fixes-repo <Forgejo rep
                                                  report's answer asked for it ({eboot: {url, token, received,
                                                  bytes, chunk}}; {eboot: {kept: true}} when it is here already)
   GET  /gvr/v1/eboots/<sha256>.bin               that eboot.bin, whole and checked: owner only (as the logs)
-  GET  /gvr/v1/fixes.json                        {schema, version, gamedata, modrecipes, uevrpacks}: the
-                                                 community fixes as merged on the public repo's main branch
+  GET  /gvr/v1/fixes.json                        {schema, version, gamedata, modrecipes, uevrpacks, payloadmods,
+                                                 titlemods}: the community fixes as merged on the public repo's main
+                                                 branch
+  GET  /gvr/v1/mods.json, /gvr/mods...           the community mods: gvr_mods.py, beside this file
+  /gvr/v1/mods/submit, /gvr/v1/mods/fix, /gvr/v1/link, /gvr/v1/discord
+                                                 how mods and shared fixes come in: gvr_desk.py, beside this file
   GET  /gvr/v1/health
 
   Showcase (clips players send from the app, posted on Discord once the owner approves them):
@@ -75,6 +82,7 @@ and their dates come from the same Forgejo.
 """
 import argparse
 import base64
+import concurrent.futures
 import http.client
 import gzip
 import hashlib
@@ -86,6 +94,7 @@ import secrets
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -95,11 +104,18 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+sys.path.append(str(Path(__file__).resolve().parent))   # python3 -I leaves this file's own folder out
+from gvr_desk import Desk  # noqa: E402
+from gvr_mods import GITHUB, Mods, Stats  # noqa: E402
+
 RATE_WINDOW = 3600
-RATE_MAX = {'works': 30, 'report': 10, 'showcase': 20, 'evidence': 30}   # per client per hour
+RATE_MAX = {'works': 30, 'report': 10, 'showcase': 20, 'evidence': 30, 'submit': 20, 'link': 20}   # per client per hour
 KEY = re.compile(r'(steam|ps4|ps5|vive|meta|quest|mod|pc):[\w.-]{1,80}')   # the catalog's keys; pc: a game the player added by name
 CONSOLE = re.compile(r'[0-9a-f]{32}')
 LOG_NAME = re.compile(r'[\w.-]{1,40}')
+MOD_ID = re.compile(r'[a-z0-9][a-z0-9-]{1,60}')   # a community mod's id (gvr_mods.py)
+FIRMWARE = re.compile(r'\d{1,2}\.\d{2}')
+MOD_LOG = re.compile(r'mod(-\w{1,20})?\.log')    # the log a mod writes itself: its maker's, when the player says so
 MAX_BODY = 3 * 1024 * 1024
 # Evidence (user 11-24: "each report needs manual input before sending of the exact issue ... a screenshot"):
 # what the player wrote is required from the app that asks for it, and screenshots or a clip of the game go
@@ -125,8 +141,18 @@ PROBLEMS = {
 PC = ('openvr', 'openxr', 'uevr', 'refw', 'realvr', 'mod', 'quest', 'other')
 NEEDS = {kind: ('session.log', 'tile entry:') for kind in PC}
 NEEDS['psvr'] = ('agent.log', 'PS VR game:')
-TYPE_NAMES = {'psvr': 'PS4 · PS VR', 'openvr': 'PC · SteamVR', 'openxr': 'PC · OpenXR', 'uevr': 'PC · UEVR',
-              'refw': 'PC · REFramework', 'realvr': 'PC · R.E.A.L. VR', 'mod': 'PC · VR mod', 'quest': 'Quest', 'other': 'PC'}
+TYPE_NAMES = {'psvr': 'PS4 · PS VR', 'ps5vr': 'PS5 · PS VR2', 'openvr': 'PC · SteamVR', 'openxr': 'PC · OpenXR',
+              'uevr': 'PC · UEVR', 'refw': 'PC · REFramework', 'realvr': 'PC · R.E.A.L. VR', 'mod': 'PC · VR mod',
+              'quest': 'Quest', 'other': 'PC'}
+# An "other" game's kind, from why the catalog holds it back (the app's band, theme.js OTHER_BAND)
+OTHER_NAMES = {'libovr': 'PC · Meta', 'viveport': 'PC · Viveport', 'mod': 'PC · VR mod'}
+# The app's statuses for a game no player has sent anything on (theme.js STATUS and WHY). Works is
+# Community tested, as the app's list of them is called.
+STATUS_PILLS = {'works': '<span class="pill ok">Community tested</span>', 'untested': '<span class="pill un">Not tried yet</span>',
+                'fails': '<span class="pill bad">Doesn’t work</span>', 'parked': '<span class="pill wait">On hold</span>'}
+WHY = {'libovr': 'Uses the Oculus SDK only', 'quest': 'Quest game, needs the Quest emulator',
+       'viveport': 'Viveport game, add your own copy', 'mod': 'Uses a community mod Ghost VR doesn’t install',
+       'noid': 'Not in the PlayStation title list'}
 
 SHOWCASE_MAX = 600 * 1024 * 1024
 SHOWCASE_SECONDS = 15 * 60
@@ -198,6 +224,11 @@ class Store:
                 self.db.execute('ALTER TABLE reports ADD COLUMN blocked TEXT')
             if 'evidence' not in columns:   # what the player sent besides the logs: shot-1.jpg, ..., clip.webm
                 self.db.execute('ALTER TABLE reports ADD COLUMN evidence TEXT')
+            for name in ('mod', 'fw'):   # the community mod it was played with, and the console's firmware (1.1 on)
+                if name not in columns:
+                    self.db.execute(f'ALTER TABLE reports ADD COLUMN {name} TEXT')
+            # A Works for a game played with a community mod counts for the mod too, by firmware
+            self.db.execute('CREATE TABLE IF NOT EXISTS mod_works (mod TEXT, console TEXT, fw TEXT, added INTEGER, PRIMARY KEY (mod, console))')
             if 'app' not in [row[1] for row in self.db.execute('PRAGMA table_info(works)')]:
                 # the app version a Works came from (1.0.10 on; '' before): it confirms fixes up to that version
                 self.db.execute("ALTER TABLE works ADD COLUMN app TEXT DEFAULT ''")
@@ -223,6 +254,34 @@ class Store:
             self.db.commit()
             return new
 
+    def add_mod_works(self, mod, console, fw):
+        with self.lock:
+            self.db.execute('INSERT OR REPLACE INTO mod_works VALUES (?, ?, ?, ?)', (mod, _hash(console), fw, int(time.time())))
+            self.db.commit()
+
+    def mod_works(self):
+        """The consoles a mod works on: id -> [their hashes]"""
+        with self.lock:
+            out = {}
+            for mod, console in self.db.execute('SELECT mod, console FROM mod_works'):
+                out.setdefault(mod, []).append(console)
+            return out
+
+    def mod_results(self):
+        """What players say of each mod, by firmware: id -> [{fw, works, fails}]. A console's newest word counts, once."""
+        with self.lock:
+            said = {(mod, console): (added, fw or '', True) for mod, console, fw, added in self.db.execute('SELECT mod, console, fw, added FROM mod_works')}
+            for mod, console, fw, added in self.db.execute("SELECT mod, console, fw, added FROM reports WHERE mod != '' AND NOT hidden AND fixed_in IS NULL"):
+                for mid in mod.split(','):
+                    if added > said.get((mid, console), (0,))[0]:
+                        said[(mid, console)] = (added, fw or '', False)
+        out = {}
+        for (mod, _), (_, fw, good) in said.items():
+            if fw:
+                row = out.setdefault(mod, {}).setdefault(fw, {'fw': fw, 'works': 0, 'fails': 0})
+                row['works' if good else 'fails'] += 1
+        return {mod: sorted(rows.values(), key=lambda row: [int(n) for n in row['fw'].split('.')], reverse=True) for mod, rows in out.items()}
+
     def presses(self):
         """Every Works press: key -> [(when, app version)]"""
         with self.lock:
@@ -244,10 +303,10 @@ class Store:
 
     def add_report(self, report, logs):
         with self.lock:
-            cur = self.db.execute('INSERT INTO reports (key, name, type, problem, app, console, added, logs, fixes) '
-                                  'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            cur = self.db.execute('INSERT INTO reports (key, name, type, problem, app, console, added, logs, fixes, mod, fw) '
+                                  'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                                   (report['key'], report['name'], report['type'], report['problem'], report['app'],
-                                   _hash(report['console']), int(time.time()), ','.join(sorted(logs)), report['fixes']))
+                                   _hash(report['console']), int(time.time()), ','.join(sorted(logs)), report['fixes'], report['mod'], report['fw']))
             self.db.commit()
             rid = cur.lastrowid
         (self.logs / f'{rid}.json.gz').write_bytes(gzip.compress(json.dumps(logs).encode(), 6))
@@ -439,6 +498,11 @@ class Limits:
             return True
 
 
+def mod_ids(text):
+    """The community mods a game was played with, from "vivr,fix-gta-vi-1": the mod itself, and a shared fix on top."""
+    return [mid for mid in dict.fromkeys(text.split(',')) if MOD_ID.fullmatch(mid)][:3] if isinstance(text, str) else []
+
+
 def check_report(body):
     """The report as stored, or the reason it is refused."""
     if not isinstance(body, dict):
@@ -448,7 +512,9 @@ def check_report(body):
         return None, 'unknown game'
     if not isinstance(body.get('console'), str) or not CONSOLE.fullmatch(body['console']):
         return None, 'console required'
-    if kind not in NEEDS:
+    mod = ','.join(mod_ids(body.get('mod')))
+    modded = kind == 'ps5vr' and mod   # a PS5 game plays by itself: there's only a report when a mod runs in it
+    if kind not in NEEDS and not modded:
         return None, 'Ghost VR doesn’t take reports for this kind of game'
     if problem not in PROBLEMS:
         return None, 'pick what went wrong'
@@ -465,17 +531,19 @@ def check_report(body):
     if version >= NOTE_FROM and len(re.sub(r'\W', '', clean.get('note.txt', ''))) < NOTE_MIN:
         return None, 'say what happened, in your own words'
     # A stopped install has no run yet: the app's log line for that job is the proof.
-    need, proof = ('app.log', f' {key}: ') if problem == 'install' else NEEDS[kind]
+    need, proof = ('app.log', f' {key}: ') if problem == 'install' else ('mod.log', '\n') if modded else NEEDS[kind]
     if proof not in clean.get(need, ''):
         return None, f'the report needs {need} from a run of this game'
     name = str(body.get('name', ''))[:120]
     app = str(body.get('app', ''))[:20]
     fixes = str(body.get('fixes', ''))[:40]
+    fw = str(body.get('fw', ''))
     return {'key': key, 'name': name, 'type': kind, 'problem': problem, 'console': body['console'], 'app': app,
-            'fixes': fixes}, clean
+            'fixes': fixes, 'mod': mod, 'fw': fw if FIRMWARE.fullmatch(fw) else '', 'share': body.get('share') is True}, clean
 
 
-FIX_FILES = ('gamedata', 'modrecipes', 'uevrpacks')
+FIX_FILES = ('gamedata', 'modrecipes', 'uevrpacks', 'payloadmods', 'titlemods')
+PAGE_FILES = ('modabout', 'uevrcredits')   # what the mod pages say about the app's own mods (gvr_mods.py); not in fixes.json
 FIX_PATH = 'app/ghost-vr/src/data'
 FIX_EVERY = 300
 # The page's game art, as the app finds it (app/ghost-vr/src/art.js), from its catalog on the same commit.
@@ -491,6 +559,18 @@ RESIZE = 'https://wsrv.nl/?'
 # Each kind's colour, as the app and the Discord feed show it (app/ghost-vr/src/theme.js).
 TYPE_COLOURS = {'psvr': '#3d7dff', 'ps5vr': '#ffffff', 'openvr': '#2bd46b', 'openxr': '#18c6d0', 'uevr': '#ff8a1f',
                 'refw': '#f04848', 'realvr': '#f0479a', 'mod': '#c6e03a', 'quest': '#a77bff', 'other': '#f5b82e'}
+# Steam's own names for a game's pictures (its store API), asked for every Steam game in the catalog and
+# again after a month, a few batches a pass: the catalog's guess of a capsule's name goes stale when a
+# game's art changes, and newer games' heroes have hashed names.
+STEAM_ART_AGE = 30 * 86400
+STEAM_ASK_MAX = 1000
+# Each picture is fetched once to see it is there, and again after a month; a few hundred a pass. A host's
+# "not there" answers: a gone picture is passed over (S3-like hosts say 403 for one they don't have).
+CHECK_AGE = 30 * 86400
+CHECK_MAX = 600
+GONE = (403, 404, 410)
+# A picture's address in the games list, shortened by its store's prefix (the page's script puts it back)
+SHORT = (('s', STEAM), ('p', PS_STORE), ('g', SONY), ('v', VIVE), ('o', 'https://' + OCULUSDB), ('q', 'https://' + VRDB))
 
 
 def version(text):
@@ -510,7 +590,9 @@ class Fixes:
         self.repo = repo.rstrip('/')
         self.every = every
         self.lock = threading.Lock()
+        self.extra_path = Path(folder) / 'mod-about.json'
         self.data = self._load(self.path, {'schema': 1, 'version': '', **{name: {} for name in FIX_FILES}})
+        self.about = self._load(self.extra_path, {})        # PAGE_FILES, from the same commit
         self.changes = self._load(self.changes_path, {})    # key -> when its entry last changed
         self.release_dates = self._load(self.releases_path, {})   # '0.9.4' -> when it was published
 
@@ -531,6 +613,10 @@ class Fixes:
         with self.lock:
             return self.data
 
+    def extra(self):
+        with self.lock:
+            return self.about
+
     def changed(self):
         with self.lock:
             return dict(self.changes)
@@ -547,7 +633,8 @@ class Fixes:
         owner_repo = urllib.parse.urlparse(self.repo).path.strip('/')
         base = self.repo[:-len(owner_repo)].rstrip('/')
         sha = self._fetch(f'{base}/api/v1/repos/{owner_repo}/branches/main')['commit']['id']
-        if sha == self.get().get('commit'):
+        old = self.get()
+        if sha == old.get('commit') and all(name in old for name in FIX_FILES):
             return False
         built = {'schema': 1, 'version': sha[:12], 'commit': sha}
         for name in FIX_FILES:
@@ -555,17 +642,25 @@ class Fixes:
             if not isinstance(data, dict):
                 raise ValueError(f'{name}.json is not an object')
             built[name] = data
-        old = self.get()
+        about = {}
+        for name in PAGE_FILES:
+            try:
+                about[name] = self._fetch(f'{self.repo}/raw/commit/{sha}/{FIX_PATH}/{name}.json')
+            except (OSError, ValueError):   # not in this commit: the pages say less
+                about[name] = {}
         changes = self.changed()
         if old.get('commit'):   # the first build is where the record starts, not a change
             now = int(time.time())
             for name in FIX_FILES:
-                before, after = old.get(name, {}), built[name]
+                if name not in old:   # a file this server didn't serve before: its entries are where the record starts
+                    continue
+                before, after = old[name], built[name]
                 changes.update({key: now for key in before.keys() | after.keys() if before.get(key) != after.get(key)})
         self._save(self.path, built)
         self._save(self.changes_path, changes)
+        self._save(self.extra_path, about)
         with self.lock:
-            self.data, self.changes = built, changes
+            self.data, self.changes, self.about = built, changes, about
         print(f'fixes {sha[:12]}', flush=True)
         return True
 
@@ -608,39 +703,56 @@ def sized(url, width):
 class Art:
     """Each game's pictures for the page, found as the app finds them (app/ghost-vr/src/art.js): a cover and
     a wide picture, from the app's catalog at the commit the fixes come from. A game added by name takes
-    the art of a catalog game with the same name. A Steam game's wide picture (its library hero) has a
-    hashed name on newer games that only Steam's store API gives, asked for in batches and kept. The last
-    good copies are kept on disk, so a restart shows the art at once."""
+    the art of a catalog game with the same name. A Steam game's pictures come by the names Steam's store
+    API gives (asked for in batches and kept), since a capsule's name changes when its art does and newer
+    games' heroes have hashed names. gvr_art.json, beside this file, has the art found by hand for games the
+    catalog has none or the wrong art for (tools/gvr_art_audit.py). Every picture is fetched once (and again
+    after a month) to see it is there: a gone one is passed over for the game's next one, or its initials.
+    The catalog's every game is kept too, for the page's list of all of them. The last good copies are kept
+    on disk, so a restart shows the art at once."""
     BATCH = 50
+    sized = staticmethod(sized)
 
-    def __init__(self, folder, repo, fixes, steam_api=STEAM_API, every=FIX_EVERY):
+    def __init__(self, folder, repo, fixes, steam_api=STEAM_API, every=FIX_EVERY, by_hand=None, check=True):
         self.path = Path(folder) / 'art.json'
-        self.heroes_path = Path(folder) / 'steam-heroes.json'
-        self.repo, self.fixes, self.steam_api, self.every = repo.rstrip('/'), fixes, steam_api, every
+        self.steam_path = Path(folder) / 'steam-art.json'
+        self.checked_path = Path(folder) / 'art-checked.json'
+        self.repo, self.fixes, self.steam_api, self.every, self.check = repo.rstrip('/'), fixes, steam_api, every, check
         self.lock = threading.Lock()
         saved = Fixes._load(self.path, {})
-        self.commit = saved.get('commit', '')
+        self.commit = saved.get('commit', '') if 'titles' in saved else ''   # a copy from before the titles: built again
+        self.titles = saved.get('titles', {})  # a PS4 or PS5 title id -> its game's key
         self.games = saved.get('games', {})    # key -> [type, art, steam id, viveport sku, Meta or Quest id]
         self.names = saved.get('names', {})    # name without spaces or marks -> the key of a game with art
-        self.heroes = Fixes._load(self.heroes_path, {})   # Steam app id -> its hero's path ('' when it has none)
+        self.list = saved.get('list', [])      # every game the app lists: [key, name, type, status, popularity, why held]
+        self.steam = Fixes._load(self.steam_path, {})   # Steam app id -> [capsule, hero, header, when asked] ('' none)
+        self.checked = Fixes._load(self.checked_path, {})   # picture URL -> [HTTP status, when fetched]
+        by_hand = Path(by_hand) if by_hand else Path(__file__).with_name('gvr_art.json')
+        self.by_hand = Fixes._load(by_hand, {}).get('games', {})   # key -> [cover, shape, wide] ('' none)
+        # when Steam's answers or a check last changed what the page shows (the games list's version)
+        self.changed = max([v[3] for v in self.steam.values()] + [v[1] for v in self.checked.values()], default=0)
+        self.listed = (None, b'')   # (what it was built from, the games list as JSON)
 
     def refresh(self):
         commit = self.fixes.get().get('commit')
         if not commit or commit == self.commit:
             return False
         data = self.fixes._fetch(f'{self.repo}/raw/commit/{commit}/{CATALOG_PATH}', 16 * 1024 * 1024)
-        games, names = {}, {}
+        games, names, listed, titles = {}, {}, [], {}
         for entry in data['games']:
             for game in [entry] + entry.get('v', []):   # the entry is its best version: its name wins
                 ids = game.get('i') or {}
                 art = game.get('a') or ''
                 games[game['k']] = [game.get('t', ''), art, ids.get('steam') or 0, ids.get('vive') or '',
                                     ids.get('meta') or ids.get('quest') or '']
+                titles.update((title, game['k']) for title in [*(ids.get('ps5') or []), *(ids.get('ps4') or [])])
                 if art and art != '-':
                     names.setdefault(norm(game.get('n')), game['k'])
-        Fixes._save(self.path, {'commit': commit, 'games': games, 'names': names})
+                listed.append([game['k'], game.get('n') or game['k'], game.get('t', ''), game.get('s') or 'untested',
+                               game.get('p') or 0, game.get('w') or ''])
+        Fixes._save(self.path, {'commit': commit, 'games': games, 'names': names, 'list': listed, 'titles': titles})
         with self.lock:
-            self.commit, self.games, self.names = commit, games, names
+            self.commit, self.games, self.names, self.list, self.titles = commit, games, names, listed, titles
         print(f'art {commit[:12]}: {len(games)} games', flush=True)
         return True
 
@@ -655,13 +767,19 @@ class Art:
                     game = self.games.get(game[1][1:])
         return game
 
-    def steam_wanted(self, keys):
-        wanted = set()
-        for key, name in keys:
+    def steam_wanted(self, first=(), now=None):
+        """Steam app ids to ask about: the catalog's games Steam hasn't been asked about, or not for a month,
+        the games players sent something on (`first`, keys and names) before the rest."""
+        now = now or time.time()
+        with self.lock:
+            stale = lambda appid: now - (self.steam.get(str(appid)) or [0, 0, 0, 0])[3] > STEAM_ART_AGE
+            every = {int(game[2]) for game in self.games.values() if game[2]}
+        players = set()
+        for key, name in first:
             game = self.find(key, name)
-            if game and game[2] and str(game[2]) not in self.heroes:
-                wanted.add(int(game[2]))
-        return sorted(wanted)
+            if game and game[2]:
+                players.add(int(game[2]))
+        return [appid for appid in sorted(players) + sorted(every - players) if stale(appid)][:STEAM_ASK_MAX]
 
     def ask_steam(self, appids):
         for start in range(0, len(appids), self.BATCH):
@@ -669,13 +787,71 @@ class Art:
             query = {'ids': [{'appid': appid} for appid in batch], 'data_request': {'include_assets': True},
                      'context': {'language': 'english', 'country_code': 'US', 'steam_realm': 1}}
             items = self.fixes._fetch(f'{self.steam_api}?input_json={urllib.parse.quote(json.dumps(query))}')
-            found = {}   # '' for a game Steam doesn't know or that has no hero: not asked again
+            now = int(time.time())
+            found = {str(appid): ['', '', '', now] for appid in batch}   # a game Steam doesn't know: the catalog's art
             for item in items.get('response', {}).get('store_items', []):
-                if item.get('appid') in batch:
-                    found[str(item['appid'])] = (item.get('assets') or {}).get('library_hero') or ''
+                if item.get('appid') in batch and item.get('success', 1) == 1:
+                    assets = item.get('assets') or {}
+                    found[str(item['appid'])] = [assets.get('library_capsule') or '', assets.get('library_hero') or '',
+                                                 assets.get('header') or '', now]
             with self.lock:
-                self.heroes.update(found)
-                Fixes._save(self.heroes_path, self.heroes)
+                if any(self.steam.get(appid, [None])[:3] != names[:3] for appid, names in found.items()):
+                    self.changed = now
+                self.steam.update(found)
+                Fixes._save(self.steam_path, self.steam)
+
+    @staticmethod
+    def fetch_status(url):
+        """A picture's HTTP status from its first bytes, or None when its host didn't answer (asked again later)."""
+        request = urllib.request.Request(url, headers={'Range': 'bytes=0-1023', 'User-Agent': 'Mozilla/5.0 (gvr-compat)'})
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                response.read(1024)
+                return 200
+        except urllib.error.HTTPError as error:
+            return error.code
+        except (OSError, ValueError):
+            return None
+
+    def unchecked(self, now):
+        """Each game's first picture of a kind (cover, wide) not fetched yet or not for a month, passing over
+        the ones found gone: a next picture is only fetched once the one before it is gone."""
+        with self.lock:
+            rows = list(self.list)
+            known = dict(self.checked)
+        todo = []
+        for key, name, *_ in rows:
+            covers, wides = self.pictures(key, name)
+            for urls in ([url for url, _ in covers], wides):
+                for url in urls:
+                    seen = known.get(url)
+                    if not seen or now - seen[1] > CHECK_AGE:
+                        todo.append(url)
+                        break
+                    if seen[0] not in GONE:
+                        break
+        return list(dict.fromkeys(todo))
+
+    def check_pictures(self, now=None, limit=CHECK_MAX, workers=6):
+        """Fetches pictures to see they are there (unchecked), at most `limit`; how many it fetched."""
+        now = now or time.time()
+        total = 0
+        while total < limit:
+            todo = self.unchecked(now)[:limit - total]
+            if not todo:
+                break
+            with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+                statuses = list(pool.map(self.fetch_status, todo))
+            when = int(now)
+            with self.lock:
+                for url, status in zip(todo, statuses):
+                    if ((self.checked.get(url) or [None])[0] in GONE) != (status in GONE):
+                        self.changed = when
+                    # a host that didn't answer: asked again in a day
+                    self.checked[url] = [status, when] if status is not None else [0, when - CHECK_AGE + 86400]
+                Fixes._save(self.checked_path, self.checked)
+            total += len(todo)
+        return total
 
     def run(self, store):
         while True:
@@ -685,51 +861,119 @@ class Art:
                 keys = {(r['key'], r['name']) for r in store.reports(hidden=True)}
                 keys |= {(key, names.get(key, ('', ''))[0]) for key in store.works()}
                 self.ask_steam(self.steam_wanted(keys))
+                if self.check:
+                    self.check_pictures()
             except Exception as error:   # keep the last good copies; asked again next pass
                 print(f'art: {error}', flush=True)
             time.sleep(self.every)
 
-    def of(self, key, name=''):
-        """{cover, cover_raw, shape (tall, square or wide), wide, wide_raw} as URLs, or None when the catalog
-        has no picture of the game. wide is None when it has no wide picture: the page blurs the cover."""
+    def gone(self, url):
+        return (self.checked.get(url) or [None])[0] in GONE
+
+    def pictures(self, key, name=''):
+        """A game's covers ([(URL, shape: tall, square or wide)]) and wide pictures ([URL]), best first."""
+        fix = self.by_hand.get(key)
+        if fix:   # found by hand: as it says ('' none)
+            return ([(fix[0], fix[1] or 'tall')] if fix[0] else []), ([fix[2]] if fix[2] else [])
         game = self.find(key, name)
         if not game:
-            return None
+            return [], []
         kind, a, steam, vive, meta = game
-        cover, shape, wide = None, 'tall', None
+        covers, wides = [], []
         if kind == 'psvr' and a and not a.startswith('~'):   # Sony's title metadata: icon0 and pic0
-            cover, shape, wide = f'{SONY}{a}/i/icon0.png', 'square', f'{SONY}{a}/i/pic0.png'
+            covers, wides = [(f'{SONY}{a}/i/icon0.png', 'square')], [f'{SONY}{a}/i/pic0.png']
         elif kind in ('psvr', 'ps5vr'):   # the PlayStation Store's art
             front, _, back = a.lstrip('~').partition('|')
             full = lambda path: (path if path.startswith('http') else PS_STORE + path) if path else None
-            cover, wide = full(front.lstrip('#')), full(back)
-            shape = 'square' if front.startswith('#') else 'tall'
+            if front.lstrip('#'):
+                covers.append((full(front.lstrip('#')), 'square' if front.startswith('#') else 'tall'))
+            if back:
+                wides.append(full(back))
         elif steam:
-            hero = self.heroes.get(str(steam))
-            wide = f'{STEAM}{steam}/{hero or "library_hero.jpg"}' if hero != '' else None
-            if a.startswith('!'):
-                cover, shape = f'{STEAM}{steam}/{a[1:]}', 'wide'
-            elif a != '-':
-                cover = f'{STEAM}{steam}/{a or "library_600x900.jpg"}'
+            base = f'{STEAM}{steam}/'
+            known = self.steam.get(str(steam))
+            if known and known[0]:   # Steam's own names: its portrait capsule, its hero, its header
+                covers.append((base + known[0], 'tall'))
+            if known and known[2]:
+                covers.append((base + known[2], 'wide'))
+            if known and known[1]:
+                wides.append(base + known[1])
+            if a.startswith('!'):   # the catalog's names, for a game Steam no longer lists
+                covers.append((base + a[1:], 'wide'))
+            elif a and a != '-':
+                covers.append((base + a, 'tall'))
+            # Steam's usual names last: a game it no longer lists often still has them (each is fetched to see)
+            covers += [(base + 'library_600x900.jpg', 'tall'), (base + 'header.jpg', 'wide')]
+            wides.append(base + 'library_hero.jpg')
         elif a.startswith('u:'):
-            cover, shape = a[2:], 'square'
+            covers.append((a[2:], 'square'))
         elif vive and a and a != '-':
             front, _, back = a.partition('|')
             full = lambda part: (part if part.startswith('http') else f'{VIVE}{vive[0]}/{vive[1]}/{vive}.{part}') if part else None
-            cover, wide = full(front.lstrip('#')), full(back)
-            shape = 'square' if front.startswith('#') else 'wide'
+            if front.lstrip('#'):
+                covers.append((full(front.lstrip('#')), 'square' if front.startswith('#') else 'wide'))
+            if back:
+                wides.append(full(back))
         elif a.startswith('q:'):
             front, _, back = a[2:].partition('|')
-            cover = f'https://{VRDB}{front.lstrip("#")}.webp' if front.lstrip('#') else None
-            wide = f'https://{VRDB}{back}.webp' if back else None
-            shape = 'square' if front.startswith('#') else 'tall'
+            if front.lstrip('#'):
+                covers.append((f'https://{VRDB}{front.lstrip("#")}.webp', 'square' if front.startswith('#') else 'tall'))
+            if back:
+                wides.append(f'https://{VRDB}{back}.webp')
         else:
             app = a[2:] if a.startswith('o:') else meta if a == 'o' else ''
-            cover, shape = (f'https://{OCULUSDB}{app}', 'square') if app else (None, 'tall')
+            if app:
+                covers.append((f'https://{OCULUSDB}{app}', 'square'))
+        return list(dict.fromkeys(covers)), list(dict.fromkeys(wides))
+
+    def of(self, key, name=''):
+        """{cover, cover_raw, shape (tall, square or wide), wide, wide_raw} as URLs, or None when there is no
+        picture of the game. wide is None when it has no wide picture: the page blurs the cover."""
+        covers, wides = self.pictures(key, name)
+        cover, shape = next(((url, shape) for url, shape in covers if not self.gone(url)), (None, 'tall'))
+        wide = next((url for url in wides if url != cover and not self.gone(url)), None)
         if not cover and not wide:
             return None
         return {'cover': cover and sized(cover, 240 if shape != 'wide' else 320), 'cover_raw': cover, 'shape': shape,
                 'wide': wide and sized(wide, 720), 'wide_raw': wide}
+
+    def entries(self):
+        """key -> [name, type, status, popularity, why held], every game the app lists (each version too)."""
+        with self.lock:
+            return {row[0]: row[1:] for row in self.list}
+
+    def version(self):
+        with self.lock:
+            return f'{self.commit[:12]}.{self.changed}'
+
+    def listing(self):
+        """Every game the app lists, with its pictures, as the page's script reads it: (version, JSON bytes).
+        Each game is [key, name, type, status, popularity, why held, cover, shape, wide], the pictures' addresses
+        shortened (SHORT). Built again when the catalog, Steam's answers or a picture's check change it."""
+        stamp = self.version()
+        with self.lock:
+            if self.listed[0] == stamp:
+                return stamp, self.listed[1]
+            rows = list(self.list)
+        games = []
+        for key, name, kind, status, popular, why in rows:
+            pics = self.of(key, name) or {}
+            games.append([key, name, kind, status, popular, why, short(pics.get('cover_raw')), (pics.get('shape') or 't')[0],
+                          short(pics.get('wide_raw'))])
+        body = json.dumps({'schema': 1, 'version': stamp, 'games': games}, separators=(',', ':'), ensure_ascii=False).encode()
+        with self.lock:
+            self.listed = (stamp, body)
+        return stamp, body
+
+
+def short(url):
+    """A picture's address without its store's prefix: one letter for it (SHORT), '' for no picture."""
+    if not url:
+        return ''
+    for letter, prefix in SHORT:
+        if url.startswith(prefix):
+            return letter + url[len(prefix):]
+    return url
 
 
 class Showcase:
@@ -1172,11 +1416,18 @@ class Discord:
         self.review, self.public, self.owner = conf['review'], conf['public'], conf['owner']
         self.tickets = conf.get('tickets')
 
-    def call(self, method, path, body=None):
+    def call(self, method, path, body=None, files=None):
+        """`files` ({name: text}) go with the message as attachments."""
+        data, kind = json.dumps(body).encode() if body is not None else None, 'application/json'
+        if files:
+            mark = secrets.token_hex(16)
+            parts = [('name="payload_json"', 'application/json', data),
+                     *((f'name="files[{n}]"; filename="{name}"', 'text/plain', text.encode()) for n, (name, text) in enumerate(files.items()))]
+            data = b''.join(f'--{mark}\r\nContent-Disposition: form-data; {what}\r\nContent-Type: {sort}\r\n\r\n'.encode() + part + b'\r\n' for what, sort, part in parts) + f'--{mark}--\r\n'.encode()
+            kind = f'multipart/form-data; boundary={mark}'
         for attempt in range(5):
-            req = urllib.request.Request(self.api + path, method=method,
-                                         data=json.dumps(body).encode() if body is not None else None,
-                                         headers={'Authorization': f'Bot {self.token}', 'Content-Type': 'application/json',
+            req = urllib.request.Request(self.api + path, method=method, data=data,
+                                         headers={'Authorization': f'Bot {self.token}', 'Content-Type': kind,
                                                   'User-Agent': 'DiscordBot (https://theghostonline.dev, 1)'})
             try:
                 with urllib.request.urlopen(req, timeout=30) as r:
@@ -1351,7 +1602,7 @@ class Announcer:
             time.sleep(self.every)
 
 
-def make_handler(store, limits, fixes, showcase, admin=None, eboots=None, art=None):
+def make_handler(store, limits, fixes, showcase, admin=None, eboots=None, art=None, mods=None):
     eboots = eboots or Eboots(store)
 
     class Handler(BaseHTTPRequestHandler):
@@ -1366,14 +1617,14 @@ def make_handler(store, limits, fixes, showcase, admin=None, eboots=None, art=No
                 self._admin = bool(admin) and admin.check(self.headers)
             return self._admin
 
-        def send(self, code, body, kind='application/json', private=False):
+        def send(self, code, body, kind='application/json', private=False, cache='public, max-age=60'):
             data = body if isinstance(body, bytes) else (json.dumps(body, separators=(',', ':')).encode()
                                                         if kind == 'application/json' else body.encode())
             self.send_response(code)
             self.send_header('Content-Type', kind if kind != 'text/html' else 'text/html; charset=utf-8')
             self.send_header('Content-Length', str(len(data)))
             # What the owner sees differs from the public's, so it is never cached anywhere.
-            self.send_header('Cache-Control', 'no-store' if self.command == 'POST' or private else 'public, max-age=60')
+            self.send_header('Cache-Control', 'no-store' if self.command == 'POST' or private else cache)
             if private:
                 self.send_header('Vary', 'Cookie, Authorization')
             self.send_header('Access-Control-Allow-Origin', '*')
@@ -1388,12 +1639,22 @@ def make_handler(store, limits, fixes, showcase, admin=None, eboots=None, art=No
             q = dict(urllib.parse.parse_qsl(u.query))
             if u.path == '/gvr/v1/health':
                 return self.send(200, {'ok': True})
+            if mods and mods.desk and mods.desk.route(self, u.path, q, limits, _hash):
+                return None
+            if mods and (u.path == '/gvr/v1/mods.json' or re.match(r'/gvr/mods(/|$)', u.path)):
+                return mods.route(self, u.path, q) or self.send(404, {'ok': False, 'error': 'unknown endpoint'})
             if self.command in ('GET', 'HEAD'):
                 if u.path in ('/gvr', '/gvr/'):
                     owner = self.is_admin()
                     return self.send(200, page(store, fixes, owner, art), 'text/html', private=owner)
                 if u.path == '/gvr/v1/works.json':
                     return self.send(200, {'schema': 1, 'games': store.works()})
+                if u.path == '/gvr/v1/games.json':   # every game the app lists, for the page's script
+                    if not art:
+                        return self.send(200, {'schema': 1, 'version': '', 'games': []})
+                    stamp, body = art.listing()
+                    # the page asks for it by its version, so that copy never changes
+                    return self.send(200, body, cache='public, max-age=86400' if q.get('v') == stamp else 'public, max-age=300')
                 if u.path == '/gvr/v1/confirm.json':
                     return self.send(200, {'schema': 1, 'games': confirm_list(store, fixes)})
                 if u.path == '/gvr/v1/fixes.json':
@@ -1458,6 +1719,8 @@ def make_handler(store, limits, fixes, showcase, admin=None, eboots=None, art=No
                 app = q.get('app', '')
                 app = app if re.fullmatch(r'\d+\.\d+\.\d+', app) else ''
                 added = store.add_works(key, console, q.get('name', '')[:120], kind if kind in TYPE_NAMES else '', app)
+                for mid in mod_ids(q.get('mod')):
+                    store.add_mod_works(mid, console, q['fw'] if FIRMWARE.fullmatch(q.get('fw', '')) else '')
                 if added:
                     print(f'works {key}', flush=True)
                 return self.send(200, {'ok': True, 'added': added})
@@ -1483,6 +1746,10 @@ def make_handler(store, limits, fixes, showcase, admin=None, eboots=None, art=No
                 rid = store.add_report(report, logs)
                 print(f'report {rid} {report["key"]} {report["problem"]}', flush=True)
                 answer = {'ok': True, 'id': rid}
+                own = {name: text for name, text in logs.items() if MOD_LOG.fullmatch(name)}
+                if report['share'] and report['mod'] and own and mods and mods.desk:   # the player said its maker may have the mod's log
+                    facts = [report['name'], PROBLEMS[report['problem']], *([f'firmware {report["fw"]}'] if report['fw'] else []), f'Ghost VR {report["app"] or "?"}']
+                    threading.Thread(target=mods.desk.send_log, args=(report['mod'].split(','), rid, logs.get('note.txt', ''), facts, own), daemon=True).start()
                 eboot = eboots.offer(logs.get('eboot.txt')) if report['type'] == 'psvr' else None
                 if eboot:
                     answer['eboot'] = eboot
@@ -1824,10 +2091,10 @@ def picture(cls, url, raw):
             f'decoding="async">')
 
 
-def card(key, game, kind, pics, status, listed, state, works, latest):
+def card(key, name, kind, label, pics, status, listed, attrs):
     """One game: its wide picture as a banner (the cover blurred when it has none) with the cover on it,
-    the name and kind, its status and the problems reported. The kind's colour runs through it."""
-    name = game['name'] or key
+    the name and kind, its status and the problems reported. The kind's colour runs through it. The page's
+    script makes the same card for a game in the games list (gameCard)."""
     banner, cover, shape = '', '', 'square'
     if pics:
         shape = pics['shape'] if pics['cover'] else 'square'
@@ -1836,39 +2103,69 @@ def card(key, game, kind, pics, status, listed, state, works, latest):
             cover = picture('art', pics['cover'], pics['cover_raw'])
         if pics['wide']:
             banner += picture('wide', pics['wide'], pics['wide_raw'])
-    return (f'<article class="game t-{kind}" data-name="{html.escape(name.lower())}" data-type="{kind}" '
-            f'data-state="{state}" data-works="{1 if works else 0}" data-when="{latest}" style="--c:{TYPE_COLOURS[kind]}">'
+    data = ''.join(f' data-{field}="{html.escape(str(value))}"' for field, value in attrs.items())
+    return (f'<article class="game t-{kind}" data-k="{html.escape(key)}" data-name="{html.escape(name.lower())}" '
+            f'data-type="{kind}"{data} style="--c:{TYPE_COLOURS[kind]}">'
             f'<div class="banner">{banner}</div><div class="head"><div class="cover {shape}">'
             f'<span class="mono" aria-hidden="true">{html.escape(initials(name))}</span>{cover}</div>'
             f'<div class="title"><h3>{html.escape(name)}</h3>'
-            f'<span class="kind"><i></i>{html.escape(TYPE_NAMES.get(game["type"], ""))}</span></div></div>'
+            f'<span class="kind"><i></i>{html.escape(label)}</span></div></div>'
             f'<div class="status">{status}</div>{listed}</article>')
 
 
 PERSON = ('<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5" r="3"/>'
           '<path d="M2 14.2C2 11.3 4.7 9.5 8 9.5s6 1.8 6 4.7c0 .4-.3.8-.8.8H2.8c-.5 0-.8-.4-.8-.8z"/></svg>')
+FIRST_CARDS = 48   # cards in the page itself, in its first order; the script adds the rest as the list scrolls
+# The first order: games players say work, then the rest of the Community tested (the app's list, mostly PS VR2
+# games that work on their own), then the rest players sent something on, then games not tried yet, then the
+# ones the app holds back or that don't work; the most played first in each (the page's script sorts the same way)
+RANK = {'pressed': 0, 'works': 1, 'players': 2, 'untested': 3, 'fails': 4, 'parked': 4}
+
+
+def sort_name(name):
+    """A to Z by the name's first letter or digit, as the app sorts ("!N1GHT TAGGERS!" doesn't head the list)."""
+    return re.sub(r'^[^a-z0-9]+', '', name.lower()) or name.lower()
+
+
+def kind_name(kind, why=''):
+    return OTHER_NAMES.get(why, TYPE_NAMES['other']) if kind == 'other' else TYPE_NAMES.get(kind, '')
+
+
+def catalog_status(status, why):
+    """What a game no player has sent anything on shows: the app's status, and why it holds a game back."""
+    pill = STATUS_PILLS.get(status, STATUS_PILLS['untested'])
+    return pill + (f'<small class="why">{html.escape(WHY[why])}</small>' if status == 'parked' and why in WHY else '')
 
 
 def page(store, fixes=None, owner=False, art=None):
-    """A card per game, with its art: whether players say it works, and the problems reported (their logs for
-    the owner). The counts on top filter the cards, and so do the kinds under them."""
+    """Every game the app lists, a card each with its art: Community tested when players say it works (or the
+    app's list does), the problems reported (their logs for the owner), and for the rest the app's own status.
+    The counts on top filter the cards, and so do the kinds under them. The games players sent something on
+    are in the page; the rest come from games.json, and the cards are made as the list scrolls."""
     works = store.works()
-    games = {}
+    tracked = {}
     reports = report_states(store.reports(hidden=owner), fixes.changed() if fixes else {}, fixes.releases() if fixes else {},
                             store.presses())
     for report in reports:
-        game = games.setdefault(report['key'], {'name': report['name'], 'type': report['type'], 'reports': []})
+        game = tracked.setdefault(report['key'], {'name': report['name'], 'type': report['type'], 'reports': []})
         game['reports'].append(report)
     names = store.names()
     for key in works:
         name, kind = names.get(key, ('', ''))
-        games.setdefault(key, {'name': name, 'type': kind, 'reports': []})
-    cards, wall, kinds, fixing, try_again, waiting, blocked = [], [], {}, 0, 0, 0, 0
-    for key, game in sorted(games.items(), key=lambda item: (item[1]['name'] or item[0]).lower()):
+        tracked.setdefault(key, {'name': name, 'type': kind, 'reports': []})
+    listed_games = art.entries() if art else {}
+    items = []   # (rank, -popularity, A to Z name, key, the card or None for a games list one)
+    wall, kinds, fixing, try_again, waiting, blocked, tested = [], {}, 0, 0, 0, 0, 0
+    for key, game in tracked.items():
+        entry = listed_games.get(key)   # [name, type, status, popularity, why held]
+        name = game['name'] or (entry[0] if entry else '') or key
+        kind = (entry[1] if entry and entry[1] in TYPE_COLOURS else game['type'] if game['type'] in TYPE_COLOURS else 'other')
+        why = entry[4] if entry else ''
         count = works.get(key, 0)
-        states = {r['state'] for r in game['reports']} - {'confirmed'}   # confirmed ones count only as Works
+        works_here = bool(count) or bool(entry and entry[2] == 'works')
+        states = {r['state'] for r in game['reports']} - {'confirmed'}   # confirmed ones count only as Community tested
         fixed_in = max((r['fixed_in'] for r in game['reports'] if r['fixed_in']), key=version, default='')
-        status = '<span class="pill ok">Works</span>' if count else ''
+        status = STATUS_PILLS['works'] if works_here else ''
         said, state = '', ''
         if 'open' in states:
             status += '<span class="pill bad">Needs fixing</span>'
@@ -1892,31 +2189,53 @@ def page(store, fixes=None, owner=False, art=None):
             blocked += 1
         elif fixed_in:   # every report confirmed by a Works on the fixed release: it works, and says since when
             said = f'<small class="again">Fixed in {html.escape(fixed_in)}</small>'
+        if not status:   # every report confirmed and the presses taken back: the app's status
+            status = catalog_status(entry[2] if entry else 'untested', why)
         if count:
             said += f'<small class="players">{PERSON}{count} {"player" if count == 1 else "players"}</small>'
-        items = [report_item(r, owner) for r in sorted(game['reports'], key=lambda r: (r['state'] != 'open', -r['id']))]
+        items_html = [report_item(r, owner) for r in sorted(game['reports'], key=lambda r: (r['state'] != 'open', -r['id']))]
         listed = ''
-        if items:   # open ones first, the rest folded away
-            listed = f'<ul class="reports">{"".join(items[:3])}</ul>'
-            if len(items) > 3:
-                listed += (f'<details class="more"><summary>{len(items) - 3} more</summary>'
-                           f'<ul class="reports">{"".join(items[3:])}</ul></details>')
-        kind = game['type'] if game['type'] in TYPE_COLOURS else 'other'
+        if items_html:   # open ones first, the rest folded away
+            listed = f'<ul class="reports">{"".join(items_html[:3])}</ul>'
+            if len(items_html) > 3:
+                listed += (f'<details class="more"><summary>{len(items_html) - 3} more</summary>'
+                           f'<ul class="reports">{"".join(items_html[3:])}</ul></details>')
         kinds[kind] = kinds.get(kind, 0) + 1
-        pics = art.of(key, game['name']) if art else None
+        tested += works_here
+        pics = art.of(key, name) if art else None
         latest = max((r['added'] for r in game['reports']), default=0)
-        cards.append(card(key, game, kind, pics, status + said, listed, state, count, latest))
+        popular = entry[3] if entry else 0
+        rank = RANK['pressed'] if count else RANK['works'] if works_here else RANK['players']
+        items.append((rank, -popular, sort_name(name), key,
+                      card(key, name, kind, kind_name(kind, why), pics, status + said, listed,
+                           {'state': state, 'works': int(works_here), 'when': latest, 'p': popular, 'r': rank})))
         if count and pics and pics['cover'] and pics['shape'] == 'tall':
-            wall.append((-count, (game['name'] or key).lower(), pics['cover'], pics['cover_raw']))
-    worked = sum(1 for c in works.values() if c)
-    stats = ''.join(f'<button class="stat {cls}" type="button" data-f="{f}" aria-pressed="false"><i></i><b>{n}</b>'
+            wall.append((-count, name.lower(), pics['cover'], pics['cover_raw']))
+    for key, (name, kind, status, popular, why) in listed_games.items():
+        if key in tracked:
+            continue
+        kind = kind if kind in TYPE_COLOURS else 'other'
+        kinds[kind] = kinds.get(kind, 0) + 1
+        tested += status == 'works'
+        items.append((RANK.get(status, RANK['untested']), -popular, sort_name(name), key, None))
+    items.sort(key=lambda item: item[:4])
+    first, more = [], []
+    for i, (rank, popular, _, key, made) in enumerate(items):
+        if i < FIRST_CARDS and made is None:   # a games list one at the top: made here too, so nothing moves
+            name, kind, status, _, why = listed_games[key]
+            kind = kind if kind in TYPE_COLOURS else 'other'
+            made = card(key, name, kind, kind_name(kind, why), art.of(key, name), catalog_status(status, why), '',
+                        {'state': '', 'works': int(status == 'works'), 'when': 0, 'p': -popular, 'r': rank})
+        if made is not None:
+            (first if i < FIRST_CARDS else more).append(made)
+    stats = ''.join(f'<button class="stat {cls}" type="button" data-f="{f}" aria-pressed="false"><i></i><b>{n:,}</b>'
                     f'<span>{label}</span></button>'
-                    for cls, f, n, label in (('all', '', len(cards), 'games listed'), ('ok', 'works', worked, 'games work'),
+                    for cls, f, n, label in (('all', '', len(items), 'games listed'), ('ok', 'works', tested, 'community tested'),
                                              ('bad', 'fixing', fixing, 'need fixing'), ('fix', 'fixed', try_again, 'fixed, try again'),
                                              ('wait', 'waiting', waiting, 'waiting for info'),
                                              ('no', 'blocked', blocked, 'can’t be fixed')))
     chips = ''.join(f'<button class="chip" type="button" data-t="{kind}" style="--c:{TYPE_COLOURS[kind]}" aria-pressed="false">'
-                    f'<i></i>{html.escape(TYPE_NAMES.get(kind, "PC").split(" · ")[-1])}<small>{n}</small></button>'
+                    f'<i></i>{html.escape(TYPE_NAMES.get(kind, "PC").split(" · ")[-1])}<small>{n:,}</small></button>'
                     for kind, n in sorted(kinds.items(), key=lambda item: (-item[1], item[0])))
     wall.sort()   # the games most players say work, each once (a PS4 and a PC version can share a picture)
     seen, shown = set(), []
@@ -1929,11 +2248,18 @@ def page(store, fixes=None, owner=False, art=None):
                       for i in range(4)) if shown else ''
     releases = fixes.releases() if fixes else {}
     newest = max(releases, key=version, default='')
-    body = ''.join(cards) or '<p class="none">Nothing reported yet.</p>'
+    body = ''.join(first) or '<p class="none">Nothing listed yet.</p>'
+    stamp = art.version() if art else ''
+    script = json.dumps({'games': f'/gvr/v1/games.json?v={urllib.parse.quote(stamp)}' if art else '',
+                         'names': {**TYPE_NAMES, **{f'other.{why}': name for why, name in OTHER_NAMES.items()}},
+                         'colours': TYPE_COLOURS, 'pills': STATUS_PILLS, 'why': WHY,
+                         'short': dict(SHORT), 'store': PS_STORE, 'resize': RESIZE, 'first': FIRST_CARDS},
+                        separators=(',', ':'), ensure_ascii=False).replace('</', '<\\/')
     return (PAGE.replace('{stats}', stats).replace('{chips}', chips).replace('{wall}', columns)
             .replace('{version}', f' <span class="v">v{html.escape(newest)}</span>' if newest else '')
             .replace('{owner}', '<span class="who">Signed in as theghostonline</span>' if owner else '')
-            .replace('{works}', str(worked)).replace('{fixing}', str(fixing)).replace('{cards}', body))
+            .replace('{total}', f'{len(items):,}').replace('{works}', f'{tested:,}').replace('{fixing}', str(fixing))
+            .replace('{more}', ''.join(more)).replace('{setup}', script).replace('{cards}', body))
 
 
 GVR_GRADIENT = 'linear-gradient(110deg,#27c3c8,#5aafd8 30%,#a97bb1 55%,#e2557d 78%,#e5922c)'
@@ -1944,9 +2270,9 @@ DISCORD_ICON = ('<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d
 # on the colour of what the pointer is on. Fonts and the logo come from the site's own /assets.
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Ghost VR compatibility</title>
-<meta name="description" content="{works} games work, {fixing} need fixing. Sent by players from Ghost VR on their PS5.">
+<meta name="description" content="{total} games listed, {works} community tested, {fixing} need fixing. Sent by players from Ghost VR on their PS5.">
 <meta property="og:site_name" content="theghostonline"><meta property="og:title" content="Ghost VR compatibility">
-<meta property="og:description" content="{works} games work, {fixing} need fixing. Sent by players from Ghost VR on their PS5.">
+<meta property="og:description" content="{total} games listed, {works} community tested, {fixing} need fixing. Sent by players from Ghost VR on their PS5.">
 <meta property="og:image" content="https://theghostonline.dev/assets/img/tiles/ghostvr.png"><meta property="og:url" content="https://theghostonline.dev/gvr/">
 <meta name="theme-color" content="#8466ff"><link rel="icon" href="/assets/img/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/assets/fonts/archivo-latin-standard-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -2072,6 +2398,9 @@ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hi
 color:var(--s);background:color-mix(in srgb,var(--s) 13%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--s) 34%,transparent) inset}
 .pill::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor}
 .pill.ok{--s:var(--ok)}.pill.bad{--s:var(--bad)}.pill.fix{--s:var(--fix)}.pill.wait{--s:var(--wait)}.pill.no{--s:var(--no)}
+.pill.un{--s:var(--muted)}.pill.un::before{box-shadow:none;opacity:.7}
+.why{font-size:.83rem;font-weight:600;color:var(--muted);margin-left:2px}
+.count{margin:-14px 0 16px;min-height:1.4em;color:var(--muted);font-size:.9rem;font-weight:600}#end{height:1px}
 .again{font-size:.83rem;font-weight:650;color:var(--fix);margin-left:2px}
 .game[data-state=waiting] .again{color:var(--wait)}
 .players{margin-left:auto;display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:.83rem;font-weight:600;white-space:nowrap}
@@ -2111,7 +2440,7 @@ color:var(--s);background:color-mix(in srgb,var(--s) 13%,transparent);box-shadow
 <a href="/explore/repos">Explore</a><a class="hide" href="/theghostonline/Ghost-VR">Ghost VR</a><a href="DISCORD_URL" rel="noopener">Discord</a>{owner}</nav>
 <header class="hero"><div class="wallbox" aria-hidden="true"><div class="wall">{wall}</div></div><div class="wrap"><div class="copy">
 <h1>Ghost VR compatibility<span class="dot">.</span></h1>
-<p class="lead">Sent by players from Ghost VR on their PS5. A game shows Works once a player confirms it plays in the headset. A problem is listed here so it can be fixed. The logs that come with a report are private. Only the developer can read them.</p>
+<p class="lead">Every game the Ghost VR app lists, with what players sent from their PS5. Community tested means players say it plays in the headset. A problem is listed here so it can be fixed. The logs that come with a report are private. Only the developer can read them.</p>
 <p class="lead more">When an update fixes it, the game says which version to try. After that, a report only counts when it comes from the newest Ghost VR. Waiting for info means a new report would help: the logs didn't show the cause yet and a newer version logs more, or there's something to try first (the report says what). Can't be fixed means it's outside what Ghost VR can change, and the report says why.</p>
 <div class="actions"><a class="btn gvr" href="/theghostonline/Ghost-VR/releases">Ghost VR{version}</a><a class="btn" href="/manual/ghost-vr/">Manual</a>
 <a class="btn" href="DISCORD_URL" rel="noopener">DISCORD_ICONJoin the Discord</a></div></div></div></header>
@@ -2119,31 +2448,65 @@ color:var(--s);background:color-mix(in srgb,var(--s) 13%,transparent);box-shadow
 <div class="stats" role="group" aria-label="Show">{stats}</div>
 <div class="bar"><label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>
 <input id="q" type="search" placeholder="Find a game" autocomplete="off" spellcheck="false" aria-label="Find a game"><kbd>/</kbd></label>
-<div class="seg" role="group" aria-label="Order"><button type="button" data-o="name" aria-pressed="true">A to Z</button><button type="button" data-o="new" aria-pressed="false">Newest reports</button></div></div>
-<div class="chips" role="group" aria-label="Kind">{chips}</div>
-<div class="grid" id="grid">{cards}</div><p class="none" id="none" hidden>No game matches that.</p>
+<div class="seg" role="group" aria-label="Order"><button type="button" data-o="first" aria-pressed="true">Tested first</button><button type="button" data-o="name" aria-pressed="false">A to Z</button><button type="button" data-o="new" aria-pressed="false">Newest reports</button></div></div>
+<div class="chips" role="group" aria-label="Kind">{chips}</div><p class="count" id="count" aria-live="polite"></p>
+<div class="grid" id="grid">{cards}</div><template id="more">{more}</template><div id="end" aria-hidden="true"></div><p class="none" id="none" hidden>No game matches that.</p>
 <footer class="foot"><a class="home" href="/"><img src="/assets/img/logo.svg" alt="">theghostonline</a><a href="/theghostonline/Ghost-VR">Source</a>
 <a href="/manual/ghost-vr/">Manual</a><a href="DISCORD_URL" rel="noopener">Discord</a></footer></main>
+<script id="setup" type="application/json">{setup}</script>
 <script>(()=>{
-const grid=document.getElementById('grid'),cards=[...grid.querySelectorAll('.game')],q=document.getElementById('q'),
-none=document.getElementById('none'),glow=document.getElementById('glow'),F={works:1,fixing:1,fixed:1,waiting:1,blocked:1};
-let filter=F[location.hash.slice(1)]?location.hash.slice(1):'',kind='',order='name';
+const S=JSON.parse(document.getElementById('setup').textContent),grid=document.getElementById('grid'),q=document.getElementById('q'),
+none=document.getElementById('none'),count=document.getElementById('count'),glow=document.getElementById('glow'),end=document.getElementById('end'),
+F={works:1,fixing:1,fixed:1,waiting:1,blocked:1},RANK={works:1,untested:3,fails:4,parked:4},STEP=60,items=[],byKey=new Map();
+let filter=F[location.hash.slice(1)]?location.hash.slice(1):'',kind='',order='first',shown=S.first,list=[],loaded=!S.games,timer=0;
+// the same order and search as the server's (sort_name) and the app's (fold)
+const fold=s=>String(s).normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g,''),az=s=>s.replace(/^[^a-z0-9]+/,'')||s,
+cmp=(x,y)=>x<y?-1:x>y?1:0,ORD={first:(a,b)=>a.r-b.r||b.p-a.p||cmp(a.a,b.a)||cmp(a.k,b.k),name:(a,b)=>cmp(a.a,b.a)||cmp(a.k,b.k),
+new:(a,b)=>b.when-a.when||a.r-b.r||b.p-a.p||cmp(a.a,b.a)||cmp(a.k,b.k)};
+const add=it=>{items.push(it);byKey.set(it.k,it)};
+for(const el of [...grid.querySelectorAll('.game'),...document.getElementById('more').content.querySelectorAll('.game')]){const d=el.dataset;
+add({k:d.k,f:fold(d.name),a:az(d.name),t:d.type,st:d.state,w:d.works==='1',when:+d.when,p:+d.p,r:+d.r,el})}
+// a games list card, as the server makes one (card)
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),long=u=>!u?'':/^https?:/.test(u)?u:(S.short[u[0]]||'')+u.slice(1),
+sized=(u,w)=>u.startsWith(S.store)?`${u}?w=${w}&thumb=false`:`${S.resize}url=${encodeURIComponent(u.includes('://')?u.slice(u.indexOf('://')+3):u).replace(/%2F/g,'/').replace(/%3A/g,':')}&w=${w}&output=webp&q=80`,
+pic=(c,u,raw)=>`<img class="${c}" src="${esc(u)}" data-raw="${esc(raw||'')}" alt="" loading="lazy" decoding="async">`,
+initials=n=>(n.match(/[\\p{L}\\p{N}]+/gu)||[]).slice(0,2).map(w=>w[0]).join('').toUpperCase()||'?',SHAPE={t:'tall',s:'square',w:'wide'};
+function make(it){const kind=it.t,label=kind==='other'?(S.names['other.'+it.why]||S.names.other):(S.names[kind]||''),
+cover=long(it.c),wide=long(it.wd),shape=SHAPE[it.sh]||'tall';let banner='',art='',box='square';
+if(cover){box=shape;const u=sized(cover,shape!=='wide'?240:320);banner+=pic('blur',u,cover);art=pic('art',u,cover)}
+if(wide)banner+=pic('wide',sized(wide,720),wide);
+const status=(S.pills[it.s]||S.pills.untested)+(it.s==='parked'&&S.why[it.why]?`<small class="why">${esc(S.why[it.why])}</small>`:''),
+t=document.createElement('template');
+t.innerHTML=`<article class="game t-${kind}" data-k="${esc(it.k)}" data-name="${esc(it.n.toLowerCase())}" data-type="${kind}" style="--c:${S.colours[kind]}">`+
+`<div class="banner">${banner}</div><div class="head"><div class="cover ${box}"><span class="mono" aria-hidden="true">${esc(initials(it.n))}</span>${art}</div>`+
+`<div class="title"><h3>${esc(it.n)}</h3><span class="kind"><i></i>${esc(label)}</span></div></div><div class="status">${status}</div></article>`;
+return t.content.firstElementChild}
+const el=it=>it.el||(it.el=make(it));
 const press=(sel,attr,val)=>{for(const b of document.querySelectorAll(sel))b.setAttribute('aria-pressed',b.dataset[attr]===val)};
-function show(){const t=q.value.trim().toLowerCase();let n=0;
-for(const c of cards){const d=c.dataset,ok=(!t||d.name.includes(t))&&(!kind||d.type===kind)&&
-(!filter||(filter==='works'?d.works==='1':d.state===filter));c.hidden=!ok;n+=ok}
-none.hidden=n>0||!cards.length;press('.stat','f',filter);press('.chip','t',kind);press('.seg button','o',order);
-for(const s of document.querySelectorAll('.stat'))s.classList.toggle('on',s.dataset.f===filter)}
-function sort(){const list=order==='new'?[...cards].sort((a,b)=>b.dataset.when-a.dataset.when):cards;grid.append(...list)}
+function render(reset){const words=q.value.split(/\\s+/).map(fold).filter(Boolean);
+list=items.filter(it=>(!kind||it.t===kind)&&(!filter||(filter==='works'?it.w:it.st===filter))&&words.every(w=>it.f.includes(w))).sort(ORD[order]);
+if(reset)shown=S.first;grid.replaceChildren(...list.slice(0,shown).map(el));
+none.hidden=list.length>0||!loaded;count.textContent=loaded?`${list.length.toLocaleString('en')} ${list.length===1?'game':'games'}`:'Loading every game…';
+press('.stat','f',filter);press('.chip','t',kind);press('.seg button','o',order);
+for(const s of document.querySelectorAll('.stat'))s.classList.toggle('on',s.dataset.f===filter);more()}
+// more cards as the end of the list comes near; none before the whole list is here, so nothing moves
+function more(){if(!loaded||shown>=list.length||end.getBoundingClientRect().top>innerHeight+1600)return;
+grid.append(...list.slice(shown,shown+STEP).map(el));shown+=STEP;requestAnimationFrame(more)}
+if('IntersectionObserver'in window)new IntersectionObserver(e=>{if(e[0].isIntersecting)more()},{rootMargin:'1600px 0px'}).observe(end);
+addEventListener('scroll',()=>{clearTimeout(timer);timer=setTimeout(more,120)},{passive:true});
 document.querySelector('.stats').addEventListener('click',e=>{const b=e.target.closest('.stat');if(!b)return;
-filter=b.dataset.f===filter?'':b.dataset.f;history.replaceState(null,'',filter?'#'+filter:location.pathname+location.search);show()});
-document.querySelector('.chips').addEventListener('click',e=>{const b=e.target.closest('.chip');if(!b)return;kind=b.dataset.t===kind?'':b.dataset.t;show()});
-document.querySelector('.seg').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;order=b.dataset.o;sort();show()});
-q.addEventListener('input',show);
-addEventListener('keydown',e=>{if(e.key==='/'&&document.activeElement!==q){e.preventDefault();q.focus()}else if(e.key==='Escape'&&document.activeElement===q){q.value='';show();q.blur()}});
+filter=b.dataset.f===filter?'':b.dataset.f;history.replaceState(null,'',filter?'#'+filter:location.pathname+location.search);render(true)});
+document.querySelector('.chips').addEventListener('click',e=>{const b=e.target.closest('.chip');if(!b)return;kind=b.dataset.t===kind?'':b.dataset.t;render(true)});
+document.querySelector('.seg').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;order=b.dataset.o;render(true)});
+let typing=0;q.addEventListener('input',()=>{clearTimeout(typing);typing=setTimeout(()=>render(true),90)});
+addEventListener('keydown',e=>{if(e.key==='/'&&document.activeElement!==q){e.preventDefault();q.focus()}else if(e.key==='Escape'&&document.activeElement===q){q.value='';render(true);q.blur()}});
 grid.addEventListener('pointerover',e=>{const c=e.target.closest('.game');if(c)glow.style.setProperty('--wash',c.style.getPropertyValue('--c'))});
 grid.addEventListener('pointerleave',()=>glow.style.removeProperty('--wash'));
-show()})();</script></body></html>""".replace('GVR_GRADIENT', GVR_GRADIENT).replace('DISCORD_URL', DISCORD).replace('DISCORD_ICON', DISCORD_ICON)
+render(false);
+if(S.games)fetch(S.games).then(r=>{if(!r.ok)throw r.status;return r.json()}).then(d=>{for(const g of d.games){if(byKey.has(g[0]))continue;
+const t=S.colours[g[2]]?g[2]:'other';add({k:g[0],n:g[1],f:fold(g[1]),a:az(g[1].toLowerCase()),t,s:g[3],p:g[4]||0,why:g[5],c:g[6],sh:g[7],wd:g[8],
+st:'',w:g[3]==='works',when:0,r:RANK[g[3]]??3,el:null})}}).catch(()=>{}).finally(()=>{loaded=true;render(false)})
+})();</script></body></html>""".replace('GVR_GRADIENT', GVR_GRADIENT).replace('DISCORD_URL', DISCORD).replace('DISCORD_ICON', DISCORD_ICON)
 
 
 def main():
@@ -2163,8 +2526,13 @@ def main():
     ap.add_argument('--unhide', action='store_true', help='put --reports back on the public list')
     ap.add_argument('--forgejo', default='127.0.0.1:3000', help='the Forgejo that says who is signed in')
     ap.add_argument('--fixes-every', type=float, default=FIX_EVERY)
-    ap.add_argument('--steam-api', default=STEAM_API, help='Steam\'s store API, for games\' wide pictures')
-    ap.add_argument('--discord', help='JSON {token, review, public, owner, tickets}: the bot and its channels')
+    ap.add_argument('--steam-api', default=STEAM_API, help='Steam\'s store API, for games\' pictures')
+    ap.add_argument('--github-api', default=GITHUB, help='where the mods\' releases are asked for')
+    ap.add_argument('--github-raw', default='https://raw.githubusercontent.com')
+    ap.add_argument('--github-git', default='https://github.com')
+    ap.add_argument('--desk-every', type=float, default=30, help='seconds between looks at what makers sent in')
+    ap.add_argument('--no-art-check', action='store_true', help='don\'t fetch the pictures to see they are there')
+    ap.add_argument('--discord', help='JSON {token, review, public, owner, tickets} and, for the mods, {guild, key, channels, roles}: the bot and its places')
     ap.add_argument('--discord-api', default='https://discord.com/api/v10')
     ap.add_argument('--showcase-every', type=float, default=20)
     ap.add_argument('--showcase-budget', type=int, default=SHOWCASE_BUDGET)
@@ -2215,10 +2583,12 @@ def main():
         return
     fixes = Fixes(a.data, a.fixes_repo, a.fixes_every)
     threading.Thread(target=fixes.run, daemon=True).start()
-    art = Art(a.data, a.fixes_repo, fixes, a.steam_api, a.fixes_every)
+    art = Art(a.data, a.fixes_repo, fixes, a.steam_api, a.fixes_every, check=not a.no_art_check)
     threading.Thread(target=art.run, args=(store,), daemon=True).start()
     showcase = Showcase(store, a.showcase_budget, a.disk_floor << 20)
     eboots = Eboots(store, floor=a.disk_floor << 20)
+    mods = Mods(a.data, fixes, art, store.works, Stats(a.data, a.github_api), store.mod_results)
+    threading.Thread(target=mods.run, daemon=True).start()
     if a.cloud:
         showcase.cloud = eboots.cloud = Cloud(store, a.cloud, a.rclone)
         threading.Thread(target=Mover(showcase.cloud, showcase, eboots, a.cloud_every).run, daemon=True).start()
@@ -2234,15 +2604,20 @@ def main():
         conf = json.loads(Path(a.discord).read_text()) if a.discord else None
     except (OSError, ValueError) as error:   # works and reports go on; clips wait in review until it's fixed
         print(f'showcase: can’t read {a.discord}: {error}', flush=True)
+    discord = Discord(conf, a.discord_api) if conf else None
+    # What makers send in (gvr_desk.py). Without its channels in the settings it checks and waits, and posts nothing.
+    mods.desk = Desk(a.data, mods, fixes, art, discord if conf and conf.get('channels') else None, conf, a.github_api, a.github_raw, a.github_git,
+                     a.ffmpeg, a.disk_floor << 20, store)
+    threading.Thread(target=mods.desk.run, args=(a.desk_every,), daemon=True).start()
     if conf:
-        announcer = Announcer(showcase, Discord(conf, a.discord_api), a.showcase_every)
+        announcer = Announcer(showcase, discord, a.showcase_every)
         threading.Thread(target=announcer.run, daemon=True).start()
     else:
         print('showcase: no Discord settings, clips wait in review', flush=True)
     print(f'serving {len(store.works())} working games, {len(store.reports())} reports, '
           f'{len(showcase.with_state("review", "approved", "public"))} clips on 127.0.0.1:{a.port}', flush=True)
     host, port = a.forgejo.rsplit(':', 1)
-    ThreadingHTTPServer(('127.0.0.1', a.port), make_handler(store, Limits(), fixes, showcase, Admin(host, int(port)), eboots, art)).serve_forever()
+    ThreadingHTTPServer(('127.0.0.1', a.port), make_handler(store, Limits(), fixes, showcase, Admin(host, int(port)), eboots, art, mods)).serve_forever()
 
 
 if __name__ == '__main__':

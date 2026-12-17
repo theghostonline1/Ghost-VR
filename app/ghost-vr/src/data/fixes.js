@@ -12,23 +12,27 @@ import {DATA_DIR, note} from './state.js';
 
 const URL = 'https://theghostonline.dev/gvr/v1/fixes.json';
 const FILE = `${DATA_DIR}/fixes.json`;
-const FILES = ['gamedata', 'modrecipes', 'uevrpacks', 'payloadmods'];
+const FILES = ['gamedata', 'modrecipes', 'uevrpacks', 'payloadmods', 'titlemods'];
 const KEY = /^(steam|ps4|ps5|vive|meta|quest|mod):[\w.-]{1,80}$/;
 
 const S = 'string', N = 'number', B = 'boolean', LIST = [S];
-const PART = {repo: S, asset: S, from: S, tag: S, files: LIST, keep: LIST};
-const RELEASE = {repo: S, asset: S, tag: S};
+// `sha256` on a part and `tag` with `pins` on a payload mod: the files a mod was checked with (the community feed,
+// modfeed.js). A release changed since then isn't installed. Never in the bundled data: apps before 1.1 drop the entry.
+const PART = {repo: S, asset: S, from: S, tag: S, files: LIST, keep: LIST, sha256: S};
+const RELEASE = {repo: S, asset: S, tag: S, sha256: S};
 // A mod the player downloads (uevr.js): where its files go in the game's folder.
 const OWN_MOD = {name: S, by: S, page: S, gives: S, archive: S, mark: S, profile: S, copies: [{from: S, to: S, optional: B}], folders: LIST,
   overrides: S, ini: {file: S, set: LIST}, config: LIST, blank: LIST, drop: LIST, parts: [PART]};
 const SCHEMA = {
   gamedata: {profile: S, exe: S, launcher: S, runtime: S, args: S, graphics: S, steam_dir: S, dlc_prefix: S, steam_net: S,
     overrides: S, env: LIST, settings: LIST, opencomposite: LIST, addon: {dir: S, mark: S, name: S, kit: S}, tgovr: S},
-  modrecipes: {game: S, mod: S, by: S, page: S, exe: S, args: S, overrides: S, vr: S, checked: S, parts: [PART]},
+  modrecipes: {game: S, mod: S, by: S, page: S, exe: S, args: S, overrides: S, vr: S, checked: S, log: S, parts: [PART]},
   uevrpacks: {archive: S, backend: RELEASE, profile: RELEASE, rev: S, says: S, kit: S, parts: [PART], own: OWN_MOD},
   payloadmods: {game: S, ids: LIST, titles: LIST, version: S, firmware: LIST, year: N, art: LIST, mod: S, by: S, page: S, repo: S,
     pre: B, checked: S, play: LIST, fix: LIST, once: {asset: S, log: S, undo: S, done: LIST, ok: LIST},
-    resident: {asset: S, log: S, ready: S, stop: S, lock: S, closed: S}},
+    resident: {asset: S, log: S, ready: S, stop: S, lock: S, closed: S}, tag: S, pins: [{asset: S, sha256: S}]},
+  titlemods: {label: S, titles: LIST, url: S, bytes: N, sha256: S},
+  filemods: {titles: LIST, versions: LIST, url: S, bytes: N, sha256: S, size: N, changes: B},   // PS5 game file mods (ps5files.js), the community feed's only
 };
 
 function fits(value, shape) {
@@ -45,6 +49,8 @@ const relative = path => !path.startsWith('/') && !path.includes('\\') && !path.
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const FOLDER = /^[\w-]{1,40}$/;
 const INI_SET = /^\w{1,60} ?= ?[\w.]{1,60}$/;
+// The log a PC mod writes in the game's folder, which its player can send its maker (modlogs.js): a log and nothing else.
+const LOG_FILE = /^(?:[\w .()+-]+\/)*(?:[\w .()+-]+\.log|[\w .()+-]*log[\w .()+-]*\.txt)$/i;
 
 // A payload mod's files are payloads named <name>.elf, and the files Ghost VR writes or removes for it (its logs, undo
 // marker, stop file, lock) all sit in one folder of its own under /data, never Payload Manager's, Ghost VR's or TGOVR's.
@@ -54,10 +60,29 @@ function safePayloadMod(entry) {
   const paths = [entry.once?.log, entry.once?.undo, entry.resident?.log, entry.resident?.stop, entry.resident?.lock].filter(Boolean);
   const folders = new Set(paths.map(path => OWN.exec(path)?.[1]));
   const [folder] = folders;
-  return REPO.test(entry.repo || '') && ELF.test(entry.once?.asset || '') && ELF.test(entry.resident?.asset || '')
+  return REPO.test(entry.repo || '') && ELF.test(entry.resident?.asset || '')
+    && (!entry.once || (ELF.test(entry.once.asset || '') && Boolean(entry.once.log && entry.once.undo && entry.once.done?.length && entry.once.ok?.length)))
     && Array.isArray(entry.titles) && entry.titles.length > 0 && entry.titles.every(id => /^PPSA\d{5}$/.test(id))
-    && paths.every(path => OWN.test(path) && !path.split('/').includes('..')) && folders.size === 1
-    && !['pldmgr', 'ghostvr', 'tgovr', 'user', 'system'].includes(folder) && (!entry.page || entry.page.startsWith('https://'));
+    && paths.every(path => OWN.test(path) && !path.split('/').includes('..')) && folders.size <= 1
+    && !['pldmgr', 'ghostvr', 'tgovr', 'user', 'system'].includes(folder) && (!entry.page || entry.page.startsWith('https://'))
+    && (!entry.tag || TAG.test(entry.tag)) && (entry.pins || []).every(pin => ELF.test(pin.asset || '') && SHA256.test(pin.sha256 || ''));
+}
+
+const SHA256 = /^[0-9a-f]{64}$/;
+const SET = /^[a-z0-9][a-z0-9-]{1,60}$/;
+const TAG = /^[\w.+-]{1,80}$/;
+function safeTitleMod(entry) {
+  return /^https:\/\/(github\.com|theghostonline\.dev)\/[\w./%+-]+\.zip$/.test(entry.url || '') && !entry.url.includes('..')
+    && SHA256.test(entry.sha256 || '') && entry.bytes > 0 && Boolean(entry.label)
+    && Array.isArray(entry.titles) && entry.titles.length > 0 && entry.titles.every(id => /^CUSA\d{5}$/.test(id));
+}
+
+const GAME_VERSION = /^\d{2}\.\d{3}\.\d{3}$/;
+function safeFileMod(entry) {
+  return /^https:\/\/(github\.com|theghostonline\.dev)\/[\w./%+-]+\.zip$/.test(entry.url || '') && !entry.url.includes('..')
+    && SHA256.test(entry.sha256 || '') && entry.bytes > 0 && entry.size > 0 && typeof entry.changes === 'boolean'
+    && Array.isArray(entry.titles) && entry.titles.length > 0 && entry.titles.every(id => /^PPSA\d{5}$/.test(id))
+    && Array.isArray(entry.versions) && entry.versions.length > 0 && entry.versions.every(version => GAME_VERSION.test(version));
 }
 
 function safe(entry) {
@@ -69,9 +94,20 @@ function safe(entry) {
     own?.mark, own?.profile, own?.ini?.file, ...(own?.folders || []), ...(own?.blank || []), ...(own?.drop || []),
     ...(own?.copies || []).flatMap(copy => [copy.from, copy.to])].filter(Boolean);
   return repos.every(repo => repo === undefined || REPO.test(repo)) && paths.every(relative)
+    && [...parts, entry.backend, entry.profile].filter(Boolean).every(part => (!part.sha256 || SHA256.test(part.sha256)) && (!part.tag || TAG.test(part.tag)))
     && [entry.page, own?.page].every(page => !page || page.startsWith('https://'))
-    && (!entry.kit || FOLDER.test(entry.kit)) && [...(own?.ini?.set || []), ...(own?.config || [])].every(pair => INI_SET.test(pair))
+    && (!entry.kit || FOLDER.test(entry.kit)) && (!entry.log || (LOG_FILE.test(entry.log) && relative(entry.log))) && [...(own?.ini?.set || []), ...(own?.config || [])].every(pair => INI_SET.test(pair))
     && (!own || Boolean(own.name && own.archive && own.mark && own.copies?.length));
+}
+
+/** Whether one entry of a fixes file (or a community mod's install recipe, modfeed.js) may be used: its shape, its
+ * paths, where it downloads from. */
+export function validEntry(name, key, entry) {
+  if (!SCHEMA[name] || !fits(entry, SCHEMA[name])) return false;   // the shape first: the checks after it read inside
+  if (name === 'payloadmods') return /^ps5:PPSA\d{5}$/.test(key) && safePayloadMod(entry);
+  if (name === 'titlemods') return SET.test(key) && safeTitleMod(entry);
+  if (name === 'filemods') return SET.test(key) && safeFileMod(entry);
+  return KEY.test(key) && safe(entry);
 }
 
 /** The fixes file with every bad entry taken out, and how many were. */
@@ -83,10 +119,7 @@ export function checkFixes(file) {
     const entries = file?.[name];
     if (!entries || typeof entries !== 'object' || Array.isArray(entries)) continue;
     for (const [key, entry] of Object.entries(entries)) {
-      // the shape first: the checks after it read inside the entry
-      const ok = fits(entry, SCHEMA[name])
-        && (name === 'payloadmods' ? /^ps5:PPSA\d{5}$/.test(key) && safePayloadMod(entry) : KEY.test(key) && safe(entry));
-      if (ok) out[name][key] = entry;
+      if (validEntry(name, key, entry)) out[name][key] = entry;
       else dropped += 1;
     }
   }
@@ -103,8 +136,18 @@ function load() {
 
 let live = load();
 
-/** A file's entry for a game from the live fixes, or undefined (then the bundled one applies). */
-export const liveFix = (name, key) => live[name][key];
+// The community mods' own install recipes, by file and game (modfeed.js): the mod the player has for a game.
+let feed = {};
+export const setFeedFixes = next => { feed = next || {}; };
+
+/** The community mod's own entry for a game, or undefined. */
+export const feedFix = (name, key) => feed[name]?.[key];
+/** A file's entry for a game from the community mods or the live fixes, or undefined (then the bundled one applies). */
+export const liveFix = (name, key) => feed[name]?.[key] || live[name][key];
+/** Every live entry of a file, the app's own and the community mods'. */
+export const liveFixes = name => ({...live[name], ...feed[name]});
+/** Every live entry of a file that's the app's own. */
+export const appFixes = name => live[name];
 
 /** Which fixes this app runs with: the repo commit, or "bundled". Reports carry it. */
 export const fixesVersion = () => live.version || 'bundled';

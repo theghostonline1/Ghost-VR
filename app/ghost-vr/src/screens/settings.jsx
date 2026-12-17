@@ -13,7 +13,7 @@ import {COLOR, Icon, Switch, px, size} from '../ui/kit.jsx';
 import {useNav} from '../ui/nav.jsx';
 import {focusKey} from '../ui/focus.jsx';
 import {Hints} from '../../ui.jsx';
-import {GAMES, BUILT} from '../catalog/index.js';
+import {GAMES, BUILT, gameByKey} from '../catalog/index.js';
 import {addCustomGame, getState, setPref, subscribe} from '../data/state.js';
 import {askText} from './keyboard.jsx';
 import {gameTitles, nextRumble, osdOn, refreshSound, rumbleStrength, setOsd, setRumbleStrength} from '../data/tiles.js';
@@ -27,6 +27,8 @@ import {JobList, useJobs} from './downloads.jsx';
 import donateQr from '../../assets/donate-qr.png';
 import {VERSION_LABEL, VERSION_NAME} from '../version.js';
 import {fixesVersion} from '../data/fixes.js';
+import {checkSent, linkedName, refreshLink, sentFixes, unlink} from '../data/sharefix.js';
+import {LinkDiscordDialog} from '../ui/sharefix.jsx';
 import {pairedHeadsets, streamingGames} from '../data/remote.js';
 import {streamFromPc} from '../data/launch.js';
 
@@ -111,6 +113,7 @@ const SECTIONS = [
   {key: 'view', label: 'In the headset', icon: 'eye'},
   {key: 'feel', label: 'Feel', icon: 'sliders'},
   {key: 'downloads', label: 'Downloads', icon: 'download'},
+  {key: 'discord', label: 'Link Discord', icon: 'chat'},
   {key: 'about', label: 'About', icon: 'info'},
 ];
 
@@ -141,6 +144,11 @@ export function SettingsScreen({hide, covered}) {
   const [section, setSection] = useState(() => (busy ? 'downloads' : 'pc'));
   useEffect(() => { if (!hide && !covered) setTarget(preferredDrive(drives())); }, [hide, covered, state.prefs.installTo]);
   const toggle = useCallback(key => setPref(key, !state.prefs[key]), [state.prefs]);
+  const [linking, setLinking] = useState(false);
+  const stopLinking = useCallback(() => setLinking(false), []);
+  useEffect(() => {   // the name as the site has it, and what became of the fixes sent from here
+    if (section === 'discord' && !covered) refreshLink().then(checkSent).catch(() => { /* what's known stays */ });
+  }, [section, covered]);
   const [autoload, setAutoload] = useState(() => { try { return tgovrAutoload(); } catch { return {possible: false, on: false}; } });
   const [osd, setOsdState] = useState(() => { try { return osdOn(); } catch { return false; } });
   const [hands, setHandsState] = useState(() => { try { return handsOn(); } catch { return false; } });
@@ -272,6 +280,23 @@ export function SettingsScreen({hide, covered}) {
       <Heading key="jobs-heading">INSTALLS</Heading>,
       <JobList key="jobs" width={W} after="set-downloads" />,
     ],
+    discord: [
+      linkedName() ? (
+        <Row key="linked" width={W} icon="person" label={`Linked as ${linkedName()}`} detail="Fixes you share from this console have this name on them. Press to unlink"
+          focusKey="set-linked" onPress={() => { showToast('Unlinking…'); unlink().then(() => showToast('Unlinked. Fixes already on the list keep the name they have.'), error => showToast(error.message, {error: true})); }} />
+      ) : (
+        <Row key="link" width={W} icon="chat" label="Link this PS5 to your Discord name" detail="Your name goes on the fixes you share, and you can earn the VR Fixer role"
+          focusKey="set-link" onPress={() => setLinking(true)} />
+      ),
+      <Heading key="fixes-heading">FIXES YOU SHARED</Heading>,
+      ...(sentFixes().length ? sentFixes().map(({key, id, state: now}) => (
+        <Row key={id} width={W} icon="sliders" label={gameByKey(key)?.n || 'A game'} focusKey={`set-fix-${id}`}
+          detail={now === 'listed' ? 'In the app for everyone' : now === 'refused' ? 'Not taken. Its page says why' : 'Waiting for a check'}
+          onPress={() => (now === 'listed' ? nav.push('mod', {id}) : nav.push('game', {key}))} />
+      )) : [<Text key="none" className="font-inter text-[15px] leading-[22px] text-soft" style={{width: px(W)}}>
+        None yet. When you change something on a game’s page and it plays properly, its page offers Share my fix.
+      </Text>]),
+    ],
     about: [
       <Row key="welcome" width={W} icon="star" label={`What’s in Ghost VR ${VERSION_NAME}`} detail="What it plays, what the icons mean and how to tell me about a game"
         focusKey="set-beta" onPress={() => nav.push('beta')} />,
@@ -327,6 +352,7 @@ export function SettingsScreen({hide, covered}) {
           <Hints items={section === 'downloads' && jobs.length
             ? [['square', 'Stop'], ['triangle', 'Clear finished'], ['shoulders', 'Tabs']] : [['shoulders', 'Tabs']]} />
         </View>
+        {linking ? <LinkDiscordDialog onClose={stopLinking} /> : null}
       </View>
     </FocusScope>
   );

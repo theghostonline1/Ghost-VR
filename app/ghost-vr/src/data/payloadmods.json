@@ -50,7 +50,7 @@
    "The first time, accept VIVR’s notice with Cross. Hold the touchpad to open VIVR’s menu, and hold Options to recentre."
   ],
   "fix": [
-   "A notification says “no VR this time”: press Reinstall VR here, then start the game again."
+   "A notification says “no VR this time”: reinstall VIVR, then start the game again."
   ],
   "checked": "2026-12-10, vr-v0.2.4: vr-enable.elf once with the game closed (sets PPSA38500's PS VR2 bit in appinfo.db, logs to ps5-vi-vr/vr-enable.txt, does nothing when already set), ps5-vi-vr-auto.elf resident (autoload or once per boot; a newer one takes over from a running one; logs 'resident (payload N bytes embedded)'; exits on ps5-fg-auto-stop when the lock isn't its own). Game PPSA38500 01.002.001 (EUR with the 13.60 backport), firmware 13.60, its README"
  }

@@ -1,0 +1,16 @@
+{
+ "vivr": {"summary": "The whole game in stereo 3D, with head tracking and a menu in the headset.", "license": "GPL-3.0",
+  "links": {"discord": "https://discord.gg/VaUjGK9N9A", "donate": "https://buymeacoffee.com/thenayr"}},
+ "astrobot-dualsense": {"name": "DualSense for ASTRO BOT", "by": "AHarmlessPotato and johnwilliam", "license": "CC BY 4.0",
+  "summary": "The PS5’s DualSense in your hands instead of the DualShock 4.",
+  "links": {"source": "https://sketchfab.com/models/42a8cf0910324e93a7e3debeb19ce293"},
+  "credits": [{"name": "AHarmlessPotato", "for": "the DualSense model"}, {"name": "johnwilliam", "for": "the model in separate parts"}]},
+ "beyond-two-souls-vr-mod": {"summary": "Third person in 3D around you, or through Jodie’s eyes with your controllers as her hands.", "license": "MIT"},
+ "snowrunner-vr": {"summary": "The truck’s cabin with full head tracking, at your headset’s own resolution.", "license": "MIT"},
+ "descenders-vr-mod": {"summary": "Every camera of the game made comfortable in VR, first person too. Plays with a gamepad.", "license": "MIT",
+  "credits": [{"name": "Holydh", "for": "made the mod first"}]},
+ "bomb-rush-cyberfunk-vr": {"summary": "Third person with a gamepad, or first person with the VR controllers.",
+  "links": {"donate": "https://www.buymeacoffee.com/astienth4"}},
+ "miside-vr": {"summary": "The whole game with tracked hands, physical turning and its minigames played by hand.", "license": "GPL-3.0",
+  "links": {"discord": "https://discord.gg/EcGQUTBVda", "donate": "https://ko-fi.com/V7V81U8X3O"}}
+}

@@ -9,6 +9,7 @@
 // first gets focus and remembered.
 import {Http} from '@ps5-react/core';
 import {gameByKey, steamId} from './catalog/index.js';
+import WIDE from './data/landscape.json';
 
 const SONY = 'http://gs2-sec.ww.prod.dl.playstation.net/gs2-sec/appkgo/prod/';
 const STEAM = 'https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/';
@@ -71,6 +72,19 @@ export function coverOf(game) {
   }
   const app = game.a.startsWith('o:') ? game.a.slice(2) : game.a === 'o' && (game.i?.meta || game.i?.quest);
   return app ? {uri: `${META_JPEG}${app}&w=440`, square: true} : null;
+}
+
+/** A game's landscape picture, small enough for a page of them: Steam's 616x353 capsule (landscape.json has the ones
+ * whose name is hashed), else its hero art at a card's size, or null. */
+export function wideOf(game) {
+  if (!game) return null;
+  if (game.a?.startsWith('=')) return wideOf(gameByKey(game.a.slice(1)));
+  if (tmdb(game)) return `${SONY}${game.a}/i/pic0.png`;
+  if (game.t === 'psvr' || game.t === 'ps5vr') return storeArt(storeText(game), 640)[1];
+  const appid = steamId(game);
+  if (appid) return `${STEAM}${appid}/${WIDE[appid] || 'capsule_616x353.jpg'}`;
+  if (game.a?.startsWith('q:')) return vrdbArt(game, 1, 640);
+  return game.i?.vive && game.a && game.a !== '-' ? viveArt(game)[1] : null;
 }
 
 const heroCache = new Map();

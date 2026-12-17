@@ -39,6 +39,13 @@ const RECIPES = {
   'steam:4': {game: 'Two', mod: 'Two VR', by: 'd', page: 'p', exe: 'Two.exe',
     parts: [{repo: 'Loader/Loader', tag: 'v6', asset: '^Loader-x64\\.zip$'}, {repo: 'd/two', asset: '^Two-.*\\.zip$', pre: true}]},
   'steam:5': {game: 'Old', mod: 'Old VR', by: 'e', page: 'p', exe: 'Old.exe', parts: [{repo: 'e/old', asset: '^OldVR\\.zip$'}]},
+  // A community mod, with the file it was checked with; 'steam:7' says another one than the release holds now.
+  'steam:6': {game: 'Pick', mod: 'Pick Other', by: 'f', page: 'p', exe: 'Pick_Steam.exe', parts: [{repo: 'f/other', tag: 'v1', asset: '^dxgi\\.dll$', sha256: 'a'.repeat(64)}]},
+  'steam:7': {game: 'Pick', mod: 'Pick Other', by: 'f', page: 'p', exe: 'Pick_Steam.exe', parts: [{repo: 'f/other', tag: 'v1', asset: '^dxgi\\.dll$', sha256: 'b'.repeat(64)}]},
+  'steam:8': {game: 'Pick', mod: 'Pick Gone', by: 'g', page: 'p', exe: 'Pick_Steam.exe', parts: [{repo: 'f/other', tag: 'v1', asset: '^gone\\.zip$'}]},
+  // One maker's entry and the version after it.
+  'steam:10': {game: 'Pick', mod: 'Pinned', by: 'f', page: 'p', exe: 'Pick_Steam.exe', parts: [{repo: 'f/other', tag: 'v1', asset: '^dxgi\\.dll$', sha256: 'a'.repeat(64)}]},
+  'steam:11': {game: 'Pick', mod: 'Pinned', by: 'f', page: 'p', exe: 'Pick_Steam.exe', args: '-vr', parts: [{repo: 'f/other', tag: 'v1', asset: '^dxgi\\.dll$', sha256: 'a'.repeat(64)}]},
 };
 // Archive contents by asset name; '32' marks a 32-bit DLL for the api stand-in.
 const ZIPS = {
@@ -51,9 +58,10 @@ const ZIPS = {
   'opencomposite.zip': {'openvr_api.dll': 'opencomposite'},
   'opencomposite32.zip': {'openvr_api.dll': 'opencomposite32'},
 };
+let held = '', noDigest = false;   // the checksum the last download was held to; a release from before GitHub had any
 const RELEASES = {
   'a/pick': ['PICK_v1.zip', 'PICK_v1.zip.sha256'], 'b/bare': ['dxgi.dll'], 'c/unity': ['UnityVR_v2.zip'],
-  'Loader/Loader': ['Loader-x64.zip', 'Loader-x86.zip'], 'd/two': ['Two-1.zip'], 'e/old': ['OldVR.zip'],
+  'Loader/Loader': ['Loader-x64.zip', 'Loader-x86.zip'], 'd/two': ['Two-1.zip'], 'e/old': ['OldVR.zip'], 'f/other': ['dxgi.dll'],
 };
 const asked = [];
 globalThis.__gvData = join(temp, 'data');
@@ -69,8 +77,9 @@ globalThis.__gvArchives = {extract: ({sources, destination}) => task(() => {
   mkdirSync(destination, {recursive: true});
   put(destination, ZIPS[basename(sources[0])] || {});
 })};
-globalThis.__gvDownloads = {enqueue: ({url, destination}) => task(() => {
+globalThis.__gvDownloads = {enqueue: ({url, destination, sha256}) => task(() => {
   asked.push(url);
+  held = sha256;
   mkdirSync(dirname(destination), {recursive: true});
   writeFileSync(destination, basename(destination) === 'dxgi.dll' ? 'bare' : 'zip');
 })};
@@ -78,7 +87,7 @@ globalThis.__gvHttp = {request: async url => {
   asked.push(url);
   const repo = /repos\/(.+?)\/releases/.exec(url)[1];
   const release = tag => ({tag_name: tag, draft: false,
-    assets: RELEASES[repo].map(name => ({name, size: 3, browser_download_url: `https://github.com/${repo}/${tag}/${name}`}))});
+    assets: RELEASES[repo].map(name => ({name, size: 3, digest: noDigest ? null : `sha256:${'a'.repeat(64)}`, browser_download_url: `https://github.com/${repo}/${tag}/${name}`}))});
   if (url.endsWith('?per_page=10')) return {ok: true, json: async () => [{tag_name: 'draft', draft: true, assets: []}, release('pre-1')]};
   return {ok: true, json: async () => release(/tags\/(.+)$/.exec(url)?.[1] || `${repo.split('/')[1]}-latest`)};
 }};
@@ -98,7 +107,7 @@ writeFileSync(join(stubs, 'launchfile.mjs'), "export const cleanArgs = text => S
 writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = (...args) => globalThis.__gvTool(...args);');
 writeFileSync(join(stubs, 'entry.mjs'), 'export const gameData = () => ({});');
 writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false}), ownsApp = () => true, verifiedOwned = async () => globalThis.__gvOwned ?? null;');
-writeFileSync(join(stubs, 'uevr.mjs'), text(join(source, 'uevr.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;').replace("import {DATA_DIR} from './state.js';", "const DATA_DIR = '/data/ghostvr';")
+writeFileSync(join(stubs, 'uevr.mjs'), text(join(source, 'uevr.js')).replace("import {feedFix, liveFix} from './fixes.js';", 'const feedFix = () => undefined, liveFix = () => undefined;').replace("import {DATA_DIR} from './state.js';", "const DATA_DIR = '/data/ghostvr';")
   .replace("import PACKS from './uevrpacks.json';", 'const PACKS = {};'));
 writeFileSync(join(stubs, 'mods.mjs'), text(join(source, 'mods.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;').replace("import {DATA_DIR} from './state.js';", "const DATA_DIR = '/data/ghostvr';")
   .replace("import RECIPES from './modrecipes.json';", `const RECIPES = ${JSON.stringify(RECIPES)};`));
@@ -177,8 +186,43 @@ expect('the 64-bit mod OpenVR became OpenComposite', text(join(path, 'Two_Data/P
 ({path} = await install(5, {'Old.exe': 'exe'}));
 expect('32-bit OpenVR mod gets the 32-bit OpenComposite', text(join(path, 'openvr_api.dll')) === 'opencomposite32' && has(path, 'opencomposite.ini'));
 
-// No recipe: a clear error.
+// Another mod of the same game, picked over the one that's in: the first one's files come out, the game's own return.
 let message = '';
+{
+  const path = join(temp, 'games', 'switch');
+  put(path, {'Pick_Steam.exe': 'exe', 'proxy.dll': 'the game’s'});
+  const go = key => runInstall({source: 'vr', state: 'running', detail: {path}}, {k: key, n: 'Pick', t: 'mod', i: {}}, () => {});
+  let rec = await go('steam:1');
+  expect('the record names the mod', rec.mod === 'Pick VR' && text(join(path, 'proxy.dll')) === 'mod');
+  rec = await go('steam:6');
+  expect('another mod takes its place cleanly', rec.mod === 'Pick Other' && has(path, 'dxgi.dll') && !has(path, 'pick.ini')
+    && text(join(path, 'proxy.dll')) === 'the game’s' && !has(path, 'proxy.dll.ghostvr-orig'));
+  try { await go('steam:7'); } catch (error) { message = error.message; }
+  try { await go('steam:8'); } catch { /* its file isn't there */ }
+  expect('a mod that can’t be fetched leaves the one that’s in', has(path, 'dxgi.dll') && JSON.parse(text(join(path, 'ghostvr.json'))).mod === 'Pick Other');
+  expect('a file changed since the mod was checked isn’t installed', /changed since it was checked/.test(message));
+  noDigest = true;
+  await go('steam:7');
+  expect('a file GitHub has no checksum for is held to the pin as it downloads', held === 'b'.repeat(64));
+  noDigest = false;
+}
+
+// A maker's own entry pins its files: the record says which setup went in, so the next one shows as an update.
+{
+  const {setupOf} = await import(url('uevr.mjs'));
+  const path = join(temp, 'games', 'pinned');
+  put(path, {'Pick_Steam.exe': 'exe'});
+  const go = (key, source = 'vr') => runInstall({source, state: 'running', detail: {path}}, {k: key, n: 'Pick', t: 'mod', i: {}}, () => {});
+  expect('the app’s own recipe has no setup to compare', setupOf(RECIPES['steam:1']) === undefined && (await go('steam:1')).mod_setup === undefined);
+  const first = await go('steam:10');
+  expect('a maker’s recipe is recorded with its files', first.mod_setup === setupOf(RECIPES['steam:10']) && first.mod_setup.includes('a'.repeat(16)) && first.version === 'v1');
+  expect('a changed launch argument counts as a new setup', setupOf(RECIPES['steam:11']) !== first.mod_setup);
+  expect('adding the folder again leaves what’s in, and says so', (await go('steam:11', 'folder')).mod_setup === first.mod_setup);
+  expect('the update puts the new one in', (await go('steam:11')).mod_setup === setupOf(RECIPES['steam:11']));
+}
+
+// No recipe: a clear error.
+message = '';
 try { await install(9, {'Game.exe': 'exe'}); } catch (error) { message = error.message; }
 expect('no recipe, no install', /No VR mod recipe/.test(message));
 

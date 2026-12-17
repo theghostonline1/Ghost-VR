@@ -243,6 +243,33 @@ static inline const struct fw_profile *fw_profile(unsigned version) {
       .av_record = 1,
     },
     {
+      /* From ps5retroagogo's dumps (Ghost-VR issue 12, TGOVR's own dump mode). Every VR library has 9.05's
+       * code byte for byte (21 build bytes differ per library, in data). The AV service and libSceVrHand are
+       * other builds with 9.05's code instruction for instruction (172935 and 309463 compared: only
+       * rip-relative data addresses moved), so both AV sites are 9.05's, and hand tracking needs its 80 MB of
+       * work memory (hand_work; see 9.60). */
+      .version = 0x920, .name = "9.20",
+      .libs = {
+        {"libSceAgcDriver",141248,"64ba4fcbb776391877fc67e11a6fcdd8e7b6628f1064d3f89a0137bc51aa3c47"},
+        {"libSceAgc",366488,"d6c6695044b393143026ab748b886e91fc9a9017dea59c809e004bf089f66a6d"},
+        {"libSceHmd2",1891240,"9821ac6e87c342105c0b972eea98a82c368931be1eba37ca79d8770183dfc6fa"},
+        {"libSceVrTracker2",1352844,"560fc723d18bd0efb0b14531669f4c972542feca43bcb44153eedce220ff852a"},
+        {"libSceVideoOut",244484,"7b6a3cc1b03c594ed948ce3b9b123b5a4f35712a7bb649b5a5ef67edceeb8b06"},
+      },
+      .hand = {"libSceVrHand",7637412,"3b59a9be18e46d953b082db6d2de976ce16e4a148631144293ae7b9154a43e42"},
+      .hand_work = 0x5000000,
+      .hmd_sdk_plt = 0x118490, .hmd_shader_va = 0x194f00,
+      .hmd_sdk_orig = {0xff,0x25,0xc2,0x60,0x07,0},
+      .shader_src_dwords = 3526, .shader_out_dwords = 3878,
+      .vo_layout = 0x358c4, .vo_lookup = 0x102b0, .vo_release = 0x10270,
+      .vo_flags = {0x30018,0x3001c,0x30078,0x30078,0x30078},
+      .av = {
+        {0x4167dd,2,{0x74,0x2e},{0xeb,0x2e}},
+        {0x430964,5,{0x4c,0x89,0xef,0x4c,0x89},{0x45,0x31,0xff,0xeb,0x16}},
+      },
+      .av_record = 1,
+    },
+    {
       /* From salshaikh's dumps (Discord #ghost-vr, 11-22, TGOVR's own dump mode). Every VR library has
        * 9.05's code byte for byte (the ~30 bytes that differ per library are outside the executable
        * segments). The AV service is another build, but the code around both sites is 9.05's
@@ -340,6 +367,31 @@ static inline const struct fw_profile *fw_profile(unsigned version) {
       },
       /* GametimeUK's and PerfectKiki's dumps: 10.01's build, only its strings moved */
       .hand = {"libSceVrHand",2596788,"bb9fdde4e03314be2dcc9a64d3ededafb42ef84083792bef0d430bf3df8fecf5"},
+      .hmd_sdk_plt = 0x112fe0, .hmd_shader_va = 0x190f00,
+      .hmd_sdk_orig = {0xff,0x25,0xda,0x73,0x07,0},
+      .shader_src_dwords = 3526, .shader_out_dwords = 3878,
+      .vo_layout = 0x358c4, .vo_lookup = 0x10450, .vo_release = 0x10410,
+      .vo_flags = {0x30018,0x3001c,0x30078,0x30078,0x30078},
+      .av = {
+        {0x417532,2,{0x74,0x2e},{0xeb,0x2e}},
+        {0x431b98,7,{0x4c,0x89,0xe7,0x4c,0x89,0xfe,0xe8},{0x31,0xc0,0xe9,0x85,0,0,0}},
+      },
+      .av_record = 1,
+    },
+    {
+      /* From astrobot's dumps (Ghost-VR issue 3, TGOVR's own dump mode). Every VR library has 10.20's code
+       * byte for byte, and the AV service 10.20's instruction for instruction (179272 compared: only
+       * rip-relative data addresses moved), so every offset and both AV sites are 10.20's. */
+      .version = 0x1040, .name = "10.40",
+      .libs = {
+        {"libSceAgcDriver",174096,"107f22000c368b7a4f7236b62ef0ba06fcad6d3a7916868e86ef0671cf4de90e"},
+        {"libSceAgc",366584,"5db269809b628ada9978713327285162e84db8ba362bda5c255fff8b9ef62044"},
+        {"libSceHmd2",1870744,"41568164f7b1a6ea1b51c6c83537f4d8968c3eca2e6ef57f074dc4c758b914de"},
+        {"libSceVrTracker2",1378332,"0014c4c200b109b6089645922158455688bb6f617f181dc44406db265c570319"},
+        {"libSceVideoOut",244500,"3e2943e9be6d8fc73360e413d1711256d26a7f6d7f806cf03060dbee2f8731fe"},
+      },
+      /* 10.20's build with its data moved (311890 instructions compared) */
+      .hand = {"libSceVrHand",2596788,"9fbc592b1addd2537812518b67a6859fff331b1e82283086b3051de5266a1deb"},
       .hmd_sdk_plt = 0x112fe0, .hmd_shader_va = 0x190f00,
       .hmd_sdk_orig = {0xff,0x25,0xda,0x73,0x07,0},
       .shader_src_dwords = 3526, .shader_out_dwords = 3878,

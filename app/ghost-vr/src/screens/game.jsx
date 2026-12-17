@@ -8,30 +8,35 @@
 // adds it to Favourites.
 import {useCallback, useEffect, useMemo, useState, useSyncExternalStore} from 'react';
 import {View, Text, Image, FocusScope, ScrollView} from '@ps5-react/core';
-import {Button, COLOR, Icon, IconButton, ProgressRing, px, size} from '../ui/kit.jsx';
+import {Button, COLOR, Icon, IconButton, px, size} from '../ui/kit.jsx';
 import {Badges, TypeBadge, EacMark} from '../ui/badges.jsx';
 import {Dialog} from '../ui/dialog.jsx';
+import {JobPanel} from '../ui/jobpanel.jsx';
+import {GameMods, hereFirmware, useMod, useModUpdates} from '../ui/modparts.jsx';
+import {ShareFixDialog} from '../ui/sharefix.jsx';
 import {lightFor} from '../ui/backdrop.jsx';
 import {useNav} from '../ui/nav.jsx';
 import {askText} from './keyboard.jsx';
 import {Hints} from '../../ui.jsx';
 import {familyOf, gameByKey, isConsoleGame, statusOf} from '../catalog/index.js';
 import {TYPES, WHY, typeOf} from '../theme.js';
-import {installInfo, installedVersion, subscribeInstalled, usesEac} from '../data/console.js';
+import {installInfo, installedVersion, usesEac} from '../data/console.js';
 import {uevrPack, uevrSetupBehind, uevrSetupLines} from '../data/uevr.js';
-import {STEP_LABEL, enqueue, cancel, getJobs, subscribeJobs} from '../data/jobs.js';
+import {enqueue, cancel, getJobs, subscribeJobs} from '../data/jobs.js';
 import {launch} from '../data/launch.js';
-import {isFavourite, note, prefs, setPref, subscribe, toggleFavourite, isSwapped, toggleSwapped, sentReports, rememberReport, forgetReport} from '../data/state.js';
+import {isFavourite, note, prefs, setPref, toggleFavourite, isSwapped, toggleSwapped, sentReports, rememberReport, forgetReport} from '../data/state.js';
 import {handsOn, setHands, writeGameProfiles} from '../data/tgovr.js';
-import {modSetFor, modState, setMods} from '../data/titlemods.js';
 import {ASTRO_EXTRAS, ASTRO_ID, ASTRO_OPTIONS, HAND_ANGLE, SHARPEN, SMOOTH, nextTitleSetting, settingLabel, titleSetting} from '../data/titlesettings.js';
 import {steamState, subscribeSteam} from '../data/steam.js';
 import {metaState, subscribeMeta} from '../data/meta.js';
-import {sendWorks, sentWorks, subscribeWorks} from '../data/works.js';
+import {sendWorks, sentWorks} from '../data/works.js';
 import {answered} from '../data/confirm.js';
 import {drives, preferredDrive} from '../data/drives.js';
-import {ALWAYS_SENT, INSTALL_PROBLEM, LOG_ABOUT, PROBLEMS, REPORTS_PAGE, collectLogs, consoleFirmware, deleteReport, ebootInfo, ebootSendingNow, lastRun, sendReport} from '../data/reports.js';
-import {PM_MISSING, firmwareMismatch, lastSession, lookNewest, modStatus, newerThan, payloadMod, pmState, supports} from '../data/payloadmods.js';
+import {ALWAYS_SENT, INSTALL_PROBLEM, LOG_ABOUT, PROBLEMS, REPORTS_PAGE, collectLogs, deleteReport, ebootInfo, ebootSendingNow, lastRun, sendReport} from '../data/reports.js';
+import {firmwareOf, payloadMod} from '../data/payloadmods.js';
+import {byOf, hasUpdate, inPlay, modById, modsFor, titleOf} from '../data/community.js';
+import {logReader, playedWith} from '../data/modlogs.js';
+import {myFix} from '../data/sharefix.js';
 import {showToast} from '../app/events.js';
 import {CLIENT_NAME, ensurePin, setStreams, streams} from '../data/remote.js';
 import {nextPictureSize, pictureLabel, pictureScale, pictureSize} from '../data/picture.js';
@@ -121,11 +126,11 @@ function payloadGuide(recipe) {
   const needs = [recipe.firmware?.length ? `firmware ${recipe.firmware.join(' or ')}` : '',
     `the game’s ${recipe.titles.join(' or ')}${recipe.version ? ` version ${recipe.version}` : ''}`].filter(Boolean).join(' and ');
   return {
-    play: [`Press Install VR once. Ghost VR gets ${recipe.mod}’s newest release from ${recipe.by}’s page, sets it up in Payload Manager and starts it. From then on it starts with the console.`,
+    play: [`Press Install ${recipe.mod} once. Ghost VR gets its newest release from ${recipe.by}’s page, sets it up in Payload Manager and starts it. From then on it starts with the console.`,
       ...(recipe.play || [])],
     fix: [`The game stays flat in the headset: ${recipe.mod} didn’t start. It needs ${needs}.`, ...(recipe.fix || []),
-      `Update VR shows here when ${recipe.mod} has a newer release: press it, then start the game again.`,
-      `Still not right: ${recipe.mod} is ${recipe.by}’s mod. Its logs are in ${logDir(recipe.resident.log)}; report it on ${recipe.page.replace(/^https:\/\//, '')}.`],
+      `${recipe.mod}’s own page, below the buttons here, has Update when there’s a newer release, and Remove.`,
+      `Still not right: press Report a problem. ${recipe.mod} is ${recipe.by}’s mod${recipe.resident.log ? `, its logs are in ${logDir(recipe.resident.log)}` : ''}, and its own page is ${recipe.page.replace(/^https:\/\//, '')}.`],
   };
 }
 const guideFor = game => (payloadMod(game) && game.t === 'ps5vr' ? payloadGuide(payloadMod(game)) : null) || (GUIDE[game.t] && game.f?.includes('h')
@@ -134,41 +139,6 @@ const guideFor = game => (payloadMod(game) && game.t === 'ps5vr' ? payloadGuide(
   : {play: PC_EXTRA[game.t] ? [...PC_PLAY, PC_EXTRA[game.t]] : PC_PLAY, fix: PC_FIX});
 
 const PLATFORM = {psvr: 'PS4', ps5vr: 'PS5', quest: 'Quest'};
-
-// What the toast says when a payload mod's Install VR or Remove VR ends (index.jsx JobWatch).
-const modInstalled = (recipe, game) => `${recipe.mod} is installed and running. Turn the PS VR2 on, then start ${game.n}.`;
-// The launcher's armed payload waits for the game's next start until the console restarts (payloadmods.js).
-const modRemoved = recipe => `${recipe.mod} is removed. Restart the console to end the copy that is still running.`;
-
-function useVersion(subscribeFn) {
-  const [version, setVersion] = useState(0);
-  useEffect(() => subscribeFn(() => setVersion(v => v + 1)), [subscribeFn]);
-  return version;
-}
-
-function JobPanel({job, color}) {
-  const step = job.steps[job.step];
-  const whole = (job.step + job.progress) / job.steps.length;
-  return (
-    <View className="flex-row items-center gap-[18px] h-[84px] px-[18px] rounded-2xl bg-panel/90 border border-line w-[620px]">
-      <ProgressRing fraction={whole} color={color} size={60}>
-        <Text className="font-heavy text-[14px] text-snow">{`${Math.round(whole * 100)}%`}</Text>
-      </ProgressRing>
-      <View className="flex-1 gap-[6px]">
-        <Text className="font-heavy text-[17px] text-snow">{job.state === 'queued' ? 'Waiting' : STEP_LABEL[step]}</Text>
-        <View className="flex-row gap-[6px]">
-          {job.steps.map((s, i) => (
-            <View key={s} className="h-[22px] px-[8px] justify-center rounded-full"
-              style={{backgroundColor: i < job.step ? `${color}55` : i === job.step ? color : '#ffffff14'}}>
-              <Text className="font-semi text-[11px] text-white">{STEP_LABEL[s]}</Text>
-            </View>
-          ))}
-        </View>
-      </View>
-      {job.total ? <Text className="font-semi text-[13px] text-muted">{`${size(job.bytes)} of ${size(job.total)}`}</Text> : null}
-    </View>
-  );
-}
 
 /** A report of what went wrong, sent with the logs of the run (data/reports.js): first what happened,
  * then the logs that go with it. */
@@ -200,7 +170,10 @@ function EvidenceCard({item, picked, color, onPress, autoFocus}) {
 
 function ReportDialog({game, failed, color, onClose}) {
   const nav = useNav();
-  const {logs, missing, install} = useMemo(() => collectLogs(game, failed), [game, failed]);
+  // The mods it's played with; one whose install just failed isn't in place, so it's named by its job.
+  const played = useMemo(() => playedWith(game, failed ? modById(failed.detail.mod) : null), [game, failed]);
+  const {logs, missing, install} = useMemo(() => collectLogs(game, failed, played), [game, failed, played]);
+  const [toMaker, setToMaker] = useState(null);   // whose mod's log it is, while the player is asked about it
   const [problem, setProblem] = useState(install ? INSTALL_PROBLEM : null);
   const [sending, setSending] = useState(false);
   // The player's own words: "Plays, but needs a tweak" says nothing about which tweak (report 34). Required since
@@ -237,13 +210,15 @@ function ReportDialog({game, failed, color, onClose}) {
     listEvidence(game).then(list => { if (live) setItems(list); }).catch(() => { if (live) setItems([]); });
     return () => { live = false; };
   }, [game, install, missing]);
-  const send = useCallback(async () => {
+  const send = useCallback(async share => {
     if (sending) return;
     if (!noteEnough(words)) { write(); return; }
+    const kept = Object.fromEntries(Object.entries(logs).filter(([name]) => !left.has(name)));
+    const reader = logReader(played.mods, kept);
+    if (reader && typeof share !== 'boolean') { setToMaker(reader); return; }   // asked every time
     setSending(true);
     try {
-      const kept = Object.fromEntries(Object.entries(logs).filter(([name]) => !left.has(name)));
-      const id = await sendReport(game, problem.key, {...kept, 'note.txt': words});
+      const id = await sendReport(game, problem.key, {...kept, 'note.txt': words}, {mods: played.ids, share: share === true});
       rememberReport(game.k, id);
       const shots = picked.filter(p => p.kind === 'shot').length, clip = picked.some(p => p.kind === 'clip');
       if (picked.length) {
@@ -260,7 +235,7 @@ function ReportDialog({game, failed, color, onClose}) {
       setSending(false);
       showToast(error.message, {error: true});
     }
-  }, [game, problem, logs, words, onClose, sending, left, picked, write]);
+  }, [game, problem, logs, words, onClose, sending, left, picked, write, played]);
   if (missing) {
     return (
       <Dialog focusKey="report-dialog" title="No log to send yet" color={color} onClose={onClose}>
@@ -282,8 +257,23 @@ function ReportDialog({game, failed, color, onClose}) {
       </Dialog>
     );
   }
+  if (toMaker) {
+    return (
+      <Dialog focusKey="report-maker" title={`Send ${toMaker.name}’s log to ${toMaker.by}?`} color={color} onClose={() => setToMaker(null)}>
+        <Text className="font-inter text-[16px] leading-[24px] text-soft">
+          {`${toMaker.by} makes ${toMaker.name}. With your yes they get the mod’s own log, what you wrote, your firmware and the versions, in private on Discord. That’s all they get. Network addresses are taken out.`}
+        </Text>
+        <Text className="font-inter text-[16px] leading-[24px] text-soft">The report goes to theghostonline either way.</Text>
+        <View className="h-[4px]" />
+        <View className="gap-[10px]">
+          <Button focusKey="maker-no" icon="lock" label={sending ? 'Sending…' : 'No, only to theghostonline'} autoFocus disabled={sending} onPress={() => send(false)} />
+          <Button focusKey="maker-yes" icon="share" label={sending ? 'Sending…' : `Yes, to ${toMaker.by} too`} disabled={sending} onPress={() => send(true)} />
+        </View>
+      </Dialog>
+    );
+  }
   return (
-    <Dialog focusKey="report-send" title={problem.label} color={color} onClose={install ? onClose : () => setProblem(null)}>
+    <Dialog focusKey="report-send" title={problem.label} color={color} onClose={install ? onClose : () => setProblem(null)} width={820}>
       <Text className="font-inter text-[16px] leading-[24px] text-soft">
         {`The report goes on ${REPORTS_PAGE} for everyone to see. ${install ? 'The app’s log of the install' : 'These logs from the last run'} go with it, and only theghostonline reads them. Network addresses are taken out.`}
       </Text>
@@ -346,7 +336,7 @@ function ReportDialog({game, failed, color, onClose}) {
           autoFocus={!noteEnough(words)} />
         <Button focusKey="report-confirm" primary color={color} icon="share"
           label={sending ? 'Sending…' : noteEnough(words) ? 'Send the report' : 'Say what happened first'}
-          autoFocus={noteEnough(words)} onPress={send} disabled={sending || !noteEnough(words)} />
+          autoFocus={noteEnough(words)} onPress={() => send()} disabled={sending || !noteEnough(words)} />
       </View>
     </Dialog>
   );
@@ -418,29 +408,31 @@ function PlayGuide({game, color, how, where}) {
   );
 }
 
-/** "Did it work?": the game got a fix in `since` and was played since the app last started (data/confirm.js). It
+/** "Did it work?": the game got a fix in `since`, or its player used another's (`fix`), and was played since the app last
+ * started (data/confirm.js). It
  * works confirms the fix on /gvr; Still broken goes to Report a problem with this run's logs. Asked once a version. */
-function ConfirmDialog({game, since, color, onClose, onBroken}) {
+function ConfirmDialog({game, since, fix, color, onClose, onBroken}) {
   const [sending, setSending] = useState(false);
-  const done = useCallback(() => { answered(game.k); onClose(); }, [game, onClose]);
+  const seen = useCallback(() => { if (!fix) answered(game.k); }, [game, fix]);   // a shared fix is asked about once anyway
+  const done = useCallback(() => { seen(); onClose(); }, [seen, onClose]);
   const works = useCallback(async () => {
     if (sending) return;
     setSending(true);
     try {
-      await sendWorks(game);
-      answered(game.k);
-      showToast(`Thanks. The fix for ${game.n} counts as working now.`);
+      await sendWorks(game, inPlay(game).map(mod => mod.id), firmwareOf(hereFirmware()));
+      seen();
+      showToast(fix ? 'Thanks. The fix counts as working on your firmware.' : `Thanks. The fix for ${game.n} counts as working now.`);
       onClose();
     } catch (error) {
       setSending(false);
       showToast(error.message, {error: true});
     }
-  }, [game, onClose, sending]);
-  const broken = useCallback(() => { answered(game.k); onBroken(); }, [game, onBroken]);
+  }, [game, onClose, sending, seen, fix]);
+  const broken = useCallback(() => { seen(); onBroken(); }, [seen, onBroken]);
   return (
     <Dialog focusKey="confirm-dialog" title="Did it work?" color={color} onClose={done}>
       <Text className="font-inter text-[16px] leading-[24px] text-soft">
-        {`${game.n} got a fix in Ghost VR ${since}, and you just played it.`}
+        {fix ? `You used a fix by ${byOf(fix)} for ${game.n}, and you just played it.` : `${game.n} got a fix in Ghost VR ${since}, and you just played it.`}
       </Text>
       <Text className="font-inter text-[16px] leading-[24px] text-soft">
         If it plays properly now, say so and the fix counts as working for everyone. If not, send a report with this run's log so it gets looked at again.
@@ -459,11 +451,12 @@ function ConfirmDialog({game, since, color, onClose, onBroken}) {
 /** The warning before It works: one press puts the game in everyone's Community tested list, so it has to be true. */
 function WorksDialog({game, color, onClose}) {
   const [sending, setSending] = useState(false);
+  const mods = inPlay(game);
   const confirm = useCallback(async () => {
     if (sending) return;
     setSending(true);
     try {
-      await sendWorks(game);
+      await sendWorks(game, inPlay(game).map(mod => mod.id), firmwareOf(hereFirmware()));
       showToast(`Thanks. ${game.n} now shows as working for everyone.`);
       onClose();
     } catch (error) {
@@ -479,6 +472,11 @@ function WorksDialog({game, color, onClose}) {
       <Text className="font-inter text-[16px] leading-[24px] text-soft">
         Only confirm if it plays properly in the headset: picture, tracking and controls, from start to playing.
       </Text>
+      {mods.length ? (
+        <Text numberOfLines={3} className="font-semi text-[15px] leading-[22px]" style={{color}}>
+          {`It also counts for ${mods.map(mod => (mod.kind === 'settings' ? `the fix by ${byOf(mod)}` : titleOf(mod) === game.n ? `${mod.by}’s VR profile` : `${titleOf(mod)} by ${mod.by}`)).join(' and ')} on your firmware.`}
+        </Text>
+      ) : null}
       <View className="h-[4px]" />
       <View className="flex-row gap-[12px]">
         <Button focusKey="works-cancel" icon="close" label="Not yet" autoFocus onPress={onClose} />
@@ -561,15 +559,15 @@ export function GameScreen({params, hide, covered}) {
   const requested = gameByKey(params.key);
   const game = params.exact ? requested : installedVersion(requested) || requested;
   const jobs = useSyncExternalStore(subscribeJobs, getJobs);
-  useVersion(subscribeInstalled);
-  useVersion(subscribe);
-  useVersion(subscribeWorks);
+  const updates = useModUpdates();   // installs, settings, what players say and the community's list
   const steam = useSyncExternalStore(subscribeSteam, steamState);
   const meta = useSyncExternalStore(subscribeMeta, metaState);
   const [asking, setAsking] = useState(false);
   const closeAsking = useCallback(() => setAsking(false), []);
-  const [reporting, setReporting] = useState(false);
-  const [confirming, setConfirming] = useState(params.confirm || '');
+  const [reporting, setReporting] = useState(Boolean(params.report));
+  const [confirming, setConfirming] = useState(() => (params.fix ? inPlay(gameByKey(params.key)).some(mod => mod.id === params.fix) && 'fix' : params.confirm) || '');
+  const [sharing, setSharing] = useState(false);
+  const closeSharing = useCallback(() => setSharing(false), []);
   const closeConfirming = useCallback(() => setConfirming(''), []);
   const brokenConfirming = useCallback(() => { setConfirming(''); setReporting(true); }, []);
   const [unreporting, setUnreporting] = useState(0);
@@ -585,18 +583,9 @@ export function GameScreen({params, hide, covered}) {
   const [settingTick, setSettingTick] = useState(0);
   const [astroOpen, setAstroOpen] = useState(false);
   const closeAstro = useCallback(() => setAstroOpen(false), []);
-  // A PS4 game's mod set (data/titlemods.js): its state, and whether it's downloading.
-  const [modTick, setModTick] = useState(0);
-  const [modBusy, setModBusy] = useState(false);
-  // A PS5 game's payload mod (data/payloadmods.js), as VIVR for GTA VI: its newest release, looked up when the page opens.
+  // A PS5 game's payload mod, as VIVR for GTA VI: the one thing about its mods the page itself offers is getting it.
   const recipe = game?.t === 'ps5vr' ? payloadMod(game) : null;
-  const [newest, setNewest] = useState(null);
-  useEffect(() => {
-    if (!recipe || covered) return undefined;
-    let live = true;
-    lookNewest(recipe).then(release => { if (live) setNewest(release); });
-    return () => { live = false; };
-  }, [recipe, covered]);
+  const payload = useMod(recipe ? modsFor(game).find(mod => mod.install === recipe) || null : null);
   useEffect(() => { if (game && !covered) lightFor(game); }, [game, covered]);
   useEffect(() => { note(`game page ${params.key}`); }, [params.key]);
 
@@ -624,9 +613,13 @@ export function GameScreen({params, hide, covered}) {
     return false;
   }, [game]);
 
+  const info = game ? installInfo(game) : null;
+  // What the player changed here that another could use (data/sharefix.js): read again after a press and after a visit elsewhere.
+  const mine = useMemo(() => { try { return game && info && !job ? myFix(game, info) : null; } catch { return null; } },
+    [game, info, job, covered, updates, streamTick, settingTick]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (!game) return null;
   const type = typeOf(game);
-  const info = installInfo(game);
   // Its tile's entry.ini says it (data/remote.js); streamTick re-reads it after the button.
   const streaming = Boolean(streamTick >= 0 && info?.tile) && streams(info.tile);
   const status = statusOf(game);
@@ -640,27 +633,12 @@ export function GameScreen({params, hide, covered}) {
   if (job) {
     buttons.push(<Button key="cancel" focusKey="act-cancel" icon="close" label="Stop" onPress={() => cancel(job.id)} autoFocus />);
   } else if (info) {
-    // A payload mod not installed yet: Install VR comes first. Each press gets the mod's newest release (payloadmods.js).
-    const modOn = recipe && supports(recipe, info.id) ? modStatus(recipe) : null;
-    if (modOn && !modOn.installed) {
-      buttons.push(<Button key="pmod" focusKey="act-pmod" primary color={type.color} icon="download" label="Install VR" autoFocus
-        onPress={() => enqueue(game, 'payloadmod', {id: info.id, done: modInstalled(recipe, game)})} />);
-    }
-    const playFirst = !modOn || modOn.installed;
-    buttons.push(<Button key="play" focusKey="act-play" primary={playFirst} color={type.color} icon="play" label={game.t === 'psvr' ? 'Play in VR' : 'Play'} onPress={play} autoFocus={playFirst} />);
-    if (modOn?.installed) {
-      const update = newerThan(modOn, newest);
-      buttons.push(<Button key="pmod" focusKey="act-pmod" icon={update ? 'download' : 'refresh'} label={update ? `Update VR (${update.tag})` : 'Reinstall VR'}
-        lit={update ? type.color : null} onPress={() => enqueue(game, 'payloadmod', {id: info.id, done: modInstalled(recipe, game)})} />);
-      buttons.push(<Button key="pmod-remove" focusKey="act-pmod-remove" icon="close" label={sure ? 'Press again to remove' : 'Remove VR'}
-        onPress={() => {
-          if (!sure) { setSure(true); return; }
-          setSure(false);
-          enqueue(game, 'payloadmod-remove', {id: info.id, done: modRemoved(recipe)});
-        }} onBlur={() => setSure(false)} />);
-    }
+    // A payload mod that isn't in yet comes first; everything else about it is on its own page.
+    const get = payload?.primary?.key === 'install' ? payload.primary : null;
+    if (get) buttons.push(<Button key="pmod" focusKey="act-pmod" primary color={type.color} icon="download" label={`Install ${recipe.mod}`} autoFocus onPress={get.onPress} />);
+    buttons.push(<Button key="play" focusKey="act-play" primary={!get} color={type.color} icon="play" label={game.t === 'psvr' ? 'Play in VR' : 'Play'} onPress={play} autoFocus={!get} />);
     if (pc) {
-      const behind = uevrSetupBehind(uevrPack(game), info);
+      const behind = uevrSetupBehind(uevrPack(game), info) || inPlay(game).some(hasUpdate);
       buttons.push(<Button key="vr" focusKey="act-vr" icon={behind ? 'download' : 'refresh'} label={behind ? 'Update VR' : 'Reinstall VR'}
         lit={behind ? type.color : null} onPress={() => enqueue(game, 'vr', {path: info.path})} />);
       // The player's own launch arguments, after Ghost VR's (Discord suggestion 1572174627155873842, impurfect)
@@ -669,6 +647,7 @@ export function GameScreen({params, hide, covered}) {
           const text = await askText(nav, {title: `Launch arguments for ${game.n}`, value: customArgsOf(info.tile), placeholder: '-vr -force-d3d11'});
           if (text == null) return;
           if (!setCustomArgs(info.tile, text)) { showToast('This game’s tile has no record yet: reinstall its VR first'); return; }
+          setStreamTick(tick => tick + 1);
           const now = customArgsOf(info.tile);
           showToast(now ? `${game.n} starts with ${now}` : `${game.n} starts with Ghost VR’s arguments only`);
         }} />);
@@ -694,9 +673,16 @@ export function GameScreen({params, hide, covered}) {
     buttons.push(<Button key="meta" focusKey="act-meta" icon="person" label="Sign in to Meta" autoFocus={!buttons.length}
       onPress={() => nav.push('add', {mode: 'meta'})} />);
   }
-  // Played here and not a PS VR2 game (those work on their own): the player can say it works.
-  if (info && !job && game.t !== 'ps5vr' && !sentWorks(game.k)) {
+  // Played here: the player can say it works, and again for a mod or a fix that came in since. A PS VR2 game works on its own,
+  // so there it's about the mod in it.
+  const modsIn = info && !job ? inPlay(game).map(mod => mod.id) : [];
+  if (info && !job && (game.t !== 'ps5vr' || modsIn.length) && !sentWorks(game.k, modsIn)) {
     buttons.push(<Button key="works" focusKey="act-works" icon="check" label="It works" onPress={() => setAsking(true)} />);
+  }
+  // Something changed here that got the game going: others can have it as a fix (ui/sharefix.jsx).
+  if (mine && mine.state !== 'listed') {
+    buttons.push(<Button key="share" focusKey="act-share" icon={mine.state === 'sent' ? 'clock' : mine.state === 'refused' ? 'warning' : 'share'} lit={mine.state === 'new' ? type.color : null}
+      label={mine.state === 'sent' ? 'My fix: waiting' : mine.state === 'refused' ? 'My fix: not taken' : 'Share my fix'} onPress={() => setSharing(true)} />);
   }
   // A PC game with its own tile can play on a Quest instead of PS VR2 (data/remote.js).
   if (info?.tile && !job && pc) {
@@ -873,64 +859,25 @@ export function GameScreen({params, hide, covered}) {
   if (info && !job && game.t !== 'ps5vr') {
     buttons.push(<Button key="showcase" focusKey="act-showcase" icon="video" label="Showcase" onPress={() => setShowcasing(true)} />);
   }
-  // A PS4 game with a mod set gets a switch for it (ASTRO BOT's DualSense, user 11-17): lit when on; the
-  // first press downloads the set.
-  const modSet = game.t === 'psvr' && info && !job ? modSetFor(info.id) : null;
-  if (modSet) {
-    const state = modTick >= 0 ? (() => { try { return modState(modSet.id); } catch { return 'none'; } })() : 'none';
-    buttons.push(<Button key="mods" focusKey="act-mods" icon={modBusy ? 'download' : 'ps5'} label={modBusy ? `Getting the ${modSet.label}` : modSet.label}
-      lit={state === 'on' ? type.color : null} onPress={async () => {
-        if (modBusy) return;
-        const on = state !== 'on';
-        if (on && state === 'none') { setModBusy(true); showToast(`Downloading the ${modSet.label} for ${game.n}`); }
-        try {
-          const now = await setMods(modSet, on);
-          showToast(now === 'on' ? `${modSet.label} on from the next time ${game.n} starts` : `${game.n} looks as it was made from the next start`);
-        } catch (error) {
-          showToast(error.message, {error: true});
-        } finally {
-          setModBusy(false);
-          setModTick(t => t + 1);
-        }
-      }} />);
-  }
   // In the first row so it's seen without scrolling: after a run, or after an install that stopped.
+  // For a PS5 game it's the mod that's reported: the one in it, or the one that didn't go in.
+  const modFailed = payload?.failed && payload.failed.error !== 'Cancelled' ? payload.failed : null;
   const stopped = !info && !job && failed && failed.error !== 'Cancelled';
-  if ((info || stopped) && !job && game.t !== 'ps5vr' && game.t !== 'other') {
+  if ((info || stopped) && !job && game.t !== 'other' && (game.t !== 'ps5vr' || modsIn.length || modFailed)) {
     buttons.push(<Button key="report" focusKey="act-report" icon="warning" label="Report a problem" onPress={() => setReporting(true)} />);
   }
   // The player's own newest report of this game can come down again, logs and all (Leonard, 11-06).
-  const mine = game ? sentReports(game.k)[0] : null;
-  if (mine) {
-    buttons.push(<Button key="unreport" focusKey="act-unreport" icon="close" label={`Delete my report #${mine.id}`} onPress={() => setUnreporting(mine.id)} />);
+  const reported = sentReports(game.k)[0];
+  if (reported) {
+    buttons.push(<Button key="unreport" focusKey="act-unreport" icon="close" label={`Delete my report #${reported.id}`} onPress={() => setUnreporting(reported.id)} />);
   }
 
   const how = recipe ? `A PS5 game made for the TV. ${recipe.mod} by ${recipe.by}, a community mod, puts it in PS VR2. Ghost VR installs ${recipe.mod}, keeps it up to date and starts it with the console.`
     : game.t === 'other' ? OTHER_HOW[game.w] || HOW.other
     : game.t === 'uevr' && uevrPack(game) ? `${HOW.uevr} This game’s profile comes with the install.${!info && uevrPack(game).says ? ` ${uevrPack(game).says}` : ''}` : HOW[game.t];
   const ids = game.i?.ps4 || game.i?.ps5 || [];
-  // What the payload mod needs and has here: [text, tone] (warn, lit or soft).
-  const modLines = [];
-  if (recipe && info && !job) {
-    const pm = pmState(recipe);
-    if (!supports(recipe, info.id)) {
-      modLines.push([`${recipe.mod} works with ${recipe.titles.join(', ')}${recipe.version ? ` version ${recipe.version}` : ''} only, and this console has ${info.id}.`, 'warn']);
-    } else {
-      const firmware = firmwareMismatch(recipe, consoleFirmware());
-      if (firmware) modLines.push([`${recipe.mod} is made for firmware ${recipe.firmware.join(' or ')}. This console is on ${firmware}, so ${recipe.mod} keeps VR off.`, 'warn']);
-      if (!pm.present) modLines.push([PM_MISSING, 'warn']);
-      const mod = modStatus(recipe);
-      if (mod.installed) {
-        const update = newerThan(mod, newest);
-        modLines.push([`${recipe.mod}${mod.tag ? ` ${mod.tag}` : ''} is installed${pm.autoload ? ' and starts with the console' : '. Start it from Payload Manager after each console start'}.`, 'lit']);
-        if (update) modLines.push([`${recipe.mod} ${update.tag} is out: press Update VR.`, 'lit']);
-        const last = lastSession(recipe);
-        if (last) modLines.push([`Last time with ${recipe.mod}: ${last}.`, 'soft']);
-      } else if (pm.present) {
-        modLines.push([`Install VR gets ${recipe.mod}${newest ? ` ${newest.tag}` : ''}, its newest release, and starts it.`, 'soft']);
-      }
-    }
-  }
+  // What a mod still needs here: [text, tone]. The rest is on the mod's page.
+  const modLines = info && !job && payload ? payload.lines.filter(([, tone]) => tone === 'warn') : [];
   if (game.t === 'uevr' && info && !job) modLines.push(...uevrSetupLines(uevrPack(game), info));
   const where = !pc
     ? info ? `On this console as ${info.id}.` : `Not on this console. Install the ${game.t === 'ps5vr' ? 'PS5' : 'PS4'} game (${ids.slice(0, 3).join(', ') || 'found by its name'}) and it shows up here.`
@@ -965,7 +912,7 @@ export function GameScreen({params, hide, covered}) {
               : 'This copy is wrapped in Steam’s DRM, which needs the Steam client running, so it closes as it starts. Sign in to Steam in Ghost VR with the account that owns the game, and Ghost VR unwraps your copy.'}</Text> : null}
             {info?.steamstub && onlineFeature() && !isOnline(game) ? <Text numberOfLines={2} className="font-mid text-[15px] text-soft">Or set Steam: online (experimental): Valve’s own Steam client then runs beside the game, as on a PC.</Text> : null}
             {info?.unwrapped ? <Text numberOfLines={2} className="font-mid text-[15px] text-soft">Ghost VR unwrapped Steam’s DRM on your own copy so it runs without the Steam client.</Text> : null}
-            {game.x?.length ? <Text numberOfLines={2} className="font-mid text-[15px] text-soft">
+            {game.x?.length && !modsFor(game).length ? <Text numberOfLines={2} className="font-mid text-[15px] text-soft">
               {`VR mod: ${game.x.map(([name, author]) => (author ? `${name} by ${author}` : name)).join(', ')}`}
             </Text> : null}
             {modLines.map(([text, tone]) => (
@@ -994,6 +941,7 @@ export function GameScreen({params, hide, covered}) {
             {pc && !info && !job && !parked ? <DownloadsTo /> : null}
           </View>
           <View className="gap-[16px]" style={{marginTop: px(26)}}>
+            <GameMods game={game} />
             {prefs.howTo ? <PlayGuide game={game} color={type.color} how={how} where={where} /> : null}
             <View className="h-[120px]" />
           </View>
@@ -1003,12 +951,13 @@ export function GameScreen({params, hide, covered}) {
           <Hints items={[['square', 'Favourite']]} />
         </View>
         {asking ? <WorksDialog game={game} color={type.color} onClose={closeAsking} /> : null}
-        {confirming && !reporting ? <ConfirmDialog game={game} since={confirming} color={type.color} onClose={closeConfirming}
+        {confirming && !reporting ? <ConfirmDialog game={game} since={confirming} fix={confirming === 'fix' ? modById(params.fix) : null} color={type.color} onClose={closeConfirming}
           onBroken={brokenConfirming} /> : null}
         {showcasing ? <ShowcasePanel game={game} onClose={closeShowcase} /> : null}
         {streamHelp ? <StreamDialog game={game} color={type.color} onClose={closeStreamHelp} /> : null}
         {astroOpen ? <AstroExtrasDialog id={info?.id} color={type.color} onClose={() => { closeAstro(); setSettingTick(t => t + 1); }} /> : null}
-        {reporting ? <ReportDialog game={game} failed={info ? null : failed} color={type.color} onClose={closeReporting} /> : null}
+        {sharing && mine ? <ShareFixDialog game={game} mine={mine} color={type.color} onClose={closeSharing} /> : null}
+        {reporting ? <ReportDialog game={game} failed={game.t === 'ps5vr' ? modFailed : info ? null : failed} color={type.color} onClose={closeReporting} /> : null}
         {unreporting ? <UnreportDialog id={unreporting} color={type.color} onClose={closeUnreporting} /> : null}
       </View>
     </FocusScope>

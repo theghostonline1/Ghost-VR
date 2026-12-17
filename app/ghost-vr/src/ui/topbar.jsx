@@ -5,7 +5,8 @@
 // wordmark's "VR" and the ring take shades of the focused game's colours (the VR type colours before
 // any game has focus) and fade smoothly to the next game's. Focusing a tab opens it, Cross or Down enters it;
 // L1/R1 switch tabs from anywhere. Settings shows how many installs are waiting or running, and while there are
-// any, entering it lands on its Downloads section (the list that was the Downloads tab).
+// any, entering it lands on its Downloads section (the list that was the Downloads tab). Mods shows how many mods here
+// have a newer version.
 import {memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore} from 'react';
 import {View, Text, Image, FocusScope, Animated, Easing, useAnimatedValue, motion, transitions} from '@ps5-react/core';
 import {SMALL_MARK, WORD_PARTS} from '../../art.js';
@@ -19,21 +20,23 @@ import {focusKey} from './focus.jsx';
 import {ambient} from './backdrop.jsx';
 import {paletteFor} from '../theme.js';
 import {TABS} from './nav.jsx';
+import {useModUpdates} from './modparts.jsx';
+import {updatesHere} from '../data/community.js';
 import {getJobs, subscribeJobs} from '../data/jobs.js';
 import {steamState, subscribeSteam} from '../data/steam.js';
 import {BetaTag} from '../../ui.jsx';
 
-const LABELS = {home: 'Home', library: 'Library', settings: 'Settings'};
-const ICONS = {home: 'home', library: 'library', settings: 'settings'};
+const LABELS = {home: 'Home', library: 'Library', mods: 'Mods', settings: 'Settings'};
+const ICONS = {home: 'home', library: 'library', mods: 'vr2', settings: 'settings'};
 const TAB_W = 136, GAP = 6;
 const STEP = TAB_W + GAP;
 
 const ring = colors => ({type: 'conic', width: 3, stops: colors.map((color, i) => ({color, offset: i / (colors.length - 1)}))});
 const FADE_RADIUS = {borderRadius: Math.round(SMALL_MARK * 15 / 64)};
 
-// Home and Library follow the focused game; the other tabs have none, so they show the app's colours
-// instead of whichever game was focused last.
-const GAME_TABS = new Set(['home', 'library']);
+// Home, Library and Mods follow the focused game; Settings has none, so it shows the app's colours instead of
+// whichever game was focused last.
+const GAME_TABS = new Set(['home', 'library', 'mods']);
 
 function usePalette(tab) {
   const {game, color} = useSyncExternalStore(ambient.subscribe, ambient.get);
@@ -130,6 +133,8 @@ const Tab = memo(function Tab({name, open, onFocus, onBlur, badge, into}) {
 export const TopBar = memo(function TopBar({tab, onSelect}) {
   const [focused, setFocused] = useState(null);
   const active = useActiveJobs();
+  const changes = useModUpdates();
+  const newer = useMemo(() => updatesHere().length, [changes]); // eslint-disable-line react-hooks/exhaustive-deps
   const steam = useSyncExternalStore(subscribeSteam, steamState);
   const enter = useCallback(key => { setFocused(key); onSelect(key); }, [onSelect]);
   const leave = useCallback(key => {
@@ -150,7 +155,7 @@ export const TopBar = memo(function TopBar({tab, onSelect}) {
             </motion.View>
             {TABS.map(key => (
               <Tab key={key} name={key} open={key === tab} onFocus={enter} onBlur={leave}
-                badge={key === 'settings' ? active : 0} into={key === 'settings' && active ? 'setside:downloads' : undefined} />
+                badge={key === 'settings' ? active : key === 'mods' ? newer : 0} into={key === 'settings' && active ? 'setside:downloads' : undefined} />
             ))}
           </View>
         </FocusScope>

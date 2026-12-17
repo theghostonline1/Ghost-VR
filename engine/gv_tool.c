@@ -20,6 +20,7 @@
 //   titles  ids, out, [root]                    installed titles' names from their param.sfo, as JSON in out
 //   shots   titles, out, list, [root]           the titles' screenshots with small JPEGs, as JSON in list (reports)
 //   shot    path, titles, out, [root]           one of them as a JPEG to send, base64 text in out (reports)
+//   modinfo, modput, modout                     PS5 game file mods (gv_mod.h)
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -60,8 +61,11 @@ static const char *arg(const char *key) {
   return "";
 }
 
+static int quiet;   // the app that asked has closed, so there's nobody to answer
+
 static void say(const char *format, ...) {
   char line[1024];
+  if (quiet) return;
   va_list list;
   va_start(list, format);
   int length = vsnprintf(line, sizeof line - 1, format, list);
@@ -621,6 +625,7 @@ int sceUserServiceInitialize(void *);
 int sceUserServiceGetForegroundUser(int *);
 int sceLncUtilGetAppId(const char *title_id);
 int sceLncUtilLaunchApp(const char *title_id, const char **argv, LncAppParam *param);
+int sceKernelSendNotificationRequest(int device, void *request, size_t size, int blocking);
 int sceAppInstUtilInitialize(void);
 int sceAppInstUtilAppUnInstall(const char *title_id);
 
@@ -737,18 +742,35 @@ static int do_remove(void) {
   return 0;
 }
 
+static int title_closed(const char *title) {
+  for (int waited = 0; sceLncUtilGetAppId(title) >= 0; waited += POLL_MS) {
+    if (waited >= CLOSE_TIMEOUT_MS) return 0;
+    usleep(POLL_MS * 1000);
+  }
+  usleep(SETTLE_MS * 1000);
+  return 1;
+}
+
+static int open_title(const char *title) {
+  sceUserServiceInitialize(NULL);
+  LncAppParam param = {sizeof param, 0, 0, 0, 0};
+  sceUserServiceGetForegroundUser((int *)&param.user_id);
+  return sceLncUtilLaunchApp(title, NULL, &param);
+}
+
+static void console_says(const char *text) {
+  static struct { char head[45], text[3075]; } message;
+  if (!text[0]) return;
+  snprintf(message.text, sizeof message.text, "%s", text);
+  sceKernelSendNotificationRequest(0, &message, sizeof message, 0);
+}
+
 static int do_launch(void) {
   const char *title = arg("title"), *wait = arg("wait");
   if (!valid_title(title)) return fail("launch: bad title id");
   // The app that asked closes after this line; it can't start a big app from behind itself.
   say("ready");
-  if (valid_title(wait)) {
-    for (int waited = 0; sceLncUtilGetAppId(wait) >= 0; waited += POLL_MS) {
-      if (waited >= CLOSE_TIMEOUT_MS) return fail("launch: %s did not close", wait);
-      usleep(POLL_MS * 1000);
-    }
-    usleep(SETTLE_MS * 1000);
-  }
+  if (valid_title(wait) && !title_closed(wait)) return fail("launch: %s did not close", wait);
   // A tile added just now isn't installed: ShadowMount doesn't scan while a title runs, so it only
   // starts when the app has closed, and it installs the tile twice in a row (LESSONS). Only Ghost
   // VR's own tiles wait; a PS5 game is installed already, often with no mount.lnk or on the M.2.
@@ -762,15 +784,16 @@ static int do_launch(void) {
     }
     usleep(INSTALL_SETTLE_MS * 1000);
   }
-  sceUserServiceInitialize(NULL);
-  LncAppParam param = {sizeof param, 0, 0, 0, 0};
-  sceUserServiceGetForegroundUser((int *)&param.user_id);
-  const int code = sceLncUtilLaunchApp(title, NULL, &param);
+  const int code = open_title(title);
   if (code < 0) return fail("launch: the console refused (0x%08x)", (unsigned)code);
   say("ok {}");
   return 0;
 }
 #else
+static int title_closed(const char *title) { (void)title; return 1; }
+static int open_title(const char *title) { (void)title; return 0; }
+static void console_says(const char *text) { (void)text; }
+
 static int do_exports(void) {
   if (!arg("out")) return fail("exports: bad out");
   say("ok {\"preview\":true}");
@@ -790,6 +813,8 @@ static int do_launch(void) {
   return 0;
 }
 #endif
+
+#include "gv_mod.h"   // PS5 game file mods
 
 // --- clips ------------------------------------------------------------------------------------
 // The PS5 files each video clip under the title it was recorded in:
@@ -1959,6 +1984,7 @@ int main(void) {
     {"art", do_art}, {"copy", do_copy}, {"allow", do_allow}, {"remove", do_remove}, {"rmtree", do_rmtree}, {"launch", do_launch},
     {"api", do_api}, {"exports", do_exports}, {"clips", do_clips}, {"shots", do_shots}, {"shot", do_shot}, {"crashes", do_crashes}, {"titles", do_titles},
     {"apk", do_apk}, {"meta", do_meta}, {"unbind", do_unbind}, {"lnk", do_lnk},
+    {"modinfo", do_modinfo}, {"modput", do_modput}, {"modout", do_modout},
   };
   for (size_t i = 0; i < sizeof verbs / sizeof verbs[0]; i++)
     if (!strcmp(verb, verbs[i].name)) return verbs[i].run();

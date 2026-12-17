@@ -27,6 +27,49 @@ for (const game of VERSIONS) {
   if (game.i?.steam) bySteam.set(game.i.steam, game);
 }
 
+/** Games a community mod brings that the census has no entry for: a flat PS5 game a mod puts in PS VR2 (data/modfeed.js).
+ * Each joins once, before or after its lists were first built. Returns how many were new. */
+export function addGames(list) {
+  let added = 0;
+  for (const game of list) {
+    if (byKey.has(game.k) || (game.i?.ps5 || []).some(id => byPs5.has(id)) || (game.i?.steam && bySteam.has(game.i.steam))) continue;
+    GAMES.push(game);
+    VERSIONS.push(game);
+    byKey.set(game.k, game);
+    for (const id of game.i?.ps5 || []) byPs5.set(id, game);
+    if (game.i?.steam) bySteam.set(game.i.steam, game);
+    added += 1;
+  }
+  if (added) listsVersion = -1;
+  return added;
+}
+
+/** A game held back for wanting a mod Ghost VR couldn't install gets one from the community (data/modfeed.js): it moves
+ * to that mod's type, where the install takes its recipe. Returns whether it moved. */
+export function adoptMod(key, type = 'mod') {
+  const game = byKey.get(key);
+  if (!game || game.t !== 'other' || (game.w && game.w !== 'mod')) return false;
+  game.t = type;
+  delete game.w;
+  if (game.s === 'parked') delete game.s;
+  listsVersion = -1;
+  return true;
+}
+
+/** A flat PC game with both a UEVR profile and a mod runs by the one the player picked: the game takes its type, which
+ * is what the install goes by (data/detect.js), and gets its own back with null. Returns whether it changed. */
+export function playAs(key, type) {
+  const game = byKey.get(key);
+  if (!game) return false;
+  const own = game.ownType || game.t;
+  const next = type || own;
+  if (!['uevr', 'mod', 'refw', 'realvr'].includes(own) || game.t === next) return false;
+  game.ownType = own;
+  game.t = next;
+  listsVersion = -1;
+  return true;
+}
+
 /** A game and its other versions, best first. */
 export function familyOf(game) {
   const head = game?.head || game;
@@ -142,7 +185,7 @@ let folded = null;
 export function search(query, limit = 120) {
   const words = String(query || '').split(/\s+/).map(fold).filter(Boolean);
   if (!words.length) return [];
-  folded ??= GAMES.map(game => fold(game.n));
+  if (folded?.length !== GAMES.length) folded = GAMES.map(game => fold(game.n));
   const hits = [];
   for (let i = 0; i < GAMES.length; i++) {
     if (words.every(word => folded[i].includes(word))) hits.push(GAMES[i]);

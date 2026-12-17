@@ -16,7 +16,7 @@ jxr_src=($jxr/image/sys/{adapthuff,image,strcodec,strPredQuant,strTransform,perf
 jxr_flags=(-I$jxr -I$jxr/common/include -I$jxr/image/sys -I$jxr/jxrgluelib -D__ANSI__ -DDISABLE_PERF_MEASUREMENT
            -include $jxr/prelude.h)
 if [[ $what != ps5 ]]; then
-    cc -std=gnu11 -O2 -Wall -Wextra -Ithird_party "${jxr_flags[@]}" -w gv_tool.c "${jxr_src[@]}" -o out/gv-tool
+    cc -std=gnu11 -O2 -Wall -Wextra -Ithird_party "${jxr_flags[@]}" -w ${GV_TOOL_CFLAGS:-} gv_tool.c "${jxr_src[@]}" -o "${GV_TOOL_OUT:-out/gv-tool}"
 fi
 if [[ $what != mac ]]; then
     sdk=${PS5_PAYLOAD_SDK:-$HOME/ps5sdk/opt/ps5-payload-sdk}

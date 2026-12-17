@@ -9,6 +9,7 @@ import {gameByKey} from '../catalog/index.js';
 import {ON_CONSOLE, addPreviewInstall, refreshInstalled} from './console.js';
 import {folderFor, runInstall, runRemove} from './install.js';
 import {installPayloadMod, removePayloadMod} from './payloadmods.js';
+import {installFileMod, removeFileMod} from './ps5files.js';
 import {DATA_DIR, note, setCustomType} from './state.js';
 import {downloadApp} from './steam.js';
 import {drives, preferredDrive} from './drives.js';
@@ -22,10 +23,13 @@ export const STEPS = {
   // A PS5 game's payload mod (payloadmods.js): Install VR / Update VR, and Remove VR.
   payloadmod: ['download', 'verify', 'vr', 'start'],
   'payloadmod-remove': ['remove'],
+  // A PS5 game's file mod (ps5files.js).
+  filemod: ['download', 'unpack', 'files'],
+  'filemod-remove': ['remove'],
 };
 
 export const STEP_LABEL = {download: 'Download', verify: 'Verify', unpack: 'Unpack', scan: 'Check files',
-  vr: 'Install VR', tile: 'Make tile', start: 'Start', remove: 'Remove'};
+  vr: 'Install VR', tile: 'Make tile', start: 'Start', files: 'Put in', remove: 'Remove'};
 
 let jobs = [];     // the live jobs: the code running one changes it in place
 let shown = [];    // what screens read: a copy of each job per change, so a memo'd row sees a new job and redraws
@@ -37,8 +41,8 @@ export const getJobs = () => shown;
 export const subscribeJobs = listener => { listeners.add(listener); return () => listeners.delete(listener); };
 export const jobFor = key => jobs.find(job => job.key === key && job.state !== 'done' && job.state !== 'failed') || null;
 
-/** Queues a job: source is steam | link | folder | vr | remove | payloadmod | payloadmod-remove; detail carries the link,
- * folder path or (payload mods) the game's title ID on this console. */
+/** Queues a job: source is steam | link | folder | vr | remove | payloadmod | filemod, the last two also with -remove; detail carries the link,
+ * folder path or (payload and file mods) the game's title ID on this console, and `undo` to call when it fails or is stopped. */
 export function enqueue(game, source, detail = {}) {
   const existing = jobFor(game.k);
   if (existing) return existing;
@@ -55,6 +59,7 @@ export function enqueue(game, source, detail = {}) {
 export function cancel(id) {
   const job = jobs.find(j => j.id === id);
   if (!job || job.state === 'done') return;
+  if (job.state === 'queued') job.detail.undo?.();
   job.state = 'failed';
   job.error = 'Cancelled';
   job.stop?.();
@@ -83,6 +88,7 @@ function pump() {
       job.error = error?.message || String(error);
       note(`job ${job.source} ${job.key}: ${job.error}`);
     }
+    job.detail.undo?.();   // a mod picked for this install that didn't go in (ui/modparts.jsx)
   }).finally(() => { refreshInstalled(); emit(); pump(); });
 }
 
@@ -99,6 +105,8 @@ const reporter = job => (step, progress, extra = {}) => {
 function runReal(job) {
   if (job.source === 'payloadmod') return installPayloadMod(job, gameByKey(job.key), reporter(job));
   if (job.source === 'payloadmod-remove') return removePayloadMod(job, gameByKey(job.key), reporter(job));
+  if (job.source === 'filemod') return installFileMod(job, gameByKey(job.key), reporter(job));
+  if (job.source === 'filemod-remove') return removeFileMod(job, gameByKey(job.key), reporter(job));
   const run = job.source === 'remove' ? runRemove : runInstall;
   return Promise.resolve(run(job, gameByKey(job.key), reporter(job))).then(record => {
     // a game the player added by name takes the VR method its files showed

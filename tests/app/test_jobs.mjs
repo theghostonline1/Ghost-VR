@@ -22,6 +22,8 @@ const files = {
   'install.mjs': 'export const folderFor = () => "game", runRemove = async () => {}, runInstall = (job, game, report) => globalThis.__gvRun(report);',
   'payloadmods.mjs': `export const installPayloadMod = async (job, game, report) => { globalThis.__gvPayload.push(['install', job.detail.id, job.steps.join(' ')]); report('start', 1); return {tag: 'v1'}; },
     removePayloadMod = async (job, game, report) => { globalThis.__gvPayload.push(['remove', job.detail.id, job.steps.join(' ')]); report('remove', 1); return {}; };`,
+  'ps5files.mjs': `export const installFileMod = async (job, game, report) => { globalThis.__gvPayload.push(['install files', job.detail.id, job.steps.join(' ')]); report('start', 1); return {tag: 'v1'}; },
+    removeFileMod = async (job, game, report) => { globalThis.__gvPayload.push(['remove files', job.detail.id, job.steps.join(' ')]); report('remove', 1); return {}; };`,
   'state.mjs': "export const DATA_DIR = '/data/ghostvr', note = () => {}, setCustomType = () => {};",
   'steam.mjs': 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false}), ownsApp = () => true, verifiedOwned = async () => null;',
   'drives.mjs': "export const drives = () => [], preferredDrive = () => ({base: '/data/ghostvr'});",
@@ -34,6 +36,7 @@ const code = readFileSync(join(source, 'jobs.js'), 'utf8')
   .replace("'./console.js'", `'${url('console.mjs')}'`)
   .replace("'./install.js'", `'${url('install.mjs')}'`)
   .replace("'./payloadmods.js'", `'${url('payloadmods.mjs')}'`)
+  .replace("'./ps5files.js'", `'${url('ps5files.mjs')}'`)
   .replace("'./state.js'", `'${url('state.mjs')}'`)
   .replace("'./steam.js'", `'${url('steam.mjs')}'`)
   .replace("'./drives.js'", `'${url('drives.mjs')}'`);
@@ -66,6 +69,13 @@ enqueue(gta, 'payloadmod-remove', {id: 'PPSA38500'});
 await new Promise(resolve => setTimeout(resolve, 0));
 expect('Install VR and Remove VR of a payload mod go to payloadmods.js, with their steps',
   JSON.stringify(globalThis.__gvPayload) === JSON.stringify([['install', 'PPSA38500', 'download verify vr start'], ['remove', 'PPSA38500', 'remove']]));
+globalThis.__gvPayload.length = 0;
+for (const source of ['filemod', 'filemod-remove']) {   // a game has one job at a time
+  enqueue(gta, source, {id: 'my-mod'});
+  await new Promise(resolve => setTimeout(resolve, 0));
+}
+expect('and a file mod of a PS5 game to ps5files.js',
+  JSON.stringify(globalThis.__gvPayload) === JSON.stringify([['install files', 'my-mod', 'download unpack files'], ['remove files', 'my-mod', 'remove']]));
 expect('both end done, the install on its last step (Start)', getJobs().every(job => job.state === 'done') && getJobs()[0].step === 3
   && STEP_LABEL.start === 'Start');
 

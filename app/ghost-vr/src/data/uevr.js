@@ -10,7 +10,7 @@
 //   own         a mod its maker publishes where the app can't fetch it: the player puts the download in
 //               <data>/mods or on a USB drive, and everything its installation asks for is done from it
 import PACKS from './uevrpacks.json';
-import {liveFix} from './fixes.js';
+import {feedFix, liveFix} from './fixes.js';
 import {DATA_DIR} from './state.js';
 
 export const UEVR_BUILD = {repo: 'praydog/UEVR-nightly', asset: 'uevr.zip'};
@@ -62,19 +62,86 @@ export const withIni = (text, set) => set.reduce((out, pair) => {
   return out.replace(new RegExp(`^([ \\t]*${key}[ \\t]*=[ \\t]*)[^\\r\\n]*`, 'm'), (_, start) => start + value);
 }, text);
 
+// --- UEVR's own options ---------------------------------------------------------------------------
+// UEVR writes every option it has to config.txt, so what its player changed is what differs from the profile that came
+// with the game, or from UEVR's default (src/mods/VR.hpp, UObjectHook.hpp, vr/OverlayComponent.hpp, runtimes/OpenXR.hpp,
+// master of 12-2026). Only what decides how a game plays is here: menu keys, overlays, the snap turn and the like are the
+// player's own taste.
+export const UEVR_DEFAULTS = {
+  VR_RenderingMethod: 0, VR_SyncedSequentialMethod: 1, VR_ExtremeCompatibilityMode: false, VR_UncapFramerate: true, VR_DisableBlurWidgets: true,
+  VR_DisableHDRCompositing: true, VR_DisableHZBOcclusion: true, VR_DisableInstanceCulling: true, VR_DesktopRecordingFix_V2: true, VR_EnableGUI: true,
+  VR_PassDepthToRuntime: false, VR_DecoupledPitch: false, VR_DecoupledPitchUIAdjust: true, VR_LoadBlueprintCode: false, VR_2DScreenMode: false,
+  VR_RoomscaleMovement: false, VR_RoomscaleMovementSweep: true, VR_SwapControllerInputs: false, VR_HorizontalProjectionOverride: 0, VR_VerticalProjectionOverride: 0,
+  VR_GrowRectangleForProjectionCropping: false, VR_SynchronizationMode: 2, VR_ControllerPitchOffset: 0, VR_AimMethod: 0, VR_MovementOrientation: 0,
+  VR_AimUsePawnControlRotation: false, VR_AimModifyPlayerControlRotation: false, VR_AimMPSupport: false, VR_AimInterp: true, VR_AimSpeed: 15, VR_DPadShifting: true,
+  VR_DPadShiftingMethod: 4, VR_JoystickDeadzone: 0.2,   // 4: the one Ghost VR sets (tiles.js UEVR_DPAD), UEVR's own is 0
+  VR_CameraForwardOffset: 0, VR_CameraRightOffset: 0, VR_CameraUpOffset: 0, VR_CameraFOVDistanceMultiplier: 0, VR_WorldScale: 1, VR_DepthScale: 1,
+  VR_GhostingFix: false, VR_NativeStereoFix: false, VR_NativeStereoFixSamePass: true, VR_CustomZNear: 0.01, VR_EnableCustomZNear: false,
+  VR_Compatibility_SplitScreen: false, VR_SplitscreenViewIndex: 0, VR_Compatibility_SceneView: false, VR_Compatibility_SkipPostInitProperties: false,
+  VR_Compatibility_SkipUObjectArrayInit: false, VR_Compatibility_AHUD: false, VR_LerpCameraPitch: false, VR_LerpCameraYaw: false, VR_LerpCameraRoll: false,
+  VR_LerpCameraSpeed: 1, VR_ControllersAllowed: true, UI_OverlayType: 0, UI_Distance: 2, UI_X_Offset: 0, UI_Y_Offset: 0, UI_Size: 2, UI_Cylinder_Angle: 90,
+  UI_FollowView: false, UI_InvertAlpha: false, UObjectHook_EnabledAtStartup: false, UObjectHook_AttachLerpEnabled: true, UObjectHook_AttachLerpSpeed: 15,
+};
+/** UEVR writes 1.000000 where a profile says 1. */
+export const sameValue = (a, b) => String(a) === String(b) || (String(a).trim() !== '' && Number(a) === Number(b));
+
+/** A config.txt's options: {key: value}. */
+export function uevrOptions(text) {
+  const out = {};
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const at = line.indexOf('=');
+    if (at > 0) out[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+  }
+  return out;
+}
+/** The text with these options in it; null takes one out, every other line stays. */
+export function withUevrOptions(text, options) {
+  const left = new Map(Object.entries(options));
+  const lines = String(text || '').split(/\r?\n/).filter((line, i, all) => line || i < all.length - 1).flatMap(line => {
+    const key = line.slice(0, line.indexOf('=')).trim();
+    if (!left.has(key)) return [line];
+    const value = left.get(key);
+    left.delete(key);
+    return value === null ? [] : [`${key}=${value}`];
+  });
+  for (const [key, value] of left) if (value !== null) lines.push(`${key}=${value}`);
+  return lines.length ? `${lines.join('\n')}\n` : '';
+}
+/** The config.txt UEVR keeps for a player (`mine`) after their profile's next version: what still says what the last one did
+ * follows the new one, the player's own choices and the options in `keep` stay. */
+export function nextConfig(mine, last, next, keep = []) {
+  const have = uevrOptions(mine), had = uevrOptions(last), now = uevrOptions(next), set = {};
+  for (const key of new Set([...Object.keys(had), ...Object.keys(now)])) {
+    const to = now[key] ?? UEVR_DEFAULTS[key];
+    if (to === undefined || keep.includes(key) || sameValue(have[key], to)) continue;
+    if (have[key] === undefined || sameValue(have[key], had[key] ?? UEVR_DEFAULTS[key])) set[key] = to;
+  }
+  return Object.keys(set).length ? withUevrOptions(mine, set) : mine;
+}
+
+// --- a setup and its version ------------------------------------------------------------------------
+
+/** What a maker's own recipe puts in and how, in one line an install keeps, so a newer version shows as one. Undefined for
+ * the app's own recipes: they take the newest release as they install, and pin no file. */
+export function setupOf(recipe) {
+  const files = [...(recipe?.parts || []), recipe?.backend, recipe?.profile].filter(file => file?.sha256);
+  return files.length ? [recipe.exe, recipe.args, recipe.overrides,
+    ...files.flatMap(file => [file.sha256.slice(0, 16), file.from, ...(file.files || []), ...(file.keep || [])])].filter(Boolean).join('|') : undefined;
+}
+
 /** An installed game whose pack has a newer setup than the one it was installed with. */
 export const uevrSetupBehind = (pack, info) => Boolean(pack?.rev && info && info.method === 'uevr' && info.uevr?.rev !== pack.rev);
 
 /** What the game page says about a pack's own setup on this console: [text, tone] as its other mod lines. */
 export function uevrSetupLines(pack, info) {
   if (!pack?.rev || info?.method !== 'uevr') return [];
-  if (uevrSetupBehind(pack, info)) return [[`New for this game: ${pack.says} Press Update VR to get it.`, 'lit']];
+  if (uevrSetupBehind(pack, info)) return [[`${pack.says ? `New for this game: ${pack.says}` : 'This game’s profile has a newer version.'} Press Update VR to get it.`, 'lit']];
   const {own} = pack;
   const lines = [];
   const {missing = [], own: has, own_error: error} = info.uevr;
   if (missing.length) lines.push([`Not all of it downloaded (${missing.join(', ')}). Press Reinstall VR to try again.`, 'warn']);
   if (error) lines.push([`${own.name}: ${error}.`, 'warn']);
-  lines.push([pack.says, 'soft']);
+  if (pack.says) lines.push([pack.says, 'soft']);
   if (own && has) lines.push([`${own.name} by ${own.by} is in: ${own.gives}.`, 'lit']);
   else if (own) lines.push([`For ${own.gives}, download ${own.name} by ${own.by} from Nexus Mods, put the file in ${DATA_DIR}/mods or on a USB drive, then press Reinstall VR.`, 'soft']);
   return lines;
@@ -84,9 +151,17 @@ const setupNumber = pack => Number(/(\d+)$/.exec(pack?.rev || '')?.[1] || 0);
 /** The live fixes' entry, unless the app carries a newer setup: the last good copy of the live fixes can be from
  * before this version (the first start after an update, or no internet). */
 export function uevrPack(game) {
-  const live = liveFix('uevrpacks', game.k), bundled = PACKS[game.k] || null;
+  const picked = feedFix('uevrpacks', game.k), bundled = PACKS[game.k] || null;
+  if (picked) {   // a maker's own: its files are its version, and its name in a profile folder is its repository, or the app's when it's the same one
+    const home = homeOf(picked);
+    return {...picked, rev: setupOf(picked) || home, whose: home === homeOf(bundled) ? UEVR_BASE : home};
+  }
+  const live = liveFix('uevrpacks', game.k);
   return live && setupNumber(live) >= setupNumber(bundled) ? live : bundled || live || null;
 }
+const homeOf = pack => pack?.profile?.repo || pack?.archive;
+/** The community profile in use for a game, by its repository, or undefined for the app's own. */
+export const uevrPicked = game => homeOf(feedFix('uevrpacks', game.k));
 export const profileUrl = archive => `https://firebasestorage.googleapis.com/v0/b/uevrprofiles.appspot.com/o/${encodeURIComponent(`profiles/${archive}`)}?alt=media`;
 /** The top of a UEVR profile has its settings or its scripts. */
 export const isUevrProfile = names => names.some(name => /^(config\.txt|cameras\.txt|scripts)$/i.test(name));
