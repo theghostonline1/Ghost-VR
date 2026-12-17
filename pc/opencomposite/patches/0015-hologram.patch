@@ -1,0 +1,2032 @@
+diff --git a/DrvOpenXR/XrBackend.cpp b/DrvOpenXR/XrBackend.cpp
+index 5d0f95f..d39269d 100644
+--- a/DrvOpenXR/XrBackend.cpp
++++ b/DrvOpenXR/XrBackend.cpp
+@@ -4,9 +4,11 @@
+ 
+ #include "XrBackend.h"
+ #include "../OpenOVR/Misc/gv_loading_screen.h"
++#include <algorithm>
+ #include <cmath>
+ #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
+ #include <d3d11.h>
++#include "../OpenOVR/Misc/gv_hologram_d3d11.h"
+ #endif
+ #include "XrGenericTracker.h"
+ #include "generated/interfaces/vrtypes.h"
+@@ -50,6 +52,7 @@
+ #include <chrono>
+ #include <cinttypes>
+ #include <mutex>
++#include <thread>
+ 
+ using namespace vr;
+ 
+@@ -403,6 +406,7 @@ void XrBackend::CheckOrInitCompositors(const vr::Texture_t* tex)
+ 
+ void XrBackend::WaitForTrackingData()
+ {
++	std::lock_guard<std::recursive_mutex> frame(loading_frame_lock);
+ 	// Make sure the OpenXR session is active before doing anything else, and if not then skip
+ 	if (!sessionActive) {
+ 		renderingFrame = false;
+@@ -467,14 +471,9 @@ void XrBackend::StoreEyeTexture(
+     vr::EVRSubmitFlags submitFlags,
+     bool isFirstEye)
+ {
++	std::lock_guard<std::recursive_mutex> frame(loading_frame_lock);
+ 	CheckOrInitCompositors(texture);
+-#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
+-	if (!loading_device && texture->eType == vr::TextureType_DirectX && texture->handle) {
+-		ID3D11Device* device = nullptr;
+-		((ID3D11Texture2D*)texture->handle)->GetDevice(&device); // referenced, kept for the process
+-		loading_device = device;
+-	}
+-#endif
++	LoadingCaptureDevice(texture);
+ 
+ 	XrCompositionLayerProjectionView& layer = projectionViews[eye];
+ 	layer.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
+@@ -505,6 +504,7 @@ void XrBackend::StoreEyeTexture(
+ 
+ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
+ {
++	std::lock_guard<std::recursive_mutex> frame(loading_frame_lock);
+ 	// Always pump events, even if the session isn't active - this is what makes the session active
+ 	// in the first place.
+ 	PumpEvents();
+@@ -573,12 +573,14 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
+ 
+ 	// Ghost VR: the loading screen goes on top while the game says it loads
+ 	loading_layers.assign(headers, headers + layer_count);
+-	if (AddLoadingScreen(loading_layers)) {
++	if (AddLoadingScreen(loading_layers, app_layer)) {
+ 		info.layers = loading_layers.data();
+ 		info.layerCount = (uint32_t)loading_layers.size();
+ 	}
++	loading_holo_drawn = false;
+ 
+ 	OOVR_FAILED_XR_SOFT_ABORT(xrEndFrame(xr_session.get(), &info));
++	loading_last_end = std::chrono::steady_clock::now();
+ 	if (overlayFrame.owns_lock())
+ 		overlayFrame.unlock();
+ 
+@@ -662,96 +664,238 @@ IBackend::openvr_enum_t XrBackend::SetSkyboxOverride(const vr::Texture_t* pTextu
+ 	return 0;
+ }
+ 
+-bool XrBackend::AddLoadingScreen(std::vector<const XrCompositionLayerBaseHeader*>& layers)
++bool XrBackend::LoadingScreenUpdate(uint64_t& serial, std::string& tip)
+ {
+-	uint64_t serial = 0;
+-	std::string tip;
+-	if (!gv_loading::Current(serial, tip)) {
++	// On while the game says it loads. Not at the game's start (Alyx: its map "startup", gv_loading_screen.h): there it
++	// shows its own gray overlay until its menu, as without this
++	const bool loading = gv_loading::Current(serial, tip);
++	if (!loading) {
+ 		if (loading_shown)
+ 			OOVR_LOG("Loading screen: off");
+ 		loading_shown = false;
+ 		return false;
+ 	}
+-#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
+-	if (!loading_device) {
+-		if (!loading_unsupported_told)
+-			OOVR_LOG("Loading screen: the game's pictures aren't D3D11, no loading screen");
+-		loading_unsupported_told = true;
+-		return false;
++	if (loading_shown)
++		return true;
++	// It stays where it comes on, in the room: in front of where the player looks now
++	XrSpace space = xr_space_from_ref_space_type(GetUnsafeBaseSystem()->currentSpace);
++	XrSpaceLocation head = { XR_TYPE_SPACE_LOCATION };
++	loading_head = { 0.f, 1.6f, 0.f };
++	loading_yaw = 0.f;
++	const XrSpaceLocationFlags need = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
++	if (XR_SUCCEEDED(xrLocateSpace(xr_gbl->viewSpace, space, xr_gbl->nextPredictedFrameTime, &head)) && (head.locationFlags & need) == need) {
++		const XrQuaternionf& q = head.pose.orientation;
++		const float fx = -2.f * (q.x * q.z + q.w * q.y), fz = -(1.f - 2.f * (q.x * q.x + q.y * q.y)); // where -Z points
++		if (fx * fx + fz * fz > 1e-6f)
++			loading_yaw = std::atan2(-fx, -fz);
++		loading_head = head.pose.position;
++	}
++	// The stage space's origin is on the floor; a seated (local) space's is at the head
++	loading_floor = GetUnsafeBaseSystem()->currentSpace == XR_REFERENCE_SPACE_TYPE_STAGE ? 0.f : loading_head.y - 1.65f;
++	// The eyes' distance from the game's last frame (none yet: a usual one)
++	const XrVector3f& l = projectionViews[0].pose.position;
++	const XrVector3f& r = projectionViews[1].pose.position;
++	const float ipd = std::sqrt((l.x - r.x) * (l.x - r.x) + (l.y - r.y) * (l.y - r.y) + (l.z - r.z) * (l.z - r.z));
++	loading_ipd = ipd > .04f && ipd < .09f ? ipd : .064f;
++	OOVR_LOGF("Loading screen: on (the game loads), the player at %.2f %.2f %.2f, yaw %.0f, eyes %.1f mm apart",
++	    loading_head.x, loading_head.y, loading_head.z, loading_yaw * 180.f / 3.14159265f, loading_ipd * 1000.f);
++	loading_on++;
++	loading_shown = true;
++	loading_last_end = std::chrono::steady_clock::now();
++	if (!loading_pump_alive) {
++		loading_pump_alive = true;
++		loading_pump_stop = false;
++		std::thread(&XrBackend::LoadingPump, this).detach();
+ 	}
++	return true;
++}
+ 
+-	if (!loading_texture || serial != loading_serial) {
+-		std::vector<uint32_t> pixels = gv_loading::Draw(tip);
+-		D3D11_TEXTURE2D_DESC desc = {};
+-		desc.Width = gv_loading::kWidth;
+-		desc.Height = gv_loading::kHeight;
+-		desc.MipLevels = 1;
+-		desc.ArraySize = 1;
+-		desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+-		desc.SampleDesc.Count = 1;
+-		desc.Usage = D3D11_USAGE_DEFAULT;
+-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+-		D3D11_SUBRESOURCE_DATA data = {};
+-		data.pSysMem = pixels.data();
+-		data.SysMemPitch = gv_loading::kWidth * 4;
+-		ID3D11Texture2D* texture = nullptr;
+-		HRESULT hr = ((ID3D11Device*)loading_device)->CreateTexture2D(&desc, &data, &texture);
+-		if (FAILED(hr) || !texture) {
+-			OOVR_LOGF("Loading screen: CreateTexture2D failed (0x%08lx), no loading screen", (unsigned long)hr);
+-			return false;
++bool XrBackend::AddHologram(std::vector<const XrCompositionLayerBaseHeader*>& layers, const XrCompositionLayerBaseHeader* appLayer)
++{
++#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
++	std::string map, models;
++	gv_loading::MapAndModels(map, models);
++	if (models.empty()) {
++		// Before Alyx's set_paths (it comes with its first begin_loading): its models are beside its exe,
++		// ...\game\bin\win64\hlvr.exe -> ...\game\hlvr\models\ui\ (the folder set_paths names)
++		char exe[MAX_PATH] = {};
++		GetModuleFileNameA(nullptr, exe, MAX_PATH);
++		std::string path = exe;
++		const std::string tail = "\\bin\\win64\\hlvr.exe";
++		if (path.size() > tail.size() && _stricmp(path.c_str() + path.size() - tail.size(), tail.c_str()) == 0)
++			models = path.substr(0, path.size() - tail.size()) + "\\hlvr\\models\\ui\\";
++	}
++	// The game's D3D11 device: taken from its textures (LoadingCaptureDevice), else the one the session runs on (the
++	// game's own, since CheckOrInitCompositors), for a load before the game's first eye picture.
++	if (!loading_device && graphicsBinding) {
++		const auto* binding = (const XrGraphicsBindingD3D11KHR*)graphicsBinding->asVoid();
++		if (binding && binding->type == XR_TYPE_GRAPHICS_BINDING_D3D11_KHR && binding->device) {
++			binding->device->AddRef(); // kept for the process, as a captured one
++			loading_device = binding->device;
++			OOVR_LOG("Loading screen: the game's D3D11 device taken from the session");
+ 		}
+-		if (loading_texture)
+-			((ID3D11Texture2D*)loading_texture)->Release();
+-		loading_texture = texture;
+-		loading_serial = serial;
+ 	}
+-
+-	vr::Texture_t picture = { loading_texture, vr::TextureType_DirectX, vr::ColorSpace_Auto };
+-	if (!loading_compositor)
+-		loading_compositor = BaseCompositor::CreateCompositorAPI(&picture);
+-	if (!loading_compositor)
++	if (!loading_device || models.empty()) {
++		static bool told = false;
++		if (!told)
++			OOVR_LOGF("Hologram: not drawn yet (%s%s)", loading_device ? "" : "no D3D11 device of the game's ", models.empty() ? "no models folder" : "");
++		told = true;
++		return false;
++	}
++	if (!loading_holo)
++		loading_holo = new gv_holo::Renderer((ID3D11Device*)loading_device);
++	auto* holo = (gv_holo::Renderer*)loading_holo;
++	using gv_holo::Mat4;
++	using Part = gv_holo::Renderer::Part;
++	const float eyeHeight = loading_head.y - loading_floor;
++	const std::string title = gv_loading::LoadingText();
++	if (!holo->Prepare(map, eyeHeight, models, title))
+ 		return false;
+ 
+-	XrSpace space = xr_space_from_ref_space_type(GetUnsafeBaseSystem()->currentSpace);
+-	if (!loading_shown) {
+-		// In front of where the player looks now, level, two metres away; it stays there (in the room) until the end
+-		XrSpaceLocation head = { XR_TYPE_SPACE_LOCATION };
+-		loading_pose = { { 0.f, 0.f, 0.f, 1.f }, { 0.f, 1.6f, -2.f } };
+-		const XrSpaceLocationFlags need = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+-		if (XR_SUCCEEDED(xrLocateSpace(xr_gbl->viewSpace, space, xr_gbl->nextPredictedFrameTime, &head)) && (head.locationFlags & need) == need) {
+-			const XrQuaternionf& q = head.pose.orientation;
+-			float fx = -2.f * (q.x * q.z + q.w * q.y), fz = -(1.f - 2.f * (q.x * q.x + q.y * q.y)); // where -Z points
+-			const float len = std::sqrt(fx * fx + fz * fz);
+-			if (len < 1e-3f) {
+-				fx = 0.f;
+-				fz = -1.f;
+-			} else {
+-				fx /= len;
+-				fz /= len;
++	// Drawn again only when what it shows changes: the screen came on again (the player's place), the map, the title,
++	// or more models are read. Every other frame shows the same pictures, placed in the room by the runtime.
++	char key[512];
++	snprintf(key, sizeof(key), "%llu|%zu|%s|%s", (unsigned long long)loading_on, holo->Uploaded(), map.c_str(), title.c_str());
++	if (loading_holo_key != key) {
++		// The scene's root: the floor under the player, -Z where they looked. The eyes stay where they were when
++		// the screen came on, level, as far apart as the player's.
++		const Mat4 root = gv_holo::Translate(loading_head.x, loading_floor, loading_head.z) * gv_holo::RotY(loading_yaw * 180.f / gv_holo::kPi);
++		const gv_holo::Vec3 eyes[2] = { { -loading_ipd / 2, eyeHeight, 0.f }, { loading_ipd / 2, eyeHeight, 0.f } };
++		// The front plane 1 m ahead, standing; the floor plane under the player, facing up
++		const Mat4 planes[2] = { gv_holo::Translate(0.f, eyeHeight, -1.f), gv_holo::RotX(-90.f) };
++		const Part parts[2] = { Part::Front, Part::Floor };
++		const UINT texels[2][2] = { { 2048, 1536 }, { 1024, 1024 } };
++		for (int p = 0; p < 2; p++) {
++			HoloQuad& hq = loading_holo_quads[p];
++			hq.valid = false;
++			Mat4 quad;
++			float w = 0.f, h = 0.f;
++			if (!holo->Fit(parts[p], planes[p], eyes, quad, w, h))
++				continue;
++			bool drawn = true;
++			for (int eye = 0; eye < 2; eye++) {
++				hq.textures[eye] = holo->RenderView(p * 2 + eye, texels[p][0], texels[p][1], parts[p], root, quad, w, h, eyes[eye]);
++				drawn = drawn && hq.textures[eye];
+ 			}
+-			const float yaw = std::atan2(-fx, -fz);
+-			loading_pose.orientation = { 0.f, std::sin(yaw / 2.f), 0.f, std::cos(yaw / 2.f) };
+-			loading_pose.position = { head.pose.position.x + fx * 2.f, head.pose.position.y, head.pose.position.z + fz * 2.f };
++			if (!drawn)
++				continue;
++			const Mat4 placed = root * quad;
++			float q[4];
++			gv_holo::RotationOf(placed, q);
++			hq.pose.orientation = { q[0], q[1], q[2], q[3] };
++			hq.pose.position = { placed.m[0][3], placed.m[1][3], placed.m[2][3] };
++			hq.size = { w, h };
++			hq.valid = true;
++			if (holo->Complete())
++				OOVR_LOGF("Hologram: %s quad %.2f x %.2f m at %.2f %.2f %.2f", p == 0 ? "front" : "floor", w, h,
++				    hq.pose.position.x, hq.pose.position.y, hq.pose.position.z);
+ 		}
+-		OOVR_LOGF("Loading screen: on, at %.2f %.2f %.2f", loading_pose.position.x, loading_pose.position.y, loading_pose.position.z);
+-		loading_shown = true;
++		loading_holo_key = key;
+ 	}
+ 
++	// Each frame the pictures are handed to the runtime again (a copy into its swapchains) as quads, one per eye
+ 	const vr::VRTextureBounds_t whole = { 0.f, 0.f, 1.f, 1.f };
+-	loading_quad = { XR_TYPE_COMPOSITION_LAYER_QUAD };
+-	loading_compositor->Invoke(&picture, &whole, loading_quad.subImage);
+-	loading_quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+-	loading_quad.space = space;
+-	loading_quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+-	loading_quad.pose = loading_pose;
+-	loading_quad.size = { 1.6f, 0.8f };
+-	layers.push_back((const XrCompositionLayerBaseHeader*)&loading_quad);
++	const XrSpace space = xr_space_from_ref_space_type(GetUnsafeBaseSystem()->currentSpace);
++	std::vector<const XrCompositionLayerBaseHeader*> quads;
++	for (int p = 0; p < 2; p++) {
++		HoloQuad& hq = loading_holo_quads[p];
++		if (!hq.valid)
++			continue;
++		for (int eye = 0; eye < 2; eye++) {
++			vr::Texture_t texture = { hq.textures[eye], vr::TextureType_DirectX, vr::ColorSpace_Auto };
++			if (!hq.comp[eye])
++				hq.comp[eye] = BaseCompositor::CreateCompositorAPI(&texture);
++			if (!hq.comp[eye])
++				return false;
++			XrCompositionLayerQuad& layer = loading_quad_layers[p * 2 + eye];
++			layer = { XR_TYPE_COMPOSITION_LAYER_QUAD };
++			hq.comp[eye]->Invoke(&texture, &whole, layer.subImage);
++			layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
++			layer.space = space;
++			layer.eyeVisibility = eye == 0 ? XR_EYE_VISIBILITY_LEFT : XR_EYE_VISIBILITY_RIGHT;
++			layer.pose = hq.pose;
++			layer.size = hq.size;
++			quads.push_back((const XrCompositionLayerBaseHeader*)&layer);
++		}
++	}
++	if (quads.empty())
++		return false;
++	// The hologram is all there is: the game's layers (its projection, if any, and its overlays) go
++	(void)appLayer;
++	layers = quads;
+ 	return true;
+ #else
+ 	return false;
+ #endif
+ }
+ 
++void XrBackend::LoadingPump()
++{
++	uint64_t frames = 0;
++	for (;;) {
++		std::this_thread::sleep_for(std::chrono::milliseconds(2));
++		std::lock_guard<std::recursive_mutex> frame(loading_frame_lock);
++		if (loading_pump_stop || !loading_shown)
++			break;
++		if (!sessionActive || !usingApplicationGraphicsAPI)
++			continue;
++		// Only when the game has sent no frame for one and a half refreshes
++		const int64_t periodNs = xr_gbl->predictedDisplayPeriod > 0 ? (int64_t)xr_gbl->predictedDisplayPeriod : 16666667;
++		if (std::chrono::steady_clock::now() - loading_last_end < std::chrono::nanoseconds(periodNs * 3 / 2))
++			continue;
++		uint64_t serial = 0;
++		std::string tip;
++		if (!LoadingScreenUpdate(serial, tip))
++			break; // the load is over
++		// A frame the game began is dropped (xrBeginFrame discards it), and its Submit ends none
++		renderingFrame = false;
++		XrFrameWaitInfo waitInfo{ XR_TYPE_FRAME_WAIT_INFO };
++		XrFrameState state{ XR_TYPE_FRAME_STATE };
++		{
++			auto lock = xr_session.lock_shared();
++			if (XR_FAILED(xrWaitFrame(xr_session.get(), &waitInfo, &state)))
++				break;
++			xr_gbl->nextPredictedFrameTime = state.predictedDisplayTime;
++			xr_gbl->predictedDisplayPeriod = state.predictedDisplayPeriod;
++			xr_gbl->frameWaitReturned = std::chrono::steady_clock::now();
++			XrFrameBeginInfo beginInfo{ XR_TYPE_FRAME_BEGIN_INFO };
++			if (XR_FAILED(xrBeginFrame(xr_session.get(), &beginInfo)))
++				break;
++		}
++		loading_layers.clear();
++		const bool drawn = AddHologram(loading_layers, nullptr);
++		XrFrameEndInfo info{ XR_TYPE_FRAME_END_INFO };
++		info.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
++		info.displayTime = state.predictedDisplayTime;
++		info.layers = drawn ? loading_layers.data() : nullptr;
++		info.layerCount = drawn ? (uint32_t)loading_layers.size() : 0;
++		OOVR_FAILED_XR_SOFT_ABORT(xrEndFrame(xr_session.get(), &info));
++		loading_last_end = std::chrono::steady_clock::now();
++		frames++;
++	}
++	if (frames)
++		OOVR_LOGF("Loading screen: %llu frames sent while the game sent none", (unsigned long long)frames);
++	loading_pump_alive = false;
++}
++
++void XrBackend::StopLoadingPump()
++{
++	loading_pump_stop = true;
++	for (int i = 0; i < 500 && loading_pump_alive; i++)
++		std::this_thread::sleep_for(std::chrono::milliseconds(2));
++}
++
++bool XrBackend::AddLoadingScreen(std::vector<const XrCompositionLayerBaseHeader*>& layers, const XrCompositionLayerBaseHeader* appLayer)
++{
++	uint64_t serial = 0;
++	std::string tip;
++	if (!LoadingScreenUpdate(serial, tip))
++		return false;
++	// The hologram is the whole loading screen; if it can't be drawn the frame stays as the game made it
++	loading_holo_drawn = AddHologram(layers, appLayer);
++	return loading_holo_drawn;
++}
++
+ void XrBackend::ClearSkyboxOverride()
+ {
+ 	OOVR_SOFT_ABORT("No implementation");
+@@ -947,6 +1091,7 @@ bool XrBackend::IsInputAvailable()
+ 
+ void XrBackend::PumpEvents()
+ {
++	std::lock_guard<std::recursive_mutex> frame(loading_frame_lock);
+ 	// Poll for OpenXR events
+ 	// TODO filter by session?
+ 	while (true) {
+@@ -1065,6 +1210,7 @@ void XrBackend::OnSessionCreated()
+ 
+ void XrBackend::PrepareForSessionShutdown()
+ {
++	StopLoadingPump();
+ 	for (std::unique_ptr<Compositor>& c : compositors) {
+ 		c.reset();
+ 	}
+@@ -1090,8 +1236,26 @@ bool XrBackend::IsGraphicsConfigured()
+ 	return usingApplicationGraphicsAPI;
+ }
+ 
++void XrBackend::LoadingCaptureDevice(const vr::Texture_t* texture)
++{
++#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
++	if (!loading_device && texture && texture->eType == vr::TextureType_DirectX && texture->handle) {
++		ID3D11Device* device = nullptr;
++		((ID3D11Texture2D*)texture->handle)->GetDevice(&device); // referenced, kept for the process
++		loading_device = device;
++		OOVR_LOG("Loading screen: the game's D3D11 device taken");
++	} else if (!loading_device && texture) {
++		static bool told = false;
++		if (!told)
++			OOVR_LOGF("Loading screen: no D3D11 device from a texture of type %d, handle %p", (int)texture->eType, texture->handle);
++		told = true;
++	}
++#endif
++}
++
+ void XrBackend::OnOverlayTexture(const vr::Texture_t* texture)
+ {
++	LoadingCaptureDevice(texture);
+ 	if (!usingApplicationGraphicsAPI)
+ 		CheckOrInitCompositors(texture);
+ }
+diff --git a/DrvOpenXR/XrBackend.h b/DrvOpenXR/XrBackend.h
+index 72cf7b0..a66ba82 100644
+--- a/DrvOpenXR/XrBackend.h
++++ b/DrvOpenXR/XrBackend.h
+@@ -9,7 +9,10 @@
+ #include "XrController.h"
+ #include "XrHMD.h"
+ 
++#include <atomic>
++#include <chrono>
+ #include <memory>
++#include <mutex>
+ #include <vector>
+ #include <mutex>
+ 
+@@ -76,17 +79,44 @@ private:
+ 	std::unique_ptr<Compositor> compositors[XruEyeCount];
+ 	std::unique_ptr<Compositor> skybox_compositor;
+ 
+-	// Ghost VR: the loading screen (OpenOVR/Misc/gv_loading_screen.h), a quad on top of the game's frames while it
+-	// says it loads. Drawn into a D3D11 texture on the device of the game's eye textures.
+-	bool AddLoadingScreen(std::vector<const XrCompositionLayerBaseHeader*>& layers);
+-	std::unique_ptr<Compositor> loading_compositor;
++	// Ghost VR: the loading screen, while the game says it loads (OpenOVR/Misc/gv_loading_screen.h): Alyx's map
++	// hologram, drawn on the D3D11 device of the game's eye textures
++	bool AddLoadingScreen(std::vector<const XrCompositionLayerBaseHeader*>& layers, const XrCompositionLayerBaseHeader* appLayer);
+ 	void* loading_device = nullptr; // ID3D11Device*, referenced
+-	void* loading_texture = nullptr; // ID3D11Texture2D*
+-	uint64_t loading_serial = 0;
+-	bool loading_shown = false, loading_unsupported_told = false;
+-	XrPosef loading_pose{};
+-	XrCompositionLayerQuad loading_quad{ XR_TYPE_COMPOSITION_LAYER_QUAD };
++	bool loading_shown = false;
+ 	std::vector<const XrCompositionLayerBaseHeader*> loading_layers;
++	// Whether the game loads now (switches the screen on and off, and places it when it comes on)
++	bool LoadingScreenUpdate(uint64_t& serial, std::string& tip);
++	// Where the player was when it came on: the head, the floor under it, the yaw they looked to (radians) and the
++	// distance between their eyes; loading_on counts the times it came on
++	XrVector3f loading_head{ 0.f, 1.6f, 0.f };
++	float loading_floor = 0.f, loading_yaw = 0.f, loading_ipd = .064f;
++	uint64_t loading_on = 0;
++	// Alyx's map hologram (OpenOVR/Misc/gv_hologram_d3d11.h): while loading, the game submits no eye pictures and few
++	// frames, so the hologram is drawn once per eye onto quads that stay in the room (the city and title in front, the
++	// ring on the floor), and the runtime places them at its own frame rate. They replace the frame's layers.
++	bool AddHologram(std::vector<const XrCompositionLayerBaseHeader*>& layers, const XrCompositionLayerBaseHeader* appLayer);
++	void* loading_holo = nullptr; // gv_holo::Renderer*
++	bool loading_holo_drawn = false; // this frame's layers are the hologram
++	std::string loading_holo_key; // what the quads' pictures were drawn for
++	struct HoloQuad {
++		bool valid = false;
++		XrPosef pose{ { 0.f, 0.f, 0.f, 1.f }, { 0.f, 0.f, 0.f } };
++		XrExtent2Df size{ 1.f, 1.f };
++		void* textures[2] = {}; // ID3D11Texture2D*, the renderer's
++		std::unique_ptr<Compositor> comp[2];
++	} loading_holo_quads[2]; // the front, the floor
++	XrCompositionLayerQuad loading_quad_layers[4];
++	// While the screen is up and the game sends no frame for a while (it loads), a thread of ours sends the hologram's
++	// frames at the headset's rate. Else the headset shows the game's last frame, moved for the head, until the next
++	// one, and the eyes' pictures disagree at their edges meanwhile. loading_frame_lock: every frame call, ours and the
++	// game's (wait/begin, eye pictures, end, session events).
++	std::recursive_mutex loading_frame_lock;
++	std::atomic<bool> loading_pump_alive{ false }, loading_pump_stop{ false };
++	std::chrono::steady_clock::time_point loading_last_end{}; // the last xrEndFrame, the game's or ours
++	void LoadingPump();
++	void StopLoadingPump(); // waits up to a second for the thread to end
++	void LoadingCaptureDevice(const vr::Texture_t* texture); // the game's D3D11 device, from any of its textures
+ 	std::vector<std::shared_ptr<Compositor>> overlay_compositors;
+ 
+ 	/**
+diff --git a/OpenOVR/Misc/gv_hologram.h b/OpenOVR/Misc/gv_hologram.h
+new file mode 100644
+index 0000000..474fcd3
+--- /dev/null
++++ b/OpenOVR/Misc/gv_hologram.h
+@@ -0,0 +1,532 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Ghost VR: Half-Life: Alyx's loading hologram (the City 17 map in a black void), without SteamVR.
++//
++// SteamVR draws Alyx's loading interstitial from the game's own files: hlvr/webui/interstitials.js lays out the
++// models in hlvr/models/ui/map_hologram_steamvr (OBJ, with BC7 ambient-occlusion DDS textures). This file has the
++// parts that need no graphics API: small matrix math, the OBJ and DDS readers, and the scene, which follows
++// interstitials.js (its map list, the map positions, and what is drawn in which colour). gv_hologram_d3d11.h draws it.
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++#include <fstream>
++#include <map>
++#include <sstream>
++#include <string>
++#include <unordered_set>
++#include <vector>
++
++namespace gv_holo {
++
++// --- math: row-major 4x4, column vectors (p' = M p) ---------------------------------------------------------------
++
++struct Vec3 {
++	float x = 0, y = 0, z = 0;
++};
++
++struct Mat4 {
++	float m[4][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 }, { 0, 0, 0, 1 } };
++};
++
++inline Mat4 Mul(const Mat4& a, const Mat4& b)
++{
++	Mat4 r;
++	for (int i = 0; i < 4; i++)
++		for (int j = 0; j < 4; j++) {
++			float s = 0;
++			for (int k = 0; k < 4; k++)
++				s += a.m[i][k] * b.m[k][j];
++			r.m[i][j] = s;
++		}
++	return r;
++}
++inline Mat4 operator*(const Mat4& a, const Mat4& b) { return Mul(a, b); }
++
++inline Mat4 Translate(float x, float y, float z)
++{
++	Mat4 r;
++	r.m[0][3] = x;
++	r.m[1][3] = y;
++	r.m[2][3] = z;
++	return r;
++}
++inline Mat4 Scale(float x, float y, float z)
++{
++	Mat4 r;
++	r.m[0][0] = x;
++	r.m[1][1] = y;
++	r.m[2][2] = z;
++	return r;
++}
++inline Mat4 Scale(float s) { return Scale(s, s, s); }
++constexpr float kPi = 3.14159265358979f;
++// Right-handed rotations, in degrees as interstitials.js gives them
++inline Mat4 RotX(float deg)
++{
++	const float a = deg * kPi / 180.f, c = std::cos(a), s = std::sin(a);
++	Mat4 r;
++	r.m[1][1] = c;
++	r.m[1][2] = -s;
++	r.m[2][1] = s;
++	r.m[2][2] = c;
++	return r;
++}
++inline Mat4 RotY(float deg)
++{
++	const float a = deg * kPi / 180.f, c = std::cos(a), s = std::sin(a);
++	Mat4 r;
++	r.m[0][0] = c;
++	r.m[0][2] = s;
++	r.m[2][0] = -s;
++	r.m[2][2] = c;
++	return r;
++}
++inline Mat4 RotZ(float deg)
++{
++	const float a = deg * kPi / 180.f, c = std::cos(a), s = std::sin(a);
++	Mat4 r;
++	r.m[0][0] = c;
++	r.m[0][1] = -s;
++	r.m[1][0] = s;
++	r.m[1][1] = c;
++	return r;
++}
++
++inline Vec3 Point(const Mat4& a, Vec3 p)
++{
++	return { a.m[0][0] * p.x + a.m[0][1] * p.y + a.m[0][2] * p.z + a.m[0][3],
++		a.m[1][0] * p.x + a.m[1][1] * p.y + a.m[1][2] * p.z + a.m[1][3],
++		a.m[2][0] * p.x + a.m[2][1] * p.y + a.m[2][2] * p.z + a.m[2][3] };
++}
++
++// A rigid pose (rotation quaternion x y z w, position) as a matrix, and its inverse
++inline Mat4 FromPose(const float q[4], Vec3 p)
++{
++	const float x = q[0], y = q[1], z = q[2], w = q[3];
++	Mat4 r;
++	r.m[0][0] = 1 - 2 * (y * y + z * z);
++	r.m[0][1] = 2 * (x * y - z * w);
++	r.m[0][2] = 2 * (x * z + y * w);
++	r.m[1][0] = 2 * (x * y + z * w);
++	r.m[1][1] = 1 - 2 * (x * x + z * z);
++	r.m[1][2] = 2 * (y * z - x * w);
++	r.m[2][0] = 2 * (x * z - y * w);
++	r.m[2][1] = 2 * (y * z + x * w);
++	r.m[2][2] = 1 - 2 * (x * x + y * y);
++	r.m[0][3] = p.x;
++	r.m[1][3] = p.y;
++	r.m[2][3] = p.z;
++	return r;
++}
++inline Mat4 InverseRigid(const Mat4& a)
++{
++	Mat4 r;
++	for (int i = 0; i < 3; i++)
++		for (int j = 0; j < 3; j++)
++			r.m[i][j] = a.m[j][i];
++	for (int i = 0; i < 3; i++)
++		r.m[i][3] = -(r.m[i][0] * a.m[0][3] + r.m[i][1] * a.m[1][3] + r.m[i][2] * a.m[2][3]);
++	return r;
++}
++// The rotation of a matrix whose 3x3 part is a rotation times a uniform scale, as a quaternion (x y z w)
++inline void RotationOf(const Mat4& a, float q[4])
++{
++	float s = std::sqrt(a.m[0][0] * a.m[0][0] + a.m[1][0] * a.m[1][0] + a.m[2][0] * a.m[2][0]);
++	if (s < 1e-6f)
++		s = 1;
++	float r[3][3];
++	for (int i = 0; i < 3; i++)
++		for (int j = 0; j < 3; j++)
++			r[i][j] = a.m[i][j] / s;
++	const float t = r[0][0] + r[1][1] + r[2][2];
++	if (t > 0) {
++		const float k = std::sqrt(t + 1) * 2;
++		q[3] = k / 4;
++		q[0] = (r[2][1] - r[1][2]) / k;
++		q[1] = (r[0][2] - r[2][0]) / k;
++		q[2] = (r[1][0] - r[0][1]) / k;
++	} else if (r[0][0] > r[1][1] && r[0][0] > r[2][2]) {
++		const float k = std::sqrt(1 + r[0][0] - r[1][1] - r[2][2]) * 2;
++		q[3] = (r[2][1] - r[1][2]) / k;
++		q[0] = k / 4;
++		q[1] = (r[0][1] + r[1][0]) / k;
++		q[2] = (r[0][2] + r[2][0]) / k;
++	} else if (r[1][1] > r[2][2]) {
++		const float k = std::sqrt(1 + r[1][1] - r[0][0] - r[2][2]) * 2;
++		q[3] = (r[0][2] - r[2][0]) / k;
++		q[0] = (r[0][1] + r[1][0]) / k;
++		q[1] = k / 4;
++		q[2] = (r[1][2] + r[2][1]) / k;
++	} else {
++		const float k = std::sqrt(1 + r[2][2] - r[0][0] - r[1][1]) * 2;
++		q[3] = (r[1][0] - r[0][1]) / k;
++		q[0] = (r[0][2] + r[2][0]) / k;
++		q[1] = (r[1][2] + r[2][1]) / k;
++		q[2] = k / 4;
++	}
++}
++inline float ScaleOf(const Mat4& a) { return std::sqrt(a.m[0][0] * a.m[0][0] + a.m[1][0] * a.m[1][0] + a.m[2][0] * a.m[2][0]); }
++
++// OpenXR field of view (tangents from the angles) to a D3D projection (depth 0..1), for a right-handed view looking -Z
++inline Mat4 Projection(float angleLeft, float angleRight, float angleUp, float angleDown, float nearZ, float farZ)
++{
++	const float l = std::tan(angleLeft), r = std::tan(angleRight), u = std::tan(angleUp), d = std::tan(angleDown);
++	Mat4 p;
++	p.m[0][0] = 2 / (r - l);
++	p.m[0][2] = (r + l) / (r - l);
++	p.m[1][1] = 2 / (u - d);
++	p.m[1][2] = (u + d) / (u - d);
++	p.m[2][2] = farZ / (nearZ - farZ);
++	p.m[2][3] = nearZ * farZ / (nearZ - farZ);
++	p.m[3][2] = -1;
++	p.m[3][3] = 0;
++	return p;
++}
++
++// --- models -------------------------------------------------------------------------------------------------------
++
++struct Vertex {
++	float px, py, pz, nx, ny, nz, u, v;
++};
++
++struct Mesh {
++	std::vector<Vertex> tris; // a triangle list, flat normals
++	std::vector<Vertex> lines; // a line list: each polygon edge once
++};
++
++// The OBJ files of map_hologram_steamvr: v, vt and polygon f lines (no normals in them). V is flipped for D3D.
++inline bool ParseObj(std::istream& in, Mesh& mesh)
++{
++	std::vector<Vec3> pos;
++	std::vector<std::pair<float, float>> uv;
++	std::unordered_set<uint64_t> edges;
++	std::string line;
++	std::vector<std::pair<int, int>> face; // position, uv indices (0-based, uv -1 if none)
++	while (std::getline(in, line)) {
++		if (line.size() < 2)
++			continue;
++		if (line[0] == 'v' && line[1] == ' ') {
++			Vec3 p;
++			if (sscanf(line.c_str() + 2, "%f %f %f", &p.x, &p.y, &p.z) == 3)
++				pos.push_back(p);
++		} else if (line[0] == 'v' && line[1] == 't') {
++			float u = 0, v = 0;
++			if (sscanf(line.c_str() + 2, "%f %f", &u, &v) >= 1)
++				uv.push_back({ u, 1.f - v });
++		} else if (line[0] == 'f' && line[1] == ' ') {
++			face.clear();
++			std::istringstream ws(line.substr(2));
++			std::string word;
++			while (ws >> word) {
++				int p = 0, t = 0;
++				const int n = sscanf(word.c_str(), "%d/%d", &p, &t);
++				if (n < 1)
++					continue;
++				p = p < 0 ? (int)pos.size() + p : p - 1;
++				t = n < 2 ? -1 : (t < 0 ? (int)uv.size() + t : t - 1);
++				if (p < 0 || p >= (int)pos.size())
++					continue;
++				if (t >= (int)uv.size())
++					t = -1;
++				face.push_back({ p, t });
++			}
++			if (face.size() < 2)
++				continue;
++			auto vertex = [&](std::pair<int, int> c, Vec3 n) {
++				const Vec3& p = pos[c.first];
++				const float u = c.second >= 0 ? uv[c.second].first : 0.f, v = c.second >= 0 ? uv[c.second].second : 0.f;
++				return Vertex{ p.x, p.y, p.z, n.x, n.y, n.z, u, v };
++			};
++			for (size_t i = 0; i < face.size(); i++) {
++				int a = face[i].first, b = face[(i + 1) % face.size()].first;
++				if (a == b || (face.size() == 2 && i == 1))
++					continue;
++				const uint64_t key = ((uint64_t)std::min(a, b) << 32) | (uint32_t)std::max(a, b);
++				if (edges.insert(key).second) {
++					mesh.lines.push_back(vertex(face[i], {}));
++					mesh.lines.push_back(vertex(face[(i + 1) % face.size()], {}));
++				}
++			}
++			if (face.size() < 3)
++				continue;
++			// Newell's normal of the polygon
++			Vec3 n;
++			for (size_t i = 0; i < face.size(); i++) {
++				const Vec3& a = pos[face[i].first];
++				const Vec3& b = pos[face[(i + 1) % face.size()].first];
++				n.x += (a.y - b.y) * (a.z + b.z);
++				n.y += (a.z - b.z) * (a.x + b.x);
++				n.z += (a.x - b.x) * (a.y + b.y);
++			}
++			const float len = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
++			n = len > 1e-12f ? Vec3{ n.x / len, n.y / len, n.z / len } : Vec3{ 0, 1, 0 };
++			for (size_t i = 1; i + 1 < face.size(); i++) {
++				mesh.tris.push_back(vertex(face[0], n));
++				mesh.tris.push_back(vertex(face[i], n));
++				mesh.tris.push_back(vertex(face[i + 1], n));
++			}
++		}
++	}
++	return !mesh.tris.empty() || !mesh.lines.empty();
++}
++
++// A BC7 DDS with a DX10 header (all of map_hologram_steamvr's *_ao.dds): its mip chain
++struct Dds {
++	uint32_t width = 0, height = 0, mips = 0, dxgiFormat = 0;
++	std::vector<uint8_t> data; // the whole file
++	struct Level {
++		size_t offset, size, pitch;
++	};
++	std::vector<Level> levels;
++};
++
++inline bool ParseDds(std::vector<uint8_t> file, Dds& out)
++{
++	auto u32 = [&](size_t at) {
++		uint32_t v;
++		memcpy(&v, file.data() + at, 4);
++		return v;
++	};
++	if (file.size() < 148 || memcmp(file.data(), "DDS ", 4) != 0 || memcmp(file.data() + 84, "DX10", 4) != 0)
++		return false;
++	out.height = u32(12);
++	out.width = u32(16);
++	out.mips = std::max<uint32_t>(1, u32(28));
++	out.dxgiFormat = u32(128);
++	if (out.dxgiFormat != 98 && out.dxgiFormat != 99) // BC7_UNORM, BC7_UNORM_SRGB
++		return false;
++	if (out.width == 0 || out.height == 0 || out.mips > 16)
++		return false;
++	size_t at = 148;
++	uint32_t w = out.width, h = out.height;
++	for (uint32_t i = 0; i < out.mips; i++) {
++		const size_t pitch = (size_t)std::max(1u, (w + 3) / 4) * 16, size = pitch * std::max(1u, (h + 3) / 4);
++		if (at + size > file.size())
++			return false;
++		out.levels.push_back({ at, size, pitch });
++		at += size;
++		w = std::max(1u, w / 2);
++		h = std::max(1u, h / 2);
++	}
++	out.data = std::move(file);
++	return true;
++}
++
++inline bool ReadFile(const std::string& path, std::vector<uint8_t>& out)
++{
++	std::ifstream f(path, std::ios::binary);
++	if (!f)
++		return false;
++	out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
++	return true;
++}
++
++// --- the scene (hlvr/webui/interstitials.js) ---------------------------------------------------------------------
++
++static const char* const kGameMaps[] = { "a1_intro_world", "a1_intro_world_2", "a2_quarantine_entrance", "a2_pistol", "a2_hideout",
++	"a2_headcrabs_tunnel", "a2_drainage", "a2_train_yard", "a3_station_street", "a3_hotel_lobby_basement",
++	"a3_hotel_underground_pit", "a3_hotel_interior_rooftop", "a3_hotel_street", "a3_c17_processing_plant", "a3_distillery",
++	"a4_c17_zoo", "a4_c17_tanker_yard", "a4_c17_water_tower", "a4_c17_parking_garage" };
++constexpr int kGameMapCount = (int)(sizeof(kGameMaps) / sizeof(kGameMaps[0]));
++static const char* const kTertiary[] = { "tertiary_00", "tertiary_01", "tertiary_02", "tertiary_03", "skybox_00", "skybox_01",
++	"skybox_02", "skybox_03" };
++static const char* const kVaultCables[] = { "vault_cable_01", "vault_cable_02", "vault_cable_07", "vault_cable_09", "vault_cable_03",
++	"vault_cable_04", "vault_cable_06", "vault_cable_05", "vault_cable_10", "vault_cable_08" };
++
++struct MapInfo {
++	const char* name;
++	float x, y, z; // the map's place on the hologram
++	int cables; // how many of kVaultCables are already cut: draws kVaultCables from here on (99: none)
++	bool drawVault, hidden;
++};
++static const MapInfo kMapInfo[] = {
++	{ "a1_intro_world", .315f, .06f, .97f, 99, false, true },
++	{ "a1_intro_world_2", .768f, .05f, .96f, 99, false, true },
++	{ "a2_quarantine_entrance", .284f, .01f, .61f, 99, false, false },
++	{ "a2_pistol", .327f, .015f, .52f, 99, false, false },
++	{ "a2_hideout", .25f, .015f, .44f, 99, false, false },
++	{ "a2_headcrabs_tunnel", .142f, 0, .373f, 99, false, false },
++	{ "a2_drainage", -.035f, .015f, .348f, 99, false, false },
++	{ "a2_train_yard", -.055f, 0, .25f, 99, false, false },
++	{ "a3_station_street", -.225f, 0, .17f, 99, false, false },
++	{ "a3_hotel_lobby_basement", -.208f, .013f, .25f, 0, true, false },
++	{ "a3_hotel_underground_pit", -.195f, -.01f, .22f, 0, true, false },
++	{ "a3_hotel_interior_rooftop", -.19f, .032f, .27f, 0, true, false },
++	{ "a3_hotel_street", -.218f, .03f, .195f, 0, true, false },
++	{ "a3_c17_processing_plant", -.316f, .04f, .15f, 1, true, false },
++	{ "a3_distillery", -.337f, .032f, .034f, 2, true, false },
++	{ "a4_c17_zoo", -.18f, .01f, -.07f, 5, true, false },
++	{ "a4_c17_tanker_yard", .01f, 0, -.18f, 9, true, false },
++	{ "a4_c17_water_tower", .008f, .025f, -.31f, 99, true, false },
++	{ "a4_c17_parking_garage", -.038f, .035f, -.33f, 99, false, false },
++	{ "a5_vault", -.088f, .05f, -.33f, 99, false, false },
++	{ "a5_ending", -.088f, .05f, -.33f, 99, false, false },
++};
++
++// Every model the scene can use, for loading them ahead
++inline std::vector<std::string> AllModels()
++{
++	std::vector<std::string> all = { "play_space_center_feet", "map_callout_line", "map_streets", "voxel_cubes", "combine_wall",
++		"cables_citadel", "a5_vault", "a4_c17_parking_garage_precrash" };
++	for (const char* m : kTertiary)
++		all.push_back(m);
++	for (const char* m : kGameMaps)
++		all.push_back(m);
++	for (const char* m : kVaultCables)
++		all.push_back(m);
++	return all;
++}
++
++enum class Pass {
++	Depth, // depth only (interstitials.js: Opacity 0)
++	Solid, // additive, depth tested
++	Wire, // the polygon edges, additive, depth tested
++	Streets, // additive, no depth test or write (map_streets: "no-depth-write")
++};
++
++struct Draw {
++	std::string model;
++	Mat4 world; // relative to the scene's root: the floor under the player, -Z where they looked
++	Pass pass = Pass::Solid;
++	uint32_t tint = 0xffffff; // sRGB
++	float opacity = 1, fresnelOpacity = 0, fresnelStrength = 1;
++	bool ao = false; // multiply by <model>_ao.dds
++};
++
++struct Scene {
++	std::vector<Draw> draws;
++	Mat4 panel; // where the text panel goes (its plane is XY, facing +Z), relative to the root
++	float panelWidth = 1.6f, panelHeight = .8f;
++};
++
++// How a surface of a draw adds up: interstitials.js's opacity plus its fresnel term, at angle n.v to the eye. The
++// shader in gv_hologram_d3d11.h computes the same.
++inline float FresnelExponent(const Draw& d) { return 1.f / std::max(d.fresnelStrength, .05f); }
++inline float Alpha(const Draw& d, float ndotv)
++{
++	if (d.pass == Pass::Wire)
++		return d.opacity;
++	const float f = std::pow(std::max(0.f, 1.f - std::fabs(ndotv)), FresnelExponent(d));
++	return std::min(1.f, std::max(0.f, d.opacity + d.fresnelOpacity * f));
++}
++
++// The scene for the map being loaded; eyeHeight: the player's eyes above the floor
++inline Scene BuildScene(const std::string& mapName, float eyeHeight)
++{
++	Scene s;
++	auto add = [&](const std::string& model, const Mat4& world, Pass pass, uint32_t tint, float opacity, float fo = 0, float fs = 1, bool ao = false) {
++		Draw d;
++		d.model = model;
++		d.world = world;
++		d.pass = pass;
++		d.tint = tint;
++		d.opacity = opacity;
++		d.fresnelOpacity = fo;
++		d.fresnelStrength = fs;
++		d.ao = ao;
++		s.draws.push_back(d);
++	};
++
++	// The ring at the player's feet
++	const Mat4 root;
++	add("play_space_center_feet", root, Pass::Depth, 0, 0);
++	add("play_space_center_feet", root, Pass::Solid, 0xffbe55, 0, .8f, .1f);
++	add("play_space_center_feet", root, Pass::Wire, 0xffbe55, .25f);
++
++	// The map filter: the current map, the ones before it
++	int current = -1;
++	for (int i = 0; i < kGameMapCount; i++)
++		if (mapName == kGameMaps[i])
++			current = i;
++	if (current < 0 && (mapName == "a5_vault" || mapName == "a5_ending"))
++		current = kGameMapCount - 1;
++	const MapInfo* info = nullptr;
++	for (const MapInfo& m : kMapInfo)
++		if (current >= 0 && mapName == m.name)
++			info = &m;
++
++	// interstitials.js shows the city only for the maps it doesn't mark hidden (not for startup and chapter 1);
++	// here it is up for every load, the current map highlighted when the game names one
++	const std::string selected = current >= 0 ? kGameMaps[current] : "";
++	const bool preCrash = current < kGameMapCount - 1, vault = info && info->drawVault;
++	std::vector<std::string> before, cables, tertiary(std::begin(kTertiary), std::end(kTertiary));
++	for (int i = 0; i < current; i++)
++		before.push_back(kGameMaps[i]);
++	for (int i = info ? info->cables : 99; i < (int)(sizeof(kVaultCables) / sizeof(kVaultCables[0])); i++)
++		cables.push_back(kVaultCables[i]);
++
++	// The map, 1.5 m ahead at table height, tilted 30 degrees toward the player
++	const Mat4 map = Translate(0, 1.1f, -1.5f) * RotX(30) * Scale(.8f);
++	if (info) {
++		const Mat4 at = map * Translate(info->x, info->y, info->z);
++		// The marker over the current map: a pole and a short arm
++		add("map_callout_line", at * Scale(.003f, .1f, .003f) * Translate(.288675f, 0, 0), Pass::Solid, 0xffe2a8, 1);
++		add("map_callout_line", at * Translate(0, .1f, 0) * RotZ(-90) * Scale(.003f, .01f, .003f) * Translate(.288675f, 0, 0), Pass::Solid, 0xffe2a8, 1);
++	}
++	// The text panel stands behind the map, a little above eye height. (interstitials.js lays its tips panel on the
++	// table in front of the map; a quad layer there would cover the near part of the city, quads are drawn on top.)
++	s.panel = Translate(0, eyeHeight + .1f, -2.3f);
++	s.panelWidth = 1.f;
++	s.panelHeight = .5f;
++
++	const Mat4 city = map * Scale(.3f);
++	// interstitials.js: opacity .1; without its colour texture the streets are a flat plate, kept faint
++	add("map_streets", city, Pass::Streets, 0x664c22, .04f);
++	// depth first, so that only the front surfaces add up
++	for (const std::string& m : { std::string("voxel_cubes"), std::string("combine_wall") })
++		add(m, city, Pass::Depth, 0, 0);
++	if (vault)
++		add("a5_vault", city, Pass::Depth, 0, 0);
++	add("cables_citadel", city, Pass::Depth, 0, 0);
++	if (preCrash)
++		add("a4_c17_parking_garage_precrash", city, Pass::Depth, 0, 0);
++	for (auto* list : { &tertiary, &cables, &before })
++		for (const std::string& m : *list)
++			add(m, city, Pass::Depth, 0, 0);
++	if (!selected.empty())
++		add(selected, city, Pass::Depth, 0, 0);
++
++	add("voxel_cubes", city, Pass::Solid, 0xffe2a8, -5, 5, 1);
++	for (const std::string& m : tertiary)
++		add(m, city, Pass::Solid, 0x553c18, .75f, -.75f, .75f, true);
++	add("cables_citadel", city, Pass::Solid, 0x553c18, .75f, .75f, .1f, true);
++	if (vault)
++		add("a5_vault", city, Pass::Solid, 0x553c18, 1, -1, .5f, true);
++	for (const std::string& m : cables)
++		add(m, city, Pass::Solid, 0x805f2a, .75f, .75f, .1f, true);
++	add("combine_wall", city, Pass::Solid, 0x553c18, .75f, -.75f, .75f, true);
++	if (preCrash)
++		add("a4_c17_parking_garage_precrash", city, Pass::Solid, 0x553c18, .75f, -.75f, .75f, true);
++	for (const std::string& m : before)
++		add(m, city, Pass::Solid, 0x805f2a, 1, -1, .5f, true);
++	if (!selected.empty())
++		add(selected, city, Pass::Solid, 0xffbe55, 1, -1, .5f, true);
++
++	for (const std::string& m : cables)
++		add(m, city, Pass::Wire, 0x66471d, .25f);
++	add("cables_citadel", city, Pass::Wire, 0x66471d, .15f);
++	if (vault)
++		add("a5_vault", city, Pass::Wire, 0x805924, .75f);
++	if (preCrash)
++		add("a4_c17_parking_garage_precrash", city, Pass::Wire, 0x66471d, .75f);
++	for (const std::string& m : before)
++		add(m, city, Pass::Wire, 0xcc953d, .75f);
++	add("combine_wall", city, Pass::Wire, 0x66471d, .25f);
++	for (const std::string& m : tertiary)
++		add(m, city, Pass::Wire, 0x66471d, .75f);
++	if (!selected.empty())
++		add(selected, city, Pass::Wire, 0xffd155, 1);
++	add("voxel_cubes", city, Pass::Wire, 0xffbe55, .1f);
++	return s;
++}
++
++inline float SrgbToLinear(float c) { return c <= .04045f ? c / 12.92f : std::pow((c + .055f) / 1.055f, 2.4f); }
++inline float LinearToSrgb(float c) { return c <= .0031308f ? c * 12.92f : 1.055f * std::pow(c, 1 / 2.4f) - .055f; }
++inline Vec3 TintLinear(uint32_t rgb)
++{
++	return { SrgbToLinear(((rgb >> 16) & 255) / 255.f), SrgbToLinear(((rgb >> 8) & 255) / 255.f), SrgbToLinear((rgb & 255) / 255.f) };
++}
++
++} // namespace gv_holo
+diff --git a/OpenOVR/Misc/gv_hologram_d3d11.h b/OpenOVR/Misc/gv_hologram_d3d11.h
+new file mode 100644
+index 0000000..c858369
+--- /dev/null
++++ b/OpenOVR/Misc/gv_hologram_d3d11.h
+@@ -0,0 +1,730 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Ghost VR: draws Half-Life: Alyx's loading hologram (gv_hologram.h) with D3D11, on the game's device.
++//
++// While the game loads it submits no eye pictures (console, 2026-12-04), and its frames come a few times a second.
++// A picture drawn for the head pose of such a frame moves with the head until the next one, so the hologram is not
++// drawn per frame: XrBackend::AddHologram has it drawn once per eye onto two planes that stay in the room (Fit, then
++// RenderView with an off-axis view through the plane), and submits them as quad layers, one per eye, which the
++// runtime places at its own frame rate. The game's pipeline state is saved and put back around each drawing.
++// The models are read on a thread of their own the first time; until then only what is loaded is drawn.
++// Anything that fails turns the hologram off for the process (logged once): the frame stays as the game made it.
++#pragma once
++
++#include "gv_hologram.h"
++#include "gv_hologram_text.h"
++
++#include <d3d11.h>
++#include <d3dcompiler.h>
++
++#include <atomic>
++#include <memory>
++#include <thread>
++
++namespace gv_holo {
++
++static const char kShader[] = R"(
++cbuffer Draw : register(b0) {
++	row_major float4x4 world;
++	row_major float4x4 viewProj;
++	float4 color;   // rgb: the tint, linear; a: the opacity
++	float4 fresnel; // x: fresnel opacity, y: its exponent, z: 1 with an AO texture, w: 1 for lines
++	float4 eye;     // xyz: the eye in world space, w: 1 to encode sRGB in the shader
++};
++Texture2D ao : register(t0);
++SamplerState smp : register(s0);
++struct VSIn { float3 pos : POSITION; float3 nrm : NORMAL; float2 uv : TEXCOORD0; };
++struct PSIn { float4 pos : SV_Position; float3 wpos : TEXCOORD0; float3 nrm : TEXCOORD1; float2 uv : TEXCOORD2; };
++PSIn vs_main(VSIn i) {
++	PSIn o;
++	float4 w = mul(world, float4(i.pos, 1));
++	o.pos = mul(viewProj, w);
++	if (fresnel.w > 0.5 && fresnel.w < 1.5)
++		o.pos.z -= 0.00005 * o.pos.w; // lines win over the surfaces they outline
++	o.wpos = w.xyz;
++	o.nrm = mul((float3x3)world, i.nrm);
++	o.uv = i.uv;
++	return o;
++}
++// Alpha is the brightest channel: premultiplied, the quad adds its light and leaves black transparent
++float4 ps_main(PSIn i) : SV_Target {
++	if (fresnel.w > 1.5) { // the title: its coverage texture, tinted
++		float3 t = color.rgb * color.a * ao.Sample(smp, i.uv).r;
++		if (eye.w > 0.5)
++			t = pow(saturate(t), 1 / 2.2);
++		return float4(t, max(t.r, max(t.g, t.b)));
++	}
++	float a = color.a;
++	if (fresnel.w < 0.5) {
++		float3 n = normalize(i.nrm);
++		float3 v = normalize(eye.xyz - i.wpos);
++		float f = pow(saturate(1 - abs(dot(n, v))), fresnel.y);
++		a = saturate(color.a + fresnel.x * f);
++	}
++	float occlusion = fresnel.z > 0.5 ? ao.Sample(smp, i.uv).r : 1;
++	float3 c = color.rgb * occlusion * a;
++	if (eye.w > 0.5)
++		c = pow(saturate(c), 1 / 2.2);
++	return float4(c, max(c.r, max(c.g, c.b)));
++}
++)";
++
++// The models and their AO textures, read from disk on a thread
++struct Library {
++	struct Slot {
++		std::string name;
++		Mesh mesh;
++		Dds ao;
++		bool hasAo = false;
++		std::atomic<bool> ready{ false };
++	};
++	std::vector<std::unique_ptr<Slot>> slots;
++	std::atomic<bool> done{ false };
++
++	static void Load(std::shared_ptr<Library> lib, std::string dir)
++	{
++		for (auto& slot : lib->slots) {
++			std::ifstream f(dir + slot->name + ".obj");
++			if (f)
++				ParseObj(f, slot->mesh);
++			std::vector<uint8_t> bytes;
++			if (ReadFile(dir + slot->name + "_ao.dds", bytes))
++				slot->hasAo = ParseDds(std::move(bytes), slot->ao);
++			slot->ready.store(true, std::memory_order_release);
++		}
++		lib->done.store(true, std::memory_order_release);
++	}
++};
++
++class Renderer {
++public:
++	explicit Renderer(ID3D11Device* device)
++	    : device(device)
++	{
++		device->AddRef();
++		device->GetImmediateContext(&ctx);
++	}
++
++	// What a plane shows: the city and the title in front of the player, or the ring at their feet
++	enum class Part { Front, Floor };
++	static constexpr int kViews = 4; // RenderView's textures: two planes, two eyes
++
++	// Reads the models (the first time, on a thread), puts what is read so far on the GPU, and builds the scene and
++	// the title. False if nothing can be drawn (yet). title: the game's loading text (shown behind the map).
++	bool Prepare(const std::string& mapName, float eyeHeight, const std::string& modelsDir, const std::string& title)
++	{
++		if (broken)
++			return false;
++		if (!ready && !Init()) {
++			Fail("setup");
++			return false;
++		}
++		if (!lib && !modelsDir.empty()) {
++			lib = std::make_shared<Library>();
++			for (const std::string& name : AllModels()) {
++				lib->slots.push_back(std::make_unique<Library::Slot>());
++				lib->slots.back()->name = name;
++			}
++			gpu.resize(lib->slots.size());
++			const std::string dir = modelsDir + "map_hologram_steamvr\\";
++			OOVR_LOGF("Hologram: reading the models in %s", dir.c_str());
++			std::thread(Library::Load, lib, dir).detach();
++		}
++		if (!lib)
++			return false;
++		Upload();
++
++		if (!sceneValid || mapName != sceneMap || eyeHeight != sceneEyeHeight) {
++			scene = BuildScene(mapName, eyeHeight);
++			sceneMap = mapName;
++			sceneEyeHeight = eyeHeight;
++			sceneValid = true;
++		}
++		const std::string drawable = DrawableTitle(title);
++		if (drawable != titleText)
++			MakeTitle(drawable);
++		return true;
++	}
++
++	// How many models are on the GPU (a picture drawn with fewer is drawn again when more come), and whether all are
++	size_t Uploaded() const { return uploadedCount; }
++	bool Complete() const { return allUploaded; }
++
++	// Fits a quad to what the part shows, seen from both eyes. plane: where the quad lies, relative to the scene's
++	// root (its XY plane, facing +Z, toward the eyes); eyes: relative to the root. quad: the plane moved within itself
++	// to the middle of what it shows; w x h: the quad's size in metres. False if nothing of the part is loaded yet.
++	bool Fit(Part part, const Mat4& plane, const Vec3 eyes[2], Mat4& quad, float& w, float& h) const
++	{
++		if (!sceneValid || !lib)
++			return false;
++		const Mat4 toPlane = InverseRigid(plane);
++		Vec3 eyeOn[2];
++		for (int e = 0; e < 2; e++)
++			eyeOn[e] = Point(toPlane, eyes[e]);
++		float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
++		Vec3 sceneLo = { 1e9f, 1e9f, 1e9f }, sceneHi = { -1e9f, -1e9f, -1e9f }; // what the part shows, relative to the root
++		int corners = 0, skipped = 0;
++		auto take = [&](Vec3 p) {
++			sceneLo = { std::min(sceneLo.x, p.x), std::min(sceneLo.y, p.y), std::min(sceneLo.z, p.z) };
++			sceneHi = { std::max(sceneHi.x, p.x), std::max(sceneHi.y, p.y), std::max(sceneHi.z, p.z) };
++			corners++;
++			const Vec3 l = Point(toPlane, p);
++			for (const Vec3& e : eyeOn) {
++				if (l.z > e.z - .05f) { // beside or behind the eye: never on the quad
++					skipped++;
++					continue;
++				}
++				const float t = e.z / (e.z - l.z);
++				const float x = e.x + (l.x - e.x) * t, y = e.y + (l.y - e.y) * t;
++				x0 = std::min(x0, x);
++				x1 = std::max(x1, x);
++				y0 = std::min(y0, y);
++				y1 = std::max(y1, y);
++			}
++		};
++		auto box = [&](const Mat4& world, Vec3 lo, Vec3 hi) {
++			for (int c = 0; c < 8; c++)
++				take(Point(world, { c & 1 ? hi.x : lo.x, c & 2 ? hi.y : lo.y, c & 4 ? hi.z : lo.z }));
++		};
++		for (const Draw& d : scene.draws) {
++			if ((d.model == kRing) != (part == Part::Floor))
++				continue;
++			const int i = SlotOf(d.model);
++			if (i >= 0 && gpu[i].uploaded && gpu[i].hasBounds)
++				box(d.world, gpu[i].lo, gpu[i].hi);
++		}
++		if (part == Part::Front && titleSrv)
++			box(TitleQuad(titleBitmap, sceneEyeHeight), { -.5f, -.5f, 0 }, { .5f, .5f, 0 });
++		if (corners && allUploaded) // once every model is in (the quad's own line follows)
++			OOVR_LOGF("Hologram: %s part spans %.2f..%.2f, %.2f..%.2f, %.2f..%.2f m from the floor under the player (-Z ahead); "
++			          "%d of %d box corners beside or behind an eye; on the plane %.2f..%.2f x %.2f..%.2f",
++			    part == Part::Floor ? "floor" : "front", sceneLo.x, sceneHi.x, sceneLo.y, sceneHi.y, sceneLo.z, sceneHi.z,
++			    skipped, corners * 2, x0, x1, y0, y1);
++		if (x0 > x1 || y0 > y1)
++			return false;
++		// Never wider than 120 degrees from the eyes: what lies further out is cut at the quad's edge
++		const float reach = 1.75f * std::max(eyeOn[0].z, eyeOn[1].z);
++		x0 = std::max(x0, -reach);
++		x1 = std::min(x1, reach);
++		y0 = std::max(y0, -reach);
++		y1 = std::min(y1, reach);
++		const float mx = .03f * (x1 - x0) + .02f, my = .03f * (y1 - y0) + .02f;
++		w = x1 - x0 + 2 * mx;
++		h = y1 - y0 + 2 * my;
++		quad = plane * Translate((x0 + x1) / 2, (y0 + y1) / 2, 0);
++		return true;
++	}
++
++	// Draws the part as the eye sees it through the quad (relative to the root, w x h metres, facing +Z) into view
++	// texture `view` (0 .. kViews-1, width x height, R8G8B8A8 sRGB, premultiplied alpha) and returns it, or null if it
++	// can't. root: the scene's root in the space the runtime is in; eye: relative to the root.
++	ID3D11Texture2D* RenderView(int view, UINT width, UINT height, Part part, const Mat4& root, const Mat4& quad, float w, float h, Vec3 eye)
++	{
++		if (broken || !sceneValid || view < 0 || view >= kViews)
++			return nullptr;
++		Target& target = targets[view];
++		if ((width != target.width || height != target.height) && !MakeTarget(target, width, height))
++			return Fail("render target");
++
++		// An off-axis view through the quad: the eye looks along the quad's -Z, and the quad's edges are the view's
++		const Vec3 e = Point(InverseRigid(quad), eye);
++		if (e.z < .05f)
++			return nullptr;
++		const float left = std::atan((-w / 2 - e.x) / e.z), right = std::atan((w / 2 - e.x) / e.z);
++		const float up = std::atan((h / 2 - e.y) / e.z), down = std::atan((-h / 2 - e.y) / e.z);
++		const Mat4 camera = root * quad * Translate(e.x, e.y, e.z);
++		const Vec3 eyePos = Point(root, eye);
++
++		D3D11_VIEWPORT vp = {};
++		vp.Width = (float)width;
++		vp.Height = (float)height;
++		vp.MaxDepth = 1;
++		const Mat4 viewProj = Projection(left, right, up, down, .05f, 50.f) * InverseRigid(camera);
++		ID3D11RenderTargetView* rtv = target.rtv;
++		ID3D11DepthStencilView* dsv = target.dsv;
++
++		ID3D10Multithread* mt = nullptr;
++		if (FAILED(device->QueryInterface(__uuidof(ID3D10Multithread), (void**)&mt)))
++			mt = nullptr;
++		if (mt)
++			mt->Enter();
++		Saved saved;
++		saved.Save(ctx);
++
++		const float clear[4] = { 0, 0, 0, 0 }; // transparent: only the hologram's light covers what is behind the quad
++		ctx->ClearRenderTargetView(rtv, clear);
++		ctx->ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH, 1.f, 0);
++		ctx->OMSetRenderTargets(1, &rtv, dsv);
++		ctx->RSSetViewports(1, &vp);
++		ctx->RSSetState(rs);
++		ctx->IASetInputLayout(layout);
++		ctx->VSSetShader(vs, nullptr, 0);
++		ctx->PSSetShader(ps, nullptr, 0);
++		ctx->GSSetShader(nullptr, nullptr, 0);
++		ctx->HSSetShader(nullptr, nullptr, 0);
++		ctx->DSSetShader(nullptr, nullptr, 0);
++		ctx->VSSetConstantBuffers(0, 1, &cb);
++		ctx->PSSetConstantBuffers(0, 1, &cb);
++		ctx->PSSetSamplers(0, 1, &sampler);
++
++		// The title first, behind everything (all of it adds up, nothing hides it but distance)
++		if (part == Part::Front && titleSrv && titleVb) {
++			const float blendFactor[4] = { 0, 0, 0, 0 };
++			ctx->OMSetBlendState(additive, blendFactor, 0xffffffff);
++			ctx->OMSetDepthStencilState(depthOff, 0);
++			ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++			const UINT stride = sizeof(Vertex), offset = 0;
++			ctx->IASetVertexBuffers(0, 1, &titleVb, &stride, &offset);
++			ctx->PSSetShaderResources(0, 1, &titleSrv);
++			Constants c = {};
++			const Mat4 world = root * TitleQuad(titleBitmap, sceneEyeHeight);
++			memcpy(c.world, world.m, sizeof(c.world));
++			memcpy(c.viewProj, viewProj.m, sizeof(c.viewProj));
++			const Vec3 tint = TintLinear(kTitleTint);
++			c.color[0] = tint.x;
++			c.color[1] = tint.y;
++			c.color[2] = tint.z;
++			c.color[3] = 1;
++			c.fresnel[3] = 2;
++			D3D11_MAPPED_SUBRESOURCE map;
++			if (SUCCEEDED(ctx->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) {
++				memcpy(map.pData, &c, sizeof(c));
++				ctx->Unmap(cb, 0);
++				ctx->Draw(6, 0);
++			}
++		}
++
++		for (const Draw& d : scene.draws) {
++			if ((d.model == kRing) != (part == Part::Floor))
++				continue;
++			const int i = SlotOf(d.model);
++			if (i < 0 || !gpu[i].uploaded)
++				continue;
++			const Gpu& g = gpu[i];
++			ID3D11Buffer* vb = d.pass == Pass::Wire ? g.lines : g.tris;
++			const UINT count = d.pass == Pass::Wire ? g.lineCount : g.triCount;
++			if (!vb || !count)
++				continue;
++			const float blendFactor[4] = { 0, 0, 0, 0 };
++			ctx->OMSetBlendState(d.pass == Pass::Depth ? noColor : additive, blendFactor, 0xffffffff);
++			ctx->OMSetDepthStencilState(d.pass == Pass::Depth ? depthWrite : d.pass == Pass::Streets ? depthOff : depthTest, 0);
++			ctx->IASetPrimitiveTopology(d.pass == Pass::Wire ? D3D11_PRIMITIVE_TOPOLOGY_LINELIST : D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++			const UINT stride = sizeof(Vertex), offset = 0;
++			ctx->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
++			ID3D11ShaderResourceView* srv = d.ao && d.pass != Pass::Wire ? g.ao : nullptr;
++			ctx->PSSetShaderResources(0, 1, &srv);
++
++			Constants c;
++			const Mat4 world = root * d.world;
++			memcpy(c.world, world.m, sizeof(c.world));
++			memcpy(c.viewProj, viewProj.m, sizeof(c.viewProj));
++			const Vec3 tint = TintLinear(d.tint);
++			c.color[0] = tint.x;
++			c.color[1] = tint.y;
++			c.color[2] = tint.z;
++			c.color[3] = d.opacity;
++			c.fresnel[0] = d.fresnelOpacity;
++			c.fresnel[1] = FresnelExponent(d);
++			c.fresnel[2] = srv ? 1.f : 0.f;
++			c.fresnel[3] = d.pass == Pass::Wire ? 1.f : 0.f;
++			c.eye[0] = eyePos.x;
++			c.eye[1] = eyePos.y;
++			c.eye[2] = eyePos.z;
++			c.eye[3] = 0.f; // the view is sRGB: the hardware encodes
++			D3D11_MAPPED_SUBRESOURCE map;
++			if (FAILED(ctx->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &map)))
++				continue;
++			memcpy(map.pData, &c, sizeof(c));
++			ctx->Unmap(cb, 0);
++			ctx->Draw(count, 0);
++		}
++
++		saved.Restore(ctx);
++		if (mt) {
++			mt->Leave();
++			mt->Release();
++		}
++		return target.tex;
++	}
++
++private:
++	static constexpr const char* kRing = "play_space_center_feet";
++
++	// A view's texture and its depth
++	struct Target {
++		ID3D11Texture2D *tex = nullptr, *depthTex = nullptr;
++		ID3D11RenderTargetView* rtv = nullptr;
++		ID3D11DepthStencilView* dsv = nullptr;
++		UINT width = 0, height = 0;
++	};
++
++	struct Constants {
++		float world[16], viewProj[16], color[4], fresnel[4], eye[4];
++	};
++	static_assert(sizeof(Constants) % 16 == 0, "constant buffers come in 16 bytes");
++
++	// The title's texture (8-bit coverage) and its quad, for this text
++	void MakeTitle(const std::string& text)
++	{
++		titleText = text;
++		Saved::Drop(titleSrv);
++		titleBitmap = RenderTitle(text);
++		D3D11_TEXTURE2D_DESC desc = {};
++		desc.Width = (UINT)titleBitmap.width;
++		desc.Height = (UINT)titleBitmap.height;
++		desc.MipLevels = 1;
++		desc.ArraySize = 1;
++		desc.Format = DXGI_FORMAT_R8_UNORM;
++		desc.SampleDesc.Count = 1;
++		desc.Usage = D3D11_USAGE_IMMUTABLE;
++		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
++		D3D11_SUBRESOURCE_DATA data = { titleBitmap.alpha.data(), (UINT)titleBitmap.width, 0 };
++		ID3D11Texture2D* tex = nullptr;
++		if (desc.Width && desc.Height && SUCCEEDED(device->CreateTexture2D(&desc, &data, &tex))) {
++			device->CreateShaderResourceView(tex, nullptr, &titleSrv);
++			tex->Release();
++		}
++		if (!titleVb) {
++			// a unit quad facing +Z, V down
++			const Vertex v[6] = { { -.5f, -.5f, 0, 0, 0, 1, 0, 1 }, { .5f, -.5f, 0, 0, 0, 1, 1, 1 }, { .5f, .5f, 0, 0, 0, 1, 1, 0 },
++				{ -.5f, -.5f, 0, 0, 0, 1, 0, 1 }, { .5f, .5f, 0, 0, 0, 1, 1, 0 }, { -.5f, .5f, 0, 0, 0, 1, 0, 0 } };
++			D3D11_BUFFER_DESC bDesc = {};
++			bDesc.ByteWidth = sizeof(v);
++			bDesc.Usage = D3D11_USAGE_IMMUTABLE;
++			bDesc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
++			D3D11_SUBRESOURCE_DATA vData = { v, 0, 0 };
++			device->CreateBuffer(&bDesc, &vData, &titleVb);
++		}
++		OOVR_LOGF("Hologram: title '%s' (%dx%d)", text.c_str(), titleBitmap.width, titleBitmap.height);
++	}
++
++	struct Gpu {
++		bool uploaded = false;
++		bool hasBounds = false;
++		Vec3 lo, hi; // the model's bounding box, for Fit
++		ID3D11Buffer *tris = nullptr, *lines = nullptr;
++		UINT triCount = 0, lineCount = 0;
++		ID3D11ShaderResourceView* ao = nullptr;
++	};
++
++	// The pipeline state RenderView changes, taken from the game and given back
++	struct Saved {
++		ID3D11InputLayout* layout = nullptr;
++		D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
++		ID3D11Buffer* vb = nullptr;
++		UINT vbStride = 0, vbOffset = 0;
++		ID3D11VertexShader* vs = nullptr;
++		ID3D11PixelShader* ps = nullptr;
++		ID3D11GeometryShader* gs = nullptr;
++		ID3D11HullShader* hs = nullptr;
++		ID3D11DomainShader* ds = nullptr;
++		ID3D11Buffer *vsCb = nullptr, *psCb = nullptr;
++		ID3D11ShaderResourceView* psSrv = nullptr;
++		ID3D11SamplerState* psSampler = nullptr;
++		ID3D11RasterizerState* rs = nullptr;
++		D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
++		UINT viewportCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
++		ID3D11RenderTargetView* rtvs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
++		ID3D11DepthStencilView* dsv = nullptr;
++		ID3D11BlendState* blend = nullptr;
++		float blendFactor[4] = {};
++		UINT sampleMask = 0xffffffff;
++		ID3D11DepthStencilState* depth = nullptr;
++		UINT stencilRef = 0;
++
++		void Save(ID3D11DeviceContext* c)
++		{
++			c->IAGetInputLayout(&layout);
++			c->IAGetPrimitiveTopology(&topology);
++			c->IAGetVertexBuffers(0, 1, &vb, &vbStride, &vbOffset);
++			c->VSGetShader(&vs, nullptr, nullptr);
++			c->PSGetShader(&ps, nullptr, nullptr);
++			c->GSGetShader(&gs, nullptr, nullptr);
++			c->HSGetShader(&hs, nullptr, nullptr);
++			c->DSGetShader(&ds, nullptr, nullptr);
++			c->VSGetConstantBuffers(0, 1, &vsCb);
++			c->PSGetConstantBuffers(0, 1, &psCb);
++			c->PSGetShaderResources(0, 1, &psSrv);
++			c->PSGetSamplers(0, 1, &psSampler);
++			c->RSGetState(&rs);
++			c->RSGetViewports(&viewportCount, viewports);
++			c->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs, &dsv);
++			c->OMGetBlendState(&blend, blendFactor, &sampleMask);
++			c->OMGetDepthStencilState(&depth, &stencilRef);
++		}
++		template <typename T>
++		static void Drop(T*& p)
++		{
++			if (p)
++				p->Release();
++			p = nullptr;
++		}
++		void Restore(ID3D11DeviceContext* c)
++		{
++			c->IASetInputLayout(layout);
++			c->IASetPrimitiveTopology(topology);
++			c->IASetVertexBuffers(0, 1, &vb, &vbStride, &vbOffset);
++			c->VSSetShader(vs, nullptr, 0);
++			c->PSSetShader(ps, nullptr, 0);
++			c->GSSetShader(gs, nullptr, 0);
++			c->HSSetShader(hs, nullptr, 0);
++			c->DSSetShader(ds, nullptr, 0);
++			c->VSSetConstantBuffers(0, 1, &vsCb);
++			c->PSSetConstantBuffers(0, 1, &psCb);
++			c->PSSetShaderResources(0, 1, &psSrv);
++			c->PSSetSamplers(0, 1, &psSampler);
++			c->RSSetState(rs);
++			c->RSSetViewports(viewportCount, viewports);
++			c->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs, dsv);
++			c->OMSetBlendState(blend, blendFactor, sampleMask);
++			c->OMSetDepthStencilState(depth, stencilRef);
++			Drop(layout);
++			Drop(vb);
++			Drop(vs);
++			Drop(ps);
++			Drop(gs);
++			Drop(hs);
++			Drop(ds);
++			Drop(vsCb);
++			Drop(psCb);
++			Drop(psSrv);
++			Drop(psSampler);
++			Drop(rs);
++			for (auto*& r : rtvs)
++				Drop(r);
++			Drop(dsv);
++			Drop(blend);
++			Drop(depth);
++		}
++	};
++
++	ID3D11Texture2D* Fail(const char* what)
++	{
++		OOVR_LOGF("Hologram: %s failed, no loading screen from now on", what);
++		broken = true;
++		return nullptr;
++	}
++
++	int SlotOf(const std::string& name) const
++	{
++		for (size_t i = 0; i < lib->slots.size(); i++)
++			if (lib->slots[i]->name == name)
++				return (int)i;
++		return -1;
++	}
++
++	bool Compile(const char* entry, const char* target, ID3DBlob** out)
++	{
++		ID3DBlob* errors = nullptr;
++		HRESULT hr = D3DCompile(kShader, sizeof(kShader) - 1, "gv_hologram", nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, out, &errors);
++		if (FAILED(hr)) {
++			OOVR_LOGF("Hologram: D3DCompile %s failed (0x%08lx): %s", entry, (unsigned long)hr, errors ? (const char*)errors->GetBufferPointer() : "");
++			if (errors)
++				errors->Release();
++			return false;
++		}
++		if (errors)
++			errors->Release();
++		return true;
++	}
++
++	bool Init()
++	{
++		ID3DBlob *vsBlob = nullptr, *psBlob = nullptr;
++		if (!Compile("vs_main", "vs_4_0", &vsBlob) || !Compile("ps_main", "ps_4_0", &psBlob))
++			return false;
++		bool ok = SUCCEEDED(device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &vs))
++		    && SUCCEEDED(device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &ps));
++		const D3D11_INPUT_ELEMENT_DESC elements[] = {
++			{ "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
++			{ "NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0 },
++			{ "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0 },
++		};
++		ok = ok && SUCCEEDED(device->CreateInputLayout(elements, 3, vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &layout));
++		vsBlob->Release();
++		psBlob->Release();
++
++		D3D11_BUFFER_DESC cbDesc = {};
++		cbDesc.ByteWidth = sizeof(Constants);
++		cbDesc.Usage = D3D11_USAGE_DYNAMIC;
++		cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
++		cbDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
++		ok = ok && SUCCEEDED(device->CreateBuffer(&cbDesc, nullptr, &cb));
++
++		D3D11_RASTERIZER_DESC rsDesc = {};
++		rsDesc.FillMode = D3D11_FILL_SOLID;
++		rsDesc.CullMode = D3D11_CULL_NONE;
++		rsDesc.DepthClipEnable = TRUE;
++		ok = ok && SUCCEEDED(device->CreateRasterizerState(&rsDesc, &rs));
++
++		D3D11_DEPTH_STENCIL_DESC dsDesc = {};
++		dsDesc.DepthEnable = TRUE;
++		dsDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
++		dsDesc.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
++		ok = ok && SUCCEEDED(device->CreateDepthStencilState(&dsDesc, &depthWrite));
++		dsDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
++		ok = ok && SUCCEEDED(device->CreateDepthStencilState(&dsDesc, &depthTest));
++		dsDesc.DepthEnable = FALSE;
++		ok = ok && SUCCEEDED(device->CreateDepthStencilState(&dsDesc, &depthOff));
++
++		D3D11_BLEND_DESC bDesc = {};
++		bDesc.RenderTarget[0].RenderTargetWriteMask = 0;
++		ok = ok && SUCCEEDED(device->CreateBlendState(&bDesc, &noColor));
++		bDesc.RenderTarget[0].BlendEnable = TRUE;
++		bDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
++		bDesc.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
++		bDesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
++		bDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE; // the coverage adds up as the light does
++		bDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
++		bDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
++		bDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
++		ok = ok && SUCCEEDED(device->CreateBlendState(&bDesc, &additive));
++
++		D3D11_SAMPLER_DESC sDesc = {};
++		sDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
++		sDesc.AddressU = sDesc.AddressV = sDesc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
++		sDesc.MaxLOD = D3D11_FLOAT32_MAX;
++		ok = ok && SUCCEEDED(device->CreateSamplerState(&sDesc, &sampler));
++
++		UINT support = 0;
++		bc7 = SUCCEEDED(device->CheckFormatSupport(DXGI_FORMAT_BC7_UNORM_SRGB, &support)) && (support & D3D11_FORMAT_SUPPORT_TEXTURE2D);
++		if (ok)
++			OOVR_LOGF("Hologram: ready (BC7 textures %s)", bc7 ? "supported" : "not supported, drawn without AO");
++		ready = ok;
++		return ok;
++	}
++
++	// A view's texture and its depth. R8G8B8A8_TYPELESS with an sRGB view: DX11Compositor takes 8 bits per channel
++	// in the auto colour space as sRGB, so the bytes it copies are the encoded colours.
++	bool MakeTarget(Target& t, UINT width, UINT height)
++	{
++		Saved::Drop(t.rtv);
++		Saved::Drop(t.tex);
++		Saved::Drop(t.dsv);
++		Saved::Drop(t.depthTex);
++		t.width = t.height = 0;
++		D3D11_TEXTURE2D_DESC desc = {};
++		desc.Width = width;
++		desc.Height = height;
++		desc.MipLevels = 1;
++		desc.ArraySize = 1;
++		desc.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
++		desc.SampleDesc.Count = 1;
++		desc.Usage = D3D11_USAGE_DEFAULT;
++		desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
++		D3D11_RENDER_TARGET_VIEW_DESC rDesc = {};
++		rDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
++		rDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
++		if (FAILED(device->CreateTexture2D(&desc, nullptr, &t.tex)) || FAILED(device->CreateRenderTargetView(t.tex, &rDesc, &t.rtv)))
++			return false;
++		desc.Format = DXGI_FORMAT_D32_FLOAT;
++		desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
++		if (FAILED(device->CreateTexture2D(&desc, nullptr, &t.depthTex)) || FAILED(device->CreateDepthStencilView(t.depthTex, nullptr, &t.dsv)))
++			return false;
++		t.width = width;
++		t.height = height;
++		OOVR_LOGF("Hologram: a %ux%u view", width, height);
++		return true;
++	}
++
++	// GPU buffers for what the thread has read so far
++	void Upload()
++	{
++		if (allUploaded)
++			return;
++		bool all = lib->done.load(std::memory_order_acquire);
++		size_t models = 0, triangles = 0;
++		for (size_t i = 0; i < lib->slots.size(); i++) {
++			Library::Slot& slot = *lib->slots[i];
++			Gpu& g = gpu[i];
++			if (g.uploaded) {
++				models += g.triCount > 0;
++				triangles += g.triCount / 3;
++				continue;
++			}
++			if (!slot.ready.load(std::memory_order_acquire)) {
++				all = false;
++				continue;
++			}
++			auto buffer = [&](const std::vector<Vertex>& v, ID3D11Buffer** out, UINT& count) {
++				if (v.empty())
++					return;
++				D3D11_BUFFER_DESC desc = {};
++				desc.ByteWidth = (UINT)(v.size() * sizeof(Vertex));
++				desc.Usage = D3D11_USAGE_IMMUTABLE;
++				desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
++				D3D11_SUBRESOURCE_DATA data = {};
++				data.pSysMem = v.data();
++				if (SUCCEEDED(device->CreateBuffer(&desc, &data, out)))
++					count = (UINT)v.size();
++			};
++			buffer(slot.mesh.tris, &g.tris, g.triCount);
++			buffer(slot.mesh.lines, &g.lines, g.lineCount);
++			for (const auto* list : { &slot.mesh.tris, &slot.mesh.lines })
++				for (const Vertex& v : *list) {
++					if (!g.hasBounds) {
++						g.lo = g.hi = { v.px, v.py, v.pz };
++						g.hasBounds = true;
++					}
++					g.lo = { std::min(g.lo.x, v.px), std::min(g.lo.y, v.py), std::min(g.lo.z, v.pz) };
++					g.hi = { std::max(g.hi.x, v.px), std::max(g.hi.y, v.py), std::max(g.hi.z, v.pz) };
++				}
++			if (slot.hasAo && bc7) {
++				const Dds& dds = slot.ao;
++				D3D11_TEXTURE2D_DESC desc = {};
++				desc.Width = dds.width;
++				desc.Height = dds.height;
++				desc.MipLevels = dds.mips;
++				desc.ArraySize = 1;
++				desc.Format = (DXGI_FORMAT)dds.dxgiFormat;
++				desc.SampleDesc.Count = 1;
++				desc.Usage = D3D11_USAGE_IMMUTABLE;
++				desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
++				std::vector<D3D11_SUBRESOURCE_DATA> data;
++				for (const Dds::Level& l : dds.levels)
++					data.push_back({ dds.data.data() + l.offset, (UINT)l.pitch, 0 });
++				ID3D11Texture2D* tex = nullptr;
++				if (SUCCEEDED(device->CreateTexture2D(&desc, data.data(), &tex))) {
++					device->CreateShaderResourceView(tex, nullptr, &g.ao);
++					tex->Release();
++				}
++			}
++			// the GPU has them now
++			slot.mesh = Mesh();
++			slot.ao = Dds();
++			g.uploaded = true;
++			models += g.triCount > 0;
++			triangles += g.triCount / 3;
++		}
++		uploadedCount = (size_t)std::count_if(gpu.begin(), gpu.end(), [](const Gpu& g) { return g.uploaded; });
++		if (all) {
++			allUploaded = true;
++			OOVR_LOGF("Hologram: %zu of %zu models loaded, %zu triangles", models, lib->slots.size(), triangles);
++		}
++	}
++
++	ID3D11Device* device = nullptr;
++	ID3D11DeviceContext* ctx = nullptr;
++	bool broken = false, ready = false, bc7 = false, allUploaded = false;
++	ID3D11VertexShader* vs = nullptr;
++	ID3D11PixelShader* ps = nullptr;
++	ID3D11InputLayout* layout = nullptr;
++	ID3D11Buffer* cb = nullptr;
++	ID3D11RasterizerState* rs = nullptr;
++	ID3D11DepthStencilState *depthWrite = nullptr, *depthTest = nullptr, *depthOff = nullptr;
++	ID3D11BlendState *noColor = nullptr, *additive = nullptr;
++	ID3D11SamplerState* sampler = nullptr;
++	Target targets[kViews];
++	size_t uploadedCount = 0;
++	std::shared_ptr<Library> lib;
++	std::vector<Gpu> gpu;
++	Scene scene;
++	std::string sceneMap;
++	float sceneEyeHeight = 0;
++	bool sceneValid = false;
++	std::string titleText;
++	TitleBitmap titleBitmap;
++	ID3D11ShaderResourceView* titleSrv = nullptr;
++	ID3D11Buffer* titleVb = nullptr;
++};
++
++} // namespace gv_holo
+diff --git a/OpenOVR/Misc/gv_hologram_text.h b/OpenOVR/Misc/gv_hologram_text.h
+new file mode 100644
+index 0000000..962cedd
+--- /dev/null
++++ b/OpenOVR/Misc/gv_hologram_text.h
+@@ -0,0 +1,206 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Ghost VR: the word "LOADING" behind Alyx's loading hologram (gv_hologram.h), in the hologram's own look: a condensed
++// stroke font (thin round-capped lines on a 4 x 8 grid with cut corners) with a soft glow, drawn on the CPU into an
++// 8-bit coverage texture. (The interstitial's own font, Raju in hlvr/webui/fonts, is stored encrypted.)
++#pragma once
++
++#include "gv_hologram.h"
++
++namespace gv_holo {
++
++struct Glyph {
++	char c;
++	const char* strokes; // polylines "x,y x,y ...", separated by '|'; x 0..4, y 0..8 (baseline 0)
++};
++
++static const Glyph kStrokeFont[] = {
++	{ 'A', "0,0 0,7 1,8 3,8 4,7 4,0|0,4 4,4" },
++	{ 'B', "0,0 0,8 3,8 4,7 4,5 3,4 0,4|3,4 4,3 4,1 3,0 0,0" },
++	{ 'C', "4,7 3,8 1,8 0,7 0,1 1,0 3,0 4,1" },
++	{ 'D', "0,0 0,8 3,8 4,7 4,1 3,0 0,0" },
++	{ 'E', "4,8 0,8 0,0 4,0|0,4 3,4" },
++	{ 'F', "4,8 0,8 0,0|0,4 3,4" },
++	{ 'G', "4,7 3,8 1,8 0,7 0,1 1,0 3,0 4,1 4,4 2,4" },
++	{ 'H', "0,0 0,8|4,0 4,8|0,4 4,4" },
++	{ 'I', "2,0 2,8|1,8 3,8|1,0 3,0" },
++	{ 'J', "4,8 4,1 3,0 1,0 0,1 0,2" },
++	{ 'K', "0,0 0,8|4,8 1,4 0,4|1,4 4,0" },
++	{ 'L', "0,8 0,0 4,0" },
++	{ 'M', "0,0 0,8 2,5 4,8 4,0" },
++	{ 'N', "0,0 0,8 4,0 4,8" },
++	{ 'O', "1,0 0,1 0,7 1,8 3,8 4,7 4,1 3,0 1,0" },
++	{ 'P', "0,0 0,8 3,8 4,7 4,5 3,4 0,4" },
++	{ 'Q', "1,0 0,1 0,7 1,8 3,8 4,7 4,1 3,0 1,0|2.5,1.5 4,0" },
++	{ 'R', "0,0 0,8 3,8 4,7 4,5 3,4 0,4|2,4 4,0" },
++	{ 'S', "4,7 3,8 1,8 0,7 0,5 1,4 3,4 4,3 4,1 3,0 1,0 0,1" },
++	{ 'T', "0,8 4,8|2,8 2,0" },
++	{ 'U', "0,8 0,1 1,0 3,0 4,1 4,8" },
++	{ 'V', "0,8 2,0 4,8" },
++	{ 'W', "0,8 1,0 2,5 3,0 4,8" },
++	{ 'X', "0,8 4,0|0,0 4,8" },
++	{ 'Y', "0,8 2,4 4,8|2,4 2,0" },
++	{ 'Z', "0,8 4,8 0,0 4,0" },
++	{ '0', "1,0 0,1 0,7 1,8 3,8 4,7 4,1 3,0 1,0" },
++	{ '1', "1,7 2,8 2,0|1,0 3,0" },
++	{ '2', "0,7 1,8 3,8 4,7 4,5 0,0 4,0" },
++	{ '3', "0,7 1,8 3,8 4,7 4,5 3,4 1,4|3,4 4,3 4,1 3,0 1,0 0,1" },
++	{ '4', "3,0 3,8 0,2 4,2" },
++	{ '5', "4,8 0,8 0,4 3,4 4,3 4,1 3,0 0,0" },
++	{ '6', "4,7 3,8 1,8 0,7 0,1 1,0 3,0 4,1 4,3 3,4 0,4" },
++	{ '7', "0,8 4,8 1,0" },
++	{ '8', "1,4 0,5 0,7 1,8 3,8 4,7 4,5 3,4 1,4 0,3 0,1 1,0 3,0 4,1 4,3 3,4" },
++	{ '9', "0,1 1,0 3,0 4,1 4,7 3,8 1,8 0,7 0,5 1,4 4,4" },
++	{ '.', "2,0 2,0.2" },
++	{ '-', "1,4 3,4" },
++	{ '!', "2,8 2,2|2,0 2,0.2" },
++	{ '?', "0,7 1,8 3,8 4,7 4,5 2,3.5 2,2|2,0 2,0.2" },
++	{ '\'', "2,8 2,6" },
++	{ ':', "2,1 2,1.2|2,5 2,5.2" },
++};
++
++struct Segment {
++	float x0, y0, x1, y1;
++};
++
++inline const Glyph* FindGlyph(char c)
++{
++	if (c >= 'a' && c <= 'z')
++		c = (char)(c - 'a' + 'A');
++	for (const Glyph& g : kStrokeFont)
++		if (g.c == c)
++			return &g;
++	return nullptr;
++}
++
++// The text as the font can draw it: upper case, A-Z 0-9 and a little punctuation. Text it can't draw (a language
++// with other letters) becomes LOADING.
++inline std::string DrawableTitle(const std::string& text)
++{
++	std::string out;
++	for (char c : text) {
++		if (c == ' ' || FindGlyph(c))
++			out += (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
++		else
++			return "LOADING";
++	}
++	while (!out.empty() && out.back() == ' ')
++		out.pop_back();
++	return out.empty() ? "LOADING" : out;
++}
++
++struct TitleBitmap {
++	int width = 0, height = 0;
++	std::vector<uint8_t> alpha; // row 0 at the top
++	float unitsWide = 0, unitsHigh = 0; // its size in font units (the letters are 8 high)
++};
++
++constexpr float kTitleAdvance = 6.4f; // a letter's 4 units and wide spacing
++constexpr int kTitlePxPerUnit = 14;
++constexpr float kTitlePadUnits = 3.f; // room for the glow
++
++inline TitleBitmap RenderTitle(const std::string& text)
++{
++	std::vector<Segment> segs;
++	float pen = 0;
++	for (char c : text) {
++		const Glyph* g = FindGlyph(c);
++		if (g) {
++			const char* s = g->strokes;
++			float px = 0, py = 0;
++			bool have = false;
++			while (*s) {
++				if (*s == '|') {
++					have = false;
++					s++;
++					continue;
++				}
++				if (*s == ' ') {
++					s++;
++					continue;
++				}
++				float x = 0, y = 0;
++				int used = 0;
++				if (sscanf(s, "%f,%f%n", &x, &y, &used) != 2 || used <= 0)
++					break;
++				s += used;
++				if (have)
++					segs.push_back({ pen + px, py, pen + x, y });
++				px = x;
++				py = y;
++				have = true;
++			}
++		}
++		pen += kTitleAdvance;
++	}
++	TitleBitmap b;
++	const float wide = text.empty() ? 0 : pen - (kTitleAdvance - 4);
++	b.unitsWide = wide + 2 * kTitlePadUnits;
++	b.unitsHigh = 8 + 2 * kTitlePadUnits;
++	b.width = (int)std::ceil(b.unitsWide * kTitlePxPerUnit);
++	b.height = (int)std::ceil(b.unitsHigh * kTitlePxPerUnit);
++	b.alpha.assign((size_t)b.width * b.height, 0);
++	std::vector<float> core((size_t)b.width * b.height, 0.f);
++
++	// the strokes: distance to the nearest segment, anti-aliased
++	const float half = .2f * kTitlePxPerUnit, aa = 1.f;
++	for (const Segment& s : segs) {
++		const float x0 = (s.x0 + kTitlePadUnits) * kTitlePxPerUnit, x1 = (s.x1 + kTitlePadUnits) * kTitlePxPerUnit;
++		const float y0 = (8 + kTitlePadUnits - s.y0) * kTitlePxPerUnit, y1 = (8 + kTitlePadUnits - s.y1) * kTitlePxPerUnit;
++		const float dx = x1 - x0, dy = y1 - y0, len2 = dx * dx + dy * dy;
++		const int bx0 = std::max(0, (int)(std::min(x0, x1) - half - 2)), bx1 = std::min(b.width - 1, (int)(std::max(x0, x1) + half + 2));
++		const int by0 = std::max(0, (int)(std::min(y0, y1) - half - 2)), by1 = std::min(b.height - 1, (int)(std::max(y0, y1) + half + 2));
++		for (int y = by0; y <= by1; y++)
++			for (int x = bx0; x <= bx1; x++) {
++				const float px = x + .5f, py = y + .5f;
++				float t = len2 > 0 ? ((px - x0) * dx + (py - y0) * dy) / len2 : 0;
++				t = std::min(1.f, std::max(0.f, t));
++				const float ex = px - (x0 + t * dx), ey = py - (y0 + t * dy);
++				const float d = std::sqrt(ex * ex + ey * ey);
++				const float a = std::min(1.f, std::max(0.f, (half + aa * .5f - d) / aa));
++				float& c = core[(size_t)y * b.width + x];
++				c = std::max(c, a);
++			}
++	}
++
++	// the glow: the strokes blurred (three box blurs, close to a gaussian)
++	std::vector<float> glow = core, tmp(glow.size());
++	const int r = (int)(.45f * kTitlePxPerUnit);
++	for (int pass = 0; pass < 3; pass++) {
++		for (int y = 0; y < b.height; y++) {
++			float sum = 0;
++			for (int x = -r; x <= r; x++)
++				sum += glow[(size_t)y * b.width + std::min(b.width - 1, std::max(0, x))];
++			for (int x = 0; x < b.width; x++) {
++				tmp[(size_t)y * b.width + x] = sum / (2 * r + 1);
++				sum += glow[(size_t)y * b.width + std::min(b.width - 1, x + r + 1)] - glow[(size_t)y * b.width + std::max(0, x - r)];
++			}
++		}
++		for (int x = 0; x < b.width; x++) {
++			float sum = 0;
++			for (int y = -r; y <= r; y++)
++				sum += tmp[(size_t)std::min(b.height - 1, std::max(0, y)) * b.width + x];
++			for (int y = 0; y < b.height; y++) {
++				glow[(size_t)y * b.width + x] = sum / (2 * r + 1);
++				sum += tmp[(size_t)std::min(b.height - 1, y + r + 1) * b.width + x] - tmp[(size_t)std::max(0, y - r) * b.width + x];
++			}
++		}
++	}
++	for (size_t i = 0; i < core.size(); i++)
++		b.alpha[i] = (uint8_t)(std::min(1.f, core[i] + .55f * glow[i]) * 255.f + .5f);
++	return b;
++}
++
++// Where the word stands: centred behind the map, a little above eye height, facing the player; its letters are
++// kTitleLetterHeight high
++constexpr float kTitleLetterHeight = .3f;
++inline Mat4 TitlePlacement(float eyeHeight) { return Translate(0, eyeHeight + .35f, -3.2f); }
++// The quad for a bitmap: its size in metres (letters kTitleLetterHeight high)
++inline Mat4 TitleQuad(const TitleBitmap& b, float eyeHeight)
++{
++	const float m = kTitleLetterHeight / 8;
++	return TitlePlacement(eyeHeight) * Scale(b.unitsWide * m, b.unitsHigh * m, 1);
++}
++// The title's colour: the hologram's amber
++constexpr uint32_t kTitleTint = 0xffbe55;
++
++} // namespace gv_holo
+diff --git a/OpenOVR/Misc/gv_loading_screen.h b/OpenOVR/Misc/gv_loading_screen.h
+index 22062a3..4178bc7 100644
+--- a/OpenOVR/Misc/gv_loading_screen.h
++++ b/OpenOVR/Misc/gv_loading_screen.h
+@@ -34,6 +34,9 @@ struct State {
+ 	std::chrono::steady_clock::time_point since;
+ 	std::string tip;
+ 	uint64_t serial = 0; // bumped when the picture changes
++	std::string map; // begin_loading's mapName
++	std::string models; // set_paths: the folder of the game's UI models (Alyx: ...\hlvr\models\ui\)
++	std::string loadingText; // begin_loading's loadingText (the game's language)
+ };
+ 
+ inline State& state()
+@@ -56,7 +59,16 @@ inline bool OnMailboxMessage(const char* type, const char* message)
+ 	const std::string kind = root["type"].asString();
+ 	State& s = state();
+ 	std::lock_guard<std::mutex> l(s.lock);
++	if (kind == "set_paths") {
++		s.models = root["models"].asString();
++		return true;
++	}
+ 	if (kind == "begin_loading") {
++		// Alyx's own start (map "startup", before its menu) shows no loading screen: only the loads after it do
++		if (root["mapName"].asString() == "startup")
++			return true;
++		s.map = root["mapName"].asString();
++		s.loadingText = root["loadingText"].asString();
+ 		std::string tip = root["tipText"].asString();
+ 		if (!s.active) {
+ 			s.active = true;
+@@ -89,6 +101,23 @@ inline bool Current(uint64_t& serial, std::string& tip)
+ 	return true;
+ }
+ 
++// The map being loaded and the game's UI model folder (empty if the game never said)
++inline void MapAndModels(std::string& map, std::string& models)
++{
++	State& s = state();
++	std::lock_guard<std::mutex> l(s.lock);
++	map = s.map;
++	models = s.models;
++}
++
++// The game's word for loading (LOADING until it says)
++inline std::string LoadingText()
++{
++	State& s = state();
++	std::lock_guard<std::mutex> l(s.lock);
++	return s.loadingText.empty() ? "LOADING" : s.loadingText;
++}
++
+ // --- the picture ---------------------------------------------------------------------------------------------------
+ 
+ // 5x7 glyphs: Ghost VR's core/osd_text.h, plus ' ! ? " ; for the game's tips

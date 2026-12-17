@@ -14,6 +14,7 @@
     "profile": "hla",
     "exe": "game/bin/win64/hlvr.exe",
     "steam_dir": "game/bin/win64",
+    "steam_net": "on",
     "opencomposite": [
       "renderCustomHands = off"
     ],

@@ -22,7 +22,7 @@ const RELEASE = {repo: S, asset: S, tag: S};
 const OWN_MOD = {name: S, by: S, page: S, gives: S, archive: S, mark: S, profile: S, copies: [{from: S, to: S, optional: B}], folders: LIST,
   overrides: S, ini: {file: S, set: LIST}, config: LIST, blank: LIST, drop: LIST, parts: [PART]};
 const SCHEMA = {
-  gamedata: {profile: S, exe: S, launcher: S, runtime: S, args: S, graphics: S, steam_dir: S, dlc_prefix: S,
+  gamedata: {profile: S, exe: S, launcher: S, runtime: S, args: S, graphics: S, steam_dir: S, dlc_prefix: S, steam_net: S,
     overrides: S, env: LIST, settings: LIST, opencomposite: LIST, addon: {dir: S, mark: S, name: S, kit: S}, tgovr: S},
   modrecipes: {game: S, mod: S, by: S, page: S, exe: S, args: S, overrides: S, vr: S, checked: S, parts: [PART]},
   uevrpacks: {archive: S, backend: RELEASE, profile: RELEASE, rev: S, says: S, kit: S, parts: [PART], own: OWN_MOD},

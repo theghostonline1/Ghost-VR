@@ -63,12 +63,15 @@ expect('OpenComposite: override', iniH.includes('openvr_api=n'));
 expect('HL:A options are data', iniH.includes('args = -vr -novid'));
 expect('HL:A Steam folder', has(iniH, 'steam_dir = game/bin/win64'));
 expect('HL:A on the current runtime', has(iniH, 'runtime = kit020'));
+// Source 2 joins its own server over a Steam socket pair: the emulator keeps its networking for HL:A only
+expect('HL:A Steam emulator networking', has(iniH, 'steam_net = on'));
 
 const plain = entry({k: 'steam:450390', n: 'The Lab\nInjected = x', i: {steam: 450390}}, 'openvr', 'TheLab.exe');
 const iniP = entryIni(plain);
 expect('a new game gets its own prefix', has(iniP, 'profile = fake79003'));
 expect('no line breaks reach the file', !iniP.includes('\nInjected'));
 expect('no add-on section', !iniP.includes('[addon]'));
+expect('other games keep the emulator offline', !iniP.includes('steam_net'));
 expect('xr class has no OpenComposite env', !entryIni(entry({k: 'x', n: 'X', i: {}}, 'openxr', 'x.exe')).includes('DXVK_NO_VR'));
 const iniR = entryIni(entry({k: 'steam:1245620', n: 'ELDEN RING', i: {steam: 1245620}}, 'realvr', 'Game/eldenring.exe'));
 expect('R.E.A.L. VR: its OpenVR to OpenComposite', has(iniR, 'DXVK_NO_VR=1') && iniR.includes('openvr_api=n'));

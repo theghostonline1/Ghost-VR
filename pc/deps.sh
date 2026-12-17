@@ -122,6 +122,22 @@ fi
 if ! grep -q 'already answered' refs/OpenComposite/OpenOVR/Reimpl/BaseOverlay.cpp; then
     git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0012-keyboard-answer.patch"
 fi
+# 0013: SetDominantHand swaps the bindings' left- and right-hand inputs for games whose manifest says
+# supports_dominant_hand_setting (HL:A left-handed: the gun was in the left hand, its trigger still on the right). The hand
+# is kept per manifest in %LOCALAPPDATA%\OpenComposite and used at the next manifest load (the next start of the game)
+if ! grep -q DominantHandFile refs/OpenComposite/OpenOVR/Reimpl/BaseInput.h; then
+    git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0013-dominant-hand.patch"
+fi
+# 0012: a loading screen between the mailbox's hlvr/interstitials begin_loading and end_loading (SteamVR draws one there,
+# the game sends no picture of its own: the headset went black on every HL:A level load)
+if [ ! -f refs/OpenComposite/OpenOVR/Misc/gv_loading_screen.h ]; then
+    git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0014-loading-screen.patch"
+fi
+# 0013: on that loading screen and at start-up, HL:A's City 17 hologram from the game's own map_hologram_steamvr model,
+# with a LOADING title behind it, as SteamVR shows it
+if [ ! -f refs/OpenComposite/OpenOVR/Misc/gv_hologram.h ]; then
+    git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0015-hologram.patch"
+fi
 
 # The Wine runtime of Playden's kit 0.12 (prospero-win f729534, github.com/leolobato/prospero-win):
 # v0.2.0's plus the memory fixes a game this size needs (patches 0603 and 0982). Its lib/ and share/ only.

@@ -24,6 +24,8 @@ const whole = checkFixes(bundled);
 expect('the bundled data passes whole', whole.dropped === 0
   && ['gamedata', 'modrecipes', 'uevrpacks'].every(name => Object.keys(whole.fixes[name]).length === Object.keys(bundled[name]).length));
 expect('the version is kept', whole.fixes.version === 'abc123');
+// a live entry replaces the bundled one whole (liveFix): HL:A's steam_net must come through it
+expect('HL:A keeps steam_net through the live fixes', whole.fixes.gamedata['steam:546560']?.steam_net === 'on');
 
 const recipe = bundled.modrecipes['steam:1465360'];
 const bad = checkFixes({version: 'v', gamedata: {

@@ -46,6 +46,8 @@ else
     git -C "$root" apply "$here/patches/0009-tile-profile-first.patch"
     # the runtime's winegstreamer in every prefix, with its registration: xWMA sound had no decoder (Fallout 4 VR 587)
     git -C "$root" apply "$here/patches/0010-runtime-media.patch"
+    # entry.ini steam_net = on keeps the emulator's networking: Source 2's local socket pair (Half-Life: Alyx)
+    git -C "$root" apply "$here/patches/0011-steam-net.patch"
 fi
 foundation=$pcvr/refs/boilerplate-9c0b994
 export PS5_PAYLOAD_SDK=$pcvr/refs/sdk/ps5-payload-sdk

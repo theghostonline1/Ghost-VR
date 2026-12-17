@@ -1,0 +1,128 @@
+diff --git a/OpenOVR/Reimpl/BaseInput.cpp b/OpenOVR/Reimpl/BaseInput.cpp
+index cbabbdb..967191d 100644
+--- a/OpenOVR/Reimpl/BaseInput.cpp
++++ b/OpenOVR/Reimpl/BaseInput.cpp
+@@ -397,6 +397,8 @@ EVRInputError BaseInput::SetActionManifestPath(const char* pchActionManifestPath
+ 		actions.Reset();
+ 		actionSets.Reset();
+ 		DpadBindingInfo::parents.clear();
++		// Ghost VR: these XrActions were in the action sets destroyed above; a second manifest must not bind them again
++		indexGripExtensionActions.clear();
+ 		usingLegacyInput = false;
+ 	}
+ 
+@@ -414,6 +416,17 @@ EVRInputError BaseInput::SetActionManifestPath(const char* pchActionManifestPath
+ 
+ 	// Random setting which is in the action manifest
+ 	allowSetDominantHand = root["supports_dominant_hand_setting"].asBool();
++	// Ghost VR: the bindings are built for the hand this game last set (see bindingsDominantHand)
++	bindingsDominantHand = vr::TrackedControllerRole_RightHand;
++	if (allowSetDominantHand) {
++		std::string file = DominantHandFile();
++		std::ifstream in(file);
++		std::string word;
++		if (in >> word && word == "left")
++			bindingsDominantHand = vr::TrackedControllerRole_LeftHand;
++		OOVR_LOGF("Dominant hand from %s: %s", file.c_str(), bindingsDominantHand == vr::TrackedControllerRole_LeftHand ? "left, the bindings' left- and right-hand inputs are swapped (poses and haptics are not)" : "right");
++	}
++	dominantHand = bindingsDominantHand;
+ 
+ 	// Parse the actions
+ 	OOVR_LOG("Parsing actions...");
+@@ -838,7 +851,7 @@ void BaseInput::LoadBindingsSet(const InteractionProfile& profile, const std::st
+ 		// TODO combine these loops for sources, poses and haptics
+ 
+ 		for (const auto& srcJson : setJson["sources"]) {
+-			std::string importBasePath = lowerStr(srcJson["path"].asString());
++			std::string importBasePath = SwapHandForDominant(lowerStr(srcJson["path"].asString()));
+ 
+ 			const Json::Value& inputsJson = srcJson["inputs"];
+ 			for (const std::string& inputName : inputsJson.getMemberNames()) {
+@@ -2006,12 +2019,63 @@ EVRInputError BaseInput::GetDominantHand(vr::ETrackedControllerRole* peDominantH
+ EVRInputError BaseInput::SetDominantHand(vr::ETrackedControllerRole eDominantHand)
+ {
+ 	if (allowSetDominantHand) {
+-		dominantHand = eDominantHand;
++		if (eDominantHand != vr::TrackedControllerRole_LeftHand && eDominantHand != vr::TrackedControllerRole_RightHand) {
++			OOVR_LOGF("SetDominantHand: role %d is not a hand, ignored", (int)eDominantHand);
++			return VRInputError_InvalidParam;
++		}
++		if (eDominantHand != dominantHand) {
++			dominantHand = eDominantHand;
++			// Kept for the next start (see bindingsDominantHand): an empty file name means no manifest yet
++			std::string file = DominantHandFile();
++			if (!file.empty()) {
++				std::ofstream out(file, std::ios::trunc);
++				out << (dominantHand == vr::TrackedControllerRole_LeftHand ? "left" : "right") << "\n";
++			}
++		}
++		OOVR_LOGF("SetDominantHand: %s hand%s", dominantHand == vr::TrackedControllerRole_LeftHand ? "left" : "right",
++		    dominantHand == bindingsDominantHand ? " (the bindings are built for it)" : ": the bindings change at the next start of the game");
+ 		return VRInputError_None;
+ 	} else {
+ 		return VRInputError_PermissionDenied;
+ 	}
+ }
++std::string BaseInput::DominantHandFile() const
++{
++	if (loadedActionsPath.empty())
++		return {};
++	std::string folder = GetEnv("LOCALAPPDATA");
++	if (folder.empty())
++		return {};
++	folder += "\\OpenComposite";
++	std::error_code ec;
++	std::filesystem::create_directories(folder, ec);
++	// one file per game: its action manifest's path, hashed
++	char name[64];
++	snprintf(name, sizeof(name), "\\dominant_hand_%016llx.txt", (unsigned long long)std::hash<std::string>{}(lowerStr(loadedActionsPath)));
++	return folder + name;
++}
++
++std::string BaseInput::SwapHandForDominant(const std::string& path) const
++{
++	if (bindingsDominantHand != vr::TrackedControllerRole_LeftHand)
++		return path;
++
++	static const std::string left = "/user/hand/left";
++	static const std::string right = "/user/hand/right";
++	auto swapped = [&](const std::string& from, const std::string& to) -> std::optional<std::string> {
++		if (path.size() < from.size() || path.compare(0, from.size(), from) != 0)
++			return std::nullopt;
++		if (path.size() > from.size() && path[from.size()] != '/')
++			return std::nullopt;
++		return to + path.substr(from.size());
++	};
++	if (auto s = swapped(left, right))
++		return *s;
++	if (auto s = swapped(right, left))
++		return *s;
++	return path;
++}
++
+ EVRInputError BaseInput::GetBoneCount(VRActionHandle_t action, uint32_t* pBoneCount)
+ {
+ 	// Maybe we should check the action?
+diff --git a/OpenOVR/Reimpl/BaseInput.h b/OpenOVR/Reimpl/BaseInput.h
+index 76cd275..cd08a10 100644
+--- a/OpenOVR/Reimpl/BaseInput.h
++++ b/OpenOVR/Reimpl/BaseInput.h
+@@ -796,6 +796,18 @@ private:
+ 
+ 	vr::ETrackedControllerRole dominantHand = vr::TrackedControllerRole_RightHand;
+ 
++	// Ghost VR: SteamVR applies a binding file's right-hand inputs to the left controller (and the other way round)
++	// when an app with "supports_dominant_hand_setting" makes the left hand dominant. Half-Life: Alyx relies on it in
++	// its left-handed mode: it moves the gun to the left hand and leaves the trigger that fires it to the runtime.
++	// The hand is kept per action manifest in %LOCALAPPDATA%\OpenComposite and the bindings are built for it when
++	// the manifest loads. They are never rebuilt while the game runs: a rebuild destroys the action sets, and the
++	// game's render thread still reads the legacy controller actions (GetLegacyControllerState ->
++	// XR_ERROR_HANDLE_INVALID -> abort, frames stop; console 2026-12-04). A change applies at the next start.
++	vr::ETrackedControllerRole bindingsDominantHand = vr::TrackedControllerRole_RightHand;
++	std::string DominantHandFile() const;
++	// "/user/hand/left/..." <-> "/user/hand/right/..." when the bindings are built for a left dominant hand
++	std::string SwapHandForDominant(const std::string& path) const;
++
+ 	// TODO convert to Registry
+ 	std::unordered_map<std::string, std::unique_ptr<InputValueHandle>> inputHandleRegistry;
+ 

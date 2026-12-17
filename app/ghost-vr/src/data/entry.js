@@ -152,6 +152,9 @@ export function makeEntry(game, found, runtimes = '/data/ghostvr/runtime') {
     steam_appid: !quest && game.i?.steam ? String(game.i.steam) : '',
     steam_dir: data.steam_dir || found.steam_dir || '',
     dlc_prefix: data.dlc_prefix || '',
+    // The offline emulator's networking on (the shell writes disable_networking=0): Source 2 joins its own local
+    // server over a Steam socket pair, which gbe_fork drops with networking off (Half-Life: Alyx: a black headset).
+    steam_net: quest ? '' : data.steam_net || '',
     env: [...COMMON_ENV, ...klass.env, ...(data.env || [])],
     settings: [...klass.settings, ...(data.settings || [])],
     addon: addonFor(data, found.version),
@@ -195,6 +198,7 @@ export function entryIni(entry) {
     lines.push(`${key} = ${clean(entry[key])}`);
   }
   if (entry.steam) lines.push(`steam = ${clean(entry.steam)}`);
+  if (entry.steam_net) lines.push(`steam_net = ${clean(entry.steam_net)}`);
   lines.push('', '[env]', ...entry.env.map(clean));
   lines.push('', '[settings]', ...entry.settings.map(clean));
   lines.push(...addonLines(entry.addon));

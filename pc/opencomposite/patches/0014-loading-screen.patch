@@ -1,0 +1,408 @@
+diff --git a/DrvOpenXR/XrBackend.cpp b/DrvOpenXR/XrBackend.cpp
+index 56d6c3b..5d0f95f 100644
+--- a/DrvOpenXR/XrBackend.cpp
++++ b/DrvOpenXR/XrBackend.cpp
+@@ -3,6 +3,11 @@
+ //
+ 
+ #include "XrBackend.h"
++#include "../OpenOVR/Misc/gv_loading_screen.h"
++#include <cmath>
++#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
++#include <d3d11.h>
++#endif
+ #include "XrGenericTracker.h"
+ #include "generated/interfaces/vrtypes.h"
+ 
+@@ -463,6 +468,13 @@ void XrBackend::StoreEyeTexture(
+     bool isFirstEye)
+ {
+ 	CheckOrInitCompositors(texture);
++#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
++	if (!loading_device && texture->eType == vr::TextureType_DirectX && texture->handle) {
++		ID3D11Device* device = nullptr;
++		((ID3D11Texture2D*)texture->handle)->GetDevice(&device); // referenced, kept for the process
++		loading_device = device;
++	}
++#endif
+ 
+ 	XrCompositionLayerProjectionView& layer = projectionViews[eye];
+ 	layer.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
+@@ -559,6 +571,13 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
+ 	info.layers = headers;
+ 	info.layerCount = layer_count;
+ 
++	// Ghost VR: the loading screen goes on top while the game says it loads
++	loading_layers.assign(headers, headers + layer_count);
++	if (AddLoadingScreen(loading_layers)) {
++		info.layers = loading_layers.data();
++		info.layerCount = (uint32_t)loading_layers.size();
++	}
++
+ 	OOVR_FAILED_XR_SOFT_ABORT(xrEndFrame(xr_session.get(), &info));
+ 	if (overlayFrame.owns_lock())
+ 		overlayFrame.unlock();
+@@ -643,6 +662,96 @@ IBackend::openvr_enum_t XrBackend::SetSkyboxOverride(const vr::Texture_t* pTextu
+ 	return 0;
+ }
+ 
++bool XrBackend::AddLoadingScreen(std::vector<const XrCompositionLayerBaseHeader*>& layers)
++{
++	uint64_t serial = 0;
++	std::string tip;
++	if (!gv_loading::Current(serial, tip)) {
++		if (loading_shown)
++			OOVR_LOG("Loading screen: off");
++		loading_shown = false;
++		return false;
++	}
++#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
++	if (!loading_device) {
++		if (!loading_unsupported_told)
++			OOVR_LOG("Loading screen: the game's pictures aren't D3D11, no loading screen");
++		loading_unsupported_told = true;
++		return false;
++	}
++
++	if (!loading_texture || serial != loading_serial) {
++		std::vector<uint32_t> pixels = gv_loading::Draw(tip);
++		D3D11_TEXTURE2D_DESC desc = {};
++		desc.Width = gv_loading::kWidth;
++		desc.Height = gv_loading::kHeight;
++		desc.MipLevels = 1;
++		desc.ArraySize = 1;
++		desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
++		desc.SampleDesc.Count = 1;
++		desc.Usage = D3D11_USAGE_DEFAULT;
++		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
++		D3D11_SUBRESOURCE_DATA data = {};
++		data.pSysMem = pixels.data();
++		data.SysMemPitch = gv_loading::kWidth * 4;
++		ID3D11Texture2D* texture = nullptr;
++		HRESULT hr = ((ID3D11Device*)loading_device)->CreateTexture2D(&desc, &data, &texture);
++		if (FAILED(hr) || !texture) {
++			OOVR_LOGF("Loading screen: CreateTexture2D failed (0x%08lx), no loading screen", (unsigned long)hr);
++			return false;
++		}
++		if (loading_texture)
++			((ID3D11Texture2D*)loading_texture)->Release();
++		loading_texture = texture;
++		loading_serial = serial;
++	}
++
++	vr::Texture_t picture = { loading_texture, vr::TextureType_DirectX, vr::ColorSpace_Auto };
++	if (!loading_compositor)
++		loading_compositor = BaseCompositor::CreateCompositorAPI(&picture);
++	if (!loading_compositor)
++		return false;
++
++	XrSpace space = xr_space_from_ref_space_type(GetUnsafeBaseSystem()->currentSpace);
++	if (!loading_shown) {
++		// In front of where the player looks now, level, two metres away; it stays there (in the room) until the end
++		XrSpaceLocation head = { XR_TYPE_SPACE_LOCATION };
++		loading_pose = { { 0.f, 0.f, 0.f, 1.f }, { 0.f, 1.6f, -2.f } };
++		const XrSpaceLocationFlags need = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
++		if (XR_SUCCEEDED(xrLocateSpace(xr_gbl->viewSpace, space, xr_gbl->nextPredictedFrameTime, &head)) && (head.locationFlags & need) == need) {
++			const XrQuaternionf& q = head.pose.orientation;
++			float fx = -2.f * (q.x * q.z + q.w * q.y), fz = -(1.f - 2.f * (q.x * q.x + q.y * q.y)); // where -Z points
++			const float len = std::sqrt(fx * fx + fz * fz);
++			if (len < 1e-3f) {
++				fx = 0.f;
++				fz = -1.f;
++			} else {
++				fx /= len;
++				fz /= len;
++			}
++			const float yaw = std::atan2(-fx, -fz);
++			loading_pose.orientation = { 0.f, std::sin(yaw / 2.f), 0.f, std::cos(yaw / 2.f) };
++			loading_pose.position = { head.pose.position.x + fx * 2.f, head.pose.position.y, head.pose.position.z + fz * 2.f };
++		}
++		OOVR_LOGF("Loading screen: on, at %.2f %.2f %.2f", loading_pose.position.x, loading_pose.position.y, loading_pose.position.z);
++		loading_shown = true;
++	}
++
++	const vr::VRTextureBounds_t whole = { 0.f, 0.f, 1.f, 1.f };
++	loading_quad = { XR_TYPE_COMPOSITION_LAYER_QUAD };
++	loading_compositor->Invoke(&picture, &whole, loading_quad.subImage);
++	loading_quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
++	loading_quad.space = space;
++	loading_quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
++	loading_quad.pose = loading_pose;
++	loading_quad.size = { 1.6f, 0.8f };
++	layers.push_back((const XrCompositionLayerBaseHeader*)&loading_quad);
++	return true;
++#else
++	return false;
++#endif
++}
++
+ void XrBackend::ClearSkyboxOverride()
+ {
+ 	OOVR_SOFT_ABORT("No implementation");
+diff --git a/DrvOpenXR/XrBackend.h b/DrvOpenXR/XrBackend.h
+index e653ca3..72cf7b0 100644
+--- a/DrvOpenXR/XrBackend.h
++++ b/DrvOpenXR/XrBackend.h
+@@ -75,6 +75,18 @@ private:
+ 	void CheckOrInitCompositors(const vr::Texture_t* tex);
+ 	std::unique_ptr<Compositor> compositors[XruEyeCount];
+ 	std::unique_ptr<Compositor> skybox_compositor;
++
++	// Ghost VR: the loading screen (OpenOVR/Misc/gv_loading_screen.h), a quad on top of the game's frames while it
++	// says it loads. Drawn into a D3D11 texture on the device of the game's eye textures.
++	bool AddLoadingScreen(std::vector<const XrCompositionLayerBaseHeader*>& layers);
++	std::unique_ptr<Compositor> loading_compositor;
++	void* loading_device = nullptr; // ID3D11Device*, referenced
++	void* loading_texture = nullptr; // ID3D11Texture2D*
++	uint64_t loading_serial = 0;
++	bool loading_shown = false, loading_unsupported_told = false;
++	XrPosef loading_pose{};
++	XrCompositionLayerQuad loading_quad{ XR_TYPE_COMPOSITION_LAYER_QUAD };
++	std::vector<const XrCompositionLayerBaseHeader*> loading_layers;
+ 	std::vector<std::shared_ptr<Compositor>> overlay_compositors;
+ 
+ 	/**
+diff --git a/OpenOVR/Misc/gv_loading_screen.h b/OpenOVR/Misc/gv_loading_screen.h
+new file mode 100644
+index 0000000..22062a3
+--- /dev/null
++++ b/OpenOVR/Misc/gv_loading_screen.h
+@@ -0,0 +1,216 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Ghost VR: a loading screen for games that tell SteamVR when they load (Half-Life: Alyx).
++//
++// On a PC, Alyx sends "hlvr/interstitials" mailbox messages, {"type":"begin_loading", "tipText":...} and
++// {"type":"end_loading"}, and SteamVR draws its loading interstitial from them. OpenComposite has no SteamVR to draw
++// it, so the headset stayed black for the whole load (17 s for a save on the console, 2026-12-04). Only these
++// messages show the screen: a scene the game makes dark on purpose sends none, so it stays dark.
++//
++// The panel is drawn on the CPU (a 5x7 font, from Ghost VR's core/osd_text.h) and added by XrBackend::SubmitFrames
++// as a quad layer, fixed in the room in front of the player. While the game is busy loading it submits frames
++// rarely; the runtime's reprojection keeps showing the last one, panel included.
++#pragma once
++
++#include <algorithm>
++#include <chrono>
++#include <cstring>
++#include <memory>
++#include <cstdint>
++#include <mutex>
++#include <string>
++#include <vector>
++
++#include "json/json.h"
++
++namespace gv_loading {
++
++// Longest a loading screen stays up without its end_loading (a game that never sends one must not keep it forever)
++constexpr std::chrono::seconds kMaxShown{ 180 };
++constexpr int kWidth = 1024, kHeight = 512;
++
++struct State {
++	std::mutex lock;
++	bool active = false;
++	std::chrono::steady_clock::time_point since;
++	std::string tip;
++	uint64_t serial = 0; // bumped when the picture changes
++};
++
++inline State& state()
++{
++	static State s;
++	return s;
++}
++
++// Called for every mailbox message the game sends (BaseMailbox::SendMessage). Returns true if it was a loading message.
++inline bool OnMailboxMessage(const char* type, const char* message)
++{
++	if (!type || !message || !strstr(type, "interstitials"))
++		return false;
++	Json::Value root;
++	Json::CharReaderBuilder builder;
++	std::string errors;
++	std::unique_ptr<Json::CharReader> reader(builder.newCharReader());
++	if (!reader->parse(message, message + strlen(message), &root, &errors) || !root.isObject())
++		return false;
++	const std::string kind = root["type"].asString();
++	State& s = state();
++	std::lock_guard<std::mutex> l(s.lock);
++	if (kind == "begin_loading") {
++		std::string tip = root["tipText"].asString();
++		if (!s.active) {
++			s.active = true;
++			s.since = std::chrono::steady_clock::now();
++		}
++		if (tip != s.tip || s.serial == 0) {
++			s.tip = tip;
++			s.serial++;
++		}
++		return true;
++	}
++	if (kind == "end_loading") {
++		s.active = false;
++		return true;
++	}
++	return false;
++}
++
++// Whether the screen is up now, and if so its picture's serial and tip text
++inline bool Current(uint64_t& serial, std::string& tip)
++{
++	State& s = state();
++	std::lock_guard<std::mutex> l(s.lock);
++	if (s.active && std::chrono::steady_clock::now() - s.since > kMaxShown)
++		s.active = false;
++	if (!s.active)
++		return false;
++	serial = s.serial;
++	tip = s.tip;
++	return true;
++}
++
++// --- the picture ---------------------------------------------------------------------------------------------------
++
++// 5x7 glyphs: Ghost VR's core/osd_text.h, plus ' ! ? " ; for the game's tips
++static const char kChars[] = " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ.:/-x()%+,'!?\";";
++static const uint8_t kGlyphs[][7] = {
++	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, { 0x0e, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0e },
++	{ 0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e }, { 0x0e, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1f },
++	{ 0x1f, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0e }, { 0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02, 0x02 },
++	{ 0x1f, 0x10, 0x1e, 0x01, 0x01, 0x11, 0x0e }, { 0x06, 0x08, 0x10, 0x1e, 0x11, 0x11, 0x0e },
++	{ 0x1f, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08 }, { 0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e },
++	{ 0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c }, { 0x0e, 0x11, 0x11, 0x11, 0x1f, 0x11, 0x11 },
++	{ 0x1e, 0x11, 0x11, 0x1e, 0x11, 0x11, 0x1e }, { 0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e },
++	{ 0x1c, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1c }, { 0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f },
++	{ 0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x10 }, { 0x0e, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0f },
++	{ 0x11, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11 }, { 0x0e, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e },
++	{ 0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0c }, { 0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11 },
++	{ 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1f }, { 0x11, 0x1b, 0x15, 0x15, 0x11, 0x11, 0x11 },
++	{ 0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11 }, { 0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e },
++	{ 0x1e, 0x11, 0x11, 0x1e, 0x10, 0x10, 0x10 }, { 0x0e, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0d },
++	{ 0x1e, 0x11, 0x11, 0x1e, 0x14, 0x12, 0x11 }, { 0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e },
++	{ 0x1f, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04 }, { 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e },
++	{ 0x11, 0x11, 0x11, 0x11, 0x11, 0x0a, 0x04 }, { 0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0a },
++	{ 0x11, 0x11, 0x0a, 0x04, 0x0a, 0x11, 0x11 }, { 0x11, 0x11, 0x11, 0x0a, 0x04, 0x04, 0x04 },
++	{ 0x1f, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1f }, { 0x00, 0x00, 0x00, 0x00, 0x00, 0x0c, 0x0c },
++	{ 0x00, 0x0c, 0x0c, 0x00, 0x0c, 0x0c, 0x00 }, { 0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00 }, { 0x00, 0x00, 0x11, 0x0a, 0x04, 0x0a, 0x11 },
++	{ 0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02 }, { 0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08 },
++	{ 0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03 }, { 0x00, 0x04, 0x04, 0x1f, 0x04, 0x04, 0x00 },
++	{ 0x00, 0x00, 0x00, 0x00, 0x0c, 0x04, 0x08 }, { 0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00 },
++	{ 0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04 }, { 0x0e, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04 },
++	{ 0x0a, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00 }, { 0x00, 0x0c, 0x0c, 0x00, 0x0c, 0x04, 0x08 },
++};
++static_assert(sizeof(kGlyphs) / sizeof(kGlyphs[0]) == sizeof(kChars) - 1, "one glyph per character");
++
++inline const uint8_t* Glyph(char c)
++{
++	if (c >= 'a' && c <= 'z')
++		c = (char)(c - 'a' + 'A');
++	const char* at = strchr(kChars, c);
++	return at && c ? kGlyphs[at - kChars] : kGlyphs[0];
++}
++
++struct Canvas {
++	std::vector<uint32_t> px = std::vector<uint32_t>(kWidth * kHeight);
++	// RGBA8 in memory order (R first): 0xAABBGGRR on a little-endian CPU
++	static uint32_t Rgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a) { return r | (g << 8) | (b << 16) | ((uint32_t)a << 24); }
++	void Fill(int x0, int y0, int w, int h, uint32_t c)
++	{
++		for (int y = std::max(0, y0); y < std::min(kHeight, y0 + h); y++)
++			for (int x = std::max(0, x0); x < std::min(kWidth, x0 + w); x++)
++				px[y * kWidth + x] = c;
++	}
++	void Text(const std::string& s, int x, int y, int scale, uint32_t c)
++	{
++		for (char ch : s) {
++			const uint8_t* g = Glyph(ch);
++			for (int row = 0; row < 7; row++)
++				for (int col = 0; col < 5; col++)
++					if (g[row] & (0x10 >> col))
++						Fill(x + col * scale, y + row * scale, scale, scale, c);
++			x += 6 * scale;
++		}
++	}
++	static int TextWidth(const std::string& s, int scale) { return s.empty() ? 0 : (int)s.size() * 6 * scale - scale; }
++};
++
++// Words of `text` in lines of at most `cols` characters
++inline std::vector<std::string> Wrap(const std::string& text, size_t cols)
++{
++	std::vector<std::string> lines;
++	std::string line, word;
++	auto flushWord = [&] {
++		if (word.empty())
++			return;
++		if (!line.empty() && line.size() + 1 + word.size() > cols) {
++			lines.push_back(line);
++			line.clear();
++		}
++		line += (line.empty() ? "" : " ") + word;
++		word.clear();
++	};
++	for (char c : text) {
++		if (c == ' ' || c == '\n' || c == '\t')
++			flushWord();
++		else
++			word += c;
++	}
++	flushWord();
++	if (!line.empty())
++		lines.push_back(line);
++	return lines;
++}
++
++// The panel: dark, an orange frame, LOADING, and the game's tip under it
++inline std::vector<uint32_t> Draw(const std::string& tip)
++{
++	Canvas c;
++	const uint32_t back = Canvas::Rgba(12, 12, 14, 235), frame = Canvas::Rgba(240, 140, 20, 255),
++	               title = Canvas::Rgba(240, 236, 226, 255), body = Canvas::Rgba(180, 176, 168, 255);
++	c.Fill(0, 0, kWidth, kHeight, back);
++	const int b = 6;
++	c.Fill(0, 0, kWidth, b, frame);
++	c.Fill(0, kHeight - b, kWidth, b, frame);
++	c.Fill(0, 0, b, kHeight, frame);
++	c.Fill(kWidth - b, 0, b, kHeight, frame);
++
++	const std::string word = "LOADING";
++	const int big = 14;
++	c.Text(word, (kWidth - Canvas::TextWidth(word, big)) / 2, 90, big, title);
++	c.Fill((kWidth - 360) / 2, 90 + 7 * big + 28, 360, 4, frame);
++
++	const int small = 4;
++	const size_t cols = (size_t)((kWidth - 2 * 60) / (6 * small));
++	std::vector<std::string> lines = Wrap(tip, cols);
++	if (lines.size() > 5)
++		lines.resize(5);
++	int y = 90 + 7 * big + 70;
++	for (const std::string& line : lines) {
++		c.Text(line, (kWidth - Canvas::TextWidth(line, small)) / 2, y, small, body);
++		y += 9 * small + 6;
++	}
++	return std::move(c.px);
++}
++
++} // namespace gv_loading
+diff --git a/OpenOVR/Reimpl/BaseMailbox.cpp b/OpenOVR/Reimpl/BaseMailbox.cpp
+index 2512022..e0312db 100644
+--- a/OpenOVR/Reimpl/BaseMailbox.cpp
++++ b/OpenOVR/Reimpl/BaseMailbox.cpp
+@@ -3,6 +3,7 @@
+ #define BASE_IMPL
+ 
+ #include "BaseMailbox.h"
++#include "Misc/gv_loading_screen.h"
+ 
+ typedef BaseMailbox::MboxErr MboxErr;
+ 
+@@ -25,6 +26,9 @@ MboxErr BaseMailbox::UnregisterMailbox(OOVR_mbox_handle mbox)
+ MboxErr BaseMailbox::SendMessage(OOVR_mbox_handle mbox, const char* type, const char* message)
+ {
+ 	OOVR_LOGF("Pretending to send mailbox message, type '%s' contents '%s'", type, message);
++	// Ghost VR: SteamVR draws Half-Life: Alyx's loading interstitial from these; we draw a loading screen
++	if (gv_loading::OnMailboxMessage(type, message))
++		OOVR_LOG("Loading screen: the game's loading message taken");
+ 	return VR_MBox_None;
+ }
+ 
