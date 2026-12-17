@@ -219,6 +219,34 @@ int main()
 
 	vr::IVROverlay* ov = vr::VROverlay();
 	check(ov != nullptr, "VROverlay()");
+	if (ov) {
+		// A name asked for in the headset (Skyrim VR, Fallout 4 VR's New Game): no keyboard, but an answer. The game
+		// places the keyboard after showing it, reads the text with its own buffer and waits for KeyboardDone.
+		// The argument after the line mode is a set of flags in newer SDKs and the description in older ones.
+		struct Show {
+			static vr::EVROverlayError call(vr::IVROverlay* o, const char* text, uint32_t max, uint64_t user) { return go(o, &vr::IVROverlay::ShowKeyboard, text, max, user); }
+			static vr::EVROverlayError go(vr::IVROverlay* o, vr::EVROverlayError (vr::IVROverlay::*f)(vr::EGamepadTextInputMode, vr::EGamepadTextInputLineMode, uint32_t, const char*, uint32_t, const char*, uint64_t), const char* text, uint32_t max, uint64_t user)
+			{ return (o->*f)(vr::k_EGamepadTextInputModeNormal, vr::k_EGamepadTextInputLineModeSingleLine, 0, "Name", max, text, user); }
+			static vr::EVROverlayError go(vr::IVROverlay* o, vr::EVROverlayError (vr::IVROverlay::*f)(vr::EGamepadTextInputMode, vr::EGamepadTextInputLineMode, const char*, uint32_t, const char*, bool, uint64_t), const char* text, uint32_t max, uint64_t user)
+			{ return (o->*f)(vr::k_EGamepadTextInputModeNormal, vr::k_EGamepadTextInputLineModeSingleLine, "Name", max, text, false, user); }
+		};
+		vr::HmdMatrix34_t at = { { { 1, 0, 0, 0 }, { 0, 1, 0, 1 }, { 0, 0, 1, -1 } } };
+		char name[64] = "?", tiny[4] = "??";
+		bool done = false;
+		check(Show::call(ov, "", 26, 77) == vr::VROverlayError_None, "ShowKeyboard with an empty field");
+		ov->SetKeyboardTransformAbsolute(vr::TrackingUniverseStanding, &at);
+		uint32_t n = ov->GetKeyboardText(name, sizeof(name));
+		check(n == 10 && !strcmp(name, "Adventurer"), "an empty name gets one", name);
+		n = ov->GetKeyboardText(tiny, sizeof(tiny));
+		check(n == 3 && !strcmp(tiny, "Adv"), "a small buffer gets what fits", tiny);
+		for (vr::VREvent_t ev; vr::VRSystem()->PollNextEvent(&ev, sizeof(ev));)
+			done = done || (ev.eventType == vr::VREvent_KeyboardDone && ev.data.keyboard.uUserValue == 77);
+		check(done, "KeyboardDone arrives with the game's value");
+		ov->HideKeyboard();
+		check(Show::call(ov, "Nate the Great", 4, 78) == vr::VROverlayError_None && ov->GetKeyboardText(name, sizeof(name)) == 4 && !strcmp(name, "Nate"),
+		    "the game's own name stays, as long as it asked", name);
+		ov->HideKeyboard();
+	}
 	vr::VROverlayHandle_t oh = vr::k_ulOverlayHandleInvalid, sub = 1;
 	if (ov) {
 		check(ov->CreateOverlay("gvr.test.overlay", "test", &oh) == vr::VROverlayError_None && oh != vr::k_ulOverlayHandleInvalid, "IVROverlay::CreateOverlay");

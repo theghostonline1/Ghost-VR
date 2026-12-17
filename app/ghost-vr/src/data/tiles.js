@@ -16,7 +16,7 @@ import {DATA_DIR, note, prefs} from './state.js';
 import {makeEntry, entryIni, paramJson, withSteamOnline, gameData, programHome, addonFor, addonLines, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,
   DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV} from './entry.js';
 import {tool} from './engine.js';
-import {scanFolder} from './detect.js';
+import {extendedGame, scanFolder} from './detect.js';
 import {gameBySteam, gameByKey} from '../catalog/index.js';
 import {UEVR_BASE, UEVR_PROFILE, UEVR_WHOSE, uevrPack, withTopSettings, withoutTopSettings} from './uevr.js';
 import {needSpace} from './drives.js';
@@ -215,7 +215,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '1.0.25-1';
+const FIX = '1.0.29-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 // The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
 // a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
@@ -385,8 +385,11 @@ export const UNIX_FIXES = ['ntdll', 'winebus', 'wineserver', 'wineps5'];
  * dinput8 runs on kit028; it read its TLS through a NULL vector on the gamepad driver thread on every kit since 0985).
  * Built for kit028 (the 12-11 choice: no kit036 yet); a full strip of the build without our patch gives the kit's own
  * ntdll.dll but its timestamp, checksum and build id. user32 with 1901 is not here: the kit's user32 comes from another
- * Wine build (a million bytes differ even stripped), so ours is held for a console run. */
-export const PE_FIXES = [['x86_64-windows', 'winedmo.dll'], ['x86_64-windows', 'ntdll.dll'], ['i386-windows', 'ntdll.dll']];
+ * Wine build (a million bytes differ even stripped), so ours is held for a console run. The Visual C++ runtimes with
+ * 1902 (task groups and tasks, which were stubs: Fallout 4 VR 587 ended at New Game on msvcr110's
+ * _AsyncTaskCollection) export everything the kit's do; tests/pc/winetasks compares them with Microsoft's. */
+const CRT_FIXES = ['msvcr110', 'msvcr120', 'concrt140', 'msvcp110', 'msvcp120', 'msvcp140'].map(name => `${name}.dll`);
+export const PE_FIXES = [['x86_64-windows', 'winedmo.dll'], ...['x86_64-windows', 'i386-windows'].flatMap(arch => ['ntdll.dll', ...CRT_FIXES].map(name => [arch, name]))];
 const PE_DIR = 'win/wine/lib/wine';
 
 /** stage/pe/<arch>/<name>/<size>/<name> for the runtime whose own <arch>/<name> has that size, else null. */
@@ -674,6 +677,29 @@ export function refreshProgramHome(titles = gameTitles()) {
     done.push(title);
   }
   if (done.length) note(`RE Engine programs start in their own folder: ${done.join(', ')}`);
+  return done;
+}
+
+/** Tiles made with a script extender's loader as the program (Skyrim VR 430's sksevr_loader.exe) start the game itself,
+ * with the extender inside it (detect.js extendedGame). The record follows, and its stub check runs again: the game's
+ * own program was never looked at. */
+export function refreshExtended(titles = gameTitles()) {
+  const done = [];
+  for (const title of titles) {
+    const path = `${GAMES}/${title}/entry.ini`;
+    const text = textOf(path);
+    const value = key => new RegExp(`^${key}[ \\t]*=[ \\t]*(.*)$`, 'm').exec(text)?.[1]?.trim() || '';
+    const game = extendedGame(value('exe'));
+    if (!game || !FileSystem.exists(`${value('dir')}/${game}`)) continue;
+    FileSystem.writeFile(path, text.replace(/^exe[ \t]*=.*$/m, () => `exe = ${game}`), {sync: true});
+    const record = readJson(`${GAMES}/${title}/game.json`);
+    if (record) {
+      const next = {...record, exe: extendedGame(record.exe) || record.exe, picked_exe: extendedGame(record.picked_exe) || record.picked_exe, stub_check: 0};
+      FileSystem.writeFile(`${GAMES}/${title}/game.json`, `${JSON.stringify(next)}\n`, {sync: true});
+    }
+    done.push(title);
+  }
+  if (done.length) note(`script extenders start inside their game: ${done.join(', ')}`);
   return done;
 }
 
@@ -1219,7 +1245,7 @@ export async function applyRuntimeFix() {
     note(`backgrounds: ${error?.message || error}`);
   }
   for (const [what, step] of [['profiles.lst', () => listTilesInIndex()], ['winedebug', () => refreshWinedebug()], ['dxvk', () => refreshDxvk()],
-    ['overrides', () => refreshOverrides()], ['sound', () => refreshSound()], ['launch', () => refreshLaunchArgs()], ['settings', () => refreshSettings()], ['program home', () => refreshProgramHome()], ['add-on', () => refreshAddon()],
+    ['overrides', () => refreshOverrides()], ['sound', () => refreshSound()], ['launch', () => refreshLaunchArgs()], ['settings', () => refreshSettings()], ['program home', () => refreshProgramHome()], ['script extenders', () => refreshExtended()], ['add-on', () => refreshAddon()],
     ['steam online', () => sweepOnline(gameTitles())]]) {
     try {
       step();

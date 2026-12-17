@@ -38,7 +38,17 @@ export const SHIPPING = /-Win(64|GDK)-Shipping\.exe$/i;
 // Without it the catalog's UEVR wasn't found and an OpenVR DLL in a mod's folder chose OpenComposite.
 const UNREAL_BIN = /(^|\/)([^/]+)\/Binaries\/Win(64|GDK)$/;
 const unrealProgram = (dir, name) => { const m = UNREAL_BIN.exec(dir); return Boolean(m) && m[2] !== 'Engine' && !HELPER_EXE.test(name); };
-const HELPER_EXE = /^(unins|uninst|setup|install|vc_?redist|dxsetup|dxwebsetup|dotnet|ndp\d|crashpad|crashreport|crashhandler|unitycrashhandler|ue\dprereq|uecrash|easyanticheat|eaanticheat|eac_|steamerrorreporter|steamservice|vrcompositor|reframework|uevrinjector|quicksfv|7z|oalinst|ffmpeg|ffprobe|winedbg)/i;
+const HELPER_EXE = /^(unins|uninst|setup|install|vc_?redist|dxsetup|dxwebsetup|dotnet|ndp\d|crashpad|crashreport|crashhandler|unitycrashhandler|ue\dprereq|uecrash|easyanticheat|eaanticheat|eac_|steamerrorreporter|steamservice|vrcompositor|reframework|uevrinjector|quicksfv|7z|oalinst|ffmpeg|ffprobe|winedbg|(skse|f4se)\w*_loader)/i;
+// A script extender's loader (SKSEVR, F4SEVR) starts the game as a second program, which a tile can't: Skyrim VR 430
+// had sksevr_loader.exe picked and sat idle. Our openvr_api.dll starts the extender inside the game itself
+// (pc/opencomposite 0011), so the loader stands for the game beside it.
+const EXTENDED = {sksevr: 'SkyrimVR.exe', f4sevr: 'Fallout4VR.exe'};
+/** The game a script extender's loader starts, as a path in the same folder; null for any other program. */
+export function extendedGame(exe) {
+  const at = (exe || '').lastIndexOf('/') + 1;
+  const game = EXTENDED[/^(\w+)_loader\.exe$/i.exec((exe || '').slice(at))?.[1]?.toLowerCase()];
+  return game ? `${exe.slice(0, at)}${game}` : null;
+}
 
 const lower = name => name.toLowerCase();
 const join = (dir, name) => (dir ? `${dir}/${name}` : name);

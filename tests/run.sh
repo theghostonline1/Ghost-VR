@@ -262,6 +262,11 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ips4/pa
 sed -n '/^+static int tile_reg_ensure/,/^+}/p' pc/vrtitle/patches/0005-prefix-registry.patch | sed 's/^+//' > "$out/reg_ensure.inc"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_reg_ensure" tests/pc/test_reg_ensure.c &&
     "$out/test_reg_ensure" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# the runtime's winegstreamer in a prefix older than it (pc/vrtitle 0010, Fallout 4 VR 587's voices)
+{ sed -n '/^+static int tile_reg_merge/,/^+}/p' pc/vrtitle/patches/0010-runtime-media.patch
+  sed -n '/^+static void tile_media/,/^+}/p' pc/vrtitle/patches/0010-runtime-media.patch; } | sed 's/^+//' > "$out/tile_media.inc"
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_tile_media" tests/pc/test_tile_media.c &&
+    "$out/test_tile_media" pc/vrtitle/prefix-registry/winegstreamer.reg | tail -8; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # The tile shell's swap of every steam_api64.dll in a game's folder (pc/vrtitle/patches/0006, RoboCop 483)
 sed -n '/^+static int tile_steam_api_copies(/,/^+}/p' pc/vrtitle/patches/0006-steam-api-every-copy.patch | grep '^+' | sed 's/^+//' > "$out/steam_copies.inc"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_steam_copies" tests/pc/test_steam_copies.c &&

@@ -38,6 +38,10 @@ cp pc/wineopenxr/out-pe/wineopenxr.dll "$fix/win/wine/lib/wine/x86_64-windows/"
 mkdir -p "$fix/win/wine/lib/wine/i386-windows" "$fix/pcvr/prefix-update/drive_c/windows/syswow64"
 cp pc/wineopenxr/out-pe32/wineopenxr.dll "$fix/win/wine/lib/wine/i386-windows/"
 cp pc/wineopenxr/out-pe32/wineopenxr.dll "$fix/pcvr/prefix-update/drive_c/windows/syswow64/"
+# The keys winegstreamer.dll needs in a prefix made before the kit had it (pc/vrtitle 0010 tile_media): the shell
+# merges what is missing at a tile's start, so a game's WMA voices and Media Foundation movies have their decoders
+mkdir -p "$fix/pcvr/prefix-registry"
+cp pc/vrtitle/prefix-registry/winegstreamer.reg "$fix/pcvr/prefix-registry/"
 # Stream to headset's capture helper payload (remote/capture/build_ps5.sh): the app puts it in Payload
 # Manager's folder when a tile streams (tiles.js placeCaptureHelper)
 mkdir -p "$fix/capture"

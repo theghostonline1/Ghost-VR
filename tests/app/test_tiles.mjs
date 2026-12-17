@@ -12,8 +12,10 @@ const source = join(here, '../../app/ghost-vr/src/data');
 const temp = mkdtempSync(join(tmpdir(), 'gv-tiles-'));
 const files = new Map();
 const dirs = new Map();
+const {extendedGame} = await import('../../app/ghost-vr/src/data/detect.js');
 let games = [];
 globalThis.__gv = {
+  extendedGame,
   FileSystem: {
     exists: path => files.has(path) || dirs.has(path),
     readFile: path => { if (!files.has(path)) throw new Error('none'); return files.get(path); },
@@ -55,14 +57,14 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
     programHomeSrc + addonSrc + "const makeEntry = null, entryIni = null, paramJson = null, withSteamOnline = entry => entry, gameData = key => globalThis.__gv.gamedata?.[key] || {}, OLD_WINEDEBUG = ['err+all,+loaddll', 'err+all,+loaddll,+dialog,+msgbox'], WINEDEBUG = 'err+all,warn+module,+loaddll,+dialog,+msgbox', OVERRIDES_ADDED = ['vulkan-1=b'], SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']}, RUNTIME = {refw: 'pw020', quest: 'kit012', default: 'kit020'}, VENTURE = 'venture-0251', VENTURE_EXE = 'venture-runtime.exe', DXVK_CONF = 'dxvk.allowMemoryOvercommit = True\\ndxgi.maxDeviceMemory = 4096\\n', DXVK_ENV = 'DXVK_CONFIG_FILE=Z:/data/ghostvr/dxvk.conf', OLD_DXVK_ENV = 'DXVK_CONFIG=dxvk.allowMemoryOvercommit=True';")
   .replace("import {needSpace} from './drives.js';", "const needSpace = (path, bytes, what) => globalThis.__gv.needSpace?.(path, bytes, what);")
   .replace("import {tool} from './engine.js';", 'const tool = async (name, args) => { globalThis.__gv.tools.push([name, args]); return globalThis.__gv.onTool?.(name, args); };')
-  .replace("import {scanFolder} from './detect.js';", 'const scanFolder = async dir => globalThis.__gv.scan?.(dir) || {openvr: []};')
+  .replace("import {extendedGame, scanFolder} from './detect.js';", 'const extendedGame = globalThis.__gv.extendedGame; const scanFolder = async dir => globalThis.__gv.scan?.(dir) || {openvr: []};')
   .replace("import {gameBySteam, gameByKey} from '../catalog/index.js';", 'const gameBySteam = () => null; const gameByKey = () => null;')
   .replace("import {UEVR_BASE, UEVR_PROFILE, UEVR_WHOSE, uevrPack, withTopSettings, withoutTopSettings} from './uevr.js';", "const UEVR_PROFILE = 'uevr-profile', UEVR_BASE = 'base', UEVR_WHOSE = '.ghostvr-profile', uevrPack = game => (game.k === 'steam:502500' ? {kit: '502500'} : null), withTopSettings = x => `TOP\\n${x.replace(/^TOP\\n/, '')}`, withoutTopSettings = x => x.replace(/^TOP\\n/, '');")
   .replace("import {STREAM_ENV, streams, streamingGames} from './remote.js';", "const STREAM_ENV = 'PW_GV_REMOTE=1', streams = () => false, streamingGames = () => globalThis.__gv.streaming;")
   .replace("import {pictureScale, withPictureScale} from './picture.js';", 'const pictureScale = () => null, withPictureScale = x => x;')
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {runtimes: {kit020: [], pw020: []}};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {SHADOWMOUNT_DOWN, UNIX_FIXES, registration, freeTitle, listTilesInIndex, refreshWinedebug, newUnrealCrash, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, PE_FIXES, peFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, openVr32Left, is32Bit, OPENVR_0911, markOpenVr0911, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, syncUevrProfile, layUevrScripts, withHeadDpad, UEVR_DPAD, staleStages, ventureMoves, switchVenture, retiredVentures} = await import(join(temp, 'tiles.mjs'));
+const {SHADOWMOUNT_DOWN, UNIX_FIXES, registration, freeTitle, listTilesInIndex, refreshWinedebug, newUnrealCrash, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshExtended, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, PE_FIXES, peFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, openVr32Left, is32Bit, OPENVR_0911, markOpenVr0911, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, syncUevrProfile, layUevrScripts, withHeadDpad, UEVR_DPAD, staleStages, ventureMoves, switchVenture, retiredVentures} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -456,6 +458,20 @@ const re2Ini = files.get('/data/ghostvr/games/FAKE79004/entry.ini');
 expect('RE Engine tile a level down: dir, exe, steam_dir rewritten', moved.join() === 'FAKE79004' && re2Ini.includes('dir = /mnt/usb0/pcvr/RE2/RESIDENT EVIL 2 DX12\n')
   && re2Ini.includes('exe = re2.exe\n') && re2Ini.includes('steam_dir = \n') && files.get('/data/ghostvr/games/FAKE79001/entry.ini').includes('dir = /data/pcvr/HLA\n'));
 expect('and only once', refreshProgramHome(['FAKE79004']).length === 0);
+
+// --- a tile made with a script extender's loader starts the game itself (Skyrim VR 430) -------
+{
+  const sky = '/data/ghostvr/games/FAKE79430', home = '/data/ghostvr/pc/steam-611670';
+  const ini = `[game]\ndir = ${home}\nexe = sksevr_loader.exe\nargs = \n`;
+  files.set(`${sky}/entry.ini`, ini);
+  files.set(`${sky}/game.json`, JSON.stringify({key: 'steam:611670', exe: 'sksevr_loader.exe', picked_exe: 'sksevr_loader.exe', stub_check: 1, files: []}));
+  expect('without the game beside it nothing changes', refreshExtended(['FAKE79430']).length === 0 && files.get(`${sky}/entry.ini`) === ini);
+  files.set(`${home}/SkyrimVR.exe`, 'x');
+  const changed = refreshExtended(['FAKE79430']), record = JSON.parse(files.get(`${sky}/game.json`));
+  expect('the extender\'s loader becomes the game', changed.length === 1 && files.get(`${sky}/entry.ini`) === ini.replace('sksevr_loader.exe', 'SkyrimVR.exe'));
+  expect('and its record, looked at for Steam\'s DRM again', record.exe === 'SkyrimVR.exe' && record.picked_exe === 'SkyrimVR.exe' && record.stub_check === 0);
+  expect('and only once', refreshExtended(['FAKE79430']).length === 0);
+}
 // Report 364: RE7 VR Reloaded out of a tile whose REFramework is the stable release's TDB49 build, back with the nightly;
 // other sections stay, a game with no add-on is left alone
 {

@@ -339,6 +339,12 @@ expect('report 102 and 125: closed by itself, no error', /^It closed by itself [
 expect('report 47: out of file descriptors, not a missing DLL', said(47).startsWith('The console refused to open another file'));
 expect('a program in Steam\'s DRM wrapper that closes by itself says so', /^It closed by itself [0-9.]+ s in: its program is wrapped in Steam's DRM/.test(explainRun(run(125), {steamstub: true})?.text || ''));
 }
+{
+  const stubbed = explainRun(['REC seq=1 t=830.0 PW_WINE64 start', 'REC seq=2 t=840.1 WINE 0024:err:module:import_dll Library winegstreamer.dll (which is needed by L"C:\\\\windows\\\\system32\\\\wmadmod.dll") not found',
+    'REC seq=3 t=879.5 WINE wine: Call from 0000008FFFBAD997 to unimplemented function msvcr110.dll.?_NewCollection@_AsyncTaskCollection@details@Concurrency@@SAPEAV123@PEAV_CancellationTokenState@23@@Z, aborting',
+    'REC seq=4 t=880.0 PW_WINE64 vr shutdown why=wine-exit loaded=1'].join('\n'));
+  expect('a stub that ended the game is the reason, not a missing part before it (Fallout 4 VR 587)', /doesn’t have yet \(msvcr110\.dll\.\?_NewCollection/.test(stubbed?.text || ''));
+}
 expect('a run still going says nothing', explainRun('REC seq=1 t=5.0 PW_WINE64 alive tick=60') === null);
 
 // Discord 11-07 ("Maxbytes", Iron Man): PS5 React refuses a request body over 1 MiB.

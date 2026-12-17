@@ -44,6 +44,8 @@ else
     git -C "$root" apply "$here/patches/0008-steam-interfaces.patch"
     # a tile's own profile is read whatever the library's size: past 32 games it opened the desktop (Hotel Elera 563)
     git -C "$root" apply "$here/patches/0009-tile-profile-first.patch"
+    # the runtime's winegstreamer in every prefix, with its registration: xWMA sound had no decoder (Fallout 4 VR 587)
+    git -C "$root" apply "$here/patches/0010-runtime-media.patch"
 fi
 foundation=$pcvr/refs/boilerplate-9c0b994
 export PS5_PAYLOAD_SDK=$pcvr/refs/sdk/ps5-payload-sdk

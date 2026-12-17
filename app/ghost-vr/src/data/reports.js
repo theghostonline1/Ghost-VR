@@ -170,6 +170,10 @@ export function explainRun(text, info = null) {
     return {exit, text: `The console refused to open another file for it${limit
       ? ` (it allows ${limit[1]} open files at once${limit[2] === '23' ? ' across the console' : ''})` : ''}`};
   }
+  // A function Wine only has a stub of ends the program at the call, which is the cause whatever else is missing:
+  // Fallout 4 VR 587 at New Game, reported as "It needs winegstreamer.dll" from 198 lines about its voices before it
+  const stub = wine.map(line => /^wine: Call from \S+ to unimplemented function (\S+?), aborting/.exec(line)?.[1]).filter(Boolean).pop();
+  if (stub) return {exit, text: `It used a part of Windows that Wine doesn’t have yet (${stub.length > 60 ? `${stub.slice(0, 60)}…` : stub})`};
   const missing = wine.map(line => /import_dll Library (\S+) .*not found/.exec(line)?.[1]).filter(Boolean).pop();
   if (missing) return {exit, text: `It needs ${missing}, which isn’t beside the program`};
   if (wine.some(line => /Wine Mono is not installed/.test(line))) return {exit, text: 'The program is a .NET one (Wine has no .NET): pick the game’s own .exe'};
@@ -580,6 +584,13 @@ function pcLogs(entry) {
     if (dir && iniValue(entry, 'method') === 'uevr') add('ue4ss.log', `${exeDir}/ue4ss/UE4SS.log`, 64 * 1024);
     add('opencomposite.log', `${user}/AppData/Local/OpenComposite/logs/opencomposite.log`);
     if (!logs['opencomposite.log']) add('opencomposite.log', `${exeDir}/opencomposite.log`);
+    // Mods for Skyrim VR and Fallout 4 VR: the script extender's own logs (what it and its plugins loaded) and the list
+    // of plugins the game was given (pc/opencomposite 0011)
+    for (const [game, short, name] of [['Skyrim VR', 'SKSE', 'sksevr'], ['Fallout4VR', 'F4SE', 'f4sevr']]) {
+      add(`${name}.log`, `${user}/Documents/My Games/${game}/${short}/${name}.log`, 64 * 1024);
+      add(`${name}_loader.log`, `${user}/Documents/My Games/${game}/${short}/${name}_steam_loader.log`, 16 * 1024);
+      add('plugins.txt', `${user}/AppData/Local/${game}/plugins.txt`, 64 * 1024);
+    }
     // A SteamVR Input game's own bindings: which of its actions each Touch button drives. Vertigo Remastered 504:
     // right A fired its "reload" and left X none of its actions, and nothing said what the game binds them to.
     const bindings = steamVrBindings(logs['opencomposite.log']);
@@ -723,6 +734,11 @@ export const LOG_ABOUT = {
   'eboot.txt': 'The game’s version, and its eboot.bin’s size and checksum.',
   'opencomposite.log': 'OpenComposite’s log (OpenVR games).',
   'game-log.txt': 'The game’s own log from its Log folder.',
+  'sksevr.log': 'SKSEVR’s log: what it and its plugins loaded (Skyrim VR with mods).',
+  'sksevr_loader.log': 'How SKSEVR started inside the game (Skyrim VR with mods).',
+  'f4sevr.log': 'F4SEVR’s log: what it and its plugins loaded (Fallout 4 VR with mods).',
+  'f4sevr_loader.log': 'How F4SEVR started inside the game (Fallout 4 VR with mods).',
+  'plugins.txt': 'The mods the game was told to use (Skyrim VR, Fallout 4 VR).',
   'steamvr-bindings.txt': 'The game’s own SteamVR controller bindings: which of its actions each button drives.',
   'ps5xr.ini': 'The VR runtime’s settings file.',
   'realvr.log': 'R.E.A.L. VR’s log (games played with R.E.A.L. VR).',

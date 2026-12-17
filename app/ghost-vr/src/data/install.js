@@ -12,7 +12,7 @@
 //   expects. A community mod comes from its maker's GitHub releases, placed as its recipe says (mods.js).
 import {Archives, Downloads, FileSystem, Http} from '@ps5-react/core';
 import {DATA_DIR, note} from './state.js';
-import {SHIPPING, chooseSteamDir, detectGame, questObbs, scanFolder, scanSummary, vrBuild} from './detect.js';
+import {SHIPPING, chooseSteamDir, detectGame, extendedGame, questObbs, scanFolder, scanSummary, vrBuild} from './detect.js';
 import {REAL_VR_DLL, matchRealVr, realVrRules, realVrSection} from './realvr.js';
 import {gameData} from './entry.js';
 import {UEVR_BASE, UEVR_BUILD, UEVR_PROFILE, UEVR_WHOSE, isOwnDownload, isUevrProfile, profileUrl, uevrPack, uploadedAt,
@@ -1134,6 +1134,13 @@ export async function runInstall(job, game, report) {
   // a reinstall or update keeps it.
   let picked = [job.detail.exe, earlier?.picked_exe].find(path => path && FileSystem.exists(`${root}/${path}`)) || null;
   if (picked) note(`install ${game.k}: the player's own pick ${picked}`);
+  // ...except a script extender's loader, which starts the game as a second program (extendedGame): the game goes,
+  // and the extender starts inside it.
+  const extended = extendedGame(picked);
+  if (extended && FileSystem.exists(`${root}/${extended}`)) {
+    note(`install ${game.k}: ${picked} starts ${extended} as a second program, which a tile can't: ${extended}, with the extender inside it`);
+    picked = extended;
+  }
   // The player's own launch arguments (a picked shortcut or .bat, or the game page's): kept like the pick.
   const customArgs = cleanArgs(job.detail.args != null ? job.detail.args : earlier?.custom_args || '');
   if (customArgs) note(`install ${game.k}: the player's own launch arguments ${customArgs}`);

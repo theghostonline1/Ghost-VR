@@ -114,6 +114,14 @@ fi
 if ! grep -q "xchg %ecx, 4(%esp)" refs/OpenComposite/OpenOVR/Misc/msvc_aggregate_returns.cpp; then
     git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0010-i386.patch"
 fi
+# 0011: SKSEVR and F4SEVR started inside the game and plugins.txt made from the mods in Data (Skyrim VR 430)
+if [ ! -f refs/OpenComposite/OCOVR/script_extender.cpp ]; then
+    git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0011-script-extenders.patch"
+fi
+# 0012: the keyboard's answer (Skyrim VR's and Fallout 4 VR's name): the game's own text, no abort when it's placed
+if ! grep -q 'already answered' refs/OpenComposite/OpenOVR/Reimpl/BaseOverlay.cpp; then
+    git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0012-keyboard-answer.patch"
+fi
 
 # The Wine runtime of Playden's kit 0.12 (prospero-win f729534, github.com/leolobato/prospero-win):
 # v0.2.0's plus the memory fixes a game this size needs (patches 0603 and 0982). Its lib/ and share/ only.

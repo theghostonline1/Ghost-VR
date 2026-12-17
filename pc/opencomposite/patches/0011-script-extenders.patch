@@ -1,0 +1,335 @@
+Script extenders and mods (Skyrim VR, Fallout 4 VR): <name>_steam_loader.dll started inside the game, plugins.txt from Data.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e3b918d..59ad9b9 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -448,7 +448,7 @@ source_group(Interfaces\\Declarations REGULAR_EXPRESSION OpenOVR/Reimpl/CVR*)
+ 
+ # === OCOVR ===
+ if (WIN32)
+-	set(OCOVR_PLAT_SRC OCOVR/windows.cpp OCOVR/vpk_handles.cpp)
++	set(OCOVR_PLAT_SRC OCOVR/windows.cpp OCOVR/vpk_handles.cpp OCOVR/script_extender.cpp)
+ else ()
+ 	set(OCOVR_PLAT_SRC OCOVR/linux.cpp)
+ endif ()
+diff --git a/OCOVR/script_extender.cpp b/OCOVR/script_extender.cpp
+new file mode 100644
+index 0000000..290e64d
+--- /dev/null
++++ b/OCOVR/script_extender.cpp
+@@ -0,0 +1,294 @@
++// Mods for Bethesda's VR games on a PS5, where a tile runs one program and no mod manager.
++//
++// A script extender (SKSEVR, F4SEVR) comes with <name>_loader.exe, which starts the game with
++// <name>_steam_loader.dll inside it. A tile can't start a second program, and doesn't need to: that DLL does
++// everything from inside the game's process, it only has to be there before the game's start code runs. The game
++// imports openvr_api.dll, so this runs at exactly that moment.
++//
++// The plugins (.esm, .esp) in Data are only used when the game's plugins.txt in AppData lists them, which a mod
++// manager on a PC does. A plugins.txt the player puts beside the program is used as it is; otherwise one is made
++// from what is in Data, masters first, every plugin after the ones it names as its masters.
++
++#include <windows.h>
++
++#include <algorithm>
++#include <string>
++#include <vector>
++
++#include "logging.h"
++
++namespace {
++
++using std::string;
++using std::wstring;
++
++const wchar_t* const FALLOUT4_DLC[] = { L"DLCRobot.esm", L"DLCworkshop01.esm", L"DLCCoast.esm", L"DLCworkshop02.esm",
++	L"DLCworkshop03.esm", L"DLCNukaWorld.esm" };
++const wchar_t* const FALLOUT4_OWN[] = { L"Fallout4.esm", L"Fallout4_VR.esm", L"DLCUltraHighResolution.esm" };
++const wchar_t* const SKYRIM_OWN[] = { L"Skyrim.esm", L"Update.esm", L"Dawnguard.esm", L"HearthFires.esm", L"Dragonborn.esm",
++	L"SkyrimVR.esm" };
++
++struct Game {
++	const wchar_t* exe;
++	const wchar_t* appData; // the folder of its plugins.txt in %LOCALAPPDATA%
++	const wchar_t* const* own; // plugins it loads without being told
++	size_t ownCount;
++	const wchar_t* const* first; // plugins to list first, in this order
++	size_t firstCount;
++	const wchar_t* customIni; // where loose files are switched on, for a game that has them off
++};
++
++const Game GAMES[] = {
++	{ L"SkyrimVR.exe", L"Skyrim VR", SKYRIM_OWN, ARRAYSIZE(SKYRIM_OWN), nullptr, 0, nullptr },
++	{ L"Fallout4VR.exe", L"Fallout4VR", FALLOUT4_OWN, ARRAYSIZE(FALLOUT4_OWN), FALLOUT4_DLC, ARRAYSIZE(FALLOUT4_DLC),
++	    L"Fallout4VR\\Fallout4Custom.ini" },
++};
++
++struct Plugin {
++	wstring name;
++	ULONGLONG time;
++	bool master;
++	size_t first; // its place in Game::first, or a number above them all
++	std::vector<wstring> masters = {};
++	int state = 0; // 0 not placed, 1 being placed, 2 placed, 3 left out
++};
++
++string utf8(const wstring& s)
++{
++	int n = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0, nullptr, nullptr);
++	string out(n, 0);
++	WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), &out[0], n, nullptr, nullptr);
++	return out;
++}
++
++bool same(const wstring& a, const wstring& b) { return !lstrcmpiW(a.c_str(), b.c_str()); }
++
++bool is_file(const wstring& path)
++{
++	DWORD attributes = GetFileAttributesW(path.c_str());
++	return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
++}
++
++bool read_file(const wstring& path, string& out, DWORD limit)
++{
++	HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
++	if (file == INVALID_HANDLE_VALUE)
++		return false;
++	DWORD size = GetFileSize(file, nullptr), got = 0;
++	out.assign(size == INVALID_FILE_SIZE ? 0 : std::min<DWORD>(size, limit), 0);
++	bool ok = out.empty() || ReadFile(file, &out[0], (DWORD)out.size(), &got, nullptr);
++	out.resize(got);
++	CloseHandle(file);
++	return ok;
++}
++
++bool write_file(const wstring& path, const string& data)
++{
++	HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
++	if (file == INVALID_HANDLE_VALUE)
++		return false;
++	DWORD put = 0;
++	bool ok = WriteFile(file, data.data(), (DWORD)data.size(), &put, nullptr) && put == data.size();
++	CloseHandle(file);
++	return ok;
++}
++
++// A plugin starts with a TES4 record: type, size of its data, flags (1 = master, 0x200 = light), 12 bytes more,
++// then fields of a type, a 16-bit size and data. MAST fields name the plugins it needs.
++bool read_plugin(const wstring& path, Plugin& plugin)
++{
++	string data;
++	if (!read_file(path, data, 1 << 20) || data.size() < 24 || data.compare(0, 4, "TES4"))
++		return false;
++	auto u32 = [&](size_t at) { DWORD v; memcpy(&v, &data[at], 4); return v; };
++	plugin.master = plugin.master || (u32(8) & 1);
++	size_t end = std::min<size_t>(24 + (size_t)u32(4), data.size());
++	for (size_t at = 24; at + 6 <= end;) {
++		WORD size;
++		memcpy(&size, &data[at + 4], 2);
++		if (at + 6 + size > end)
++			break;
++		if (!data.compare(at, 4, "MAST") && size > 1) {
++			wchar_t name[MAX_PATH];
++			int n = MultiByteToWideChar(CP_ACP, 0, &data[at + 6], size, name, MAX_PATH - 1);
++			name[n > 0 ? n : 0] = 0;
++			plugin.masters.push_back(name);
++		}
++		at += 6 + size;
++	}
++	return true;
++}
++
++std::vector<Plugin> find_plugins(const wstring& data, const Game& game, std::vector<wstring>& own)
++{
++	std::vector<Plugin> plugins;
++	WIN32_FIND_DATAW found;
++	HANDLE find = FindFirstFileW((data + L"*.es?").c_str(), &found);
++	if (find == INVALID_HANDLE_VALUE)
++		return plugins;
++	do {
++		wstring name = found.cFileName, ext = name.size() > 4 ? name.substr(name.size() - 4) : L"";
++		bool esm = same(ext, L".esm"), esl = same(ext, L".esl");
++		// "._name" is a Mac's note about a file, not a plugin
++		if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || name[0] == L'.' || !(esm || esl || same(ext, L".esp")))
++			continue;
++		bool its = false;
++		for (size_t i = 0; i < game.ownCount; i++)
++			its = its || same(name, game.own[i]);
++		if (its) {
++			own.push_back(name);
++			continue;
++		}
++		Plugin plugin = { name, ((ULONGLONG)found.ftLastWriteTime.dwHighDateTime << 32) | found.ftLastWriteTime.dwLowDateTime,
++			esm || esl, 0 };
++		while (plugin.first < game.firstCount && !same(name, game.first[plugin.first]))
++			plugin.first++;
++		if (read_plugin(data + name, plugin))
++			plugins.push_back(plugin);
++		else
++			OOVR_LOGF("Mods: %s is no plugin, left out", utf8(name).c_str());
++	} while (FindNextFileW(find, &found));
++	FindClose(find);
++
++	std::sort(plugins.begin(), plugins.end(), [](const Plugin& a, const Plugin& b) {
++		if (a.first != b.first)
++			return a.first < b.first;
++		if (a.master != b.master)
++			return a.master;
++		if (a.time != b.time)
++			return a.time < b.time;
++		return lstrcmpiW(a.name.c_str(), b.name.c_str()) < 0;
++	});
++	return plugins;
++}
++
++// Lists a plugin after its masters. One whose master isn't there is left out: the game stops on it.
++bool place_plugin(std::vector<Plugin>& plugins, size_t i, const std::vector<wstring>& own, string& list)
++{
++	Plugin& plugin = plugins[i];
++	if (plugin.state)
++		return plugin.state != 3;
++	plugin.state = 1;
++	for (const wstring& master : plugin.masters) {
++		bool there = std::any_of(own.begin(), own.end(), [&](const wstring& name) { return same(name, master); });
++		for (size_t j = 0; !there && j < plugins.size(); j++)
++			there = same(plugins[j].name, master) && place_plugin(plugins, j, own, list);
++		if (!there) {
++			OOVR_LOGF("Mods: %s left out, it needs %s", utf8(plugin.name).c_str(), utf8(master).c_str());
++			plugin.state = 3;
++			return false;
++		}
++	}
++	plugin.state = 2;
++	list += "*" + utf8(plugin.name) + "\r\n";
++	return true;
++}
++
++wstring environment(const wchar_t* name)
++{
++	wchar_t value[MAX_PATH];
++	DWORD n = GetEnvironmentVariableW(name, value, MAX_PATH);
++	return n && n < MAX_PATH ? wstring(value, n) : wstring();
++}
++
++// Gives the game its plugins.txt; true when it has mods.
++bool put_plugin_list(const wstring& dir, const Game& game)
++{
++	wstring appData = environment(L"LOCALAPPDATA");
++	if (appData.empty())
++		return false;
++	appData += wstring(L"\\") + game.appData;
++	const wstring list = appData + L"\\plugins.txt", made = appData + L"\\plugins-ghostvr.txt";
++	string now, last, want;
++	const bool has = read_file(list, now, 1 << 20);
++
++	for (const wchar_t* own : { L"plugins.txt", L"Data\\plugins.txt" }) {
++		if (!read_file(dir + own, want, 1 << 20) || want.find_first_not_of(" \t\r\n") == string::npos)
++			continue;
++		CreateDirectoryW(appData.c_str(), nullptr);
++		if (want != now)
++			OOVR_LOGF("Mods: the player's own plugins.txt %s", write_file(list, want) ? "is used" : "couldn't be copied");
++		DeleteFileW(made.c_str());
++		return true;
++	}
++
++	std::vector<wstring> own;
++	std::vector<Plugin> plugins = find_plugins(dir + L"Data\\", game, own);
++	want.clear();
++	for (size_t i = 0; i < plugins.size(); i++)
++		place_plugin(plugins, i, own, want);
++	const bool ours = read_file(made, last, 1 << 20);
++	if (want.empty() && !ours)
++		return false;
++	// the same plugins as last time: the list stays as the game or the player left it. One that was there before us stays too.
++	if (has && (ours ? last == want : now.find('*') != string::npos))
++		return !want.empty();
++	CreateDirectoryW(appData.c_str(), nullptr);
++	if (write_file(list, want) && write_file(made, want))
++		OOVR_LOGF("Mods: plugins.txt lists %d of %d plugins in Data", (int)std::count(want.begin(), want.end(), '*'), (int)plugins.size());
++	else
++		OOVR_LOG("Mods: plugins.txt couldn't be written");
++	return !want.empty();
++}
++
++// Fallout 4 only uses loose files with these two set; a value the player set stays.
++void allow_loose_files(const wchar_t* ini)
++{
++	wstring path = environment(L"USERPROFILE");
++	if (path.empty())
++		return;
++	path += L"\\Documents\\My Games\\";
++	path += ini;
++	for (size_t at = path.find(L"\\Documents") + 1; (at = path.find(L'\\', at)) != wstring::npos; at++)
++		CreateDirectoryW(path.substr(0, at).c_str(), nullptr);
++	const wchar_t* const keys[][2] = { { L"bInvalidateOlderFiles", L"1" }, { L"sResourceDataDirsFinal", L"" } };
++	for (const auto& key : keys) {
++		wchar_t value[8];
++		GetPrivateProfileStringW(L"Archive", key[0], L"\x01", value, ARRAYSIZE(value), path.c_str());
++		if (value[0] == 1 && WritePrivateProfileStringW(L"Archive", key[0], key[1], path.c_str()))
++			OOVR_LOGF("Mods: %s set for loose files", utf8(key[0]).c_str());
++	}
++}
++
++// Loads <name>_steam_loader.dll when <name>_loader.exe is beside it: what the second does, without a second program.
++bool start_script_extender(const wstring& dir)
++{
++	const wstring tail = L"_steam_loader.dll";
++	WIN32_FIND_DATAW found;
++	HANDLE find = FindFirstFileW((dir + L"*" + tail).c_str(), &found);
++	bool started = false;
++	if (find == INVALID_HANDLE_VALUE)
++		return false;
++	do {
++		const wstring name = found.cFileName;
++		if (name[0] == L'.' || name.size() <= tail.size() || !is_file(dir + name.substr(0, name.size() - tail.size()) + L"_loader.exe"))
++			continue;
++		if (GetModuleHandleW(name.c_str()))
++			continue;
++		started = LoadLibraryW((dir + name).c_str()) != nullptr;
++		OOVR_LOGF("Mods: script extender %s %s (error %d)", utf8(name).c_str(), started ? "started" : "couldn't be loaded",
++		    started ? 0 : (int)GetLastError());
++	} while (!started && FindNextFileW(find, &found));
++	FindClose(find);
++	return started;
++}
++
++} // namespace
++
++// From DllMain, when the process attaches. The plugin list goes first: the extender's plugins may read it.
++void oc_script_extender_start()
++{
++	wchar_t exe[MAX_PATH];
++	DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
++	if (!n || n >= MAX_PATH)
++		return;
++	const wstring path(exe, n), dir = path.substr(0, path.rfind(L'\\') + 1), name = path.substr(dir.size());
++	for (const Game& game : GAMES) {
++		if (!same(name, game.exe))
++			continue;
++		const bool mods = put_plugin_list(dir, game);
++		if (game.customIni && (mods || is_file(dir + L"f4sevr_steam_loader.dll")))
++			allow_loose_files(game.customIni);
++	}
++	start_script_extender(dir);
++}
+diff --git a/OCOVR/windows.cpp b/OCOVR/windows.cpp
+index ca8ef0d..51c7e92 100644
+--- a/OCOVR/windows.cpp
++++ b/OCOVR/windows.cpp
+@@ -23,6 +23,7 @@ HMODULE openovr_module_id;
+ HMODULE chainedImplementation;
+ 
+ void oc_vpk_handles_install(); // vpk_handles.cpp
++void oc_script_extender_start(); // script_extender.cpp
+ 
+ BOOL APIENTRY DllMain(HMODULE hModule,
+     DWORD ul_reason_for_call,
+@@ -35,6 +36,7 @@ BOOL APIENTRY DllMain(HMODULE hModule,
+ 		DbgSetModule(hModule);
+ #endif
+ 		oc_vpk_handles_install();
++		oc_script_extender_start();
+ 	case DLL_THREAD_ATTACH:
+ 	case DLL_THREAD_DETACH:
+ 		break;

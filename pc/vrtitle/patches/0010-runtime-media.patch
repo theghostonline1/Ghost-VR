@@ -1,0 +1,102 @@
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 6321738..07563c5 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2395,6 +2395,89 @@ static int tile_reg_ensure(const char *prefix, const char *file, const char *key
+     return fclose(f) == 0 ? 1 : -1;
+ }
+ 
++/* The keys a runtime's own modules register, which the prefix doesn't have: prefixes are copied from a template that
++ * can be older than the runtime (kit028's was made before winegstreamer, so xWMA sound had no decoder: Fallout 4 VR
++ * 587 had no voices). updates holds Wine's own key blocks without times; a key the prefix has is left alone. Read and
++ * compared in one pass. How many were added, -1 when a file can't be read or written. */
++static int tile_reg_merge(const char *prefix, const char *file, const char *updates)
++{
++    enum { MAX_KEYS = 256, MAX_BYTES = 256 * 1024 };
++    static const char *key[MAX_KEYS];
++    static unsigned char have[MAX_KEYS];
++    char path[PATH_MAX], line[1024];
++    unsigned keys = 0;
++    int start = 1, added = 0;
++    size_t size = 0;
++    char *text;
++    FILE *f;
++
++    if (!(f = fopen(updates, "r"))) return errno == ENOENT ? 0 : -1;
++    if (!(text = malloc(MAX_BYTES + 1))) { fclose(f); return -1; }
++    size = fread(text, 1, MAX_BYTES, f);
++    fclose(f);
++    text[size] = 0;
++    memset(have, 0, sizeof(have));
++    for (const char *p = text; p && keys < MAX_KEYS; p = strstr(p, "\n[")) {
++        if (*p == '\n') p++;
++        if (*p != '[') break;
++        key[keys++] = p;
++    }
++    snprintf(path, sizeof(path), "%s/%s", prefix, file);
++    if (!keys || !(f = fopen(path, "r"))) { free(text); return keys ? -1 : 0; }
++    (void)setvbuf(f, NULL, _IOFBF, 64 * 1024);
++    while (fgets(line, sizeof(line), f)) {
++        const int header = start && line[0] == '[';
++
++        start = strchr(line, '\n') != NULL;
++        for (unsigned i = 0; header && i < keys; i++) {
++            const size_t length = strcspn(key[i], "\n");
++
++            if (!have[i] && !strncasecmp(line, key[i], length) && (line[length] == ' ' || line[length] == '\n')) have[i] = 1;
++        }
++    }
++    fclose(f);
++    for (unsigned i = 0; i < keys; i++) added += !have[i];
++    if (!added) { free(text); return 0; }
++    if (!(f = fopen(path, "a"))) { free(text); return -1; }
++    const long long now = (long long)time(NULL);
++    for (unsigned i = 0; i < keys; i++) {
++        const size_t length = strcspn(key[i], "\n");
++        const char *values = key[i] + length + (key[i][length] == '\n');
++        const char *end = strstr(key[i], "\n[");
++
++        if (have[i]) continue;
++        fprintf(f, "\n%.*s %lld\n#time=%llx\n%.*s\n", (int)length, key[i], now,
++                (unsigned long long)(now + 11644473600ll) * 10000000ull,
++                (int)(end && end > values ? (size_t)(end - values) : end ? 0 : strlen(values)), values);
++    }
++    free(text);
++    return fclose(f) == 0 ? added : -1;
++}
++
++/* winegstreamer in the prefix, when the runtime has it: Wine loads a module of its own only through its file in
++ * system32 or syswow64, and a prefix gets those from its template alone. Its registration goes with it, so whatever
++ * asks for a decoder by its class finds it too. */
++static void tile_media(const char *prefix)
++{
++    static const char *const places[][2] = { { "x86_64-windows", "system32" }, { "i386-windows", "syswow64" } };
++    char src[PATH_MAX], dst[PATH_MAX];
++    struct stat st;
++    int copied = 0, has = 0, keys = 0;
++
++    for (unsigned i = 0; i < 2; i++) {
++        snprintf(src, sizeof(src), "%s/win/wine/lib/wine/%s/winegstreamer.dll", tile_kit, places[i][0]);
++        snprintf(dst, sizeof(dst), "%s/drive_c/windows/%s/winegstreamer.dll", prefix, places[i][1]);
++        if (stat(src, &st) != 0) continue;
++        const int n = tile_copy_file(src, dst, 1);
++        if (n < 0) copied = -1; else { has = 1; if (copied >= 0) copied += n; }
++    }
++    if (has) {
++        snprintf(src, sizeof(src), "%s/pcvr/prefix-registry/winegstreamer.reg", tile_kit);
++        keys = tile_reg_merge(prefix, "system.reg", src);
++    }
++    PS5LOG_LOG("PW_WINE64 tile media: winegstreamer=%d copied=%d keys=%d", has, copied, keys);
++}
++
+ /* What every game's prefix needs whatever kit made it:
+  * - Wine's own media sources (mfsrcsnk, on winedmo.dll, which Ghost VR builds with FFmpeg) instead of
+  *   GStreamer, which the console doesn't have: with the default, every Media Foundation movie went to
+@@ -2596,6 +2679,7 @@ static void tile_setup(void)
+     snprintf(src, sizeof(src), "%s/pcvr/prefix-update", tile_kit);
+     if (stat(src, &st) == 0 && tile_copy_tree(src, dst, 0, &prefix_copied, NULL) != 0) status = -1;
+     tile_registry(dst);
++    tile_media(dst);
+     if (tile_uevr_profile(dir, dst, &prefix_copied) != 0) status = -1;
+     snprintf(src, sizeof(src), "%s/pcvr/ps5xr.ini", tile_kit);
+     if (tile_copy_file(src, PW_WINE64_ROOT_DATA "/ps5xr.ini", 1) < 0) status = -1;

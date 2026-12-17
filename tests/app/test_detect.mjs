@@ -4,7 +4,7 @@
 import {readdirSync, statSync} from 'node:fs';
 import {join, dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {chooseSteamDir, detectGame, questObbs, scanSummary} from '../../app/ghost-vr/src/data/detect.js';
+import {chooseSteamDir, detectGame, extendedGame, questObbs, scanSummary} from '../../app/ghost-vr/src/data/detect.js';
 
 const samples = join(dirname(fileURLToPath(import.meta.url)), 'samples');
 const list = path => readdirSync(path).map(name => {
@@ -242,6 +242,15 @@ for (const [label, hint, spec, exe, obbs] of QUEST) {
   if (!ok) failed += 1;
   console.log(`${ok ? 'ok  ' : 'FAIL'} Unreal paks without an Engine folder: UEVR (${found.method} ${found.exe})`);
 }
-const total = CASES.length + REPORTS.length + 8 + QUEST.length;
+// A script extender beside the game (Skyrim VR 430): its loader is never the game, and a picked one stands for the game
+{
+  const found = await detectGame('', tree({'SkyrimVR.exe': 40000000, 'sksevr_loader.exe': 90000000, 'sksevr_steam_loader.dll': 1, 'openvr_api.dll': 1}), null);
+  const ok = found.method === 'openvr' && found.exe === 'SkyrimVR.exe' && extendedGame('sksevr_loader.exe') === 'SkyrimVR.exe'
+    && extendedGame('Fallout 4 VR/F4SEVR_loader.exe') === 'Fallout 4 VR/Fallout4VR.exe' && extendedGame('Game_loader.exe') === null
+    && extendedGame('SkyrimVR.exe') === null && extendedGame(null) === null;
+  if (!ok) failed += 1;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} a script extender's loader stands for its game (${found.exe})`);
+}
+const total = CASES.length + REPORTS.length + 9 + QUEST.length;
 console.log(failed ? `${failed} of ${total} failed` : `${total} cases passed`);
 process.exit(failed ? 1 : 0);

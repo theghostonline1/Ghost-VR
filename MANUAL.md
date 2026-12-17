@@ -204,6 +204,23 @@ downloads that build into the game's folder over the one you have, and your save
 Half-Life: Alyx is the one that needs it right now: its newest Steam build stops at its first loading screen on
 the PS5, and **previous_release** runs.
 
+### Mods for Skyrim VR and Fallout 4 VR
+
+Copy the mods into the game's folder on the console, the same way they sit on a PC:
+
+1. **SKSEVR** (Skyrim VR) or **F4SEVR** (Fallout 4 VR): its loader and DLL files go next to the game's program, its
+   scripts into `Data`. Keep `sksevr_loader.exe` or `f4sevr_loader.exe` there too.
+2. **The mods** go into the `Data` folder.
+3. Start the game from its tile as usual. Don't pick the loader as the program: Ghost VR starts the script extender
+   inside the game.
+
+A game only uses the plugins (.esm, .esp) on its list, which a mod manager writes on a PC. Ghost VR makes that list
+from what's in `Data`. If you want your own order, copy `plugins.txt` from your PC
+(`AppData\Local\Skyrim VR` or `AppData\Local\Fallout4VR`) next to the game's program and the game gets that one.
+A plugin whose master file is missing is left out, because the game stops on it.
+
+To play without the script extender, take its loader .exe out of the folder.
+
 ### Hand angle
 
 The page of a PC game has **Hand angle**. Ghost VR turns the Sense controllers into the hands and pointers a PC game
