@@ -109,7 +109,7 @@ export const Backdrop = memo(function Backdrop() {
       {hero && bright ? <><Art uri={hero} /><Image source={veil} style={FULL} /></> : null}
       {game ? (
         <>
-          <Image source={near} style={{...FULL, tintColor: type.color, opacity: hero && bright ? 0.75 : 1}} />
+          <Image source={near} style={{...FULL, tintColor: type.color, opacity: (hero && bright ? 0.75 : 1) * (type.color === '#ffffff' ? 0.5 : 1)}} />
           {hero && bright ? null : <Image source={far} style={{...FULL, tintColor: color || type.color}} />}
         </>
       ) : <Image source={coat} style={FULL} />}

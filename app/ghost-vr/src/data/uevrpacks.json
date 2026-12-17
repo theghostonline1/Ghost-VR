@@ -1381,7 +1381,7 @@
 "tag": "v0.2.0"
 },
 "rev": "first-person-1",
-"says": "You fly from the cockpit with the flight HUD on screen. A click of the right stick goes to first person, then third person."
+"says": "You fly from the cockpit. Click the right stick for first and third person."
 },
 "steam:506900": {
 "archive": "Downward.zip"

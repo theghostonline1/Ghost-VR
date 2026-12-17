@@ -223,10 +223,12 @@ export function Toast({toast}) {
 }
 
 const SHADE = {
+  list: {type: 'linear', angle: 90, stops: [{color: '#070a15d9', offset: 0}, {color: '#070a15cc', offset: 0.2}, {color: '#070a1500', offset: 0.32}]},
   page: {type: 'linear', angle: 90, stops: [{color: '#070a15b8', offset: 0}, {color: '#070a158c', offset: 0.55}, {color: '#070a151f', offset: 1}]},
   centre: {type: 'linear', angle: 180, stops: [{color: '#070a158c'}, {color: '#070a15d9'}, {color: '#070a158c'}]},
 };
-/** The dark behind a page (heavier on the left, where its words are) or something in the middle of the screen. */
+/** The dark behind a page (heavier on the left, where its words are), a list down the left side, or something in the
+ * middle of the screen. */
 export function Shade({kind = 'page'}) {
   return <View pointerEvents="none" className="absolute inset-0" style={{backgroundGradient: SHADE[kind]}} />;
 }

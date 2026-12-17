@@ -193,7 +193,8 @@ def display(px_size, weight):
 def wordmark(cap, s=6):
     """GHOST in a light weight and VR in a heavy one, `cap` render px tall: white masks, cropped to their ink, with
     where VR starts. A second VR mask fades out to the right, so two tints over each other make a gradient."""
-    size = round(cap * s / 0.70)
+    _, high, _, low = display(1000, 800).getbbox("H", anchor="ls")
+    size = round(cap * s * 1000 / (low - high))
     light, heavy = display(size, 400), display(size, 800)
     track = 0.045 * size
     probe = ImageDraw.Draw(Image.new("L", (1, 1)))
@@ -206,12 +207,14 @@ def wordmark(cap, s=6):
             d.text((x, size * 1.4), ch, font=f, fill=255, anchor="ls")
             x += probe.textlength(ch, font=f) + track
         return m
-    top, bottom = round(size * 1.4 - cap * s - s), round(size * 1.4 + s)
     ghost, vr = (word(t, f) for t, f in (("GHOST", light), ("VR", heavy)))
+    # the round letters reach past the H above and below: both words are cut where the tallest ink ends, with a pixel to spare
+    inks = [m.getbbox() for m in (ghost, vr)]
+    top, bottom = min(b[1] for b in inks) - s, max(b[3] for b in inks) + s
     out = {}
     for name, m in (("ghost", ghost), ("vr", vr)):
         l, _, r, _ = m.getbbox()
-        m = m.crop((l, top, r, bottom))
+        m = m.crop((l - s, top, r + s, bottom))
         out[name] = m.resize((math.ceil(m.width / s), math.ceil(m.height / s)), Image.Resampling.BOX)
     a = np.asarray(out["vr"], np.float32)
     out["fade"] = Image.fromarray((a * np.linspace(1, 0, a.shape[1])[None, :] + 0.5).astype(np.uint8))

@@ -8,7 +8,7 @@
 // one place, so a search can be narrowed to a list; this was the Search tab). The touchpad opens it.
 import {memo, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {View, Text, FocusScope, ScrollView, VirtualList} from '@ps5-react/core';
-import {COLOR, Icon, px} from '../ui/kit.jsx';
+import {COLOR, Icon, Shade, px} from '../ui/kit.jsx';
 import {SearchStrip, STRIP_H} from '../ui/searchstrip.jsx';
 import {GameCard} from '../ui/card.jsx';
 import {ambient, lightFor} from '../ui/backdrop.jsx';
@@ -81,8 +81,8 @@ const SideItem = memo(function SideItem({item, count, selected, onPick}) {
         : selected ? 'flex-row items-center h-[40px] px-[14px] gap-[10px] rounded-xl bg-raised/80 border-2 border-transparent'
           : 'flex-row items-center h-[40px] px-[14px] gap-[10px] rounded-xl border-2 border-transparent'}>
       <View className="w-[4px] h-[18px] rounded-full" style={{backgroundColor: item.color || '#5f7dff', opacity: selected || focused ? 1 : 0.5}} />
-      <Text numberOfLines={1} className={selected || focused ? 'flex-1 font-semi text-[15px] text-snow' : 'flex-1 font-semi text-[15px] text-muted'}>{item.label}</Text>
-      <Text className="font-semi text-[13px] text-muted">{String(count)}</Text>
+      <Text numberOfLines={1} className={selected || focused ? 'flex-1 font-semi text-[15px] text-snow' : 'flex-1 font-semi text-[15px] text-soft'}>{item.label}</Text>
+      <Text className="font-semi text-[13px] text-soft">{String(count)}</Text>
     </View>
   );
 });
@@ -159,6 +159,7 @@ export function LibraryScreen({hide, covered}) {
     <FocusScope restoreFocus focusKey="screen-library" inert={covered} onAction={onAction}
       onBack={() => { focusKey('tab:library'); return true; }}>
       <View className={hide ? 'hidden' : 'absolute inset-0'}>
+        <Shade kind="list" />
         <View className="absolute w-[230px] gap-[2px]" style={{left: px(LEFT), top: px(TOP)}}>
           <FocusScope focusKey="library-side" restoreFocus>
             {LISTS.map((item, index) => (

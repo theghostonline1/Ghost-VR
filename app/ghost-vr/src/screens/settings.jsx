@@ -127,7 +127,7 @@ const RailItem = memo(function RailItem({item, selected, onPick, entry}) {
           : 'flex-row items-center h-[48px] px-[14px] gap-[12px] rounded-xl border-2 border-transparent'}>
       <View className="w-[4px] h-[20px] rounded-full" style={{backgroundColor: color, opacity: selected || focused ? 1 : 0.45}} />
       <Icon name={item.icon} size={18} color={selected || focused ? COLOR.snow : COLOR.muted} />
-      <Text numberOfLines={1} className={selected || focused ? 'flex-1 font-semi text-[16px] text-snow' : 'flex-1 font-semi text-[16px] text-muted'}>{item.label}</Text>
+      <Text numberOfLines={1} className={selected || focused ? 'flex-1 font-semi text-[16px] text-snow' : 'flex-1 font-semi text-[16px] text-soft'}>{item.label}</Text>
     </View>
   );
 });
@@ -328,6 +328,7 @@ export function SettingsScreen({hide, covered}) {
   return (
     <FocusScope restoreFocus focusKey="screen-settings" inert={covered} onBack={() => { focusKey('tab:settings'); return true; }}>
       <View className={hide ? 'hidden' : 'absolute inset-0'}>
+        <Shade kind="list" />
         <View className="absolute gap-[4px]" style={{left: px(LEFT), top: px(TOP), width: px(RAIL_W)}}>
           <FocusScope focusKey="settings-rail" restoreFocus>
             {SECTIONS.map((item, index) => (
