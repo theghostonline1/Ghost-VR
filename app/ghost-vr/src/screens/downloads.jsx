@@ -7,13 +7,14 @@ import {memo, useCallback, useRef, useState, useSyncExternalStore} from 'react';
 import {View, Text, FocusScope} from '@ps5-react/core';
 import {COLOR, Icon, ProgressRing, px, size} from '../ui/kit.jsx';
 import {TypeBadge} from '../ui/badges.jsx';
+import {WAIT} from '../ui/jobpanel.jsx';
 import {useNav} from '../ui/nav.jsx';
 import {focusKey} from '../ui/focus.jsx';
 import {gameByKey} from '../catalog/index.js';
 import {typeOf} from '../theme.js';
 import {STEP_LABEL, cancel, clearFinished, getJobs, subscribeJobs} from '../data/jobs.js';
 
-const SOURCE = {steam: 'Steam', link: 'Link', folder: 'Folder', vr: 'VR build'};
+const SOURCE = {steam: 'Steam', link: 'Link', folder: 'Folder', vr: 'VR build', nexusmod: 'Nexus Mods', 'nexusmod-remove': 'Nexus Mods'};
 
 function remaining(job) {
   if (job.state !== 'running' || job.steps[job.step] !== 'download' || !job.total || !job.bytes || !job.startedAt) return '';
@@ -29,9 +30,10 @@ const JobRow = memo(function JobRow({job, index, width, nextFocusLeft, onOpen, o
   const type = typeOf(game);
   const whole = job.state === 'done' ? 1 : (job.step + job.progress) / job.steps.length;
   const step = job.steps[job.step];
-  const line = job.state === 'done' ? (job.source === 'remove' ? 'Removed' : 'Ready on the Home screen')
+  const line = job.state === 'done' ? (job.source === 'remove' || job.source.endsWith('-remove') ? 'Removed' : job.source === 'nexusmod' ? 'In the game from its next start' : 'Ready on the Home screen')
     : job.state === 'failed' ? job.error
       : job.state === 'queued' ? 'Waiting for the one before it'
+        : job.wait ? WAIT[job.wait]
         : [STEP_LABEL[step], job.total && step === 'download' ? `${size(job.bytes)} of ${size(job.total)}` : '', remaining(job)]
           .filter(Boolean).join('  ·  ');
   return (

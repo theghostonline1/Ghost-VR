@@ -1625,12 +1625,9 @@ static size_t meta_narrow(const unsigned char *at, size_t avail, int wide, unsig
 
 enum { META_NONE = 0, META_FOUND, META_OTHER_TOKEN, META_NO_BLOB };
 
-/* The callback in text[0..n) (which starts at its scheme), read back to a plain address in out. Returns
- * META_FOUND when it is this sign-in's (token=<token> and a non-empty blob=), else why not. */
-static int meta_decode(const unsigned char *text, size_t n, const char *token, char *out) {
+/* The address in text[0..n) (which starts at its scheme), read back to a plain one in out. */
+static void link_decode(const unsigned char *text, size_t n, int percent, char *out) {
   size_t o = 0, i = 0;
-  // Percent-encoded inside another address: decode it all, and an unencoded & ends it.
-  const int percent = n > 9 && (meta_ieq(text, "oculus%3a", 9) || (n > 16 && meta_ieq(text, "oculus-client%3a", 16)));
   while (i < n && o < META_URL_MAX - 1) {
     unsigned char c = text[i];
     if (percent) {
@@ -1673,6 +1670,12 @@ static int meta_decode(const unsigned char *text, size_t n, const char *token, c
     i++;
   }
   out[o] = 0;
+}
+
+/* Meta's callback: META_FOUND when it is this sign-in's (token=<token> and a non-empty blob=), else why not. */
+static int meta_decode(const unsigned char *text, size_t n, const char *token, char *out) {
+  // Percent-encoded inside another address: decode it all, and an unencoded & ends it.
+  link_decode(text, n, n > 9 && (meta_ieq(text, "oculus%3a", 9) || (n > 16 && meta_ieq(text, "oculus-client%3a", 16))), out);
   const char *query = strchr(out, '?');
   if (!query) return META_NONE;
   int token_seen = 0, token_ok = 0, blob_ok = 0;
@@ -1702,24 +1705,54 @@ static const char *const meta_needles[] = {
 
 static int meta_debug;
 
-/* Looks through bytes[0..length) for this sign-in's callback; *found_at gets its offset. */
+/* Nexus Mods' download link, the other address only a PC app can open (do_nxm): what the file's own "Mod manager download"
+ * button sends the browser to, nxm://<game>/mods/<mod>/files/<file>?key=<key>&expires=<time>&user_id=<id>. `want` is the
+ * part before the ?, and the link has to be good for a while yet: the page's older links stay in the browser's memory. */
+static const char *const nxm_needles[] = {"nxm://", "nxm:\\/\\/", "nxm%3a%2f%2f"};
+static long long nxm_after;
+
+static int nxm_decode(const unsigned char *text, size_t n, const char *want, char *out) {
+  link_decode(text, n, n > 6 && meta_ieq(text, "nxm%3a", 6), out);
+  char *query = strchr(out, '?');
+  if (!query) return META_NONE;
+  const size_t path = (size_t)(query - out);
+  if (path != strlen(want) || !meta_ieq((const unsigned char *)out, want, path)) return META_OTHER_TOKEN;
+  int key_ok = 0;
+  long long expires = 0;
+  for (const char *p = query + 1; *p;) {
+    const char *end = strchr(p, '&');
+    const size_t len = end ? (size_t)(end - p) : strlen(p);
+    if (len > 4 && !strncmp(p, "key=", 4)) key_ok = 1;
+    if (len > 8 && !strncmp(p, "expires=", 8)) expires = atoll(p + 8);
+    if (!end) break;
+    p = end + 1;
+  }
+  return key_ok && expires > nxm_after ? META_FOUND : META_NO_BLOB;
+}
+
+/* Which address the scan looks for: Meta's callback, or Nexus's download link. */
+static int link_nxm;
+
+/* Looks through bytes[0..length) for this sign-in's callback (or this file's link); *found_at gets its offset. */
 static int meta_scan(const unsigned char *bytes, size_t length, const char *token, char *url, struct meta_seen *seen,
                      size_t *found_at) {
   static unsigned char text[META_URL_MAX];
   for (size_t i = 0; i < length; i++) {
     const unsigned char c = bytes[i];
-    if (c != 'o' && c != 'O') continue;
+    if (link_nxm ? c != 'n' && c != 'N' : c != 'o' && c != 'O') continue;
     for (int wide = 0; wide < 2; wide++) {
       const size_t got = meta_narrow(bytes + i, length - i, wide, text, 24);
       int match = 0;
-      for (size_t k = 0; k < sizeof meta_needles / sizeof meta_needles[0] && !match; k++) {
-        const size_t len = strlen(meta_needles[k]);
-        if (got >= len && meta_ieq(text, meta_needles[k], len)) match = 1;
+      const char *const *needles = link_nxm ? nxm_needles : meta_needles;
+      const size_t count = link_nxm ? sizeof nxm_needles / sizeof nxm_needles[0] : sizeof meta_needles / sizeof meta_needles[0];
+      for (size_t k = 0; k < count && !match; k++) {
+        const size_t len = strlen(needles[k]);
+        if (got >= len && meta_ieq(text, needles[k], len)) match = 1;
       }
       if (!match) continue;
       seen->hits++;
       const size_t n = meta_narrow(bytes + i, length - i, wide, text, META_URL_MAX - 1);
-      const int verdict = meta_decode(text, n, token, url);
+      const int verdict = link_nxm ? nxm_decode(text, n, token, url) : meta_decode(text, n, token, url);
       if (verdict == META_FOUND) {
         *found_at = i;
         return 1;
@@ -1735,6 +1768,18 @@ static int meta_scan(const unsigned char *bytes, size_t length, const char *toke
 static int meta_token_ok(const char *token) {
   if (strlen(token) != 16) return 0;
   for (const char *c = token; *c; c++) if (!((*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'f'))) return 0;
+  return 1;
+}
+
+/* nxm: want=<the link up to its ?>, after=<now, in seconds>. Only what a Nexus address holds. */
+static int link_wanted(const char **token) {
+  link_nxm = *arg("want") != 0;
+  if (!link_nxm) { *token = arg("token"); return meta_token_ok(*token); }
+  *token = arg("want");
+  nxm_after = atoll(arg("after"));
+  if (strncmp(*token, "nxm://", 6) || strlen(*token) > 200) return 0;
+  for (const char *c = *token + 6; *c; c++)
+    if (!((*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'z') || *c == '/' || *c == '-' || *c == '_')) return 0;
   return 1;
 }
 
@@ -1805,8 +1850,8 @@ static int meta_browsers(pid_t *pids, char names[][20], int max) {
 }
 
 static int do_meta(void) {
-  const char *token = arg("token");
-  if (!meta_token_ok(token)) return fail("meta: bad token");
+  const char *token;
+  if (!link_wanted(&token)) return fail("meta: bad token");
   long seconds = atol(arg("seconds"));
   if (seconds < 1 || seconds > 900) seconds = 600;
   meta_debug = atoi(arg("debug"));
@@ -1876,6 +1921,9 @@ static int do_meta(void) {
     if (passes == 1) say("scan %llu MiB in %d processes", scanned >> 20, count);
     usleep(300000);
   }
+  if (link_nxm)
+    return fail("nxm: no download link reached the browser in %ld s (%llu passes, %llu MiB read; browser %s; links %llu, other files' %llu, "
+                "out of date %llu)", seconds, passes, scanned >> 20, most ? seen_names : "not found", seen.hits, seen.other_token, seen.no_blob);
   return fail("meta: no sign-in reached the browser in %ld s (%llu passes, %llu MiB read; browser %s; oculus addresses %llu, "
               "another sign-in's %llu, without a blob %llu)", seconds, passes, scanned >> 20,
               most ? seen_names : "not found", seen.hits, seen.other_token, seen.no_blob);
@@ -1883,8 +1931,8 @@ static int do_meta(void) {
 #else
 /* The Mac: scans a file instead (file=<path>), which is how tests/engine/test_meta_scan.sh checks every form. */
 static int do_meta(void) {
-  const char *token = arg("token");
-  if (!meta_token_ok(token)) return fail("meta: bad token");
+  const char *token;
+  if (!link_wanted(&token)) return fail("meta: bad token");
   if (!*arg("file")) return fail("meta: needs the console");
   FILE *f = fopen(arg("file"), "rb");
   if (!f) return fail("meta: %s: %s", arg("file"), strerror(errno));
@@ -1895,10 +1943,49 @@ static int do_meta(void) {
   struct meta_seen seen = {0, 0, 0};
   size_t found_at = 0;
   if (meta_scan(bytes, length, token, url, &seen, &found_at)) return meta_answer(url);
+  if (link_nxm) return fail("nxm: links %llu, other files' %llu, out of date %llu", seen.hits, seen.other_token, seen.no_blob);
   return fail("meta: oculus addresses %llu, another sign-in's %llu, without a blob %llu", seen.hits, seen.other_token,
               seen.no_blob);
 }
 #endif
+
+// --- words: which of some words a file holds ------------------------------------------------------------
+/* A Unity mod's loader (data/nexuslayout.js): a .NET library names the libraries it needs as plain text in its metadata, so
+ * "BepInEx" or "MelonLoader" in it says which one loads it. path=<file> words=<a|b|c> -> ok {"words":["a"]}. Whole words only:
+ * the byte on either side isn't a letter or digit. Files over 64 MB aren't a mod's own library. */
+static int word_char(int c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+
+static int do_words(void) {
+  const char *path = arg("path");
+  FILE *f = fopen(path, "rb");
+  if (!f) return fail("words: %s: %s", path, strerror(errno));
+  struct stat st;
+  if (fstat(fileno(f), &st) || st.st_size <= 0 || st.st_size > (64 << 20)) { fclose(f); say("ok {\"words\":[]}"); return 0; }
+  const size_t size = (size_t)st.st_size;
+  unsigned char *bytes = malloc(size);
+  const size_t got = bytes ? fread(bytes, 1, size, f) : 0;
+  fclose(f);
+  if (got != size) { free(bytes); return fail("words: %s can't be read", path); }
+  char list[256], found[512] = "";
+  snprintf(list, sizeof list, "%s", arg("words"));
+  for (char *rest = NULL, *word = strtok_r(list, "|", &rest); word; word = strtok_r(NULL, "|", &rest)) {
+    const size_t len = strlen(word);
+    int plain = len > 0 && len < 64;
+    for (const char *c = word; *c; c++) if (!word_char(*c) && *c != '.' && *c != '_') plain = 0;
+    if (!plain) continue;
+    for (size_t at = 0; at + len <= size; at++) {
+      const unsigned char *hit = memchr(bytes + at, word[0], size - at - len + 1);
+      if (!hit) break;
+      at = (size_t)(hit - bytes);
+      if (memcmp(hit, word, len) || (at && word_char(hit[-1])) || (at + len < size && word_char(hit[len]))) continue;
+      snprintf(found + strlen(found), sizeof found - strlen(found), "%s\"%s\"", found[0] ? "," : "", word);
+      break;
+    }
+  }
+  free(bytes);
+  say("ok {\"words\":[%s]}", found);
+  return 0;
+}
 
 // --- shortcuts ----------------------------------------------------------------------------------
 // A Windows shortcut (.lnk, [MS-SHLLINK]) in a game's folder, made on a PC to start the game with arguments (-vr,
@@ -1999,7 +2086,7 @@ int main(void) {
   static const struct { const char *name; int (*run)(void); } verbs[] = {
     {"art", do_art}, {"copy", do_copy}, {"allow", do_allow}, {"remove", do_remove}, {"rmtree", do_rmtree}, {"launch", do_launch},
     {"api", do_api}, {"exports", do_exports}, {"clips", do_clips}, {"shots", do_shots}, {"shot", do_shot}, {"crashes", do_crashes}, {"titles", do_titles},
-    {"apk", do_apk}, {"meta", do_meta}, {"unbind", do_unbind}, {"lnk", do_lnk},
+    {"apk", do_apk}, {"meta", do_meta}, {"nxm", do_meta}, {"words", do_words}, {"unbind", do_unbind}, {"lnk", do_lnk},
     {"modinfo", do_modinfo}, {"modput", do_modput}, {"modout", do_modout},
   };
   for (size_t i = 0; i < sizeof verbs / sizeof verbs[0]; i++)

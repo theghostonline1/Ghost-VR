@@ -19,6 +19,9 @@ and marked as working from the console.
   REFramework.
 - **Community mods:** the Mods tab has them all, with their makers' names and links, and installs, updates
   and removes them. [Add yours](https://theghostonline.dev/manual/ghost-vr/make-mods.html).
+- **Mods from Nexus Mods:** VR mods for 118 PC games, straight from Nexus Mods with your own account.
+  Ghost VR puts each one in with the loader it needs (BepInEx, MelonLoader, UE4SS or Unity Mod Manager)
+  and takes it out again. [How it works](https://theghostonline.dev/manual/ghost-vr/nexus-mods.html).
 - **PS5 games with a mod:** Grand Theft Auto VI, with thenayr's [VIVR](https://github.com/thenayr/vivr).
   The mod's page gets VIVR's newest release, sets it up in Payload Manager and keeps it up to date. VIVR
   needs firmware 13.60 and the game's PPSA38500 copy. Mods that change a PS5 game's own files go over
@@ -154,6 +157,9 @@ contributors (GPL-3.0): its connection and session code runs on the PS5, Ghost V
 headset app with the patches in `remote/patches/wivrn/`, and Stream from PC is that same headset app
 built for the PS5 with the patches in `remote/patches/wivrn-client/`. Its video decoder follows
 [EVO Player](https://github.com/sainsaji/EVO-PLAYER-PS5) by sainsaji (GPL-3.0).
+
+Mods from Nexus Mods come through [Nexus Mods](https://www.nexusmods.com)' own API. Each mod is its maker's:
+Ghost VR downloads it on your console with your own account and never hosts it.
 
 GTA VI's VR mode is [VIVR](https://github.com/thenayr/vivr) by thenayr (GPL-3.0). Ghost VR downloads it
 from VIVR's own releases on your console and never includes it.

@@ -384,6 +384,61 @@ files are never changed. **Remove** takes out what the mod put in and nothing el
 - **The game got an update?** Take the mod out, or update it when its maker has a version for the new one. The mod's page tells you.
 
 
+## Nexus Mods
+
+Ghost VR puts mods from Nexus Mods in your PC games: weapons, maps, fixes and VR improvements. You sign in with your
+own Nexus Mods account, free or Premium. Ghost VR downloads each mod on the console and puts it in the game. No PC.
+
+You find them in three places:
+
+- **The Mods tab**, in the row **Nexus Mods for your games**. **See all** lists every game Ghost VR does this for.
+- **A game's page**, in the row **VR mods on Nexus Mods**.
+- **Settings > PC games > Games with Nexus mods.**
+
+The list has 118 games. For a game made for VR it shows all of its mods. For a flat game you play in VR (UEVR or
+REFramework) it shows the mods made for VR. Haptics mods (bHaptics, OWO and the like) aren't listed: their vests and
+guns don't work on a PS5.
+
+### Signing in
+
+You sign in with your own **Personal API Key** from Nexus Mods. Your phone sends it to the PS5, so you never type it.
+
+1. **Open the sign-in.** Settings > PC games > **Sign in to Nexus Mods**. A mod's page has the same button.
+2. **Scan the code** with your phone. The phone must be on the same Wi-Fi as the PS5.
+3. **Tap Open my API keys page** on the page that opens. Sign in to Nexus Mods there if it asks.
+4. **Copy your Personal API Key** at the bottom of that page, paste it on Ghost VR's page and tap **Send to my PS5**.
+
+The phone says **Signed in** and the PS5 shows who you're signed in as. If the key was cut short, both say so: copy
+it again and send it again.
+
+The key goes straight from your phone to your PS5 over your home network, and stays on the PS5. Ghost VR never sees
+your password. To sign out, press the same row in Settings.
+
+> **No phone?.** Put the key in a text file at `/data/ghostvr/nexus/key.txt` (FTP works), then press **Use key.txt** in the sign-in. Ghost VR deletes the file once it has signed in.
+
+### Installing a mod
+
+Open a mod and press **Install**. With Premium the download starts at once. With a free account the file's page opens
+in the console's browser: press **Slow download** there, then come back with the PS button. Ghost VR takes it from
+there.
+
+Before you download, the mod's page says what will happen when Nexus Mods lists the files: how many go in the game,
+and which loader comes with them. Ghost VR also:
+
+- **Brings the loader a mod needs**: BepInEx, MelonLoader, UE4SS or Unity Mod Manager, from its makers' own release.
+  The loader goes when the last mod that needs it goes.
+- **Asks you to pick** when a mod holds several versions, or has an installer with choices (FOMOD).
+- **Keeps the game's own files.** A mod that replaces one sets the original aside. **Remove** puts it back.
+- **Writes the plugin list** for Skyrim VR and Fallout 4 VR, so the game loads the mod's plugins.
+- **Shows Update** when the mod has a newer file. The older one comes out first.
+- **Keeps your mods through a game update.** Ghost VR sets them aside while Steam updates the game, then puts them back.
+
+A mod that can't go in says why on its page. Cheat Engine tables, mods for the old QModManager and mods for
+32-bit games are some of them.
+
+> **Problems with a mod.** A mod is its maker's. If it doesn't work in the game, ask on its Nexus Mods page (**Its page** shows the address as a code for your phone). If Ghost VR doesn't install it right, press **Report a problem** on the game's page.
+
+
 ## Quest games
 
 Ghost VR can run Meta Quest games. A Quest game is an Android app, so Ghost VR runs it in

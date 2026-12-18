@@ -870,6 +870,49 @@ export function setCustomArgs(title, text) {
   return true;
 }
 
+/** What the Nexus mods in a game need from its tile (nexusmods.js): DLL overrides for their loaders, and settings the shell writes
+ * before a start. Kept in both records, so a reinstall makes its new tile with them too (entry.js). */
+export function setAddons(title, overrides, settings) {
+  const home = `${GAMES}/${title}`;
+  const record = readJson(`${home}/game.json`);
+  if (!record) return false;
+  const parts = text => String(text || '').split(';').map(one => one.trim()).filter(Boolean);
+  const wasOver = parts(record.addon_overrides), wasSet = record.addon_settings || [];
+  const next = {...record, addon_overrides: overrides.join(';') || undefined, addon_settings: settings.length ? settings : undefined};
+  FileSystem.writeFile(`${home}/game.json`, `${JSON.stringify(next)}\n`, {sync: true});
+  const beside = record.dir ? `${record.dir}/ghostvr.json` : null;
+  if (beside && FileSystem.exists(beside)) {
+    const {tile, ...rest} = next;
+    FileSystem.writeFile(beside, `${JSON.stringify({...rest, tile: tile || title}, null, 2)}\n`, {sync: true});
+  }
+  for (const path of [`${home}/entry.ini`, `${HOMEBREW}/${title}/entry.ini`]) {
+    const ini = textOf(path);
+    if (!ini) continue;
+    let text = ini.replace(/^overrides[ \t]*=[ \t]*(.*)$/m, (line, value) => {
+      const base = parts(value);
+      for (const one of wasOver) if (base.lastIndexOf(one) >= 0) base.splice(base.lastIndexOf(one), 1);
+      return `overrides = ${[...base, ...overrides].join(';')}`;
+    });
+    const lines = text.split('\n').filter(line => !wasSet.includes(line.trim()) || settings.includes(line.trim()));
+    const missing = settings.filter(one => !lines.some(line => line.trim() === one));
+    const at = lines.findIndex(line => line.trim() === '[settings]');
+    if (missing.length && at >= 0) lines.splice(at + 1, 0, ...missing);
+    else if (missing.length) lines.push(...(lines.at(-1) ? [''] : []), '[settings]', ...missing, '');
+    text = lines.join('\n');
+    if (text !== ini) FileSystem.writeFile(path, text, {sync: true});
+  }
+  return true;
+}
+
+/** Windows's own folders for a tile's game, in its prefix: AppData/LocalLow, AppData/Local, Documents. Null before its first start,
+ * which makes the prefix. */
+export function windowsDir(title, name) {
+  const text = textOf(`${GAMES}/${title}/entry.ini`);
+  const profile = /^profile[ \t]*=[ \t]*(.*)$/m.exec(text)?.[1]?.trim() || title.toLowerCase();
+  const user = `${PREFIXES}/${profile}/drive_c/users/prospero`;
+  return FileSystem.exists(user) ? `${user}/${{locallow: 'AppData/LocalLow', local: 'AppData/Local', documents: 'Documents'}[name]}` : null;
+}
+
 /** Steam's VR entry arguments (the catalog's `l`) on a tile made without them: before 0.9.10 a folder of
  * the player's own got none without a Steam sign-in (Paper Beast, report 80, needs -store steam). Only a
  * tile with an empty args line that starts the same program. Then Unity's VR switch for a game that

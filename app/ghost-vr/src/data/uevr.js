@@ -159,7 +159,7 @@ export function uevrPack(game) {
   const live = liveFix('uevrpacks', game.k);
   return live && setupNumber(live) >= setupNumber(bundled) ? live : bundled || live || null;
 }
-const homeOf = pack => pack?.profile?.repo || pack?.archive;
+const homeOf = pack => pack?.profile?.repo || pack?.profile?.nexus || pack?.archive;
 /** The community profile in use for a game, by its repository, or undefined for the app's own. */
 export const uevrPicked = game => homeOf(feedFix('uevrpacks', game.k));
 export const profileUrl = archive => `https://firebasestorage.googleapis.com/v0/b/uevrprofiles.appspot.com/o/${encodeURIComponent(`profiles/${archive}`)}?alt=media`;

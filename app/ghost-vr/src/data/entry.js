@@ -133,7 +133,7 @@ export function makeEntry(game, found, runtimes = '/data/ghostvr/runtime') {
   const data = gameData(game.k);
   const klass = CLASS[found.method];
   const quest = found.method === 'quest';
-  const overrides = [OVERRIDES, klass.overrides, found.overrides, data.overrides].filter(Boolean).join(';');
+  const overrides = [OVERRIDES, klass.overrides, found.overrides, data.overrides, found.addon_overrides].filter(Boolean).join(';');   // addon_: the game's Nexus mods (nexusmods.js)
   const entry = {
     id: found.tile,
     profile: data.profile || found.tile.toLowerCase(),
@@ -156,7 +156,7 @@ export function makeEntry(game, found, runtimes = '/data/ghostvr/runtime') {
     // server over a Steam socket pair, which gbe_fork drops with networking off (Half-Life: Alyx: a black headset).
     steam_net: quest ? '' : data.steam_net || '',
     env: [...COMMON_ENV, ...klass.env, ...(data.env || [])],
-    settings: [...klass.settings, ...(data.settings || [])],
+    settings: [...klass.settings, ...(data.settings || []), ...(found.addon_settings || [])],
     addon: addonFor(data, found.version),
   };
   const home = !quest && programHome(entry.method, entry.dir, entry.exe, entry.steam_dir, entry.launcher);

@@ -56,9 +56,9 @@ def steam_objects(flags, env, logs):
     sources += [PLAYDEN / 'src/platform/ps5/file_shims.c', PLAYDEN / 'third_party/lzma-sdk/LzmaDec.c',
                 PLAYDEN / 'third_party/qrcodegen/qrcodegen.c', PLAYDEN / 'third_party/miniz/miniz.c',
                 ENGINE / 'playden_compat/password_crypto.cpp', ENGINE / 'gv_steam.cpp',
-                ENGINE / 'gv_showcase.cpp']
+                ENGINE / 'gv_showcase.cpp', ENGINE / 'gv_nexus.cpp']
     headers = [path for root in (PLAYDEN, ENGINE / 'playden_compat') for path in root.rglob('*.h')]
-    newest_header = max(path.stat().st_mtime for path in [*headers, ENGINE / 'gv_steam.hpp', ENGINE / 'gv_showcase.hpp'])
+    newest_header = max(path.stat().st_mtime for path in [*headers, ENGINE / 'gv_steam.hpp', ENGINE / 'gv_showcase.hpp', ENGINE / 'gv_nexus.hpp'])
     OBJECTS.mkdir(parents=True, exist_ok=True)
     plain = [flag for flag in flags if flag not in ('-Wall', '-Wextra', '-Werror') and not flag.startswith('-std=')]
     includes = ['-w', '-ffunction-sections', '-fdata-sections', '-DPLAYDEN_PLATFORM_PS5=1', '-DZSTD_DISABLE_ASM=1', '-I', str(ENGINE), '-I', str(PLAYDEN / 'src'),

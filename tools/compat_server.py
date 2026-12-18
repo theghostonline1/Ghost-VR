@@ -38,7 +38,7 @@ usage: compat_server.py --data <folder> [--port 8791] [--fixes-repo <Forgejo rep
                                                  bytes, chunk}}; {eboot: {kept: true}} when it is here already)
   GET  /gvr/v1/eboots/<sha256>.bin               that eboot.bin, whole and checked: owner only (as the logs)
   GET  /gvr/v1/fixes.json                        {schema, version, gamedata, modrecipes, uevrpacks, payloadmods,
-                                                 titlemods}: the community fixes as merged on the public repo's main
+                                                 titlemods, nexusapp, nexusgames, nexusrecipes}: the community fixes as merged on the public repo's main
                                                  branch
   GET  /gvr/v1/mods.json, /gvr/mods...           the community mods: gvr_mods.py, beside this file
   /gvr/v1/mods/submit, /gvr/v1/mods/fix, /gvr/v1/link, /gvr/v1/discord
@@ -542,7 +542,8 @@ def check_report(body):
             'fixes': fixes, 'mod': mod, 'fw': fw if FIRMWARE.fullmatch(fw) else '', 'share': body.get('share') is True}, clean
 
 
-FIX_FILES = ('gamedata', 'modrecipes', 'uevrpacks', 'payloadmods', 'titlemods')
+FIX_FILES = ('gamedata', 'modrecipes', 'uevrpacks', 'payloadmods', 'titlemods', 'nexusapp', 'nexusgames', 'nexusrecipes')
+NEW_FILES = ('nexusapp', 'nexusgames', 'nexusrecipes')   # not on main until the app that reads them is: none is fine
 PAGE_FILES = ('modabout', 'uevrcredits')   # what the mod pages say about the app's own mods (gvr_mods.py); not in fixes.json
 FIX_PATH = 'app/ghost-vr/src/data'
 FIX_EVERY = 300
@@ -638,7 +639,12 @@ class Fixes:
             return False
         built = {'schema': 1, 'version': sha[:12], 'commit': sha}
         for name in FIX_FILES:
-            data = self._fetch(f'{self.repo}/raw/commit/{sha}/{FIX_PATH}/{name}.json')
+            try:
+                data = self._fetch(f'{self.repo}/raw/commit/{sha}/{FIX_PATH}/{name}.json')
+            except urllib.error.HTTPError as error:
+                if error.code != 404 or name not in NEW_FILES:
+                    raise
+                data = {}
             if not isinstance(data, dict):
                 raise ValueError(f'{name}.json is not an object')
             built[name] = data

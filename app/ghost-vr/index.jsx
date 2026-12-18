@@ -18,6 +18,8 @@ import {DownloadSettingsScreen, SettingsScreen} from './src/screens/settings.jsx
 import {GameScreen} from './src/screens/game.jsx';
 import {ModsScreen} from './src/screens/mods.jsx';
 import {ModScreen} from './src/screens/mod.jsx';
+import {NexusScreen} from './src/screens/nexus.jsx';
+import {NexusModScreen} from './src/screens/nexusmod.jsx';
 import {MakerScreen} from './src/screens/maker.jsx';
 import {KeyboardScreen} from './src/screens/keyboard.jsx';
 import {AddScreen} from './src/screens/add.jsx';
@@ -34,6 +36,7 @@ import {BetaScreen} from './src/screens/beta.jsx';
 import {StreamScreen} from './src/screens/stream.jsx';
 import {VERSION} from './src/version.js';
 import {refreshFixes} from './src/data/fixes.js';
+import {refreshNexus} from './src/data/nexus.js';
 import {refreshFeed} from './src/data/modfeed.js';
 import {finishFileMods} from './src/data/ps5files.js';
 import {modById, pulledHere, titleOf} from './src/data/community.js';
@@ -46,6 +49,7 @@ import {refreshFace, updateInBackground} from './src/data/update.js';
 const SCREENS = {
   home: HomeScreen, library: LibraryScreen, mods: ModsScreen, settings: SettingsScreen,
   game: GameScreen, mod: ModScreen, maker: MakerScreen, keyboard: KeyboardScreen, add: AddScreen, downloadSettings: DownloadSettingsScreen, beta: BetaScreen, stream: StreamScreen,
+  nexus: NexusScreen, nexusMod: NexusModScreen,
 };
 
 // The welcome's short card (screens/beta.jsx), over Home on the app's first start only. An update no longer
@@ -193,7 +197,7 @@ function Shell() {
   const [toast, showToast] = useToast();
   useFeedback();
   useStubChecks();
-  useEffect(() => { saveCrashes().then(applyRuntimeFix); refreshInstalled(); restoreSteam(); watchWorks(); try { settleSwapDefaults(); } catch {} writeTgovrProfiles(); try { applyAutoloadDefault(); } catch {} refreshFixes().then(() => writeTgovrProfiles()).then(refreshFeed).then(() => sayFileMods()).then(sayPulled).then(saySent); }, []);
+  useEffect(() => { saveCrashes().then(applyRuntimeFix); refreshInstalled(); restoreSteam(); watchWorks(); try { settleSwapDefaults(); } catch {} writeTgovrProfiles(); try { applyAutoloadDefault(); } catch {} refreshFixes().then(() => writeTgovrProfiles()).then(refreshFeed).then(() => sayFileMods()).then(sayPulled).then(saySent).then(() => refreshNexus()).catch(() => {}); }, []);
   // The app updates itself out of the way, a little after start (data/update.js).
   useEffect(() => { const id = setTimeout(() => refreshFace().then(updateInBackground), 6000); return () => clearTimeout(id); }, []);
   // an eboot.bin a report began sending before the app was closed carries on (reports.js resumeEboot)

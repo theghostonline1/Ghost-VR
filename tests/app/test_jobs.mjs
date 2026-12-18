@@ -18,7 +18,7 @@ globalThis.__gvPayload = [];
 const files = {
   'core.mjs': 'export const FileSystem = {mkdir() {}}, Power = {keepAwake() {}};',
   'catalog.mjs': "export const gameByKey = key => ({k: key, n: 'Game', t: 'uevr'});",
-  'console.mjs': 'export const ON_CONSOLE = false, addPreviewInstall = () => {}, refreshInstalled = () => {};',
+  'console.mjs': 'export const ON_CONSOLE = false, addPreviewInstall = () => {}, refreshInstalled = () => {}, installInfo = () => null;',
   'install.mjs': 'export const folderFor = () => "game", runRemove = async () => {}, runInstall = (job, game, report) => globalThis.__gvRun(report);',
   'payloadmods.mjs': `export const installPayloadMod = async (job, game, report) => { globalThis.__gvPayload.push(['install', job.detail.id, job.steps.join(' ')]); report('start', 1); return {tag: 'v1'}; },
     removePayloadMod = async (job, game, report) => { globalThis.__gvPayload.push(['remove', job.detail.id, job.steps.join(' ')]); report('remove', 1); return {}; };`,
@@ -39,9 +39,10 @@ const code = readFileSync(join(source, 'jobs.js'), 'utf8')
   .replace("'./ps5files.js'", `'${url('ps5files.mjs')}'`)
   .replace("'./state.js'", `'${url('state.mjs')}'`)
   .replace("'./steam.js'", `'${url('steam.mjs')}'`)
-  .replace("'./drives.js'", `'${url('drives.mjs')}'`);
+  .replace("'./drives.js'", `'${url('drives.mjs')}'`)
+  .replace("'./modfeed.js'", `'data:text/javascript,export const gameWantsNexus = game => Boolean(game.nexus)'`).replace("'./nexus.js'", `'data:text/javascript,export const nexusState = () => null'`).replace("'./nexusmods.js'", `'data:text/javascript,export const holdMods = () => {}, releaseMods = () => {}, removeNexusMods = () => {}, removeNexusMod = async () => {}, installNexusMod = (job, game) => globalThis.__nexusmod?.(job, game)'`);
 writeFileSync(join(stubs, 'jobs.mjs'), code);
-const {STEP_LABEL, clearFinished, enqueue, getJobs, subscribeJobs} = await import(url('jobs.mjs'));
+const {STEP_LABEL, clearFinished, enqueue, getJobs, subscribeJobs, modJob} = await import(url('jobs.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -78,6 +79,15 @@ expect('and a file mod of a PS5 game to ps5files.js',
   JSON.stringify(globalThis.__gvPayload) === JSON.stringify([['install files', 'my-mod', 'download unpack files'], ['remove files', 'my-mod', 'remove']]));
 expect('both end done, the install on its last step (Start)', getJobs().every(job => job.state === 'done') && getJobs()[0].step === 3
   && STEP_LABEL.start === 'Start');
+
+// Nexus mods (nexusmods.js): a game can have several waiting, each once
+clearFinished();
+const nexus = [], flat = {k: 'steam:1', n: 'Game', t: 'openvr'};
+globalThis.__nexusmod = async job => { nexus.push(`${job.detail.nexus.name}/${job.detail.file.id}`); await new Promise(resolve => { setTimeout(resolve, 2); }); if (job.detail.nexus.id === 2) throw new Error('no'); };
+for (const [id, file] of [[1, 1], [2, 1], [1, 1], [1, 2]]) enqueue(flat, 'nexusmod', {nexus: {id, gid: 9, name: `mod ${id}`}, file: {id: file}});
+expect('several Nexus mods of one game wait their turn, the same one only once', getJobs().length === 3 && getJobs()[0].name === 'mod 1 · Game' && modJob('steam:1', 2).state === 'queued');
+await new Promise(resolve => { setTimeout(resolve, 60); });
+expect('each is run, and one that fails doesn’t stop the rest', JSON.stringify(nexus) === JSON.stringify(['mod 1/1', 'mod 2/1', 'mod 1/2']) && getJobs().map(job => job.state).join() === 'done,failed,done' && modJob('steam:1', 2).error === 'no' && !modJob('steam:1', 3), getJobs().map(job => job.state));
 
 rmSync(temp, {recursive: true, force: true});
 console.log(failed ? `jobs: ${failed} failed` : 'jobs: all passed');

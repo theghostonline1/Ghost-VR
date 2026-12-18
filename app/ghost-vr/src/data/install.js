@@ -22,6 +22,8 @@ import {OPENVR_0911, is32Bit, publishTile, removeTile, unityVrArg, hmdArgFor, sy
 import {cleanArgs} from './launchfile.js';
 import {tool} from './engine.js';
 import {downloadApp, steamState, verifiedOwned} from './steam.js';
+import {dropFile, fetchFile, recipeFile} from './nexus.js';
+import {STAYS_OUT, overrideOf} from './nexuslayout.js';
 
 export const KIT = '/app0/data/kit';
 const ORIGINAL = '.ghostvr-orig';
@@ -39,7 +41,7 @@ const list = path => { try { return FileSystem.readDir(path) || []; } catch { re
 const readText = path => { try { return FileSystem.readFile(path); } catch { return null; } };
 
 /** Follows a native task to its end, passing on progress and giving the job a way to stop it. */
-async function follow(job, task, onChange) {
+export async function follow(job, task, onChange) {
   job.stop = () => task.cancel();
   const off = onChange ? task.subscribe(onChange) : null;
   try {
@@ -59,7 +61,7 @@ function dropReceipts(folder) {
   for (const entry of list(folder)) if (entry.name.startsWith('.ps5-react')) FileSystem.remove(`${folder}/${entry.name}`);
 }
 
-async function unzip(job, source, destination) {
+export async function unzip(job, source, destination) {
   clear(destination);
   await follow(job, Archives.extract({sources: [source], destination, maxBytes: 8 * 1024 ** 3}));
   dropReceipts(destination);
@@ -125,7 +127,7 @@ async function unpack(job, game, file, report) {
 
 // --- releases ---------------------------------------------------------------------------------
 
-async function latestRelease(repo, tag, pre = false) {
+export async function latestRelease(repo, tag, pre = false) {
   const path = tag ? `tags/${tag}` : pre ? '?per_page=10' : 'latest';
   const response = await Http.request(`${GITHUB}/${repo}/releases${path.startsWith('?') ? '' : '/'}${path}`, {maxBytes: 2 * 1024 * 1024,
     headers: {'User-Agent': 'ghost-vr', Accept: 'application/vnd.github+json'}});
@@ -141,7 +143,7 @@ async function latestRelease(repo, tag, pre = false) {
 }
 
 /** A release file, downloaded once and kept under <data>/mods/<repo>/<tag>. */
-async function fetchAsset(job, release, name, repo, report, pin = '') {
+export async function fetchAsset(job, release, name, repo, report, pin = '') {
   const asset = release.assets.find(item => item.name.toLowerCase() === name.toLowerCase());
   if (!asset) throw new Error(`${repo} ${release.tag_name} has no ${name}`);
   // A community mod's recipe names the file it was checked with (data/modfeed.js)
@@ -160,10 +162,19 @@ async function fetchAsset(job, release, name, repo, report, pin = '') {
   return destination;
 }
 
+/** A recipe's file from Nexus Mods (nexus.js), in the shape of a release's. The job says when it waits for the player to
+ * press Download on the file's page (ui/jobpanel.jsx). */
+async function fetchNexus(job, part, report, step = 'vr') {
+  const want = await recipeFile(part);
+  const path = await fetchFile(want, {onWait: () => report(step, 0, {wait: 'nexus'}), follow: (task, onChange) => follow(job, task, onChange),
+    onProgress: (done, total) => report(step, total ? done / total : 0, {bytes: done, total})});
+  return {release: {tag_name: want.file.version || want.file.name}, asset: {name: baseOf(path)}, file: path};
+}
+
 // --- files beside the game --------------------------------------------------------------------
 
 /** Moves a staged file into the game; a game file of that name stays as <name>.ghostvr-orig. */
-function place(root, from, rel, placed) {
+export function place(root, from, rel, placed) {
   const target = `${root}/${rel}`;
   const kept = `${target}${ORIGINAL}`;
   const original = FileSystem.exists(kept);
@@ -316,19 +327,25 @@ async function putReframework(job, root, home, update, report, placed, exe) {
 }
 
 /** Puts an unpacked zip's UEVR profile beside the game's program as uevr-profile; the zip is named in the error. */
-async function layUevrProfile(job, zip, root, home, placed) {
+async function layUevrProfile(job, zip, root, home, placed, inner = '') {
   const target = `${root}/${join(home, UEVR_PROFILE)}`;
   const stage = `${root}/.ghostvr-stage`;
   await unzip(job, zip, stage);
   // Many profiles are a zip of one folder named after the program.
   let from = stage;
+  // Some on Nexus Mods hold the profile's own zip, beside another store's (`from` in the pack names it).
+  const within = list(stage).find(entry => (inner ? entry.name.toLowerCase() === inner.toLowerCase() : list(stage).length === 1 && /\.zip$/i.test(entry.name)));
+  if (within && !within.isDirectory) {
+    await unzip(job, `${stage}/${within.name}`, `${stage}/${UEVR_PROFILE}`);
+    from = `${stage}/${UEVR_PROFILE}`;
+  }
   for (let entries = list(from); entries.length === 1 && entries[0].isDirectory; entries = list(from)) from = `${from}/${entries[0].name}`;
   if (!isUevrProfile(list(from).map(entry => entry.name))) {
     clear(stage);
     throw new Error(`${zip} isn’t a UEVR profile`);
   }
   // a profile's maker can leave their own log in it: a report would carry it as this console's
-  for (const entry of list(from)) if (/^(log\.txt|.*\.dmp)$/i.test(entry.name)) clear(`${from}/${entry.name}`);
+  for (const entry of list(from)) if (/^(log\.txt|.*\.dmp|\.claude|\.git)$/i.test(entry.name)) clear(`${from}/${entry.name}`);
   clear(target);
   FileSystem.rename(from, target);
   clear(stage);
@@ -340,6 +357,12 @@ async function putUevrProfile(job, pack, root, home, update, report, placed) {
   const target = `${root}/${join(home, UEVR_PROFILE)}`;
   if (!pack || (!update && FileSystem.exists(target))) return;
   let zip;
+  if (pack.profile?.nexus) {
+    const {file, release} = await fetchNexus(job, pack.profile, report);
+    await layUevrProfile(job, file, root, home, placed, pack.profile.from);
+    dropFile(file);
+    return release.tag_name;
+  }
   if (pack.archive) {
     const folder = `${DATA_DIR}/mods/uevr-profiles`;
     FileSystem.mkdir(folder, {recursive: true});
@@ -371,6 +394,19 @@ function folderHolding(dir, name, depth = 3) {
   if (!depth) return null;
   for (const entry of entries) {
     const found = entry.isDirectory && !entry.name.startsWith('.') ? folderHolding(`${dir}/${entry.name}`, name, depth - 1) : null;
+    if (found) return found;
+  }
+  return null;
+}
+
+/** A folder in a mod's archive, by its path or, when the archive has a folder of its own around it (its version in the name),
+ * up to three levels down; null when it isn't there. */
+function folderNamed(dir, path, depth = 3) {
+  const exact = `${dir}/${spelled(dir, path)}`;
+  if (FileSystem.exists(exact)) return exact;
+  if (!depth) return null;
+  for (const entry of list(dir)) {
+    const found = entry.isDirectory && !entry.name.startsWith('.') ? folderNamed(`${dir}/${entry.name}`, path, depth - 1) : null;
     if (found) return found;
   }
   return null;
@@ -492,7 +528,7 @@ async function putUevrParts(job, pack, parts, root, home, report) {
   return {files, missing};
 }
 
-const filesUnder = (dir, inner = '') => list(inner ? `${dir}/${inner}` : dir).flatMap(entry =>
+export const filesUnder = (dir, inner = '') => list(inner ? `${dir}/${inner}` : dir).flatMap(entry =>
   (entry.isDirectory ? filesUnder(dir, join(inner, entry.name)) : [join(inner, entry.name)]));
 
 /** The profile an earlier install laid beside the game, for syncUevrProfile to tell the player's own changes by: its files and
@@ -548,7 +584,7 @@ async function putUevr(job, game, root, found, update, report, placed) {
         for (const path of own ? pack.own.drop || [] : []) clear(`${profile}/${path}`);
       } catch (error) {
         if (job.state !== 'running') throw error;
-        missing.push(pack.profile?.repo || pack.archive);
+        missing.push(pack.profile?.nexus ? 'the profile on Nexus Mods' : pack.profile?.repo || pack.archive);
         note(`uevr profile ${game.k}: ${error?.message || error}`);
       }
     }
@@ -596,6 +632,7 @@ async function putUevr(job, game, root, found, update, report, placed) {
 
 /** One part of a recipe: its release, the file it wants from it, and that file downloaded. */
 async function fetchPart(job, part, report) {
+  if (part.nexus) return fetchNexus(job, part, report);
   const release = await latestRelease(part.repo, part.tag, part.pre);
   const asset = pickAsset(release, part);
   if (!asset) throw new Error(`${part.repo} ${release.tag_name} has no file like ${part.asset}`);
@@ -614,10 +651,12 @@ async function putMod(job, game, root, found, update, report, placed) {
   const replace = rel => { if (ours.has(rel)) clear(`${root}/${rel}`); };
   const stage = `${root}/.ghostvr-stage`;
   const tags = [];
+  const base = part => (part.root ? '' : home);
   const walk = (part, from, inner) => {
     for (const entry of list(from)) {
       const rel = inner ? `${inner}/${entry.name}` : entry.name;
-      const target = join(home, part.to, rel);
+      const target = spelled(root, join(base(part), part.to, rel));
+      if (part.nexus && STAYS_OUT.test(entry.name)) continue;
       if (entry.isDirectory) {
         FileSystem.mkdir(`${root}/${target}`, {recursive: true});
         walk(part, `${from}/${entry.name}`, rel);
@@ -636,11 +675,12 @@ async function putMod(job, game, root, found, update, report, placed) {
       let from = stage;
       const entries = list(from).filter(entry => !entry.name.startsWith('.'));
       if (entries.length === 1 && entries[0].isDirectory) from = `${from}/${entries[0].name}`;
-      if (part.from) from = `${from}/${part.from}`;
-      if (!FileSystem.exists(from)) throw new Error(`${asset.name} has no ${part.from}`);
+      if (part.from) from = folderNamed(from, part.from);
+      if (!from) throw new Error(`${asset.name} has no ${part.from}`);
       walk(part, from, '');
     } else walk(part, stage, '');
     clear(stage);
+    if (part.nexus) dropFile(file);
     tags.push(release.tag_name);
   }
   for (const {path, text} of recipe.writes || []) {
@@ -649,6 +689,11 @@ async function putMod(job, game, root, found, update, report, placed) {
     FileSystem.writeFile(`${root}/${target}`, text);
     placed.push({path: target, original: false});
   }
+  // The DLLs the parts put beside the program in Windows's place: Wine takes them only when told to (entry.js).
+  const named = new Set(String(recipe.overrides || '').split(';').map(one => one.split('=')[0].trim().toLowerCase()));
+  const beside = [...new Set(placed.filter(file => dirOf(file.path) === home).map(file => overrideOf(file.path)).filter(Boolean))]
+    .filter(one => !named.has(one.split('=')[0]));
+  if (recipe.parts.some(part => part.nexus) && beside.length) found.modOverrides = [recipe.overrides, ...beside].filter(Boolean).join(';');
   // OpenVR: the mod's own openvr_api.dll leaves first, so OpenComposite takes the game's original's place,
   // not the mod's; a 32-bit one (told before it leaves) gets the 32-bit OpenComposite.
   const openvr = [];
@@ -1255,7 +1300,9 @@ export async function runInstall(job, game, report) {
     boot: boot ? `${boot.from} -> ${boot.exe}${boot.args ? ` ${boot.args}` : ''}` : undefined,
     args: hmdArgFor(found.method, [exe === boot?.exe ? boot.args : null, recipe?.args, launch?.args, unrealVr(found.method, exe, launch?.args || '') && '-vr',
       unityVrArg(root, exe, found.method, [recipe?.args, launch?.args].filter(Boolean).join(' '))].filter(Boolean).join(' ')),
-    overrides: recipe?.overrides || start.uevrOverrides || undefined,
+    overrides: start.modOverrides || recipe?.overrides || start.uevrOverrides || undefined,
+    // what the game's Nexus mods need of its tile (nexusmods.js, tiles.js setAddons): they stay in through a reinstall
+    addon_overrides: earlier?.addon_overrides, addon_settings: earlier?.addon_settings,
     // what a game's own UEVR setup put in (uevr.js packs): its version, the player's mod, what didn't download
     uevr: start.uevr || undefined,
     mod,   // the community mod that's in, so another one can take its place cleanly

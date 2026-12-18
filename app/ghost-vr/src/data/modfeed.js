@@ -16,12 +16,13 @@
 // community entry is that same project (its maker claimed it).
 import {FileSystem, Http} from '@ps5-react/core';
 import {addGames, adoptMod, gameByKey, playAs} from '../catalog/index.js';
-import {setFeedFixes, validEntry} from './fixes.js';
+import {appFixes, fixesVersion, setFeedFixes, validEntry} from './fixes.js';
 import {DATA_DIR, note, prefs, setPref} from './state.js';
 import PAYLOADS from './payloadmods.json';
 import RECIPES from './modrecipes.json';
 import PACKS from './uevrpacks.json';
 import SETS from './titlemods.json';
+import FOUND from './nexusrecipes.json';
 
 const URL = 'https://theghostonline.dev/gvr/v1/mods.json';
 const FILE = `${DATA_DIR}/mods.json`;
@@ -135,8 +136,26 @@ let version = 0;
 const listeners = new Set();
 export const feedVersion = () => version;
 export const subscribeFeed = listener => { listeners.add(listener); return () => listeners.delete(listener); };
-export const feedMods = () => Object.values(feed.mods);
-export const feedMod = id => feed.mods[id] || null;
+
+// VR mods that were looked up on Nexus Mods and GitHub for this app (nexusrecipes.json, and the live fixes' newer copy):
+// listed and installed as a maker's own entry is, until the maker adds theirs. `found` marks them: there's no release the
+// site checked, so each installs its page's newest file that fits.
+let found = {at: null, feed: null, list: []};
+function foundMods() {
+  if (found.at === fixesVersion() && found.feed === feed) return found.list;
+  const theirs = Object.values(feed.mods);
+  const list = Object.entries({...FOUND, ...appFixes('nexusrecipes')}).map(([id, raw]) => {
+    const kind = raw.pcfiles ? 'pcfiles' : 'uevr', install = raw[kind];
+    return {id, kind, name: raw.name, by: raw.by, games: raw.games, install, maker: '', repo: repoIn(kind, install), summary: raw.summary || '', banner: '', card: '',
+      shots: [], links: {[/^https:\/\/github\.com\//.test(raw.page) ? 'source' : 'page']: raw.page}, license: '', credits: [], firmware: [], versions: [], tag: '',
+      updated: '', added: '', pop: 0, works: 0, found: true, game: raw.game, year: raw.year, steam: raw.steam};
+  }).filter(mod => !feed.mods[mod.id] && !feed.pulled[mod.id] && !theirs.some(other => other.kind === mod.kind && other.games.some(key => mod.games.includes(key))
+    && (other.repo || homeOf(other.kind, other.install)).toLowerCase() === homeOf(mod.kind, mod.install).toLowerCase()));
+  found = {at: fixesVersion(), feed, list};
+  return list;
+}
+export const feedMods = () => [...Object.values(feed.mods), ...foundMods()];
+export const feedMod = id => feed.mods[id] || foundMods().find(mod => mod.id === id) || null;
 export const feedMaker = slug => feed.makers[slug] || null;
 export const feedStats = repo => feed.stats[repo] || null;
 /** What players said of a mod, the app's own ones too, by firmware: [{fw, works, fails}]. */
@@ -148,8 +167,21 @@ export const pulledMods = () => Object.values(feed.pulled).filter(mod => mod.id)
 
 /** The repositories a recipe installs from. */
 export const reposOf = recipe => [recipe?.repo, recipe?.profile?.repo, ...(recipe?.parts || []).map(part => part.repo)].filter(Boolean);
-/** The repository a recipe's mod itself is in: a PC mod's last part, after the loaders it needs (which many mods share). */
-export const homeOf = (kind, recipe) => (kind === 'uevr' ? recipe?.profile?.repo : kind === 'pcfiles' ? reposOf(recipe).pop() : recipe?.repo) || '';
+/** Where a recipe's mod itself is, its GitHub repository or its Nexus Mods page ("starfield/17051"): a PC mod's last part,
+ * after the loaders it needs (which many mods share). */
+export function homeOf(kind, recipe) {
+  const last = kind === 'uevr' ? recipe?.profile : kind === 'pcfiles' ? (recipe?.parts || []).filter(part => part.repo || part.nexus).pop() : recipe;
+  return last?.repo || last?.nexus || '';
+}
+/** The same, when it's a repository. */
+function repoIn(kind, recipe) {
+  const home = homeOf(kind, recipe);
+  return reposOf(recipe).includes(home) ? home : '';
+}
+/** Whether a recipe has a file that's only on Nexus Mods, which needs the player's account there. */
+export const wantsNexus = recipe => [recipe?.profile, recipe?.backend, ...(recipe?.parts || [])].some(part => part?.nexus);
+/** The same for what goes in with a PC game now. */
+export const gameWantsNexus = game => ['pcfiles', 'uevr'].some(kind => PC_TYPE[kind] === game?.t && wantsNexus(activeFeedMod(kind, game.k)?.install));
 
 // A PC game runs by one way in: a UEVR profile and a mod share the pick. The other kinds each have their own.
 const PC_TYPE = {pcfiles: 'mod', uevr: 'uevr'};
@@ -178,7 +210,7 @@ export function claims(mod, key) {
  * when a game only had the app's own). */
 export function isIn(mod, key, recorded) {
   const own = BUNDLED[RECIPE_FILE[mod.kind]]?.[key];
-  const name = recipe => (mod.kind === 'uevr' ? recipe.profile?.repo || recipe.archive : recipe.mod);
+  const name = recipe => (mod.kind === 'uevr' ? homeOf('uevr', recipe) || recipe.archive : recipe.mod);
   if (mod.own) return !recorded || recorded === name(mod.install);
   return recorded === name(mod.install) || (claims(mod, key) && (!recorded || recorded === name(own)));
 }
@@ -197,7 +229,8 @@ export function activeFeedMod(kind, key) {
 
 let switched = new Set();   // PC games that run by a picked mod of another type than their own
 function apply() {
-  addGames(feed.games);
+  addGames([...feed.games, ...foundMods().filter(mod => mod.steam || /^steam:/.test(mod.games[0])).map(mod => ({k: mod.games[0], n: mod.game,
+    t: PC_TYPE[mod.kind], i: {steam: mod.steam || Number(mod.games[0].slice(6))}, ...(mod.year ? {y: mod.year} : {})}))]);
   const out = {}, now = new Set();
   for (const mod of feedMods()) {
     const file = RECIPE_FILE[mod.kind];
@@ -221,6 +254,7 @@ apply();
 
 /** Fetches the community mods once; on any failure the last good copy stays. */
 export async function refreshFeed() {
+  if (found.at !== fixesVersion()) apply();   // the live fixes came in just before
   try {
     const response = await Http.request(URL, {maxBytes: 4 * 1024 * 1024});
     if (!response.ok) return;

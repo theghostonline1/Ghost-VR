@@ -20,6 +20,7 @@ https://github.com/half144/ps5-react
 | LZMA SDK 24.09 (Igor Pavlov) | `engine/playden/` | public domain |
 | zstd 1.5.6 headers (Meta Platforms) | `engine/playden/` | BSD-3-Clause |
 | stb_image, stb_image_write (Sean Barrett) | `engine/third_party/` | MIT or public domain |
+| libwebp 1.6.0's decoder (Google), for Nexus Mods' pictures | the title's `eboot.bin`; its notices are the title's `notices/libwebp-COPYING` and `notices/libwebp-PATENTS` | BSD-3-Clause |
 | jxrlib, the JPEG XR codec (Copyright © Microsoft Corp.) | `engine/third_party/jxrlib/` | BSD-2-Clause |
 | Mozilla's CA certificate list (2026-09-25) | `data/kit/cacert.pem` | MPL-2.0 (notice in the file) |
 | Noto Emoji, Noto Sans Symbols 2, Inter | the title's `fonts/` | SIL Open Font License 1.1 |
@@ -138,9 +139,10 @@ of the game. `CREDITS.txt` in the zip says the same.
 | [OpenComposite](https://gitlab.com/znixian/OpenOVR) by ZNix and contributors, commit cff07db with `pc/opencomposite/patches/`; carries OpenVR's headers (BSD-3-Clause, Valve), inih (BSD-3-Clause), debugbreak (BSD-2-Clause), the OpenXR loader (Apache-2.0), jsoncpp (public domain or MIT), GLM (MIT) and Microsoft's `d3dx12.h` (MIT) | GPL-3.0 |
 | `MFReadWrite.dll` (`pc/nullmedia/`), static [FFmpeg](https://ffmpeg.org) 7.1.1 configured by `pc/nullmedia/ffmpeg-configure.sh` (no GPL or non-free parts); rebuild it with your own FFmpeg with `pc/nullmedia/build.sh` | LGPL-2.1-or-later |
 
-REFramework, UEVR, UEVR profiles, BepInEx and community VR mods, VIVR among them, are never included. The app downloads
-them from their makers' own releases on your console when you install a game, and each game's page
-names the mod and its maker.
+REFramework, UEVR, UEVR profiles, BepInEx, MelonLoader, UE4SS, Unity Mod Manager and community VR mods, VIVR among them,
+are never included. The app downloads them from their makers' own releases on your console when you install a game or a
+mod, and each game's page names the mod and its maker. Mods from Nexus Mods come from Nexus Mods to your console with
+your own account; nothing of Nexus Mods' is copied into the app or onto our server.
 
 ## Tests
 

@@ -100,6 +100,7 @@ const code = text(join(source, 'install.js'))
   .replace("'./uevr.js'", `'${url('uevr.mjs')}'`)
   .replace("'./mods.js'", `'${url('mods.mjs')}'`)
   .replace("'./steam.js'", `'${url('steam.mjs')}'`)
+  .replace("'./nexus.js'", `'data:text/javascript,${encodeURIComponent('export const dropFile = () => {}, recipeFile = async () => { throw new Error("no Nexus here"); }, fetchFile = recipeFile;')}'`).replace("'./nexuslayout.js'", `'${pathToFileURL(join(source, 'nexuslayout.js')).href}'`)
   .replace("'./detect.js'", `'${pathToFileURL(join(source, 'detect.js')).href}'`)
   .replace("'./realvr.js'", `'${pathToFileURL(join(source, 'realvr.js')).href}'`);
 writeFileSync(join(stubs, 'install.mjs'), code);

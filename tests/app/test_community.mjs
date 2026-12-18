@@ -32,7 +32,7 @@ for (const rel of ['theme.js', 'catalog/index.js', ...readdirSync(join(src, 'dat
   write(rel, readFileSync(join(src, rel), 'utf8').replace(/'@ps5-react\/core'/g, `'${up.startsWith('.') ? up : `./${up}`}'`)
     .replace(/(import \w+ from '[^']+\.json')/g, "$1 with {type: 'json'}"));
 }
-for (const name of ['payloadmods', 'modrecipes', 'uevrpacks', 'titlemods', 'uevrcredits', 'modabout']) write(`data/${name}.json`, readFileSync(join(src, `data/${name}.json`)));
+for (const name of ['payloadmods', 'modrecipes', 'uevrpacks', 'titlemods', 'uevrcredits', 'modabout', 'nexusrecipes']) write(`data/${name}.json`, readFileSync(join(src, `data/${name}.json`)));
 write('catalog/catalog.json', readFileSync(join(src, 'catalog/catalog.json')));
 
 const files = new Map();
@@ -61,7 +61,9 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const all = c.allMods();
 const inCatalog = keys => keys.filter(catalog.gameByKey);
 const want = inCatalog(Object.keys(PAYLOADS)).length + inCatalog(Object.keys(RECIPES)).length + inCatalog(Object.keys(PACKS)).length + Object.keys(SETS).length;
-expect(`every mod the app installs is listed once (${all.length})`, all.length === want && new Set(all.map(m => m.id)).size === all.length);
+const FOUND = JSON.parse(readFileSync(join(src, 'data/nexusrecipes.json')));
+const sent = () => feed.feedMods().filter(mod => !mod.found);   // the site's, without the app's own finds
+expect(`every mod the app installs is listed once (${all.length})`, all.length === want + Object.keys(FOUND).length && new Set(all.map(m => m.id)).size === all.length);
 expect('every one names its maker', all.every(m => m.by && m.maker && m.name && m.game));
 expect('every one still installs by the app’s own recipe', inCatalog(Object.keys(PAYLOADS)).every(k => same(payloadMod(catalog.gameByKey(k)), PAYLOADS[k]))
   && inCatalog(Object.keys(RECIPES)).every(k => same(modRecipe(catalog.gameByKey(k)), RECIPES[k]))
@@ -101,7 +103,7 @@ const good = {
 delete good.mods['race-kit'].install.tag; delete good.mods['race-kit'].install.pins;
 served = good;
 await feed.refreshFeed();
-expect('the five bad entries are dropped and only they are', feed.feedMods().length === 4 && globalThis.__notes.some(n => n.includes('5 dropped')));
+expect('the five bad entries are dropped and only they are', sent().length === 4 && globalThis.__notes.some(n => n.includes('5 dropped')));
 expect('a claimed mod is listed once, as its maker wrote it', c.allMods().filter(m => m.game.k === 'ps5:PPSA38500').length === 1 && c.modById('vivr').banner && !c.modById('vivr').own);
 expect('and installs the release it was checked with', payloadMod(catalog.gameByKey('ps5:PPSA38500')).tag === 'vr-v0.3.0');
 expect('a link that isn’t https is left out', !c.modById('cyberpunk').links.discord && c.modById('cyberpunk').links.source);
@@ -245,10 +247,10 @@ const again = feed.checkFeed(kept, () => true);
 expect('the kept copy passes its own check', again.dropped === 0 && Object.keys(again.feed.mods).length === 4 && again.feed.games.length === 1);
 served = null;
 await feed.refreshFeed();
-expect('with the site down the last good copy stays', feed.feedMods().length === 4);
+expect('with the site down the last good copy stays', sent().length === 4);
 served = {schema: 1, mods: {}};
 await feed.refreshFeed();
-expect('an answer with no version changes nothing', feed.feedMods().length === 4);
+expect('an answer with no version changes nothing', sent().length === 4);
 for (const junk of [null, [], 'x', {version: 'v', mods: []}, {version: 'v', mods: {a: null, b: 3}, stats: 5, games: {}, makers: [1]}]) feed.checkFeed(junk, () => true);
 expect('junk never throws', true);
 

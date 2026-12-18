@@ -15,7 +15,7 @@ globalThis.__calls = [];
 const files = {
   'core.mjs': 'export const FileSystem = {mkdir() {}}, Power = {keepAwake() {}};',
   'catalog.mjs': "export const gameByKey = key => ({k: key, n: 'Half-Life: Alyx', t: 'openvr', i: {steam: 546560}});",
-  'console.mjs': 'export const ON_CONSOLE = true, addPreviewInstall = () => {}, refreshInstalled = () => {};',
+  'console.mjs': 'export const ON_CONSOLE = true, addPreviewInstall = () => {}, refreshInstalled = () => {}, installInfo = () => null;',
   'install.mjs': 'export const folderFor = () => "steam-546560", runRemove = async () => {}, runInstall = async () => ({method: "openvr"});',
   'state.mjs': "export const DATA_DIR = '/data/ghostvr', note = () => {}, setCustomType = () => {};",
   'steam.mjs': 'export const downloadApp = async (job, appid, path, report, options) => { globalThis.__calls.push({appid, path, options}); }, steamState = () => ({signedIn: true}), ownsApp = () => true, verifiedOwned = async () => null;',
@@ -29,7 +29,8 @@ const code = readFileSync(join(source, 'jobs.js'), 'utf8')
   .replace("'@ps5-react/core'", `'${url('core.mjs')}'`).replace("'../catalog/index.js'", `'${url('catalog.mjs')}'`)
   .replace("'./console.js'", `'${url('console.mjs')}'`).replace("'./install.js'", `'${url('install.mjs')}'`)
   .replace("'./state.js'", `'${url('state.mjs')}'`).replace("'./steam.js'", `'${url('steam.mjs')}'`)
-  .replace("'./drives.js'", `'${url('drives.mjs')}'`).replace("'./payloadmods.js'", `'${url('payloadmods.mjs')}'`).replace("'./ps5files.js'", `'${url('ps5files.mjs')}'`);
+  .replace("'./drives.js'", `'${url('drives.mjs')}'`)
+  .replace("'./modfeed.js'", `'data:text/javascript,export const gameWantsNexus = game => Boolean(game.nexus)'`).replace("'./nexus.js'", `'data:text/javascript,export const nexusState = () => null'`).replace("'./nexusmods.js'", `'data:text/javascript,export const holdMods = () => {}, releaseMods = () => {}, removeNexusMods = () => {}, removeNexusMod = async () => {}, installNexusMod = (job, game) => globalThis.__nexusmod?.(job, game)'`).replace("'./payloadmods.js'", `'${url('payloadmods.mjs')}'`).replace("'./ps5files.js'", `'${url('ps5files.mjs')}'`);
 writeFileSync(join(stubs, 'jobs.mjs'), code);
 const {enqueue, getJobs} = await import(url('jobs.mjs'));
 let failed = 0;

@@ -34,8 +34,8 @@ MAX_PLAN = 64 * 1024 ** 2  # the list of pieces in a PS5 game file mod
 
 # --- the app's rules (fixes.js), word for word --------------------------------------------------------------------------
 S, N, B, LIST = 'text', 'number', 'yes or no', ['text']
-PART = {'repo': S, 'asset': S, 'from': S, 'tag': S, 'files': LIST, 'keep': LIST, 'sha256': S}
-RELEASE = {'repo': S, 'asset': S, 'tag': S, 'sha256': S}
+PART = {'repo': S, 'asset': S, 'from': S, 'to': S, 'root': B, 'tag': S, 'files': LIST, 'keep': LIST, 'sha256': S, 'nexus': S, 'gid': N}
+RELEASE = {'repo': S, 'asset': S, 'from': S, 'tag': S, 'sha256': S, 'nexus': S, 'gid': N}
 OWN_MOD = {'name': S, 'by': S, 'page': S, 'gives': S, 'archive': S, 'mark': S, 'profile': S, 'copies': [{'from': S, 'to': S, 'optional': B}],
            'folders': LIST, 'overrides': S, 'ini': {'file': S, 'set': LIST}, 'config': LIST, 'blank': LIST, 'drop': LIST, 'parts': [PART]}
 ONCE = {'asset': S, 'log': S, 'undo': S, 'done': LIST, 'ok': LIST}
@@ -53,6 +53,7 @@ BY_ID = ('ps4files', 'ps5files')   # these recipes go by the mod's id, the other
 FILE_OF = {'payload': 'payloadmods', 'ps4files': 'titlemods', 'ps5files': 'filemods', 'pcfiles': 'modrecipes', 'uevr': 'uevrpacks'}
 KEY = re.compile(r'(steam|ps4|ps5|vive|meta|quest|mod):[\w.-]{1,80}', re.A)
 REPO = re.compile(r'[\w.-]+/[\w.-]+', re.A)
+NEXUS_MOD = re.compile(r'[A-Za-z0-9]{2,60}/\d{1,7}', re.A)
 FOLDER = re.compile(r'[\w-]{1,40}', re.A)
 INI_SET = re.compile(r'\w{1,60} ?= ?[\w.]{1,60}', re.A)
 LOG_FILE = re.compile(r'(?:[\w .()+-]+/)*(?:[\w .()+-]+\.log|[\w .()+-]*log[\w .()+-]*\.txt)', re.I | re.A)
@@ -123,10 +124,11 @@ def safe(entry):
     own = entry.get('own') or {}
     parts = [*(entry.get('parts') or []), *(own.get('parts') or [])]
     releases = [one for one in (*parts, entry.get('backend'), entry.get('profile')) if one]
-    paths = [entry.get('exe'), entry.get('archive'), *(p for part in parts for p in (part.get('from'), *(part.get('files') or []), *(part.get('keep') or []))),
+    paths = [entry.get('exe'), entry.get('archive'), *(p for part in releases for p in (part.get('from'), part.get('to'), *(part.get('files') or []), *(part.get('keep') or []))),
              own.get('mark'), own.get('profile'), (own.get('ini') or {}).get('file'), *(own.get('folders') or []), *(own.get('blank') or []), *(own.get('drop') or []),
              *(p for copy in own.get('copies') or [] for p in (copy.get('from'), copy.get('to')))]
     return bool(all('repo' not in one or REPO.fullmatch(one['repo']) for one in releases) and all(relative(path) for path in paths if path)
+                and all('nexus' not in one or (NEXUS_MOD.fullmatch(one['nexus']) and one.get('gid', 0) > 0 and one['gid'] == int(one['gid']) and not one.get('repo')) for one in releases)
                 and all((not one.get('sha256') or SHA256.fullmatch(one['sha256'])) and (not one.get('tag') or TAG.fullmatch(one['tag'])) for one in releases)
                 and all(not page or page.startswith('https://') for page in (entry.get('page'), own.get('page')))
                 and (not entry.get('kit') or FOLDER.fullmatch(entry['kit']))

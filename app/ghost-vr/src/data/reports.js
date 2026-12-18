@@ -399,7 +399,7 @@ function context(game, extra = []) {
   try { device = DeviceInfo.get() || {}; } catch { /* the preview has none */ }
   const firmware = kernelFirmware ? `${kernelFirmware} (system says ${device.firmware || '?'})` : device.firmware || '?';
   return [`app ${APP_VERSION}`, `fixes ${fixesVersion()}`, `firmware ${firmware}`, `model ${device.model || '?'}`,
-    `game ${game.k} ${game.n} (${game.t})`, ...extra].join('\n');
+    `game ${game.k} ${game.n} (${game.t})`, ...nexusLine(game), ...extra].join('\n');
 }
 
 // Each PC tile's ends (written by TGOVR's payload, ps4/payload/tile_ends.c)
@@ -456,7 +456,20 @@ export function withoutMetaAccount(text, session = tail(`${DATA_DIR}/meta/sessio
   try { account = JSON.parse(session || '{}') || {}; } catch { /* signed out */ }
   for (const key of ['accessToken', 'accountId', 'profileId', 'key', 'displayName', 'alias'])
     if (String(account[key] ?? '').length >= 3) out = out.split(String(account[key])).join('<account>');
+  // and the Nexus Mods sign-in (nexus.js), which never goes in a log, should one ever
+  let nexus = {};
+  try { nexus = JSON.parse(tail(`${DATA_DIR}/nexus/session.json`, 8 * 1024) || '{}') || {}; } catch { /* signed out */ }
+  for (const key of ['key', 'name']) if (String(nexus[key] ?? '').length >= 3) out = out.split(String(nexus[key])).join('<account>');
   return out;
+}
+
+/** The Nexus mods in a PC game, a line for a report: which mods and files went in (nexusmods.js), nothing of the player's. */
+function nexusLine(game) {
+  const dir = installInfo(game)?.path;
+  let list = null;
+  try { list = dir ? JSON.parse(FileSystem.readFile(`${dir}/ghostvr-mods.json`)) : null; } catch { list = null; }
+  const mods = (list?.mods || []).map(mod => (mod.loader ? `${mod.loader} ${mod.version || ''}`.trim() : `${mod.domain}/${mod.id} file ${mod.file} (${mod.put?.length || 0} files)`));
+  return mods.length ? [`nexus mods: ${mods.join(', ')}`] : [];
 }
 
 /** A Quest game's logs: what Venture (entry.js questArgs) wrote about the run beside the game, its shim's, and the

@@ -87,7 +87,7 @@ function current() {
     const games = mod.games.filter(gameByKey);
     if (!games.length) continue;
     for (const game of games) if (claims(mod, game)) taken.add(`${mod.kind}:${game}`);
-    theirs.push(withStats({...mod, games, repo: mod.repo || homeOf(mod.kind, mod.install), own: false}));
+    theirs.push(withStats({...mod, games, repo: mod.repo || (mod.found ? '' : homeOf(mod.kind, mod.install)), own: false}));
   }
   const gone = pulledMods().map(({why, ...mod}) => ({...mod, games: mod.games.filter(gameByKey), own: false})).filter(mod => mod.games.length);
   const every = [...theirs, ...ownMods(taken), ...gone].map(mod => ({...mod, maker: mod.maker || slugOf(mod.by), game: gameByKey(mod.games[0]), pulled: pulledWhy(mod.id)}));
@@ -205,6 +205,7 @@ export function hasUpdate(mod) {
     return Boolean(install.tag) && has.tag !== install.tag && has.published.slice(0, 10) <= mod.updated;
   }
   if (mod.kind === 'uevr') return uevrSetupBehind(uevrPack(game), here);
+  if (mod.found) return false;   // it takes its page's newest file as it installs; the mod's page looks for a newer one
   // One put in before its maker had an entry says which releases its files are from.
   return here.mod_setup ? here.mod_setup !== setupOf(install) : here.version !== install.parts.map(part => part.tag).join(' + ');
 }

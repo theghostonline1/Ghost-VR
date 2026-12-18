@@ -13,6 +13,7 @@ import {Badges, TypeBadge, EacMark} from '../ui/badges.jsx';
 import {Dialog} from '../ui/dialog.jsx';
 import {JobPanel} from '../ui/jobpanel.jsx';
 import {GameMods, hereFirmware, useMod, useModUpdates} from '../ui/modparts.jsx';
+import {GameNexus} from '../ui/nexus.jsx';
 import {ShareFixDialog} from '../ui/sharefix.jsx';
 import {lightFor} from '../ui/backdrop.jsx';
 import {useNav} from '../ui/nav.jsx';
@@ -937,6 +938,7 @@ export function GameScreen({params, hide, covered}) {
           </View>
           <View className="gap-[16px]" style={{marginTop: px(26)}}>
             <GameMods game={game} />
+            <GameNexus game={game} />
             {prefs.howTo ? <PlayGuide game={game} color={type.color} how={how} where={where} /> : null}
             <View className="h-[120px]" />
           </View>

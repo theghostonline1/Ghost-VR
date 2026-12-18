@@ -12,22 +12,29 @@ import {DATA_DIR, note} from './state.js';
 
 const URL = 'https://theghostonline.dev/gvr/v1/fixes.json';
 const FILE = `${DATA_DIR}/fixes.json`;
-const FILES = ['gamedata', 'modrecipes', 'uevrpacks', 'payloadmods', 'titlemods'];
+const FILES = ['gamedata', 'modrecipes', 'uevrpacks', 'payloadmods', 'titlemods', 'nexusapp', 'nexusgames', 'nexusrecipes'];
 const KEY = /^(steam|ps4|ps5|vive|meta|quest|mod):[\w.-]{1,80}$/;
 
 const S = 'string', N = 'number', B = 'boolean', LIST = [S];
 // `sha256` on a part and `tag` with `pins` on a payload mod: the files a mod was checked with (the community feed,
 // modfeed.js). A release changed since then isn't installed. Never in the bundled data: apps before 1.1 drop the entry.
-const PART = {repo: S, asset: S, from: S, tag: S, files: LIST, keep: LIST, sha256: S};
-const RELEASE = {repo: S, asset: S, tag: S, sha256: S};
+// `nexus` ("game/mod number") with `gid` in place of `repo`: the file is on Nexus Mods (nexus.js), where `asset` fits its name
+// on the files page. `to` is a folder it goes in; `root` puts it in the game's folder rather than beside its program.
+const PART = {repo: S, asset: S, from: S, to: S, root: B, tag: S, files: LIST, keep: LIST, sha256: S, nexus: S, gid: N};
+const RELEASE = {repo: S, asset: S, from: S, tag: S, sha256: S, nexus: S, gid: N};
 // A mod the player downloads (uevr.js): where its files go in the game's folder.
 const OWN_MOD = {name: S, by: S, page: S, gives: S, archive: S, mark: S, profile: S, copies: [{from: S, to: S, optional: B}], folders: LIST,
   overrides: S, ini: {file: S, set: LIST}, config: LIST, blank: LIST, drop: LIST, parts: [PART]};
+const MODRECIPE = {game: S, mod: S, by: S, page: S, exe: S, args: S, overrides: S, vr: S, checked: S, log: S, parts: [PART]};
+const UEVRPACK = {archive: S, backend: RELEASE, profile: RELEASE, rev: S, says: S, kit: S, parts: [PART], own: OWN_MOD};
 const SCHEMA = {
   gamedata: {profile: S, exe: S, launcher: S, runtime: S, args: S, graphics: S, steam_dir: S, dlc_prefix: S, steam_net: S,
     overrides: S, env: LIST, settings: LIST, opencomposite: LIST, addon: {dir: S, mark: S, name: S, kit: S}, tgovr: S},
-  modrecipes: {game: S, mod: S, by: S, page: S, exe: S, args: S, overrides: S, vr: S, checked: S, log: S, parts: [PART]},
-  uevrpacks: {archive: S, backend: RELEASE, profile: RELEASE, rev: S, says: S, kit: S, parts: [PART], own: OWN_MOD},
+  modrecipes: MODRECIPE,
+  uevrpacks: UEVRPACK,
+  nexusapp: {slug: S},   // the name Nexus gives Ghost VR once it has approved it: signing in works from then on (nexus.js)
+  nexusgames: {domain: S, gid: N, vr: B, tags: LIST, mark: S, to: S, kind: S, umm: S, why: S, bases: LIST, loose: B},   // a game's mods there (nexusmods.js)
+  nexusrecipes: {name: S, by: S, games: LIST, game: S, year: N, steam: N, summary: S, page: S, checked: S, pcfiles: MODRECIPE, uevr: UEVRPACK},
   payloadmods: {game: S, ids: LIST, titles: LIST, version: S, firmware: LIST, year: N, art: LIST, mod: S, by: S, page: S, repo: S,
     pre: B, checked: S, play: LIST, fix: LIST, once: {asset: S, log: S, undo: S, done: LIST, ok: LIST},
     resident: {asset: S, log: S, ready: S, stop: S, lock: S, closed: S}, tag: S, pins: [{asset: S, sha256: S}]},
@@ -69,6 +76,21 @@ function safePayloadMod(entry) {
 }
 
 const SHA256 = /^[0-9a-f]{64}$/;
+// Nexus's own names for its games, a few with capitals (Irreversible)
+const NEXUS_DOMAIN = /^[A-Za-z0-9]{2,60}$/;
+const NEXUS_MOD = /^[A-Za-z0-9]{2,60}\/\d{1,7}$/;
+const pattern = text => { try { return Boolean(new RegExp(text)); } catch { return false; } };
+function safeNexusGame(entry) {
+  return NEXUS_DOMAIN.test(entry.domain || '') && Number.isInteger(entry.gid) && entry.gid > 0
+    && (!entry.mark || (pattern(entry.mark) && Boolean(entry.to))) && [entry.to, ...(entry.bases || [])].filter(Boolean).every(relative)
+    && (!entry.kind || ['bethesda', 'nms', 'payday', 're', 'folders'].includes(entry.kind));
+}
+/** A mod Ghost VR found on Nexus Mods: one install recipe, and https pages. */
+function safeNexusRecipe(entry) {
+  const recipe = entry.pcfiles || entry.uevr;
+  return Boolean(entry.name && entry.by && recipe) && !(entry.pcfiles && entry.uevr) && Array.isArray(entry.games) && entry.games.length > 0
+    && entry.games.every(key => KEY.test(key)) && /^https:\/\//.test(entry.page || '') && safe(recipe);
+}
 const SET = /^[a-z0-9][a-z0-9-]{1,60}$/;
 const TAG = /^[\w.+-]{1,80}$/;
 function safeTitleMod(entry) {
@@ -88,12 +110,14 @@ function safeFileMod(entry) {
 function safe(entry) {
   const own = entry.own || null;
   const parts = [...(entry.parts || []), ...(own?.parts || [])];
-  const repos = [...parts, entry.backend, entry.profile].filter(Boolean).map(part => part.repo);
+  const files = [...parts, entry.backend, entry.profile].filter(Boolean);
+  const repos = files.map(part => part.repo);
   const paths = [entry.exe, entry.steam_dir, entry.addon?.dir, entry.addon?.mark, entry.archive,
-    ...parts.flatMap(part => [part.from, ...(part.files || []), ...(part.keep || [])]),
+    ...files.flatMap(part => [part.from, part.to, ...(part.files || []), ...(part.keep || [])]),
     own?.mark, own?.profile, own?.ini?.file, ...(own?.folders || []), ...(own?.blank || []), ...(own?.drop || []),
     ...(own?.copies || []).flatMap(copy => [copy.from, copy.to])].filter(Boolean);
   return repos.every(repo => repo === undefined || REPO.test(repo)) && paths.every(relative)
+    && files.every(part => part.nexus === undefined || (NEXUS_MOD.test(part.nexus) && Number.isInteger(part.gid) && part.gid > 0 && !part.repo))
     && [...parts, entry.backend, entry.profile].filter(Boolean).every(part => (!part.sha256 || SHA256.test(part.sha256)) && (!part.tag || TAG.test(part.tag)))
     && [entry.page, own?.page].every(page => !page || page.startsWith('https://'))
     && (!entry.kit || FOLDER.test(entry.kit)) && (!entry.log || (LOG_FILE.test(entry.log) && relative(entry.log))) && [...(own?.ini?.set || []), ...(own?.config || [])].every(pair => INI_SET.test(pair))
@@ -107,6 +131,9 @@ export function validEntry(name, key, entry) {
   if (name === 'payloadmods') return /^ps5:PPSA\d{5}$/.test(key) && safePayloadMod(entry);
   if (name === 'titlemods') return SET.test(key) && safeTitleMod(entry);
   if (name === 'filemods') return SET.test(key) && safeFileMod(entry);
+  if (name === 'nexusapp') return key === 'app' && /^[a-z0-9-]{2,60}$/.test(entry.slug || '');
+  if (name === 'nexusgames') return KEY.test(key) && safeNexusGame(entry);
+  if (name === 'nexusrecipes') return SET.test(key) && safeNexusRecipe(entry);
   return KEY.test(key) && safe(entry);
 }
 

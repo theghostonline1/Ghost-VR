@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
-// Settings: the Steam and Meta accounts, how the app sounds and feels (sounds, vibration, background motion,
+// Settings: the Steam, Meta and Nexus Mods accounts, how the app sounds and feels (sounds, vibration, background motion,
 // the controller's light), Downloads (where they go, as Playden's Games storage, and every install with its
 // progress: the Downloads tab until the Discord suggestion of 12-12), and About.
 // Two panes (user 11-15): the sections down the left, picked as focus lands on one, and that section's
@@ -22,6 +22,7 @@ import {handsOn, setHands, setTgovrAutoload, tgovrAutoload} from '../data/tgovr.
 import {chooseDrive, drives, preferredDrive} from '../data/drives.js';
 import {signOutSteam, steamState, subscribeSteam} from '../data/steam.js';
 import {metaState, signOutMeta, subscribeMeta} from '../data/meta.js';
+import {nexusState, signOutNexus, subscribeNexus} from '../data/nexus.js';
 import {showToast} from '../app/events.js';
 import {JobList, useJobs} from './downloads.jsx';
 import donateQr from '../../assets/donate-qr.png';
@@ -137,6 +138,7 @@ export function SettingsScreen({hide, covered}) {
   const state = useSyncExternalStore(subscribe, getState);
   const steam = useSyncExternalStore(subscribeSteam, steamState);
   const meta = useSyncExternalStore(subscribeMeta, metaState);
+  const nexus = useSyncExternalStore(subscribeNexus, nexusState);
   const [target, setTarget] = useState(null);
   const jobs = useJobs();
   const busy = jobs.some(job => job.state === 'queued' || job.state === 'running');
@@ -230,6 +232,16 @@ export function SettingsScreen({hide, covered}) {
           on={!!prefs.steamInvisible}
           focusKey="set-steam-invisible" onPress={() => setPref('steamInvisible', !prefs.steamInvisible)} />,
       ] : []),
+      nexus ? (
+        <Row key="nexus" width={W} icon="addon" label={`Nexus Mods: signed in as ${nexus.name}${nexus.premium ? ' (Premium)' : ''}`}
+          detail="Press to sign out" focusKey="set-nexus"
+          onPress={() => { signOutNexus(); showToast('Signed out of Nexus Mods'); }} />
+      ) : (
+        <Row key="nexus" width={W} icon="addon" label="Sign in to Nexus Mods" detail="Mods for your PC games"
+          focusKey="set-nexus" onPress={() => nav.push('add', {mode: 'nexus'})} />
+      ),
+      <Row key="nexus-games" width={W} icon="layers" label="Games with Nexus mods"
+        focusKey="set-nexus-games" onPress={() => nav.push('nexus')} />,
       <Row key="tvsound" width={W} icon="audio" label="Game sound on the TV too" on={!!prefs.tvSound}
         focusKey="set-tvsound" onPress={() => {
           const on = !prefs.tvSound;

@@ -6,6 +6,9 @@ import {ProgressRing, size} from './kit.jsx';
 import {STEP_LABEL} from '../data/jobs.js';
 import {inkOn} from '../theme.js';
 
+/** What a waiting job needs from the player. */
+export const WAIT = {nexus: 'Press Slow download on the page that opened, then come back here'};
+
 export function JobPanel({job, color}) {
   const step = job.steps[job.step];
   const whole = (job.step + job.progress) / job.steps.length;
@@ -15,7 +18,7 @@ export function JobPanel({job, color}) {
         <Text className="font-heavy text-[14px] text-snow">{`${Math.round(whole * 100)}%`}</Text>
       </ProgressRing>
       <View className="flex-1 gap-[6px]">
-        <Text className="font-heavy text-[17px] text-snow">{job.state === 'queued' ? 'Waiting' : STEP_LABEL[step]}</Text>
+        <Text numberOfLines={1} className="font-heavy text-[17px] text-snow">{job.state === 'queued' ? 'Waiting' : WAIT[job.wait] || STEP_LABEL[step]}</Text>
         <View className="flex-row gap-[6px]">
           {job.steps.map((s, i) => (
             <View key={s} className="h-[22px] px-[8px] justify-center rounded-full"

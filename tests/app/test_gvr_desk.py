@@ -508,8 +508,8 @@ for name in ('fixes', 'modfeed'):
     for a, b in swaps.items():
         body = body.replace(a, b)
     (temp / f'{name}.mjs').write_text(re.sub(r"(import \w+ from '[^']+\.json')", r"\1 with {type: 'json'}", body))
-for name in ('payloadmods', 'modrecipes', 'uevrpacks', 'titlemods'):
-    shutil.copy(DATA / f'{name}.json', temp)
+    for data in re.findall(r"import \w+ from '\./([\w-]+\.json)'", body):   # every data file the two read, new ones too
+        shutil.copy(DATA / data, temp)
 mods.desk.rows['maker/mymod'].update(off='')   # every kind there at once
 feed = json.loads(json.dumps(mods.build_feed()).replace('http://127.0.0.1', 'https://127.0.0.1'))
 (temp / 'feed.json').write_text(json.dumps(feed))

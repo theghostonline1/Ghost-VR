@@ -1,0 +1,1018 @@
+{
+ "valheim-vr": {
+  "name": "Valheim VR",
+  "by": "Flatscreen to VR Modders",
+  "games": [
+   "steam:892970"
+  ],
+  "game": "Valheim",
+  "year": 2021,
+  "summary": "The whole Viking world in VR, with motion controls or a gamepad.",
+  "page": "https://github.com/brandonmousseau/vhvr-mod",
+  "pcfiles": {
+   "game": "Valheim",
+   "mod": "Valheim VR",
+   "by": "Flatscreen to VR Modders",
+   "page": "https://github.com/brandonmousseau/vhvr-mod",
+   "exe": "valheim.exe",
+   "parts": [
+    {
+     "repo": "BepInEx/BepInEx",
+     "tag": "v5.4.23.6",
+     "asset": "^BepInEx_win_x64_5\\.4\\.23\\.6\\.zip$"
+    },
+    {
+     "repo": "brandonmousseau/vhvr-mod",
+     "asset": "^vhvr\\.zip$"
+    }
+   ],
+   "overrides": "winhttp=n,b",
+   "vr": "openvr",
+   "checked": "2026-12-17, v0.12.0: BepInEx 5 first, then the zip in the game’s root (its Nexus page sends players to GitHub)"
+  }
+ },
+ "outward-vr": {
+  "name": "OutwardVR",
+  "by": "cybensis",
+  "games": [
+   "steam:794260"
+  ],
+  "game": "Outward Definitive Edition",
+  "year": 2022,
+  "summary": "First person with your own hands. Needs the game’s Mono version: pick default-mono under Steam version.",
+  "page": "https://github.com/cybensis/OutwardVR",
+  "pcfiles": {
+   "game": "Outward Definitive Edition",
+   "mod": "OutwardVR",
+   "by": "cybensis",
+   "page": "https://github.com/cybensis/OutwardVR",
+   "exe": "Outward Definitive Edition.exe",
+   "parts": [
+    {
+     "repo": "cybensis/OutwardVR",
+     "asset": "^OutwardVR-[\\d.]+\\.zip$"
+    }
+   ],
+   "overrides": "winhttp=n,b",
+   "vr": "openvr",
+   "checked": "2026-12-17, v0.9.2: the zip’s folder goes in Outward_Defed (BepInEx 5 inside); Mono branch only, from its page"
+  }
+ },
+ "my-friendly-neighborhood-vr": {
+  "name": "MFNVR",
+  "by": "LeviGaming1248",
+  "games": [
+   "steam:1574260"
+  ],
+  "game": "My Friendly Neighborhood",
+  "year": 2023,
+  "summary": "The whole game with head tracking and your own hands, menus in the headset too.",
+  "page": "https://github.com/LeviGaming1248/MyFriendlyNeighborhoodVR",
+  "pcfiles": {
+   "game": "My Friendly Neighborhood",
+   "mod": "MFNVR",
+   "by": "LeviGaming1248",
+   "page": "https://github.com/LeviGaming1248/MyFriendlyNeighborhoodVR",
+   "exe": "My Friendly Neighborhood.exe",
+   "parts": [
+    {
+     "repo": "LeviGaming1248/MyFriendlyNeighborhoodVR",
+     "asset": "^MFNVR-v[\\d.]+\\.zip$"
+    }
+   ],
+   "overrides": "winhttp=n,b",
+   "vr": "openxr",
+   "checked": "2026-12-17, v1.1.1: the zip’s folder goes in the game’s root (BepInEx 5 and an OpenXR loader inside)"
+  }
+ },
+ "borderlands-goty-vr": {
+  "name": "BL1GOTYVR",
+  "by": "Mastersellz",
+  "games": [
+   "steam:729040"
+  ],
+  "game": "Borderlands: Game of the Year Enhanced",
+  "year": 2019,
+  "summary": "Head tracking and guns you aim with your controller. Still in the making.",
+  "page": "https://github.com/Mastersellz/BL1GOTYVR",
+  "pcfiles": {
+   "game": "Borderlands: Game of the Year Enhanced",
+   "mod": "BL1GOTYVR",
+   "by": "Mastersellz",
+   "page": "https://github.com/Mastersellz/BL1GOTYVR",
+   "exe": "BorderlandsGOTY.exe",
+   "parts": [
+    {
+     "repo": "Mastersellz/BL1GOTYVR",
+     "asset": "^BL1GOTYVR\\.V.*\\.zip$",
+     "files": [
+      "BL1GOTYVR.dll",
+      "BL1GOTYVR.ini",
+      "dxgi.dll"
+     ],
+     "keep": [
+      "BL1GOTYVR.ini"
+     ]
+    }
+   ],
+   "overrides": "dxgi=n,b",
+   "vr": "openxr",
+   "checked": "2026-12-17, V0.5.8: three files beside BorderlandsGOTY.exe in Binaries/Win64, not its launcher"
+  }
+ },
+ "blade-of-darkness-vr": {
+  "name": "BladeVR",
+  "by": "elefri",
+  "games": [
+   "mod:severancebladeofdarkness"
+  ],
+  "game": "Severance: Blade of Darkness",
+  "year": 2021,
+  "summary": "Fight with the weapon in your own hand, in first person or over a table-size arena.",
+  "page": "https://github.com/Efraim2704/BladeOfDarknessVR",
+  "steam": 1710170,
+  "pcfiles": {
+   "game": "Severance: Blade of Darkness",
+   "mod": "BladeVR",
+   "by": "elefri",
+   "page": "https://github.com/Efraim2704/BladeOfDarknessVR",
+   "exe": "Blade.exe",
+   "parts": [
+    {
+     "repo": "Efraim2704/BladeOfDarknessVR",
+     "asset": "^BladeVR-v[\\d.]+\\.zip$",
+     "files": [
+      "BladeVR.dll",
+      "dxgi.dll",
+      "openvr_api.dll"
+     ]
+    }
+   ],
+   "overrides": "dxgi=n,b",
+   "vr": "openvr",
+   "checked": "2026-12-17, v2.0: three files beside Blade.exe in bin/bin (the 2021 remaster)"
+  }
+ },
+ "starfield-vr": {
+  "name": "Starfield2VR",
+  "by": "Kingmemarley",
+  "games": [
+   "steam:1716740"
+  ],
+  "game": "Starfield",
+  "year": 2023,
+  "summary": "Your own hands and body in Starfield. Made for game version 1.16.244, so a game update can switch it off.",
+  "page": "https://github.com/Kingmemarley/Starfield2VR",
+  "pcfiles": {
+   "game": "Starfield",
+   "mod": "Starfield2VR",
+   "by": "Kingmemarley",
+   "page": "https://github.com/Kingmemarley/Starfield2VR",
+   "exe": "Starfield.exe",
+   "parts": [
+    {
+     "repo": "Kingmemarley/Starfield2VR",
+     "asset": "^Starfield2VR-v.*\\.zip$",
+     "files": [
+      "dxgi.dll",
+      "openxr_loader.dll"
+     ]
+    }
+   ],
+   "overrides": "dxgi=n,b",
+   "vr": "openxr",
+   "checked": "2026-12-17, v1.3.0: two files beside Starfield.exe; game version 1.16.244 on Steam"
+  }
+ },
+ "kingdom-come-2-vr": {
+  "name": "KCD2VR",
+  "by": "0Nicolas125",
+  "games": [
+   "steam:1771300"
+  ],
+  "game": "Kingdom Come Deliverance II",
+  "year": 2025,
+  "summary": "Swords, bows, combos and gestures with motion controls. It has its own PS VR2 bindings.",
+  "page": "https://github.com/mikulasdump/KCD2VR",
+  "pcfiles": {
+   "game": "Kingdom Come Deliverance II",
+   "mod": "KCD2VR",
+   "by": "0Nicolas125",
+   "page": "https://github.com/mikulasdump/KCD2VR",
+   "exe": "KingdomCome.exe",
+   "parts": [
+    {
+     "repo": "mikulasdump/KCD2VR",
+     "asset": "^Kcd2vr.*\\.zip$",
+     "root": true,
+     "keep": [
+      "Bin/Win64MasterMasterSteamPGO/KCD2VR.ini"
+     ]
+    }
+   ],
+   "overrides": "dinput8=n,b",
+   "vr": "openxr",
+   "checked": "2026-12-17, nexusversion (Beta 1.6.1): Bin and Mods go in the game’s root; dinput8.dll beside the program in Bin/Win64MasterMasterSteamPGO"
+  }
+ },
+ "sulfur-vr": {
+  "name": "SulfurVR",
+  "by": "NathanKneT",
+  "games": [
+   "steam:2124120"
+  ],
+  "game": "SULFUR",
+  "year": 2026,
+  "summary": "Guns in your own hands, from start to end. An early version, tested on a PS VR2.",
+  "page": "https://github.com/NathanKneT/SulfurSanctumVR",
+  "pcfiles": {
+   "game": "SULFUR",
+   "mod": "SulfurVR",
+   "by": "NathanKneT",
+   "page": "https://github.com/NathanKneT/SulfurSanctumVR",
+   "exe": "Sulfur.exe",
+   "parts": [
+    {
+     "repo": "NathanKneT/SulfurSanctumVR",
+     "asset": "^SulfurVR-v[\\d.]+\\.zip$"
+    }
+   ],
+   "overrides": "winhttp=n,b",
+   "vr": "openvr",
+   "checked": "2026-12-17, v0.6.0: the zip goes in the game’s root (BepInEx 5, Unity’s OpenVR files)"
+  }
+ },
+ "trails-in-the-sky-vr": {
+  "name": "SoraVR",
+  "by": "CoffeeAddictedMoron",
+  "games": [
+   "steam:3375780"
+  ],
+  "game": "Trails in the Sky 1st Chapter",
+  "year": 2025,
+  "summary": "Liberl around you in 3D, played with a gamepad. The controllers point at the menus and brush against what’s near.",
+  "page": "https://github.com/caffeineowly/SoraVR",
+  "pcfiles": {
+   "game": "Trails in the Sky 1st Chapter",
+   "mod": "SoraVR",
+   "by": "CoffeeAddictedMoron",
+   "page": "https://github.com/caffeineowly/SoraVR",
+   "exe": "sora_1st.exe",
+   "parts": [
+    {
+     "repo": "caffeineowly/SoraVR",
+     "asset": "^SoraVR-v[\\d.]+\\.zip$",
+     "files": [
+      "d3d11.dll",
+      "openxr_loader.dll",
+      "SoraVR"
+     ]
+    }
+   ],
+   "overrides": "d3d11=n,b",
+   "vr": "openxr",
+   "checked": "2026-12-17, v1.0.0: d3d11.dll and openxr_loader.dll beside sora_1st.exe"
+  }
+ },
+ "dishonored-2-vr": {
+  "name": "Dishonored 2 VR",
+  "by": "TheCosmicTangerine",
+  "games": [
+   "steam:403640"
+  ],
+  "game": "Dishonored 2",
+  "year": 2016,
+  "summary": "Blink, climb and cross blades with your own hands. Every power is unlocked to begin with.",
+  "page": "https://github.com/thecosmictangerine-cloud/dishonored-2-vr",
+  "pcfiles": {
+   "game": "Dishonored 2",
+   "mod": "Dishonored 2 VR",
+   "by": "TheCosmicTangerine",
+   "page": "https://github.com/thecosmictangerine-cloud/dishonored-2-vr",
+   "exe": "Dishonored2.exe",
+   "parts": [
+    {
+     "repo": "thecosmictangerine-cloud/dishonored-2-vr",
+     "asset": "^DishonoredVR-[\\d.]+\\.zip$",
+     "files": [
+      "dinput8.dll",
+      "DishonoredVR.dll",
+      "DishonoredVR.ini"
+     ],
+     "keep": [
+      "DishonoredVR.ini"
+     ]
+    }
+   ],
+   "overrides": "dinput8=n,b",
+   "vr": "openxr",
+   "checked": "2026-12-17, v0.5.0: three files beside Dishonored2.exe; Steam version 1.77.9.0"
+  }
+ },
+ "star-trucker-vr": {
+  "name": "Star Trucker VR",
+  "by": "Svveepa",
+  "games": [
+   "steam:2380050"
+  ],
+  "game": "Star Trucker",
+  "year": 2024,
+  "summary": "Fly the truck from inside its cab, with motion controls or a gamepad.",
+  "page": "https://www.nexusmods.com/startrucker/mods/17",
+  "pcfiles": {
+   "game": "Star Trucker",
+   "mod": "Star Trucker VR",
+   "by": "Svveepa",
+   "page": "https://www.nexusmods.com/startrucker/mods/17",
+   "exe": "Star Trucker.exe",
+   "parts": [
+    {
+     "nexus": "startrucker/17",
+     "gid": 6843,
+     "asset": "^Star Trucker VR 2\\.",
+     "from": "GameFiles"
+    }
+   ],
+   "overrides": "version=n,b;dxgi=n,b;winhttp=n,b",
+   "vr": "openxr",
+   "checked": "2026-12-17, 2.1.1: the GameFiles folder goes in the game’s root, no mod loader (its page)"
+  }
+ },
+ "dark-souls-2-vr": {
+  "name": "DS2VR",
+  "by": "MixtapeRomeo",
+  "games": [
+   "steam:335300"
+  ],
+  "game": "DARK SOULS II Scholar of the First Sin",
+  "year": 2015,
+  "summary": "Motion controlled swings, blocks and parries whose weight follows your stats. Offline only.",
+  "page": "https://www.nexusmods.com/darksouls2/mods/1745",
+  "pcfiles": {
+   "game": "DARK SOULS II Scholar of the First Sin",
+   "mod": "DS2VR",
+   "by": "MixtapeRomeo",
+   "page": "https://www.nexusmods.com/darksouls2/mods/1745",
+   "exe": "DarkSoulsII.exe",
+   "parts": [
+    {
+     "nexus": "darksouls2/1745",
+     "gid": 482,
+     "asset": "^DS2VR [\\d.]+$",
+     "files": [
+      "dinput8.dll",
+      "DS2VR"
+     ],
+     "keep": [
+      "DS2VR/combat.ini",
+      "DS2VR/render.ini",
+      "DS2VR/ui.ini"
+     ]
+    }
+   ],
+   "overrides": "dinput8=n,b",
+   "vr": "openvr",
+   "checked": "2026-12-17, 1.0.7: dinput8.dll and the DS2VR folder beside Game/DarkSoulsII.exe"
+  }
+ },
+ "lunacid-vr": {
+  "name": "Lunacid VR",
+  "by": "GelatinousTesseract",
+  "games": [
+   "steam:1745510"
+  ],
+  "game": "Lunacid",
+  "year": 2023,
+  "summary": "Swing, throw and cast with motion controls. Talks in cutscenes have no subtitles in VR.",
+  "page": "https://www.nexusmods.com/lunacid/mods/23",
+  "pcfiles": {
+   "game": "Lunacid",
+   "mod": "Lunacid VR",
+   "by": "GelatinousTesseract",
+   "page": "https://www.nexusmods.com/lunacid/mods/23",
+   "exe": "LUNACID.exe",
+   "parts": [
+    {
+     "repo": "BepInEx/BepInEx",
+     "tag": "v5.4.23.6",
+     "asset": "^BepInEx_win_x64_5\\.4\\.23\\.6\\.zip$"
+    },
+    {
+     "nexus": "lunacid/23",
+     "gid": 5865,
+     "asset": "^LUNACID VR$"
+    }
+   ],
+   "overrides": "winhttp=n,b",
+   "vr": "openvr",
+   "checked": "2026-12-17, 0.7.3: BepInEx 5 first, then what’s in the zip’s LUNACID VR folder in the game’s root"
+  }
+ },
+ "ghostbusters-remastered-vr": {
+  "name": "GBTVGR-VR",
+  "by": "0riginalCopy",
+  "games": [
+   "steam:1449280"
+  ],
+  "game": "Ghostbusters: The Video Game Remastered",
+  "year": 2020,
+  "summary": "Aim the wand, slam ghosts and throw the trap with your own hands, at 90 frames a second.",
+  "page": "https://www.nexusmods.com/ghostbustersthevideogameremastered/mods/101",
+  "pcfiles": {
+   "game": "Ghostbusters: The Video Game Remastered",
+   "mod": "GBTVGR-VR",
+   "by": "0riginalCopy",
+   "page": "https://www.nexusmods.com/ghostbustersthevideogameremastered/mods/101",
+   "exe": "ghost.exe",
+   "parts": [
+    {
+     "nexus": "ghostbustersthevideogameremastered/101",
+     "gid": 4257,
+     "asset": "^GBTVGR-VR$",
+     "files": [
+      "dinput8.dll",
+      "gbvr_watch.bin"
+     ]
+    }
+   ],
+   "overrides": "dinput8=n,b",
+   "vr": "openxr",
+   "checked": "2026-12-17, v9: dinput8.dll and gbvr_watch.bin beside ghost.exe (the standalone file, not the gbhook one)"
+  }
+ },
+ "nivalis-nights-vr": {
+  "name": "Nivalis Nights VR",
+  "by": "Svveepa",
+  "games": [
+   "steam:1488490"
+  ],
+  "game": "Nivalis Nights",
+  "year": 2026,
+  "summary": "The city and your noodle bar with motion controls or a gamepad. An early version, still growing.",
+  "page": "https://www.nexusmods.com/nivalisnights/mods/112",
+  "pcfiles": {
+   "game": "Nivalis Nights",
+   "mod": "Nivalis Nights VR",
+   "by": "Svveepa",
+   "page": "https://www.nexusmods.com/nivalisnights/mods/112",
+   "exe": "Nivalis Nights.exe",
+   "parts": [
+    {
+     "nexus": "nivalisnights/112",
+     "gid": 10401,
+     "asset": "^Nivalis Nights VR .*Install$",
+     "from": "Game",
+     "files": [
+      "version.dll",
+      "NivalisNightVR.dll",
+      "NivalisNightVR.ini"
+     ],
+     "keep": [
+      "NivalisNightVR.ini"
+     ]
+    }
+   ],
+   "overrides": "version=n,b",
+   "vr": "openxr",
+   "checked": "2026-12-17, Alpha 1.2: what’s in the zip’s Game folder goes beside the program"
+  }
+ },
+ "schedule-1-vr": {
+  "name": "Schedule I VR",
+  "by": "Svveepa",
+  "games": [
+   "steam:3164500"
+  ],
+  "game": "Schedule I",
+  "year": 2025,
+  "summary": "Stand inside Hyland Point and aim with your head. Played with a gamepad, no motion controls.",
+  "page": "https://www.nexusmods.com/schedule1/mods/2724",
+  "pcfiles": {
+   "game": "Schedule I",
+   "mod": "Schedule I VR",
+   "by": "Svveepa",
+   "page": "https://www.nexusmods.com/schedule1/mods/2724",
+   "exe": "Schedule I.exe",
+   "parts": [
+    {
+     "nexus": "schedule1/2724",
+     "gid": 7381,
+     "asset": "^Schedule I VR",
+     "files": [
+      "version.dll",
+      "Schedule I_Data"
+     ]
+    }
+   ],
+   "overrides": "version=n,b",
+   "vr": "openxr",
+   "checked": "2026-12-17, Beta 1.01: version.dll and Unity’s OpenXR files in the game’s root, no mod loader"
+  }
+ },
+ "iron-lung-vr": {
+  "name": "SIMON",
+  "by": "CometDevMods",
+  "games": [
+   "steam:1846170"
+  ],
+  "game": "Iron Lung",
+  "year": 2022,
+  "summary": "Steer the submarine with your own hands on its dials, camera and maps.",
+  "page": "https://www.nexusmods.com/ironlung/mods/10",
+  "pcfiles": {
+   "game": "Iron Lung",
+   "mod": "SIMON",
+   "by": "CometDevMods",
+   "page": "https://www.nexusmods.com/ironlung/mods/10",
+   "exe": "Iron Lung.exe",
+   "parts": [
+    {
+     "nexus": "ironlung/10",
+     "gid": 5256,
+     "asset": "^IronLung SIMON"
+    }
+   ],
+   "overrides": "winhttp=n,b",
+   "vr": "openxr",
+   "checked": "2026-12-17, V1.0.0: the zip goes in the game’s root (BepInEx 5, Unity’s OpenXR files)"
+  }
+ },
+ "outbound-vr": {
+  "name": "Outbound VR",
+  "by": "Svveepa",
+  "games": [
+   "steam:2681030"
+  ],
+  "game": "Outbound",
+  "year": 2026,
+  "summary": "Your camper van trip in stereo 3D with head tracking, played with a gamepad.",
+  "page": "https://www.nexusmods.com/outbound/mods/28",
+  "pcfiles": {
+   "game": "Outbound",
+   "mod": "Outbound VR",
+   "by": "Svveepa",
+   "page": "https://www.nexusmods.com/outbound/mods/28",
+   "exe": "Outbound.exe",
+   "parts": [
+    {
+     "nexus": "outbound/28",
+     "gid": 9242,
+     "asset": "^Outbound VR",
+     "from": "GameFiles",
+     "files": [
+      "dxgi.dll",
+      "Outbound_Data"
+     ]
+    }
+   ],
+   "overrides": "dxgi=n,b",
+   "vr": "openxr",
+   "checked": "2026-12-17, 2.0.0: what’s in the zip’s GameFiles folder goes in the game’s root, no mod loader"
+  }
+ },
+ "enshrouded-vr": {
+  "name": "EnshroudedVR",
+  "by": "Nightmixxa",
+  "games": [
+   "steam:1203620"
+  ],
+  "game": "Enshrouded",
+  "year": 2026,
+  "summary": "Embervale in stereo 3D from the third person, played with a gamepad.",
+  "page": "https://www.nexusmods.com/enshrouded/mods/172",
+  "pcfiles": {
+   "game": "Enshrouded",
+   "mod": "EnshroudedVR",
+   "by": "Nightmixxa",
+   "page": "https://www.nexusmods.com/enshrouded/mods/172",
+   "exe": "enshrouded.exe",
+   "parts": [
+    {
+     "nexus": "enshrouded/172",
+     "gid": 5811,
+     "asset": "^EnshroudedVR",
+     "files": [
+      "dinput8.dll",
+      "enshrouded_vr/vr.ini",
+      "enshrouded_vr/openxr_loader.dll"
+     ],
+     "keep": [
+      "enshrouded_vr/vr.ini"
+     ]
+    }
+   ],
+   "overrides": "dinput8=n,b",
+   "vr": "openxr",
+   "checked": "2026-12-17, v1.3.1: dinput8.dll and the enshrouded_vr folder beside the program"
+  }
+ },
+ "dinkum-vr": {
+  "name": "Dinkum VR",
+  "by": "Svveepa",
+  "games": [
+   "steam:1062520"
+  ],
+  "game": "Dinkum",
+  "year": 2025,
+  "summary": "Your island as a 3D diorama or in first person, played with a gamepad.",
+  "page": "https://www.nexusmods.com/dinkum/mods/440",
+  "pcfiles": {
+   "game": "Dinkum",
+   "mod": "Dinkum VR",
+   "by": "Svveepa",
+   "page": "https://www.nexusmods.com/dinkum/mods/440",
+   "exe": "Dinkum.exe",
+   "parts": [
+    {
+     "nexus": "dinkum/440",
+     "gid": 4657,
+     "asset": "^Dinkum VR",
+     "from": "GameFiles",
+     "files": [
+      "BepInEx",
+      "Dinkum_Data",
+      "doorstop_config.ini",
+      "winhttp.dll",
+      ".doorstop_version"
+     ]
+    }
+   ],
+   "overrides": "winhttp=n,b",
+   "vr": "openxr",
+   "checked": "2026-12-17, 1.0.0: what’s in the zip’s GameFiles folder goes in the game’s root (BepInEx 5 inside)"
+  }
+ },
+ "turok-2-vr": {
+  "name": "Turok 2 VR",
+  "by": "Rafapim",
+  "games": [
+   "steam:405830"
+  ],
+  "game": "Turok 2: Seeds of Evil",
+  "year": 2017,
+  "summary": "Motion controlled guns and a bow you draw, made on a PS VR2. Start a new game: old saves can go wrong.",
+  "page": "https://www.nexusmods.com/turok2/mods/24",
+  "pcfiles": {
+   "game": "Turok 2: Seeds of Evil",
+   "mod": "Turok 2 VR",
+   "by": "Rafapim",
+   "page": "https://www.nexusmods.com/turok2/mods/24",
+   "exe": "Turok2.exe",
+   "parts": [
+    {
+     "nexus": "turok2/24",
+     "gid": 2231,
+     "asset": "^Turok2VR",
+     "files": [
+      "dxgi.dll",
+      "turok2vr",
+      "mods"
+     ],
+     "keep": [
+      "turok2vr/turok2vr.ini"
+     ]
+    }
+   ],
+   "overrides": "dxgi=n,b",
+   "vr": "openxr",
+   "checked": "2026-12-17, 1.0.5: dxgi.dll, turok2vr and mods beside Turok2.exe; Steam version 3.0.1336"
+  }
+ },
+ "trails-in-the-sky-2-vr": {
+  "name": "Trails in the Sky VR",
+  "by": "tenshiken1",
+  "games": [
+   "steam:4225980"
+  ],
+  "game": "Trails in the Sky 2nd Chapter",
+  "year": 2026,
+  "summary": "The second chapter in 3D around you. Its maker tested it with the PC demo.",
+  "page": "https://www.nexusmods.com/trailsintheskysecondchapter/mods/1",
+  "pcfiles": {
+   "game": "Trails in the Sky 2nd Chapter",
+   "mod": "Trails in the Sky VR",
+   "by": "tenshiken1",
+   "page": "https://www.nexusmods.com/trailsintheskysecondchapter/mods/1",
+   "exe": "sora_2nd.exe",
+   "parts": [
+    {
+     "nexus": "trailsintheskysecondchapter/1",
+     "gid": 9933,
+     "asset": "^FDK",
+     "files": [
+      "d3d11.dll",
+      "MinHook.x64.dll",
+      "FDK_vr.ini",
+      "openxr_loader.dll"
+     ],
+     "keep": [
+      "FDK_vr.ini"
+     ]
+    }
+   ],
+   "overrides": "d3d11=n,b",
+   "vr": "openxr",
+   "checked": "2026-12-17, v1: the zip without manual_inject, beside sora_2nd.exe"
+  }
+ },
+ "trails-beyond-the-horizon-vr": {
+  "name": "Trails beyond the Horizon VR",
+  "by": "tenshiken1",
+  "games": [
+   "steam:3316940"
+  ],
+  "game": "The Legend of Heroes: Trails beyond the Horizon",
+  "year": 2026,
+  "summary": "Calvard in 3D around you.",
+  "page": "https://www.nexusmods.com/thelegendofheroestrailsbeyondthehorizon/mods/43",
+  "pcfiles": {
+   "game": "The Legend of Heroes: Trails beyond the Horizon",
+   "mod": "Trails beyond the Horizon VR",
+   "by": "tenshiken1",
+   "page": "https://www.nexusmods.com/thelegendofheroestrailsbeyondthehorizon/mods/43",
+   "exe": "kai.exe",
+   "parts": [
+    {
+     "nexus": "thelegendofheroestrailsbeyondthehorizon/43",
+     "gid": 8674,
+     "asset": "^FDK",
+     "files": [
+      "d3d11.dll",
+      "MinHook.x64.dll",
+      "FDK_vr.ini",
+      "openxr_loader.dll"
+     ],
+     "keep": [
+      "FDK_vr.ini"
+     ]
+    }
+   ],
+   "overrides": "d3d11=n,b",
+   "vr": "openxr",
+   "checked": "2026-12-17, v1: the zip without manual_inject, beside kai.exe"
+  }
+ },
+ "stranded-deep-vr": {
+  "name": "Stranded Deep VR",
+  "by": "ggpvg",
+  "games": [
+   "steam:313120"
+  ],
+  "game": "Stranded Deep",
+  "year": 2022,
+  "summary": "Draw a bow, craft and pick things up with your own hands on the island.",
+  "page": "https://www.nexusmods.com/strandeddeep/mods/306",
+  "pcfiles": {
+   "game": "Stranded Deep",
+   "mod": "Stranded Deep VR",
+   "by": "ggpvg",
+   "page": "https://www.nexusmods.com/strandeddeep/mods/306",
+   "exe": "Stranded_Deep_x64.exe",
+   "parts": [
+    {
+     "repo": "BepInEx/BepInEx",
+     "tag": "v5.4.23.6",
+     "asset": "^BepInEx_win_x64_5\\.4\\.23\\.6\\.zip$"
+    },
+    {
+     "repo": "Raicuparta/uuvr",
+     "tag": "v0.4.0",
+     "asset": "^uuvr-mono-modern\\.zip$",
+     "to": "BepInEx"
+    },
+    {
+     "nexus": "strandeddeep/306",
+     "gid": 2913,
+     "asset": "^Stranded Deep VR",
+     "files": [
+      "BepInEx"
+     ]
+    }
+   ],
+   "overrides": "winhttp=n,b",
+   "vr": "openvr",
+   "checked": "2026-12-17, 1.8.7: BepInEx 5, then UUVR 0.4.0 Mono Modern in BepInEx, then the zip’s BepInEx folder"
+  }
+ },
+ "uevr-silent-hill-townfall": {
+  "name": "VR profile",
+  "by": "77kdv77",
+  "games": [
+   "steam:1636440"
+  ],
+  "game": "SILENT HILL: Townfall",
+  "year": 2026,
+  "summary": "Full motion controls, made for VR controllers only.",
+  "page": "https://www.nexusmods.com/silenthilltownfall/mods/128",
+  "checked": "2026-12-17, 0.8.8: the zip’s folder is the profile; its page asks for joeyhodge’s UEVR build",
+  "uevr": {
+   "backend": {
+    "repo": "joeyhodge/UEVR",
+    "tag": "121526fiveninerelease",
+    "asset": "uevr.zip"
+   },
+   "profile": {
+    "nexus": "silenthilltownfall/128",
+    "gid": 10286,
+    "asset": "^Townfall-Win64-Shipping$"
+   }
+  }
+ },
+ "uevr-cash-cleaner-simulator": {
+  "name": "VR profile",
+  "by": "77kdv77",
+  "games": [
+   "steam:2488370"
+  ],
+  "game": "Cash Cleaner Simulator",
+  "year": 2025,
+  "summary": "A simple profile that makes the game playable in VR, with hands to look at.",
+  "page": "https://www.nexusmods.com/cashcleanersimulator/mods/129",
+  "checked": "2026-12-17, 0.8.0: the zip’s folder is the profile",
+  "uevr": {
+   "profile": {
+    "nexus": "cashcleanersimulator/129",
+    "gid": 7711,
+    "asset": "^CashCleanerSim-Win64-Shipping$"
+   }
+  }
+ },
+ "uevr-nobody-wants-to-die-6dof": {
+  "name": "VR profile by 77kdv77",
+  "by": "77kdv77",
+  "games": [
+   "steam:1939970"
+  ],
+  "game": "Nobody Wants To Die",
+  "year": 2024,
+  "summary": "Aims where you look; hold the right grip to aim with your hand.",
+  "page": "https://www.nexusmods.com/nobodywantstodie/mods/16",
+  "checked": "2026-12-17, 0.8.0: the zip’s folder is the profile",
+  "uevr": {
+   "profile": {
+    "nexus": "nobodywantstodie/16",
+    "gid": 6617,
+    "asset": "^DetNoir-Win64-Shipping$"
+   }
+  }
+ },
+ "uevr-half-sword-hands": {
+  "name": "HalfSword VR",
+  "by": "WakeyIsCool",
+  "games": [
+   "steam:2397300"
+  ],
+  "game": "Half Sword",
+  "year": 2026,
+  "summary": "Your hands swing the weapons. Keep the grips held as a fight starts. An early version.",
+  "page": "https://www.nexusmods.com/halfsword/mods/502",
+  "checked": "2026-12-17, v1: the zip’s folder is the profile",
+  "uevr": {
+   "profile": {
+    "nexus": "halfsword/502",
+    "gid": 6067,
+    "asset": "^HalfSwordVR$"
+   }
+  }
+ },
+ "uevr-atomic-heart-6dof": {
+  "name": "6DoF profile",
+  "by": "77kdv77",
+  "games": [
+   "steam:668580"
+  ],
+  "game": "Atomic Heart",
+  "year": 2023,
+  "summary": "Aim and swing with your own hands: hold the grip and swing fast to hit.",
+  "page": "https://www.nexusmods.com/atomicheart/mods/234",
+  "checked": "2026-12-17, 0.8.8: the zip’s folder is the profile; the two optional paks are left out",
+  "uevr": {
+   "profile": {
+    "nexus": "atomicheart/234",
+    "gid": 5158,
+    "asset": "^AtomicHeart-Win64-Shipping$"
+   }
+  }
+ },
+ "uevr-state-of-decay-2-6dof": {
+  "name": "6DoF profile",
+  "by": "pande4360",
+  "games": [
+   "steam:495420"
+  ],
+  "game": "State of Decay 2",
+  "year": 2020,
+  "summary": "Motion controls, physical driving and a new way to move.",
+  "page": "https://www.nexusmods.com/stateofdecay2/mods/1399",
+  "checked": "2026-12-17, 1.06: the profile’s own zip is inside the download",
+  "uevr": {
+   "profile": {
+    "nexus": "stateofdecay2/1399",
+    "gid": 2433,
+    "asset": "^Profile Inside",
+    "from": "StateOfDecay2-Win64-Shipping.zip"
+   }
+  }
+ },
+ "uevr-oblivion-remastered-6dof": {
+  "name": "6DoF profile",
+  "by": "pande4360",
+  "games": [
+   "steam:2623190"
+  ],
+  "game": "The Elder Scrolls IV: Oblivion Remastered",
+  "year": 2025,
+  "summary": "Motion controls, with weapons aimed by your right hand.",
+  "page": "https://www.nexusmods.com/oblivionremastered/mods/878",
+  "checked": "2026-12-17, 1.19: the Steam profile’s zip is inside the download, beside Game Pass’s",
+  "uevr": {
+   "profile": {
+    "nexus": "oblivionremastered/878",
+    "gid": 7587,
+    "asset": "^Profile Inside",
+    "from": "OblivionRemastered-Win64-Shipping.zip"
+   }
+  }
+ },
+ "uevr-witchfire-vr": {
+  "name": "Witchfire VR",
+  "by": "itsSHADOWv1",
+  "games": [
+   "steam:3156770"
+  ],
+  "game": "Witchfire",
+  "year": 2026,
+  "summary": "Real hands, manual reloads and guns that shoot where you point, with its own tutorial.",
+  "page": "https://www.nexusmods.com/witchfire/mods/112",
+  "checked": "2026-12-17, 1.4.2: the zip is the profile",
+  "uevr": {
+   "profile": {
+    "nexus": "witchfire/112",
+    "gid": 5754,
+    "asset": "^Witchfire-Win64-Shipping$"
+   }
+  }
+ },
+ "uevr-breathedge-2-hands": {
+  "name": "VR profile by 77kdv77",
+  "by": "77kdv77",
+  "games": [
+   "steam:2412960"
+  ],
+  "game": "Breathedge 2",
+  "year": 2026,
+  "summary": "A simple profile set up for comfort.",
+  "page": "https://www.nexusmods.com/breathedge2/mods/4",
+  "checked": "2026-12-17, 0.8.9: the zip’s folder is the profile; its page asks for joeyhodge’s UEVR build",
+  "uevr": {
+   "backend": {
+    "repo": "joeyhodge/UEVR",
+    "tag": "121526fiveninerelease",
+    "asset": "uevr.zip"
+   },
+   "profile": {
+    "nexus": "breathedge2/4",
+    "gid": 10060,
+    "asset": "^Breathedge2-Win64-Shipping$"
+   }
+  }
+ },
+ "uevr-palworld-vr": {
+  "name": "Palworld VR",
+  "by": "DRey86",
+  "games": [
+   "steam:1623730"
+  ],
+  "game": "Palworld",
+  "year": 2026,
+  "summary": "Draw the bow, swing tools and throw Pal Spheres with your controllers.",
+  "page": "https://www.nexusmods.com/palworld/mods/4458",
+  "checked": "2026-12-17, 2: the zip is the profile (config, scripts, data)",
+  "uevr": {
+   "profile": {
+    "nexus": "palworld/4458",
+    "gid": 6063,
+    "asset": "^Palworld VR$"
+   }
+  }
+ },
+ "uevr-mgs-delta-6dof": {
+  "name": "6DoF plugin",
+  "by": "Holydh",
+  "games": [
+   "steam:2417610"
+  ],
+  "game": "METAL GEAR SOLID Δ: SNAKE EATER",
+  "year": 2025,
+  "summary": "First person with motion controls. Single player only, for game version 1.2.4.",
+  "page": "https://www.nexusmods.com/metalgearsoliddeltasnakeeater/mods/167",
+  "checked": "2026-12-17, 1.3: the zip’s folder is the profile, plugin inside",
+  "uevr": {
+   "profile": {
+    "nexus": "metalgearsoliddeltasnakeeater/167",
+    "gid": 8091,
+    "asset": "^MGS Delta UEVR profile"
+   }
+  }
+ }
+}

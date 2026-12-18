@@ -6,7 +6,8 @@
   127.0.0.1:9787   runs engine/out/gv-tool as the app's __ghostvr would send it to the payload loader;
                    the app's logical paths (/download0, /app0) become the preview's real folders.
                    Also the showcase's native side: /upload sends a clip in parts as gv_showcase.cpp
-                   does, /thumb/<name> serves the clip thumbnails gv-tool wrote
+                   does, /thumb/<name> serves the clip thumbnails gv-tool wrote; /nexus is the Nexus Mods
+                   sign-in (engine/out/gv-nexus), /nxm takes a download page's link
   127.0.0.1:10101  a stand-in for ShadowMountPlus's API: remembers manual sources, turns them ready on
                    a scan, and logs every call to <sandbox>/download0/ghostvr/smp-calls.log
 
@@ -63,14 +64,70 @@ class Reply(BaseHTTPRequestHandler):
         return self.rfile.read(int(self.headers.get('Content-Length') or 0)).decode()
 
 
+# --- Nexus Mods: the sign-in the eboot holds on the console (engine/gv_nexus.cpp), and the link the browser's page gives ---
+class Nexus:
+    def __init__(self):
+        self.process, self.lock = None, threading.Lock()
+
+    def server(self):
+        """The stand-in the preview talks to (tests/app/nexus_stub.py), from the same file the app reads; None for Nexus itself."""
+        try:
+            return open(os.path.join(SANDBOX, 'download0/ghostvr/nexus/server.txt')).read().strip()
+        except OSError:
+            return None
+
+    def call(self, name, given):
+        if name not in ('nexus.sso.start', 'nexus.sso.poll', 'nexus.sso.stop',
+                        'nexus.keypage.start', 'nexus.keypage.poll', 'nexus.keypage.result', 'nexus.keypage.stop'):
+            return {'error': 'unknown'}
+        with self.lock:
+            if not self.process or self.process.poll() is not None:
+                at = self.server()
+                self.process = subprocess.Popen([os.path.join(REPO, 'engine', 'out', 'gv-nexus'), *(['--server', at.replace('http', 'ws', 1)] if at else [])],
+                                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            self.process.stdin.write(f'{name} {json.dumps(given)}\n')
+            self.process.stdin.flush()
+            answer = json.loads(self.process.stdout.readline())
+            if name == 'nexus.keypage.start' and answer.get('url'):
+                print(f"nexus: the phone's page is {answer['url']}", flush=True)   # to send a key from this Mac without a phone
+            return answer
+
+
+nexus = Nexus()
+pressed = []   # links given to POST /nxm, as a browser hands them to a mod manager
+
+
+def wait_for_page(job, text):
+    """gv-tool nxm reads the link out of the console's browser. Here it's the one POSTed to /nxm (curl -d 'nxm://...'), and a
+    stand-in server's page is pressed after two seconds."""
+    given = dict(line.split('=', 1) for line in text.split('\n') if '=' in line)
+    end = time.time() + int(given.get('seconds', 600))
+    while time.time() < end:
+        hit = next((url for url in pressed if url.lower().startswith(given['want'].lower() + '?')), None)
+        if not hit and nexus.server() and time.time() > end - int(given.get('seconds', 600)) + 2:
+            hit = f"{given['want']}?key=pagekey&expires={int(time.time()) + 3600}&user_id=1"
+        if hit:
+            break
+        time.sleep(0.2)
+    with lock:
+        job['lines'].append(f'ok {json.dumps({"url": hit})}' if hit else 'fail nxm: no link')
+        job['done'] = True
+
+
 class Tool(Reply):
     def do_POST(self):
         text = self.body()
+        if self.path == '/nexus':
+            given = json.loads(text)
+            return self.send(nexus.call(given.get('name'), given.get('args') or {}))
+        if self.path == '/nxm':
+            pressed.append(text.strip())
+            return self.send({'ok': True})
         with lock:
             serial[0] += 1
             job = jobs[serial[0]] = {'lines': [], 'done': False}
             number = serial[0]
-        threading.Thread(target=run, args=(job, text), daemon=True).start()
+        threading.Thread(target=wait_for_page if text.startswith('GVT1\nnxm\n') else run, args=(job, text), daemon=True).start()
         self.send({'id': number})
 
     def do_GET(self):

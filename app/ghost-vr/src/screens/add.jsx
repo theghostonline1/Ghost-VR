@@ -7,6 +7,7 @@
 //           (or the player picks the program to start, when they know better than detection)
 //   link    type or paste a direct link to your own zip, 7z or rar of the game
 //   meta    sign in to Meta for Quest store games (data/meta.js): Meta's page in the console's browser
+//   nexus   sign in to Nexus Mods for its mods (data/nexus.js): Nexus's page, from a code on a phone or in the browser
 import {memo, useCallback, useEffect, useMemo, useState} from 'react';
 import {View, Text, FocusScope, ScrollView, FileSystem} from '@ps5-react/core';
 import {Button, COLOR, Icon, Shade, Spinner, px} from '../ui/kit.jsx';
@@ -21,6 +22,7 @@ import {enqueue} from '../data/jobs.js';
 import {pollQrSignIn, startQrSignIn, stopQrSignIn} from '../data/steam.js';
 import {signInMeta} from '../data/meta.js';
 import {showToast} from '../app/events.js';
+import {NexusSignIn} from '../ui/nexus.jsx';
 import {askText} from './keyboard.jsx';
 import {LAUNCH_FILE, readLaunchFile} from '../data/launchfile.js';
 
@@ -296,6 +298,7 @@ export function AddScreen({params, hide, covered}) {
           ) : null}
           {params.mode === 'steam' ? <SteamSignIn game={game} onDone={signedIn} />
             : params.mode === 'meta' ? <MetaSignIn onDone={close} />
+            : params.mode === 'nexus' ? <NexusSignIn onDone={close} />
             : params.mode === 'folder' ? <FolderPicker game={game} onPicked={close} />
               : <LinkEntry game={game} onDone={close} />}
         </View>

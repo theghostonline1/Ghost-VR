@@ -4,7 +4,8 @@
 // globalThis.__ghostvr on the console, in the bridge form Ghost Play uses:
 //   start(verb, requestText) -> id     sends gv-tool.elf with the request to the payload loader
 //   poll(id) -> json | null            {lines: [...], done: bool}, the answer lines since last time
-//   call(name, jsonArgs) -> json       Steam and the showcase upload, in this process (gv_steam.hpp, gv_showcase.hpp)
+//   call(name, jsonArgs) -> json       Steam, the showcase upload and the Nexus Mods sign-in, in this process
+//                                      (gv_steam.hpp, gv_showcase.hpp, gv_nexus.hpp)
 //   tail(path, maxBytes) -> text|null  the end of a file, for a problem report's logs (readFile stops at 8 MiB)
 // Sense controllers steer the app too: --wrap=scePadRead lays them over the DualSense samples PS5 React
 // reads (sense_* below).
@@ -26,6 +27,7 @@
 #include <unistd.h>
 #include <vector>
 
+#include "gv_nexus.hpp"
 #include "gv_showcase.hpp"
 #include "gv_steam.hpp"
 #include "host_api.hpp"
@@ -301,6 +303,7 @@ JSValue js_call(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   const bool showcase = name && (std::string(name).rfind("showcase.", 0) == 0 || std::string(name).rfind("eboot.", 0) == 0);
   const std::string reply = !name ? "{\"error\":\"No call named\"}"
       : showcase ? gv_showcase::call(name, args ? args : "{}")
+      : std::string(name).rfind("nexus.", 0) == 0 ? gv_nexus::call(name, args ? args : "{}")
       : gv_steam::call(name, args ? args : "{}");
   if (args) JS_FreeCString(ctx, args);
   if (name) JS_FreeCString(ctx, name);
@@ -381,6 +384,7 @@ void WRAP_INSTALL(JSContext *ctx) {
     if (host_exe[0]) gv_steam::configure_online("", "", host_exe);
   }
   if (ca[0]) gv_showcase::configure(ca);
+  if (ca[0]) gv_nexus::configure(ca);
   JSValue ghost = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, ghost, "start", JS_NewCFunction(ctx, js_start, "start", 1));
   JS_SetPropertyStr(ctx, ghost, "poll", JS_NewCFunction(ctx, js_poll, "poll", 1));

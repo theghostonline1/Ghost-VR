@@ -21,7 +21,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const write = (rel, body) => { const to = join(out, rel); mkdirSync(dirname(to), {recursive: true}); writeFileSync(to, body); };
 writeFileSync(join(mkdirSync(join(temp, 'app'), {recursive: true}) && join(temp, 'app'), 'package.json'), '{"type": "module"}');
 copyFileSync(join(src, '../app.json'), join(temp, 'app/app.json'));
-write('core.js', `export const FileSystem = globalThis.__fs, Http = globalThis.__http, Downloads = {}, Archives = {}, BackHandler = {}, Platform = {OS: 'ps5'}, DeviceInfo = {get: () => ({})}, Power = {};
+write('core.js', `export const FileSystem = globalThis.__fs, Http = globalThis.__http, Downloads = {}, Archives = {}, Linking = {}, BackHandler = {}, Platform = {OS: 'ps5'}, DeviceInfo = {get: () => ({})}, Power = {};
   export const Network = {}, Video = {}, Image = {}, Sound = {};`);
 for (const rel of [...readdirSync(join(src, 'data')).map(name => `data/${name}`), ...readdirSync(join(src, 'catalog')).map(name => `catalog/${name}`), 'theme.js', 'art.js', 'version.js', 'app/events.js']) {
   if (!/\.(js|json)$/.test(rel)) continue;
@@ -155,7 +155,7 @@ const B = {branch: 'previous', uevr: {VR_AimMethod: '3'}};
 answer = url => (url.endsWith('mods.json') ? {schema: 1, version: 'v1', mods: {'fix-a': entry(racer.k, A), 'fix-b': entry(racer.k, B), 'fix-mix': entry(racer.k, {args: '-mix', hands: 4}), 'fix-lab': entry(lab.k, {exe: 'bin/lab64.exe', args: '-vr'}), 'fix-gone': entry(lab.k, {exe: 'nowhere/x.exe'}),
   'fix-saber': entry(saber.k, {title: {'sharpen.txt': '1', 'handangle.txt': '8'}}), 'fix-bad': entry(racer.k, {run: 'x'})}, results: {'fix-a': [{fw: '13.60', works: 3, fails: 1}], vivr: [{fw: '13.60', works: 9, fails: 0}]}} : {ok: true});
 await feed.refreshFeed();
-expect('the feed’s fixes come in, a bad one doesn’t', feed.feedMods().length === 6 && !feed.feedMod('fix-bad') && community.modsFor(racer).filter(mod => mod.kind === 'settings').length === 3);
+expect('the feed’s fixes come in, a bad one doesn’t', feed.feedMods().filter(mod => !mod.found).length === 6 && !feed.feedMod('fix-bad') && community.modsFor(racer).filter(mod => mod.kind === 'settings').length === 3);
 expect('with what players said, of the app’s own mods too', community.modById('fix-a').results[0].works === 3 && community.modById('vivr').results[0].works === 9);
 const files = () => ({ini: read(`${DATA}/games/FAKE79001/entry.ini`), record: JSON.parse(read(`${DATA}/games/FAKE79001/game.json`)), used: read(USED), laid: read(PROFILE)});
 const before = files();

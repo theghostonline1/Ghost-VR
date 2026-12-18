@@ -498,6 +498,10 @@ node --no-warnings tests/app/test_uevr.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ]
 tests/uevr_ac7/run.sh >"$out/uevr_ac7.txt" 2>&1 || { grep FAIL "$out/uevr_ac7.txt"; fail=1; }
 tail -1 "$out/uevr_ac7.txt"
 node --no-warnings tests/app/test_mods.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# Nexus Mods: where a download's files go, then the whole way from the sign-in to a mod in each kind of game and out again
+node --no-warnings tests/app/test_nexuslayout.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+node --no-warnings tests/app/test_nexus.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+bash tests/engine/test_nexus_sso.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 bash tests/engine/test_api_xr.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_refw.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_quest.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
