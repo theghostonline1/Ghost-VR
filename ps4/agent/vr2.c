@@ -145,16 +145,25 @@ u64 vr2_module_base(int handle) {
   return handle >= 0 && sceKernelGetModuleInfo(handle, &mi) == 0 ? mi.seg[0].addr : 0;
 }
 
-/* CPU and GPU readable and writable direct memory of one memory type */
+static size_t told_of(size_t real);
+static void dmem_enter(void);
+static void dmem_leave(void);
+
+/* CPU and GPU readable and writable direct memory of one memory type. Above what the game was told when there is
+ * room (the hand tracking hold, the rest of the PS VR2 hold): a page in the game's own range is the game's to use
+ * as it likes, allocated by us or not (see dmem_shut). */
 void *vr2_dalloc_type(size_t size, size_t align, int type) {
   size = (size + 0xffff) & ~(size_t)0xffff;
   if (align < 0x10000)
     align = 0x10000;
-  s64 off = 0;
+  s64 off = 0, total = (s64)sceKernelGetDirectMemorySize(), told = (s64)told_of((size_t)total);
   void *va = 0;
-  if (sceKernelAllocateDirectMemory(0, (s64)sceKernelGetDirectMemorySize(), size, align, type,
-                                    &off) != 0 ||
-      sceKernelMapDirectMemory(&va, size, 0x33, 0, off, align) != 0)
+  dmem_enter();
+  int rc = told < total ? sceKernelAllocateDirectMemory(told, total, size, align, type, &off) : -1;
+  if (rc != 0)
+    rc = sceKernelAllocateDirectMemory(0, total, size, align, type, &off);
+  dmem_leave();
+  if (rc != 0 || sceKernelMapDirectMemory(&va, size, 0x33, 0, off, align) != 0)
     return 0;
   memset(va, 0, size);
   return va;
@@ -179,6 +188,8 @@ static struct {
   s64 keep;             /* hidden: RESERVE_HIDE at the top of its range, freed as VR starts */
   int took_back;        /* hidden: that hold came off the top of the game's own block (take_back) */
   s64 hand_keep;        /* HAND_HOLD below it while hand tracking is on (vr2_hand_memory) */
+  s64 libs;             /* hidden: where the hold was, once it is the PS VR2 libraries' (still not the game's) */
+  int hand_used;        /* the same for the hand tracking hold: VrHand's memory is in it */
 } g_res;
 /* Hand tracking's work memory comes from the game's own direct memory (hand.c game_dalloc), and a game
  * that takes all of it left none (Moss #147, Statik #138: "no direct memory for hand tracking (62 MB)",
@@ -383,15 +394,105 @@ static int dmem_room_helps(int rc, size_t len) { return len != 0 && rc != DMEM_E
  * PS VR2 hold (and the hand tracking hold) sit at the top of the game's own range until VR starts, memory a
  * PS4 never took from a game: PS VR's libraries had system memory of their own. Told the whole range, RE7
  * (484, 485, 460) sized its last block from it and either crashed beside the holds or took the PS VR2 hold
- * and left 4 MB ("no room for PS VR2"). So the holds are left out of the size, as long as they are held. */
+ * and left 4 MB ("no room for PS VR2"). So the holds are left out of the size, as long as they are held, and
+ * for good once the PS VR2 libraries and VrHand have their memory in them. */
 static size_t told_of(size_t real) {
   if (g_res.size && !g_res.hidden && real > g_res.size + RESERVE_HIDE)
     return reserve_reported();
   if (g_res.hidden) {
-    size_t held = (g_res.keep ? RESERVE_HIDE : 0) + (g_res.hand_keep ? HAND_HOLD : 0);
+    size_t held = (g_res.keep || g_res.libs ? RESERVE_HIDE : 0) + (g_res.hand_keep || g_res.hand_used ? HAND_HOLD : 0);
     return real > held ? real - held : real;
   }
   return real;
+}
+
+/* Blood & Truth takes all the direct memory it is told of as its own: page by page from the bottom, and to change a
+ * page's memory type it releases the page and asks for that same page again. It looks at neither the result nor the
+ * address it got, and maps the page (1.10 eboot 0xf54200, 0xf543c0).
+ * libSceAgcDriver takes 2 MB (type 12) in its start routine, before any import of its can be taken over (9.20 and
+ * 10.40, sce_agc_initialize_internal_memory), looking from address 0 up: the first free 2 MB of the game's range, right
+ * above the pages the game uses so far, not the hold freed for it. In it are the driver's own GPU packets and the
+ * memory it lends to Agc (sceAgcDriverGetReservedDmemForAgc), whose packets Hmd2 copies into its buffers. The game
+ * then got to those pages: "in its own range 0xb8a00000-0xb8a10000 failed ... in use there 0xb8a00000-0xb8c00000
+ * (2048 KB, type 12)" in 317, 335, 342, 479, 491 and 530, then Hmd2 buffers with the game's floats in them and GPU
+ * stops (60, 132, 171, 193, 225, 407 stopped the same way on builds without that line).
+ * So while that library starts, everything free in the game's range is taken and the hold is all it finds. The
+ * game's own requests wait for that (a few ms): a page it released just before is free again when its request goes
+ * through. */
+static volatile int g_dmem_shut, g_dmem_in; /* shut: the game's requests wait; in: those inside the kernel now */
+#define DMEM_WAIT_MAX 5000 /* x 100 us at least (about 1 ms each on the console): never longer than 5 s */
+
+static void dmem_enter(void) {
+  for (u32 k = 0;; k++) {
+    __atomic_fetch_add(&g_dmem_in, 1, __ATOMIC_SEQ_CST);
+    if (!__atomic_load_n(&g_dmem_shut, __ATOMIC_SEQ_CST) || k >= DMEM_WAIT_MAX)
+      return;
+    __atomic_fetch_sub(&g_dmem_in, 1, __ATOMIC_SEQ_CST);
+    sceKernelUsleep(100);
+  }
+}
+static void dmem_leave(void) { __atomic_fetch_sub(&g_dmem_in, 1, __ATOMIC_SEQ_CST); }
+
+#define FILL_MAX 2048
+static struct {
+  s64 at;
+  size_t len;
+} g_fill[FILL_MAX];
+static u32 g_nfill;
+
+/* takes what is free in a..b, the largest area first, down to 64 KB */
+static void fill_range(s64 a, s64 b) {
+  while (g_nfill < FILL_MAX && a < b) {
+    s64 at = 0, got = 0;
+    size_t len = 0;
+    if (sceKernelAvailableDirectMemorySize(a, b, 0x10000, &at, &len) != 0)
+      return;
+    len &= ~(size_t)0xffff;
+    if (!len || sceKernelAllocateDirectMemory(at, at + (s64)len, len, 0x10000, 0, &got) != 0)
+      return;
+    g_fill[g_nfill].at = got, g_fill[g_nfill++].len = len;
+  }
+}
+
+/* the place kept for the PS VR2 libraries outside what the game was told (0: the game has it) */
+static s64 libs_place(void) {
+  return g_res.hidden ? g_res.libs : g_res.size && reserve_reported() < (size_t)g_res.phys ? (s64)reserve_reported() : 0;
+}
+
+/* 1 when the game's range is shut and only the place above is free; dmem_open() ends it */
+static int dmem_shut(const char *lib) {
+  s64 at = libs_place(), room = 0;
+  size_t len = 0;
+  if (!at || sceKernelAvailableDirectMemorySize(at, at + (s64)RESERVE_HIDE, 0x200000, &room, &len) != 0 || len < 0x200000) {
+    LOG("mem: %s starts with no place of its own free (0x%lx, %lu KB): its memory comes from the game's range", lib, at,
+        len >> 10);
+    return 0;
+  }
+  __atomic_store_n(&g_dmem_shut, 1, __ATOMIC_SEQ_CST);
+  for (u32 k = 0; k < 1000 && __atomic_load_n(&g_dmem_in, __ATOMIC_SEQ_CST); k++)
+    sceKernelUsleep(100);
+  g_nfill = 0;
+  fill_range(0, at);
+  fill_range(at + (s64)RESERVE_HIDE, (s64)sceKernelGetDirectMemorySize());
+  return 1;
+}
+
+static void dmem_open(const char *lib) {
+  size_t sum = 0;
+  for (u32 i = 0; i < g_nfill; i++) {
+    sum += g_fill[i].len;
+    sceKernelReleaseDirectMemory(g_fill[i].at, g_fill[i].len);
+  }
+  __atomic_store_n(&g_dmem_shut, 0, __ATOMIC_SEQ_CST);
+  /* what the library took, where: nothing in the place kept for it means it went to the game's range after all */
+  s64 at = libs_place(), end = at + (s64)RESERVE_HIDE, q[3], first = 0;
+  size_t took = 0;
+  for (int i = 0; i < 64 && at < end && sceKernelDirectMemoryQuery(at, 1, q, sizeof q) == 0 && q[0] < end && q[1] > at; i++) {
+    first = first ? first : q[0];
+    took += (size_t)(q[1] - q[0]), at = q[1];
+  }
+  LOG("mem: %s started with the game's free memory held back (%u areas, %lu MB%s): %lu KB taken in the place kept for "
+      "the PS VR2 libraries, from 0x%lx", lib, g_nfill, sum >> 20, g_nfill == FILL_MAX ? ", more left" : "", took >> 10, first);
 }
 
 /* A range narrower than the game's memory is a slot the game picked: Skyrim VR (report 265) asks for
@@ -465,8 +566,7 @@ static s64 told_now(s64 end, s64 *told, size_t real) {
   return end == was ? *told : end;
 }
 
-int h_sceKernelAllocateDirectMemory(s64 start, s64 end, size_t len, size_t align, int type,
-                                    s64 *phys) {
+static int game_allocate(s64 start, s64 end, size_t len, size_t align, int type, s64 *phys) {
   typedef int (*fn)(s64, s64, size_t, size_t, int, s64 *);
   if (g_res.size && dmem_first(start, end, len, align, type, phys) == 0)
     return 0;
@@ -532,12 +632,20 @@ int h_sceKernelAllocateDirectMemory(s64 start, s64 end, size_t len, size_t align
   return rc;
 }
 
+int h_sceKernelAllocateDirectMemory(s64 start, s64 end, size_t len, size_t align, int type,
+                                    s64 *phys) {
+  dmem_enter();
+  int rc = game_allocate(start, end, len, align, type, phys);
+  dmem_leave();
+  return rc;
+}
+
 /* A memory pool takes its direct memory here (sceKernelMemoryPoolExpand: search start and end,
  * length, alignment, physical address out). Tetris Effect (UE4) has all 5376 MB of its direct
  * memory in use at its entry point without having asked for its size (10-31): its pool is the
  * likely taker, so the payload traps this too and the reserve is set aside before it. Like an
  * allocation, a pool that can't fit beside the reserve gets the reserve back step by step. */
-int h_sceKernelMemoryPoolExpand(s64 start, s64 end, size_t len, size_t align, s64 *phys) {
+static int game_pool_expand(s64 start, s64 end, size_t len, size_t align, s64 *phys) {
   typedef int (*fn)(s64, s64, size_t, size_t, s64 *);
   int rc = CALL_ORIG(fn, sceKernelMemoryPoolExpand, start, end, len, align, phys);
   static u32 n;
@@ -574,12 +682,29 @@ int h_sceKernelMemoryPoolExpand(s64 start, s64 end, size_t len, size_t align, s6
   return rc;
 }
 
+int h_sceKernelMemoryPoolExpand(s64 start, s64 end, size_t len, size_t align, s64 *phys) {
+  dmem_enter();
+  int rc = game_pool_expand(start, end, len, align, phys);
+  dmem_leave();
+  return rc;
+}
+
+/* length, alignment, type, physical address out: no range to look in. Only so that it waits like the others. */
+int h_sceKernelAllocateMainDirectMemory(size_t len, size_t align, int type, s64 *phys) {
+  dmem_enter();
+  int rc = CALL_ORIG(int(*)(size_t, size_t, int, s64 *), sceKernelAllocateMainDirectMemory, len, align, type, phys);
+  dmem_leave();
+  return rc;
+}
+
 /* A7, Tetris Effect: which call of its allocator's start fails once the reserve is in (it aborts on
  * any of them). They only log. The question the agent went in on is not seen here: it is made
  * again from inside libkernel. */
 int h_sceKernelAvailableDirectMemorySize(s64 start, s64 end, size_t align, s64 *phys, size_t *size) {
   typedef int (*fn)(s64, s64, size_t, s64 *, size_t *);
+  dmem_enter();
   int rc = CALL_ORIG(fn, sceKernelAvailableDirectMemorySize, start, end, align, phys, size);
+  dmem_leave();
   static u32 n;
   LOG_FIRST(n, 16, "mem: game asks what is available (0x%lx-0x%lx, align 0x%lx) -> 0x%x: %lu MB at 0x%lx",
             start, end, align, rc, rc == 0 && size ? *size >> 20 : 0, rc == 0 && phys ? *phys : 0);
@@ -704,8 +829,10 @@ static int load_stack(void) {
   for (int i = 0; i < NLIBS && ok; i++) {
     agent_call(CMD_STAGE, (u64)i, 0, 0, 0, 3000, 4, 0);
     agent_snprintf(path, sizeof path, "/tgovr/%s", names[i]);
-    int res = 0;
+    int res = 0, shut = i == LIB_AGCDRIVER && dmem_shut(names[i]);
     h[i] = sceKernelLoadStartModule(path, 0, 0, 0, 0, &res);
+    if (shut)
+      dmem_open(names[i]);
     LOG("vr2: load %s -> 0x%x (start 0x%x)", names[i], h[i], res);
     ok = h[i] >= 0;
     agent_call(CMD_STAGE, (u64)i, 1, 0, 0, 3000, 4, 0);
@@ -1641,7 +1768,7 @@ static void *vr2_thread(void *arg) {
   if (g_res.keep) {
     LOG("mem: %lu MB freed for the PS VR2 libraries -> 0x%x", RESERVE_HIDE >> 20,
         sceKernelReleaseDirectMemory(g_res.keep, RESERVE_HIDE));
-    g_res.keep = 0;
+    g_res.libs = g_res.keep, g_res.keep = 0;
   }
   if (g_res.hand_keep && !g_hand_wanted) { /* no light-bar controller by now: the game gets it back */
     LOG("mem: the %lu MB held for hand tracking goes to the game (no light-bar controller) -> 0x%x",
@@ -1702,6 +1829,6 @@ int vr2_hand_memory(void) {
     return 0;
   int rc = sceKernelReleaseDirectMemory(g_res.hand_keep, HAND_HOLD);
   LOG("mem: the %lu MB held for hand tracking freed for it -> 0x%x", HAND_HOLD >> 20, rc);
-  g_res.hand_keep = 0;
+  g_res.hand_keep = 0, g_res.hand_used = rc == 0;
   return rc == 0;
 }

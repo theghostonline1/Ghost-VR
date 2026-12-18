@@ -339,6 +339,7 @@ scePadResetOrientation
 # vr2.c
 sceKernelGetDirectMemorySize
 sceKernelAllocateDirectMemory
+sceKernelAllocateMainDirectMemory
 sceKernelMemoryPoolExpand
 sceKernelMemoryPoolReserve
 sceKernelAvailableDirectMemorySize

@@ -170,6 +170,37 @@ for m in OLD PREV R1018 NEW; do
   cc -arch x86_64 -std=gnu11 -O1 -g -w -D$m -fsanitize=address,undefined -I"$out" -o "$out/test_dmem_slot_$m" \
       tests/ps4/test_dmem_slot.c && "$out/test_dmem_slot_$m" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 done
+# Blood & Truth's own code (GVR_BT_110, GVR_BT_111: decrypted eboots) and Sony's libSceAgcDriver 10.40 (GVR_AGCDRIVER_1040)
+# against TGOVR's hooks; skipped without the files. PREV = 1.2.0 (d2c79e8), both failures reproduced.
+# Memory: AgcDriver's 2 MB landed in the game's next pages, the game wrote over its GPU packets (317/335/342/479/491/530)
+bt_memory_src() {
+  awk '/^#define RESERVE_SIZE/,/^\/\* A7, Tetris Effect/' "$1" | sed '$d'
+  awk '/^int h_sceKernelAvailableDirectMemorySize\(/,/^}/' "$1"
+  awk '/^void \*vr2_dalloc_type\(/,/^}/' "$1"
+  awk '/^int vr2_hand_memory\(/,/^}/' "$1"
+}
+# VR mode: 1.11 and 1.12 pick 90 Hz on a PS5 and need its capability bit (90/596 stayed a flat picture)
+bt_vrmode_src() {
+  grep '^#define VO_CAP_VR' "$1" || true # not in 1.2.0
+  awk '/^s32 h_sceVideoOutGetDeviceCapabilityInfo_\(/,/^}/' "$1"
+  grep '^static int is_vr_refresh' "$1"
+  awk '/^s32 h_sceVideoOutConfigureOutputMode_\(/,/^}/' "$1"
+}
+for m in PREV NEW; do
+  mkdir -p "$out/bt_$m"; v=$a/vr2.c s=$a/system.c
+  if [ $m = PREV ]; then
+    v="$out/bt_PREV/vr2.c" s="$out/bt_PREV/system.c"
+    git show d2c79e8:ps4/agent/vr2.c > "$v"; git show d2c79e8:ps4/agent/system.c > "$s"
+  fi
+  bt_memory_src "$v" > "$out/bt_$m/bt_memory.inc"
+  awk '/^  if \(g_res.keep\) \{/,/^  \}/' "$v" > "$out/bt_$m/bt_start.inc"
+  awk '/^  for \(int i = 0; i < NLIBS && ok/,/^  \}/' "$v" > "$out/bt_$m/bt_load.inc"
+  bt_vrmode_src "$s" > "$out/bt_$m/vrmode_src.inc"
+  for t in test_bt_memory test_bt_vrmode; do
+    cc -arch x86_64 -std=gnu11 -O1 -g -w -D$m -I"$out/bt_$m" -Itests/ps4 -o "$out/bt_$m/$t" tests/ps4/$t.c && \
+        "$out/bt_$m/$t" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+  done
+done
 # TGOVR's decoder queues (video.c) when the game loads Videodec2 after VR started (222/280): 0.9.17 called
 # the unresolved agent import (address 0, reproduced), now the game's own function or an error
 awk '/^typedef int \(\*vq_alloc_fn\)/,/^\/\* vr2.c, before the PS5 libraries load/' $a/video.c | sed '$d' > "$out/video_new.inc"

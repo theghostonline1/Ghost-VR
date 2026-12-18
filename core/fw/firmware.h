@@ -60,9 +60,11 @@ static inline const struct fw_profile *fw_profile(unsigned version) {
     {
       /* From nas7536's dumps (TGOVR's firmware-6.50 folder, Discord 12-14). A build of its own between
        * 5.50 and 7.20: the code at every site is 5.50's, its VideoOut sets no globals either (vo_flags
-       * 0). No libSceVrHand: no hand tracking. The folder came without SceSysAvControl.elf (its file
-       * couldn't be decrypted there, mlock ENOMEM), so the AV sites aren't known yet: TGOVR saves the
-       * service from its memory (prepare.c dump_av_live) and stops, until a 6.50 console sends it. */
+       * 0). No libSceVrHand: no hand tracking. Its SceSysAvControl.elf couldn't be decrypted there
+       * (mlock ENOMEM), so it came on 12-17 from the running service (prepare.c dump_av_live). Both AV
+       * sites are 5.50's code: the layout gate is the same short je, and the video-mode check's
+       * xor r12d + jmp lands on the error exit that loads the stack-guard pointer (0x42b4c2). The
+       * jump is 0x19 as on 7.x, not 5.50's 0x1b, because the check before that exit is ordered as 7.x's. */
       .version = 0x650, .name = "6.50",
       .libs = {
         {"libSceAgcDriver",140192,"bad329f2dcb98b0e05c0881ea1d213067519c521030793c668a4f77992870a31"},
@@ -75,6 +77,10 @@ static inline const struct fw_profile *fw_profile(unsigned version) {
       .hmd_sdk_orig = {0xff,0x25,0xea,0x40,0x07,0},
       .shader_src_dwords = 4515, .shader_out_dwords = 4934,
       .vo_layout = 0x31534, .vo_lookup = 0xedd0, .vo_release = 0xed90,
+      .av = {
+        {0x414d3e,2,{0x74,0x54},{0xeb,0x54}},
+        {0x42b4a4,5,{0x48,0x89,0xdf,0x4c,0x89},{0x45,0x31,0xe4,0xeb,0x19}},
+      },
       .av_record = 1,
     },
     {

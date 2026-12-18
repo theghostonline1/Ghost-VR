@@ -677,13 +677,19 @@ s32 h_sceVideoOutSetBufferAttribute(u32 *attr, u32 fmt, u32 tiling, u32 aspect, 
                    fmt, tiling, aspect, w, h, pitch);
 }
 
+/* A PS4 with a PS VR says both of its rates here: 0x20 = 119.88 Hz, 0x40 = 89.91 Hz. With 0x20 alone a game that
+ * picks 90 Hz finds no mode for it: Blood & Truth 1.11 and 1.12 take 90 Hz on a PS5 (sceKernelIsProspero, eboot
+ * 0x17cfe46), look for 0x40 (0x13b9d50), and without it ask for "any" refresh at the PS VR size, which the system
+ * turns away (0x80290016, reports 90 and 596): the game then stays a flat picture on the TV. */
+#define VO_CAP_VR_120HZ 0x20
+#define VO_CAP_VR_90HZ 0x40
 s32 h_sceVideoOutGetDeviceCapabilityInfo_(s32 h, u64 *info) {
   s32 rc = CALL_ORIG(s32(*)(s32, u64 *), sceVideoOutGetDeviceCapabilityInfo_, h, info);
   static u32 n;
   if (info) {
-    LOG_FIRST(n, 4, "videoout: GetDeviceCapabilityInfo(0x%x) -> 0x%x cap 0x%lx, adding VR", h, rc,
+    LOG_FIRST(n, 4, "videoout: GetDeviceCapabilityInfo(0x%x) -> 0x%x cap 0x%lx, adding VR 120 and 90 Hz", h, rc,
               info[0]);
-    info[0] |= 0x20;
+    info[0] |= VO_CAP_VR_120HZ | VO_CAP_VR_90HZ;
   }
   return 0;
 }
@@ -722,8 +728,8 @@ s32 h_sceVideoOutConfigureOutputMode_(s32 h, u32 a1, const void *mode, const voi
                      h, a1, mode, opt);
   if (m) {
     LOG("videoout: ConfigureOutputMode(0x%x, %u) mode %02x %02x %02x %02x %02x %02x %02x %02x "
-        "%02x %02x %02x %02x -> 0x%x",
-        h, a1, m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], rc);
+        "%02x %02x %02x %02x size %02x%02x%02x%02x -> 0x%x",
+        h, a1, m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[19], m[18], m[17], m[16], rc);
     if (h == g_vr.vr_mode_vo && !is_vr_refresh(m[8])) {
       g_vr.vr_mode_vo = 0; /* back to 2D */
       vbl_follow_vr(h, 0);

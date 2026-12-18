@@ -319,9 +319,19 @@ static int buffer_submittable(const struct cb_desc *c) {
   return 0;
 }
 
+/* A skipped buffer never writes the label Hmd2 waits for, and after its 10 ms waits Hmd2 spins on it for good (530:
+ * 0 refreshes, the frame queue full). The label is the same one every refresh, so it is written here as the GPU would
+ * have: that refresh shows the picture before it, the next one builds a new buffer. */
+static int skip_buffer(void) {
+  volatile u64 *label = g_wait_label;
+  if (label)
+    *label = g_wait_value;
+  return 0;
+}
+
 static int submit_f5(u32 q, const struct cb_desc *c, u64 arg) {
   if (!buffer_submittable(c))
-    return 0;
+    return skip_buffer();
   convert(&c->addr, &c->dwords, 1);
   if (!g_q_ready) {
     g_q = q, g_q_arg = arg, g_q_flags = c->flags;

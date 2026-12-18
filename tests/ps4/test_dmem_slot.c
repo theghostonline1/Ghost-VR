@@ -84,6 +84,9 @@ static int sceKernelMapDirectMemory(void **va, size_t len, int prot, int flags, 
 }
 static int sceKernelMunmap(void *va, size_t len) { return 0; }
 static int sceKernelAvailableDirectMemorySize(s64 s, s64 e, size_t al, s64 *p, size_t *sz) { *p = 0, *sz = TOTAL; return 0; }
+static int main_alloc(size_t len, size_t align, int type, s64 *phys) { return sim_alloc(0, (s64)TOTAL, len, align, type, phys); }
+static void *orig_sceKernelAllocateMainDirectMemory = main_alloc;
+static int sceKernelUsleep(u32 us) { return 0; }
 #define memset(p, v, n) ((void)0) /* the simulated mapping holds no bytes */
 
 static char g_log[8192];
