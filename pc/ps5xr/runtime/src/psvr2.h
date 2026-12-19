@@ -100,6 +100,9 @@ void psvr2_get_info(psvr2_info *info);
  * pitch = 2 * eye_w texels). buffers are GPU addresses (= CPU addresses on
  * this console). 0 on success. */
 int psvr2_output_start(uint32_t eye_w, uint32_t eye_h, void *const *buffers, int count, int mode);
+/* Added to psvr2_output_start's mode: the buffers hold 10 bits a channel (2_10_10_10, red lowest), not RGBA8.
+ * PS VR2 itself only: a remote headset's or the TV's picture is RGBA8 (psvr2_info output_w, tv_output). */
+#define PSVR2_OUT_10BIT 0x100
 /* Before psvr2_output_start: the output warp per eye (warp.h), handed to Hmd2 as its
  * lookup tables with the buffers. Strength 0 = a rectilinear picture, as before.
  * -1: no tables (the output has to stay rectilinear). */
@@ -146,6 +149,11 @@ void psvr2_get_controller(int side, uint64_t time_us, psvr2_controller *out);
 void psvr2_repeat_frame(uint64_t frame);
 void psvr2_haptic(int side, float amplitude, float seconds);
 void psvr2_headset_haptic(float amplitude);
+/* The DualSense's triggers: L2's effect then R2's, each as psvr2_set_trigger's for a Sense controller. */
+void psvr2_set_pad_triggers(const uint32_t mode[2], const uint8_t data[8]);
+/* The player's DualSense as it is, for the menu in the headset: libScePad's button bits and the left stick (-1..1, y
+ * up). Hosted: a look at the host's pad. 0 = none, or the system has it. */
+int psvr2_pad(uint32_t *buttons, float left[2]);
 /* Sense adaptive trigger: libScePad's trigger effect mode (0 off, 1 feedback,
  * 2 weapon, ...) and its first four bytes. Kept and given again when the
  * controller comes back; off on psvr2_shutdown. */
@@ -163,6 +171,10 @@ int psvr2_worn(void);
 /* Eye gaze pose in headset space (origin at the headset, looking along the
  * gaze direction); 1 when valid. The eye tracker starts on the first call. */
 int psvr2_gaze(psvr2_pose *out);
+/* The same for the compositor's sharp area, once a frame: 1 and the gaze's tangents (x right, y up) when a new sample
+ * has come. It starts the eye tracker only with the headset worn for 5 s and no hand tracking start in the last 5 (both
+ * start the headset's cameras; mtp's rule for SummerLessonVR2). */
+int psvr2_gaze_tan(float t[2], uint64_t now_us);
 
 /* Hand tracking (PS VR2 cameras through libSceVrHand). 26 joints per hand in
  * OpenXR order (palm, wrist, thumb 4, four fingers 5 each), poses in tracker

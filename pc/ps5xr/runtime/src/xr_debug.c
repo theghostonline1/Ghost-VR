@@ -202,9 +202,10 @@ static void cmd_shot(int fd, int scale)
     for (uint32_t y = 0; y < h; y++)
         for (uint32_t x = 0; x < w; x++) {
             const uint32_t v = px[(size_t)y * scale * W + (size_t)x * scale];
-            *o++ = (uint8_t)(v & 0xff);
-            *o++ = (uint8_t)((v >> 8) & 0xff);
-            *o++ = (uint8_t)((v >> 16) & 0xff);
+            const int bits = s->tenbit ? 10 : 8, drop = bits - 8; /* 2_10_10_10: each channel's top 8 bits */
+            *o++ = (uint8_t)(v >> drop & 0xff);
+            *o++ = (uint8_t)(v >> (bits + drop) & 0xff);
+            *o++ = (uint8_t)(v >> (2 * bits + drop) & 0xff);
         }
     pthread_mutex_unlock(&dlock);
     sendf(fd, "OK %zu\n", total);

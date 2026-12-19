@@ -755,7 +755,18 @@ static void *hand_thread(void *arg) {
     sceKernelUsleep(100000);
   if (g_shared.cmd == CMD_QUIT)
     return 0;
-  if (load_lib() != 0 || start() != 0) {
+  /* never beside the eye tracker's start (gaze.c), nor within 5 s of one */
+  for (;;) {
+    while (!cameras_take())
+      sceKernelUsleep(100000);
+    if (cameras_calm(sceKernelGetProcessTime()) || g_shared.cmd == CMD_QUIT)
+      break;
+    cameras_give(0);
+    sceKernelUsleep(250000);
+  }
+  const int on = load_lib() == 0 && start() == 0;
+  cameras_give(1);
+  if (!on) {
     LOG("hand: no hand tracking; the controller stays at its place");
     return 0;
   }

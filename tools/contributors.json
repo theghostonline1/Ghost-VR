@@ -1,16 +1,24 @@
 {
- "_about": "Who wrote what in Ghost VR, for CONTRIBUTORS.md and the credit in each public release (tools/contributors.py). Only names people already use in public, and what they chose to be called. commits: their author name in this repo's history. email goes into Co-authored-by, so only an address they gave for it or their theghostonline.dev noreply one; without one they're named in the commit's text. firmware: who sent the files a firmware needed, by the name they sent them under.",
+ "_about": "Who wrote what in Ghost VR, for CONTRIBUTORS.md and the credit in each public release (tools/contributors.py). Only names people already use in public, and what they chose to be called. commits: their author name in this repo's history. email goes into Co-authored-by, so only an address they gave for it or their theghostonline.dev noreply one; without one they're named in the commit's text. code: open code inside the features every game has, with its licence. firmware: who sent the files a firmware needed, by the name they sent them under.",
  "people": [
   {"name": "F4b11", "email": "F4b11@noreply.theghostonline.dev", "url": "https://theghostonline.dev/F4b11", "commits": ["F4b11"],
    "for": "Half-Life: Alyx: the current Steam version draws again, left-handed play, and the City 17 loading screen"},
   {"name": "asylumexp", "email": "asylumexp@noreply.theghostonline.dev", "url": "https://theghostonline.dev/asylumexp", "commits": ["asylumexp"],
    "for": "Sense controller rumble in PC games"},
   {"name": "mtp", "email": "mtp@noreply.theghostonline.dev", "url": "https://theghostonline.dev/mtp", "commits": ["mtp"],
-   "for": "firmware 12.40 with hand tracking, and Astro Bot's sharper picture, 120 fps and DualSense triggers"},
+   "for": "firmware 12.40 with hand tracking, and Astro Bot's sharper picture, 120 fps, DualSense triggers and headset rumble; eye tracking inside PS4 games and the smoothing that follows the eyes (SummerLessonVR2), how Unreal's PS VR plugin is switched to 90 and 120 frames a second, and the shortcut of the menu in the headset"},
   {"name": "yamahadx7", "commits": ["yamahadx7"], "for": "DiRT Rally VR no longer asking to recalibrate the camera"},
   {"name": "milpugeda", "commits": ["milpugeda"], "for": "Sense trigger effects on firmware 12.40"},
   {"name": "playsamay4", "email": "playsamay4@noreply.theghostonline.dev", "url": "https://theghostonline.dev/playsamay4", "for": "firmware 11.60 and Astro Bot's black levels"},
   {"name": "ivmreg", "email": "ivmreg@noreply.theghostonline.dev", "url": "https://theghostonline.dev/ivmreg", "for": "firmware 9.05, and the notice that says why PS VR2 didn't start"}
+ ],
+ "code": [
+  {"name": "AMD FidelityFX CAS", "licence": "MIT", "for": "sharpening, in every game"},
+  {"name": "AMD FidelityFX FSR 1 (EASU)", "licence": "MIT", "for": "upscaling, in every game"},
+  {"name": "AMD FidelityFX SDK", "licence": "MIT", "for": "the interface our upscaler speaks, in PC games with AI upscaling"},
+  {"name": "FXAA 3.11 by Timothy Lottes, NVIDIA", "licence": "BSD 3-clause", "for": "smoothing edges, in every game"},
+  {"name": "Inter by Rasmus Andersson", "licence": "SIL Open Font License 1.1", "for": "the letters of the menu in the headset"},
+  {"name": "ps5-hwinfo by drakmor and ps5upload by phantomptr", "licence": "GPL-3.0", "for": "how the console's sensors are read, in the performance view"}
  ],
  "firmware": {
   "5.50": ["HeadsetHero5.50", "rmznoky"], "7.20": ["Vincenzo", "tertiumndatur"], "7.40": ["PRINC3 ALI"], "7.61": ["tvk-source (TVK)"], "8.40": ["Vorenu5"],

@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 /*
  * PS5XR layer pass: blends one composition layer into one eye of an output
  * buffer that already holds the layers below it (PLAN B3).
@@ -28,12 +29,42 @@
  * angles, to check where Hmd2 puts them; mode.w < 0 replaces the first projection layer
  * with a test pattern (test_pattern), to measure what reaches the panel.
  *
+ * With LOOK = 1 to 4 (pipelines of their own, made when the player sets one of these: core/vrset.h) every layer gets the
+ * colour controls (core/look.h, TGOVR's maths) before it is blended, the base can be read with a better upscaler
+ * than one bilinear tap, and the stored value can be dithered or 10 bits a channel. With LOOK = 0 none of that
+ * exists in the compiled shader: the picture and the cost are what they were. LOOK = 5 is no layer at all: the blinders
+ * over the finished eye (core/comfort.h), a multiplication of what the output already holds.
+ *
+ * With INSET = 1 (a pipeline of its own again) the pass lays a quad view's sharp part (core/quads.h) into the wide one
+ * below it, with a soft rim: an aligned projection layer whose shape is the part's own tangents.
+ *
  * Build: shaders/build.sh writes layer_comp.h (SPIR-V words) next to the C code.
  */
+#define LOOK_FN float
+#define LOOK_POW pow
+#define LOOK_FLOOR floor
+#define LOOK_SQRT sqrt
+#include "look.h"
+
+/* 0 = none of the picture settings, 1 = all but the upscaler (bilinear), 2 Catmull-Rom, 3 Lanczos-3, 4 EASU: one at a
+ * time, as each one's registers would slow down every pixel of the others; 5 the blinders alone. */
+layout(constant_id = 0) const int LOOK = 0;
+layout(constant_id = 1) const int INSET = 0;
+const float RIM = 0.1; /* of the sharp part, on each side: where it fades into the wide picture */
+
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform sampler2DArray src;
 layout(set = 0, binding = 1, std430) buffer Out { uint px[]; } dst;
+/* Same layout as look_block in xr_vulkan.c; read with LOOK >= 1 only. */
+layout(set = 0, binding = 2, std430) readonly buffer Look {
+    vec4 gain;   /* per channel; w = 1 when any colour control is set */
+    vec4 tone;   /* contrast, 1 / gamma, dark lift, black level */
+    vec4 more;   /* saturation, dither (0 or 1), highlight knee (1 = none), free */
+    ivec4 pick;  /* 10-bit output; free x3 */
+    vec4 split;  /* the compare view: pixels left of this column stay as they were; left eye, right eye, free x2 */
+    vec4 area;   /* the cone the upscaler is kept to (look_area's n and edge; all of the picture with n = 0) */
+} look;
 
 /* Same layout as layer_pass in xr_vulkan.c. */
 layout(push_constant, std430) uniform Pass {
@@ -64,6 +95,7 @@ const int FLAG_UNPREMUL = 2;    /* XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BI
 const int FLAG_INVERT = 4;      /* XR_COMPOSITION_LAYER_INVERTED_ALPHA_BIT_EXT */
 const int FLAG_DECODE = 8;      /* UNORM source: its values are display-encoded */
 const int FLAG_ALIGNED = 16;    /* a projection layer seen from its own views: no ray to shoot */
+const int FLAG_PLAIN = 32;      /* PS5XR's own menu: without the player's colour controls */
 
 const float PI = 3.14159265358979;
 
@@ -76,6 +108,175 @@ vec3 to_srgb(vec3 c)
 {
     c = clamp(c, 0.0, 1.0);
     return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, greaterThanEqual(c, vec3(0.0031308)));
+}
+
+bool untouched(float x) { return x < (p.out_dim.z != 0u ? look.split.y : look.split.x); }
+
+/* Display values through the colour controls. px = the eye's pixel. */
+vec3 graded(vec3 c, vec2 px)
+{
+    if (look.gain.w == 0.0 || untouched(px.x))
+        return c;
+    c = vec3(look_tone(c.r, look.gain.r, look.tone.x, look.tone.y, look.tone.z, look.tone.w),
+             look_tone(c.g, look.gain.g, look.tone.x, look.tone.y, look.tone.z, look.tone.w),
+             look_tone(c.b, look.gain.b, look.tone.x, look.tone.y, look.tone.z, look.tone.w));
+    float l = look_luma(c.r, c.g, c.b);
+    return look.more.x == 1.0 ? c
+                              : vec3(look_sat(c.r, l, look.more.x), look_sat(c.g, l, look.more.x), look_sat(c.b, l, look.more.x));
+}
+
+/* A stored pixel: 8 bits a channel, or with LOOK also 2_10_10_10 (red lowest), and dither. */
+uint pack(vec4 c, vec2 px)
+{
+    if (LOOK != 0) {
+        float top = look.pick.x != 0 ? 1023.0 : 255.0;
+        if (look.more.y != 0.0)
+            c.rgb = clamp(c.rgb + look_noise(px.x, px.y) / top, 0.0, 1.0);
+        if (look.pick.x != 0) {
+            uvec4 q = uvec4(clamp(c, 0.0, 1.0) * vec4(1023.0, 1023.0, 1023.0, 3.0) + 0.5);
+            return q.r | q.g << 10 | q.b << 20 | q.a << 30;
+        }
+    }
+    return packUnorm4x8(c);
+}
+
+vec4 unpack(uint v)
+{
+    if (LOOK != 0 && look.pick.x != 0)
+        return vec4(uvec4(v, v >> 10, v >> 20, v >> 30) & uvec4(1023u, 1023u, 1023u, 3u)) / vec4(1023.0, 1023.0, 1023.0, 3.0);
+    return unpackUnorm4x8(v);
+}
+
+/* One stored pixel from display values. A quad view's sharp part fades over the wide one's stored pixel by inset_share:
+ * both show the same, so display values mix well enough. */
+float inset_share = 1.0;
+void put(uint x, uint y, vec3 display, float a)
+{
+    if (LOOK != 0)
+        display = graded(display, vec2(x, y));
+    uint i = p.out_dim.z + y * p.out_dim.w + x;
+    if (INSET != 0 && inset_share < 1.0)
+        dst.px[i] = pack(mix(unpack(dst.px[i]), vec4(clamp(display, 0.0, 1.0), a), inset_share), vec2(x, y));
+    else
+        dst.px[i] = pack(vec4(display, a), vec2(x, y));
+}
+
+/* A float picture's highlights rolled off instead of cut at 1 (LOOK, when asked). */
+vec3 knee(vec3 c)
+{
+    if (LOOK != 0 && look.more.z < 1.0)
+        return vec3(look_knee(c.r, look.more.z), look_knee(c.g, look.more.z), look_knee(c.b, look.more.z));
+    return c;
+}
+
+/* -- the base's upscalers (LOOK) --------------------------------------------------------------------------
+ * TGOVR's (ps4/gpu/compose.c), on values near display encoding: a UNORM picture's own, or the square root of linear
+ * light. `at` = the position in texels of the texture, lo..hi the texels the picture may read. */
+vec3 enter(vec3 c) { return (p.mode.y & FLAG_DECODE) != 0 ? c : sqrt(clamp(knee(c), 0.0, 1.0)); }
+vec3 tap(ivec2 t, ivec2 lo, ivec2 hi) { return enter(texelFetch(src, ivec3(clamp(t, lo, hi), p.mode.z), 0).rgb); }
+
+void lanczos3(float f, out float w[6])
+{
+    const float pi = 3.14159265, s60 = 0.86602540;
+    float sp = sin(pi * f), a = pi * f / 3.0, sa = sin(a), ca = cos(a);
+    float s3[6] = float[6](sa * -0.5 + ca * s60, sa * 0.5 + ca * s60, sa, sa * 0.5 - ca * s60, sa * -0.5 - ca * s60, -sa);
+    for (int i = 0; i < 6; i++) {
+        float d = f + float(2 - i), d2 = d * d;
+        w[i] = d2 < 1.0e-8 ? 1.0 : 3.0 * ((i & 1) != 0 ? -1.0 : 1.0) * sp * s3[i] / (pi * pi * d2);
+    }
+}
+
+vec3 up_lanczos(vec2 at, ivec2 lo, ivec2 hi)
+{
+    vec2 pos = at - 0.5, base = floor(pos);
+    float wx[6], wy[6];
+    lanczos3(pos.x - base.x, wx);
+    lanczos3(pos.y - base.y, wy);
+    vec3 acc = vec3(0.0), least = vec3(1.0), most = vec3(0.0);
+    float ws = 0.0;
+    for (int j = 0; j < 6; j++)
+        for (int i = 0; i < 6; i++) {
+            vec3 c = tap(ivec2(base) + ivec2(i - 2, j - 2), lo, hi);
+            float w = wx[i] * wy[j];
+            acc += c * w;
+            ws += w;
+            if ((i == 2 || i == 3) && (j == 2 || j == 3)) {
+                least = min(least, c);
+                most = max(most, c);
+            }
+        }
+    return clamp(acc / ws, least, most);
+}
+
+/* Catmull-Rom over 4x4 texels in five bilinear samples (the corners' small weights left out), read as display
+ * values or linear light and returned as tap's values. */
+vec3 up_catmull(vec2 at, vec2 size, vec2 lo, vec2 hi)
+{
+    vec2 base = floor(at - 0.5) + 0.5, f = at - base;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f), w12 = w1 + w2;
+    vec2 t0 = clamp(base - 1.0, lo, hi) / size, t12 = clamp(base + w2 / w12, lo, hi) / size, t3 = clamp(base + 2.0, lo, hi) / size;
+    float l = float(p.mode.z);
+    vec3 c = textureLod(src, vec3(t12.x, t0.y, l), 0.0).rgb * (w12.x * w0.y) +
+             textureLod(src, vec3(t0.x, t12.y, l), 0.0).rgb * (w0.x * w12.y) +
+             textureLod(src, vec3(t12, l), 0.0).rgb * (w12.x * w12.y) +
+             textureLod(src, vec3(t3.x, t12.y, l), 0.0).rgb * (w3.x * w12.y) +
+             textureLod(src, vec3(t12.x, t3.y, l), 0.0).rgb * (w12.x * w3.y);
+    return enter(max(c / (w12.x * (w0.y + w3.y) + w12.y * (w0.x + w3.x + w12.x)), 0.0));
+}
+
+/* EASU, FsrEasuF of AMD FidelityFX Super Resolution 1.0 (MIT licence, the text in ps4/gpu/compose.c) */
+void easu_set(inout vec2 dir, inout float len, float w, float a, float b, float c, float d, float e)
+{
+    float dirx = d - b, diry = e - a;
+    float lenx = clamp(abs(dirx) / max(max(abs(d - c), abs(c - b)), 1.0e-8), 0.0, 1.0);
+    float leny = clamp(abs(diry) / max(max(abs(e - c), abs(c - a)), 1.0e-8), 0.0, 1.0);
+    dir += vec2(dirx, diry) * w;
+    len += (lenx * lenx + leny * leny) * w;
+}
+
+float easu_weight(vec2 o, vec2 dir, vec2 len, float lob, float clp)
+{
+    vec2 v = vec2(dot(o, dir), dot(o, vec2(-dir.y, dir.x))) * len;
+    float d2 = min(dot(v, v), clp), wb = 0.4 * d2 - 1.0, wa = lob * d2 - 1.0;
+    return (1.5625 * wb * wb - 0.5625) * wa * wa;
+}
+
+vec3 up_easu(vec2 at, ivec2 lo, ivec2 hi)
+{
+    vec2 pos = at - 0.5, base = floor(pos), f = pos - base;
+    const ivec2 off[12] = ivec2[12](ivec2(0, -1), ivec2(1, -1), ivec2(-1, 0), ivec2(0, 0), ivec2(1, 0), ivec2(2, 0),
+                                    ivec2(-1, 1), ivec2(0, 1), ivec2(1, 1), ivec2(2, 1), ivec2(0, 2), ivec2(1, 2));
+    vec3 c[12];
+    float l[12];
+    for (int i = 0; i < 12; i++) {
+        c[i] = tap(ivec2(base) + off[i], lo, hi);
+        l[i] = c[i].g + 0.5 * (c[i].r + c[i].b);
+    }
+    /*    0 1
+     *  2 3 4 5
+     *  6 7 8 9
+     *    10 11 */
+    vec2 dir = vec2(0.0);
+    float len = 0.0;
+    easu_set(dir, len, (1.0 - f.x) * (1.0 - f.y), l[0], l[2], l[3], l[4], l[7]);
+    easu_set(dir, len, f.x * (1.0 - f.y), l[1], l[3], l[4], l[5], l[8]);
+    easu_set(dir, len, (1.0 - f.x) * f.y, l[3], l[6], l[7], l[8], l[10]);
+    easu_set(dir, len, f.x * f.y, l[4], l[7], l[8], l[9], l[11]);
+    float dr = dot(dir, dir);
+    dir = dr < 1.0 / 32768.0 ? vec2(1.0, 0.0) : dir / sqrt(dr);
+    len = 0.25 * len * len;
+    float stretch = 1.0 / max(abs(dir.x), abs(dir.y));
+    vec2 len2 = vec2(1.0 + (stretch - 1.0) * len, 1.0 - 0.5 * len);
+    float lob = 0.5 - 0.29 * len;
+    vec3 acc = vec3(0.0);
+    float ws = 0.0;
+    for (int i = 0; i < 12; i++) {
+        float w = easu_weight(vec2(off[i]) - f, dir, len2, lob, 1.0 / lob);
+        acc += c[i] * w;
+        ws += w;
+    }
+    return clamp(acc / ws, min(min(c[3], c[4]), min(c[7], c[8])), max(max(c[3], c[4]), max(c[7], c[8])));
 }
 
 /* The layer's texture coordinate (0..1 over its sub-image) hit by ray o + t d
@@ -151,6 +352,8 @@ vec2 unwarp_bands(float w, vec4 a, float nb)
 /* warp.h warp_u_of_w: the stored position w back to the rectilinear one. */
 float unwarp(float w, vec4 a, float nb)
 {
+    if (p.warp_k.y == 0.0) /* no warp: warp_x and warp_y are nothing to divide by */
+        return w;
     if (p.warp_k.y == 2.0)
         return unwarp_bands(w, a, nb).x;
     return mix(w, (tan(-a.x + w * (a.x + a.y)) + a.z) / (a.z + a.w), p.warp_k.x);
@@ -192,6 +395,24 @@ float test_pattern(vec2 deg)
     return 0.5 + 0.5 * sin(2.0 * PI * (3.0 + 2.0 * floor(row)) * deg.x);
 }
 
+/* Dark past the cone p.shape.x (a view tangent), black 1 / p.shape.y further out; mode.z = 10 bits a channel. */
+void blinders(uint x, uint y)
+{
+    vec2 f = eye_pos(vec2(x, y) + 0.5);
+    vec2 t = vec2(mix(-p.tan.x, p.tan.y, f.x), mix(p.tan.z, -p.tan.w, f.y));
+    float keep = clamp(1.0 - (length(t) - p.shape.x) * p.shape.y, 0.0, 1.0);
+    if (keep == 1.0)
+        return;
+    keep = keep * keep * (3.0 - 2.0 * keep);
+    uint i = p.out_dim.z + y * p.out_dim.w + x, v = dst.px[i];
+    if (p.mode.z != 0) {
+        uvec3 c = uvec3(vec3(uvec3(v, v >> 10, v >> 20) & 1023u) * keep + 0.5);
+        dst.px[i] = c.r | c.g << 10 | c.b << 20 | (v & 0xc0000000u);
+    } else {
+        dst.px[i] = packUnorm4x8(unpackUnorm4x8(v) * vec4(vec3(keep), 1.0));
+    }
+}
+
 bool layer_st(vec2 px, out vec2 st)
 {
     vec3 d = eye_ray(eye_pos(px));
@@ -205,6 +426,10 @@ void main()
     uint x = p.rect.x + gl_GlobalInvocationID.x, y = p.rect.y + gl_GlobalInvocationID.y;
     if (x >= p.rect.z || y >= p.rect.w)
         return;
+    if (LOOK == 5) {
+        blinders(x, y);
+        return;
+    }
     vec2 f = (vec2(x, y) + 0.5) / vec2(p.out_dim.xy);
     /* The sub-image's corners; a negative size (an image upside down) runs from the far one. */
     vec2 near = min(p.uv.xy, p.uv.xy + p.uv.zw), far = max(p.uv.xy, p.uv.xy + p.uv.zw);
@@ -216,19 +441,19 @@ void main()
         for (int j = 0; j < 4; j++) {
             vec2 at = centre + reach * vec2((j & 1) != 0 ? 1.0 : -1.0, (j & 2) != 0 ? 1.0 : -1.0);
             vec3 c = textureLod(src, vec3(clamp(at, lo, hi), float(p.mode.z)), 0.0).rgb;
-            sum += (p.mode.y & FLAG_DECODE) != 0 ? to_linear(c) : c;
+            sum += (p.mode.y & FLAG_DECODE) != 0 ? to_linear(c) : knee(c);
         }
-        dst.px[p.out_dim.z + y * p.out_dim.w + x] = packUnorm4x8(vec4(to_srgb(sum * 0.25), 1.0));
+        put(x, y, to_srgb(sum * 0.25), 1.0);
         return;
     }
     vec2 centre = vec2(x, y) + 0.5;
     int flags = p.mode.y;
     vec2 st;
-    if ((flags & FLAG_ALIGNED) != 0) {
+    if (INSET != 0 || (flags & FLAG_ALIGNED) != 0) {
         /* Its texture coordinate is the eye position itself, one axis at a time: the
          * footprint comes from the warp's slope and the taps need one tangent each. */
         vec2 size = vec2(textureSize(src, 0).xy) * abs(p.uv.zw), texel2 = 0.5 / vec2(textureSize(src, 0).xy);
-        if (p.mode.w < 0) {
+        if (INSET == 0 && p.mode.w < 0) {
             /* the test pattern, averaged over 4 x 4 points of the pixel as a perfect render would be */
             float v = 0.0;
             for (int j = 0; j < 4; j++)
@@ -236,24 +461,59 @@ void main()
                     vec3 e = eye_ray(eye_pos(vec2(x, y) + (vec2(i, j) + 0.5) / 4.0));
                     v += test_pattern(degrees(vec2(atan(e.x, -e.z), atan(e.y, -e.z))));
                 }
-            dst.px[p.out_dim.z + y * p.out_dim.w + x] = packUnorm4x8(vec4(to_srgb(vec3(v / 16.0)), 1.0));
+            dst.px[p.out_dim.z + y * p.out_dim.w + x] = pack(vec4(to_srgb(vec3(v / 16.0)), 1.0), vec2(x, y));
             return;
         }
         vec2 f2 = centre / vec2(p.out_dim.xy);
         vec2 ux = p.warp_k.y != 0.0 ? unwarp_d(f2.x, p.warp_x, p.warp_k.z) : vec2(f2.x, 1.0);
         vec2 uy = p.warp_k.y != 0.0 ? unwarp_d(f2.y, p.warp_y, p.warp_k.w) : vec2(f2.y, 1.0);
+        /* 0..1 across the eye -> 0..1 across a quad view's sharp part */
+        vec2 ia = vec2(1.0), ib = vec2(0.0), eye = vec2(ux.x, uy.x);
+        if (INSET != 0) {
+            vec2 part = vec2(p.shape.x + p.shape.y, p.shape.z + p.shape.w);
+            ia = vec2(p.tan.x + p.tan.y, p.tan.z + p.tan.w) / part;
+            ib = (p.shape.xz - p.tan.xz) / part;
+            ux = vec2(ux.x * ia.x + ib.x, ux.y * ia.x);
+            uy = vec2(uy.x * ia.y + ib.y, uy.y * ia.y);
+            vec2 rim = vec2(min(ux.x, 1.0 - ux.x), min(uy.x, 1.0 - uy.x)) / RIM;
+            if (min(rim.x, rim.y) <= 0.0)
+                return;
+            rim = smoothstep(0.0, 1.0, rim);
+            inset_share = rim.x * rim.y;
+        }
         ivec2 m = clamp(ivec2(ceil(vec2(ux.y, uy.y) * size / vec2(p.out_dim.xy))), ivec2(1), ivec2(3));
         float us[3], vs[3];
         for (int i = 0; i < m.x; i++)
             us[i] = m.x == 1 ? ux.x : unwarp((float(x) + (float(i) + 0.5) / float(m.x)) / float(p.out_dim.x), p.warp_x, p.warp_k.z);
         for (int j = 0; j < m.y; j++)
             vs[j] = m.y == 1 ? uy.x : unwarp((float(y) + (float(j) + 0.5) / float(m.y)) / float(p.out_dim.y), p.warp_y, p.warp_k.w);
+        if (INSET != 0) {
+            for (int i = 0; i < m.x && m.x > 1; i++)
+                us[i] = us[i] * ia.x + ib.x;
+            for (int j = 0; j < m.y && m.y > 1; j++)
+                vs[j] = vs[j] * ia.y + ib.y;
+        }
         bool plain = p.mode.w == 0 && p.scale == vec4(1.0) && p.bias == vec4(0.0);
+        float share = 0.0;
+        if (LOOK >= 2 && plain && m == ivec2(1) && !untouched(float(x))) {
+            vec3 e = eye_ray(eye);
+            share = look.area.z == 0.0 ? 1.0 : look_area(e.x / -e.z, e.y / -e.z, look.area.x, look.area.y, look.area.z, look.area.w);
+        }
+        if (LOOK >= 2 && share > 0.0) {
+            /* the picture is stretched here (or 1:1): the upscaler the player picked, one tap past the area's rim */
+            vec2 tex = vec2(textureSize(src, 0).xy), at = (p.uv.xy + vec2(ux.x, uy.x) * p.uv.zw) * tex;
+            ivec2 lo = ivec2(round(near * tex)), hi = ivec2(round(far * tex)) - 1;
+            vec3 c = LOOK == 2 ? up_catmull(at, tex, vec2(lo) + 0.5, vec2(hi) + 0.5)
+                                      : LOOK == 3 ? up_lanczos(at, lo, hi) : up_easu(at, lo, hi);
+            if (share < 1.0)
+                c = mix(enter(textureLod(src, vec3(clamp(at / tex, near + texel2, far - texel2), float(p.mode.z)), 0.0).rgb), c, share);
+            put(x, y, (flags & FLAG_DECODE) != 0 ? c : to_srgb(c * c), 1.0);
+            return;
+        }
         if (plain && m == ivec2(1) && (flags & FLAG_DECODE) != 0) {
             /* one tap of display values, nothing to blend: stored as read, as the copy did */
             vec2 at = clamp(p.uv.xy + vec2(ux.x, uy.x) * p.uv.zw, near + texel2, far - texel2);
-            dst.px[p.out_dim.z + y * p.out_dim.w + x] =
-                packUnorm4x8(vec4(textureLod(src, vec3(at, float(p.mode.z)), 0.0).rgb, 1.0));
+            put(x, y, textureLod(src, vec3(at, float(p.mode.z)), 0.0).rgb, 1.0);
             return;
         }
         vec3 sum = vec3(0.0);
@@ -261,17 +521,17 @@ void main()
             for (int i = 0; i < m.x; i++) {
                 vec2 at = clamp(p.uv.xy + vec2(us[i], vs[j]) * p.uv.zw, near + texel2, far - texel2);
                 vec3 t = textureLod(src, vec3(at, float(p.mode.z)), 0.0).rgb;
-                sum += (flags & FLAG_DECODE) != 0 ? to_linear(t) : t;
+                sum += (flags & FLAG_DECODE) != 0 ? to_linear(t) : knee(t);
             }
         vec4 c = clamp(vec4(sum / float(m.x * m.y), 1.0) * p.scale + p.bias, 0.0, 1.0);
         vec3 rgb = c.rgb;
         if (p.mode.w > 0) {
-            vec3 e = eye_ray(vec2(ux.x, uy.x));
+            vec3 e = eye_ray(eye);
             vec2 deg = degrees(vec2(atan(e.x, -e.z), atan(e.y, -e.z))) / float(p.mode.w);
             if (any(lessThan(abs(fract(deg + 0.5) - 0.5) * float(p.mode.w), vec2(0.12))))
                 rgb = vec3(1.0);
         }
-        dst.px[p.out_dim.z + y * p.out_dim.w + x] = packUnorm4x8(vec4(to_srgb(rgb), c.a));
+        put(x, y, to_srgb(rgb), c.a);
         return;
     }
     if (!layer_st(centre, st))
@@ -308,8 +568,13 @@ void main()
     else if ((flags & FLAG_INVERT) != 0)
         c.a = 1.0 - c.a;
     c = clamp(c * p.scale + p.bias, 0.0, 1.0);
+    if (LOOK != 0 && look.gain.w != 0.0 && c.a > 0.0 && (flags & FLAG_PLAIN) == 0) {
+        /* what lies below has had the colour controls already: this layer's own colour gets them before the blend */
+        float a = (flags & FLAG_UNPREMUL) != 0 ? 1.0 : c.a;
+        c.rgb = to_linear(graded(to_srgb(c.rgb / a), vec2(x, y))) * a;
+    }
     uint i = p.out_dim.z + y * p.out_dim.w + x;
-    vec4 under = unpackUnorm4x8(dst.px[i]);
+    vec4 under = unpack(dst.px[i]);
     vec3 below = to_linear(under.rgb);
     vec3 rgb = (flags & FLAG_UNPREMUL) != 0 ? mix(below, c.rgb, c.a) : c.rgb + below * (1.0 - c.a);
     float a = c.a + under.a * (1.0 - c.a);
@@ -320,5 +585,5 @@ void main()
         if (any(lessThan(abs(fract(deg + 0.5) - 0.5) * float(p.mode.w), vec2(0.12))))
             rgb = vec3(1.0);
     }
-    dst.px[i] = packUnorm4x8(vec4(to_srgb(rgb), a));
+    dst.px[i] = pack(vec4(to_srgb(rgb), a), vec2(x, y));
 }

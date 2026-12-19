@@ -8,13 +8,18 @@
 // adds it to Favourites.
 import {useCallback, useEffect, useMemo, useState, useSyncExternalStore} from 'react';
 import {View, Text, Image, FocusScope, ScrollView} from '@ps5-react/core';
-import {Button, COLOR, Icon, IconButton, px, size} from '../ui/kit.jsx';
+import {Button, COLOR, Icon, px, size} from '../ui/kit.jsx';
 import {Badges, TypeBadge, EacMark} from '../ui/badges.jsx';
 import {Dialog} from '../ui/dialog.jsx';
 import {JobPanel} from '../ui/jobpanel.jsx';
 import {GameMods, hereFirmware, useMod, useModUpdates} from '../ui/modparts.jsx';
 import {GameNexus} from '../ui/nexus.jsx';
 import {ShareFixDialog} from '../ui/sharefix.jsx';
+import {VrPanel} from '../ui/vrpanel.jsx';
+import {GraphicsPanel} from '../ui/graphicspanel.jsx';
+import {engineOf, graphicsWay, graphicsWithout, graphicsWords} from '../data/graphics.js';
+import {UpscalePanel} from '../ui/upscalepanel.jsx';
+import {ActionIcon, Panel, SettingRow, Stepping} from '../ui/rows.jsx';
 import {lightFor} from '../ui/backdrop.jsx';
 import {useNav} from '../ui/nav.jsx';
 import {askText} from './keyboard.jsx';
@@ -27,7 +32,9 @@ import {enqueue, cancel, getJobs, subscribeJobs} from '../data/jobs.js';
 import {launch} from '../data/launch.js';
 import {isFavourite, note, prefs, setPref, toggleFavourite, isSwapped, toggleSwapped, sentReports, rememberReport, forgetReport} from '../data/state.js';
 import {handsOn, setHands, writeGameProfiles} from '../data/tgovr.js';
-import {ASTRO_EXTRAS, ASTRO_ID, ASTRO_OPTIONS, HAND_ANGLE, SHARPEN, SMOOTH, nextTitleSetting, settingLabel, titleSetting} from '../data/titlesettings.js';
+import {ASTRO_EXTRAS, ASTRO_ID, ASTRO_OPTIONS, HAND_ANGLE, nextTitleSetting, settingLabel, settingWords, titleSetting} from '../data/titlesettings.js';
+import {buttonsChanged, gameButtons, takesPad} from '../data/buttons.js';
+import {BUTTON_GROUPS, COMFORT_GROUPS, FEEL_GROUPS, VR_PRESETS, setVrValues, vrCount, vrHas, vrPlace, vrPreset, vrRow, vrStep, vrValues, vrWords} from '../data/vrset.js';
 import {steamState, subscribeSteam} from '../data/steam.js';
 import {metaState, subscribeMeta} from '../data/meta.js';
 import {sendWorks, sentWorks} from '../data/works.js';
@@ -40,10 +47,14 @@ import {logReader, playedWith} from '../data/modlogs.js';
 import {myFix} from '../data/sharefix.js';
 import {showToast} from '../app/events.js';
 import {CLIENT_NAME, ensurePin, setStreams, streams} from '../data/remote.js';
-import {nextPictureSize, pictureLabel, pictureScale, pictureSize} from '../data/picture.js';
-import {handOffset, handOffsetLabel, nextHandOffset} from '../data/handangle.js';
+import {nextPictureSize, pictureScale, pictureSize, pictureWords} from '../data/picture.js';
+import {handOffset, handOffsetWords, nextHandOffset} from '../data/handangle.js';
+import {nextTextures, textureWords, texturesOf} from '../data/textures.js';
+import {knowUpscalers} from '../data/upscaling.js';
+import {upscalingOf, upscalingWords} from '../data/upscalerstate.js';
+import {EYE_METHODS, syncEyes} from '../data/eyes.js';
 import {entryTextOf, isOnline, onlineBlocker, onlineFeature, setOnline} from '../data/steamonline.js';
-import {customArgsOf, ownGraphics, placeCaptureHelper, setCustomArgs, setOwnGraphics} from '../data/tiles.js';
+import {customArgsOf, ownGraphics, placeCaptureHelper, setCustomArgs} from '../data/tiles.js';
 import {refreshSteamVersions, steamVersions} from '../data/install.js';
 import {factsOf} from './home.jsx';
 import {ShowcasePanel} from './showcase.jsx';
@@ -54,7 +65,8 @@ import {launch as launchSound, playLaunch} from '../../sounds.js';
 // The size eboot.txt gives, for the report dialog
 const ebootMb = text => `${Math.max(1, Math.round((ebootInfo(text)?.bytes || 0) / 1048576))} MB`;
 
-const LEFT = 56;
+const LEFT = 56, WIDE = 1280 - 2 * LEFT;
+const shorter = text => (text.length > 18 ? `${text.slice(0, 17).trimEnd()}…` : text);
 
 // How Ghost VR runs each type, in a sentence or two.
 const HOW = {
@@ -581,6 +593,8 @@ export function GameScreen({params, hide, covered}) {
   const [settingTick, setSettingTick] = useState(0);
   const [astroOpen, setAstroOpen] = useState(false);
   const closeAstro = useCallback(() => setAstroOpen(false), []);
+  const [vrOpen, setVrOpen] = useState(null);   // the panel that is open (ui/vrpanel.jsx's kinds)
+  const closeVr = useCallback(() => { setVrOpen(null); setSettingTick(t => t + 1); }, []);
   // A PS5 game's payload mod, as VIVR for GTA VI: the one thing about its mods the page itself offers is getting it.
   const recipe = game?.t === 'ps5vr' ? payloadMod(game) : null;
   const payload = useMod(recipe ? modsFor(game).find(mod => mod.install === recipe) || null : null);
@@ -591,6 +605,13 @@ export function GameScreen({params, hide, covered}) {
   const failed = jobs.filter(j => j.key === game?.k && j.state === 'failed').pop() || null;
   // How its last run ended, when that wasn't a normal quit (the tile itself only shows CE-108255-1).
   const ended = useMemo(() => (game && game.t !== 'psvr' && !job ? (() => { try { return lastRun(game); } catch { return null; } })() : null), [game, job]);
+
+  // Whether a PC game has DLSS, FSR or XeSS of its own: its folder is looked through once, for the AI upscaling row.
+  useEffect(() => {
+    const at = game && !job && isConsoleGame(game) === false && game.t !== 'quest' ? installInfo(game) : null;
+    if (!at?.tile || !at.path || upscalingOf(at.tile).has) return;
+    knowUpscalers(at).then(now => { if (now.has?.length) setStreamTick(t => t + 1); }).catch(error => note(`upscaling: ${error.message}`));
+  }, [game, job]);
 
   const [sure, setSure] = useState(false);
   const [hands, setHandsState] = useState(() => { try { return handsOn(); } catch { return false; } });
@@ -627,248 +648,256 @@ export function GameScreen({params, hide, covered}) {
   const appid = game.i?.steam;
   const other = (game.m || []).filter(m => TYPES[m] && m !== game.t);
 
-  const buttons = [];
+  // The page's controls: what to do now (`main`), what's about the game (`about`, icons with their names), and its
+  // settings as rows in three panels. A row's change counts from the game's next start unless it says otherwise.
+  const main = [], about = [], picture = [], playing = [], copy = [];
+  const here = info && !job;
+  const tiled = Boolean(here && info.tile && pc);
+  const reread = () => { setStreamTick(tick => tick + 1); setSettingTick(tick => tick + 1); };
+  const change = (act, said) => {   // act's answer goes into said's words, null for none
+    try {
+      const now = act();
+      reread();
+      const words = said === undefined ? 'From the next start' : typeof said === 'function' ? said(now) : said;
+      if (words) showToast(words);
+    } catch (error) {
+      showToast(error.message, {error: true});
+    }
+  };
+  const row = (list, key, props) => list.push(<SettingRow key={key} focusKey={`act-${key}`} color={type.color} {...props} />);
+
+  const behind = tiled && (uevrSetupBehind(uevrPack(game), info) || inPlay(game).some(hasUpdate));
+  const setUpAgain = () => enqueue(game, 'vr', {path: info.path});
   if (job) {
-    buttons.push(<Button key="cancel" focusKey="act-cancel" icon="close" label="Stop" onPress={() => cancel(job.id)} autoFocus />);
+    main.push(<Button key="cancel" focusKey="act-cancel" icon="close" label="Stop" onPress={() => cancel(job.id)} autoFocus />);
   } else if (info) {
     // A payload mod that isn't in yet comes first; everything else about it is on its own page.
     const get = payload?.primary?.key === 'install' ? payload.primary : null;
-    if (get) buttons.push(<Button key="pmod" focusKey="act-pmod" primary color={type.color} icon="download" label={`Install ${recipe.mod}`} autoFocus onPress={get.onPress} />);
-    buttons.push(<Button key="play" focusKey="act-play" primary={!get} color={type.color} icon="play" label={game.t === 'psvr' ? 'Play in VR' : 'Play'} onPress={play} autoFocus={!get} />);
-    if (pc) {
-      const behind = uevrSetupBehind(uevrPack(game), info) || inPlay(game).some(hasUpdate);
-      buttons.push(<Button key="vr" focusKey="act-vr" icon={behind ? 'download' : 'refresh'} label={behind ? 'Update VR' : 'Reinstall VR'}
-        lit={behind ? type.color : null} onPress={() => enqueue(game, 'vr', {path: info.path})} />);
-      // The player's own launch arguments, after Ghost VR's (Discord suggestion 1572174627155873842, impurfect)
-      if (info.tile && game.t !== 'quest') {
-        buttons.push(<Button key="args" focusKey="act-args" icon="sliders" label="Launch arguments" onPress={async () => {
-          const text = await askText(nav, {title: `Launch arguments for ${game.n}`, value: customArgsOf(info.tile), placeholder: '-vr -force-d3d11'});
-          if (text == null) return;
-          if (!setCustomArgs(info.tile, text)) { showToast('This game’s tile has no record yet: reinstall its VR first'); return; }
-          setStreamTick(tick => tick + 1);
-          const now = customArgsOf(info.tile);
-          showToast(now ? `${game.n} starts with ${now}` : `${game.n} starts with Ghost VR’s arguments only`);
-        }} />);
-      }
-      buttons.push(<Button key="remove" focusKey="act-remove" icon="close" label={sure ? 'Press again to remove' : 'Remove'}
-        onPress={() => {
-          if (!sure) { setSure(true); return; }
-          setSure(false);
-          enqueue(game, 'remove', {path: info.path, tile: info.tile, source: info.source});
-        }} onBlur={() => setSure(false)} />);
-    }
+    if (get) main.push(<Button key="pmod" focusKey="act-pmod" primary color={type.color} icon="download" label={`Install ${recipe.mod}`} autoFocus onPress={get.onPress} />);
+    main.push(<Button key="play" focusKey="act-play" primary={!get} color={type.color} icon="play" label={game.t === 'psvr' ? 'Play in VR' : 'Play'} onPress={play} autoFocus={!get} />);
+    if (behind) main.push(<Button key="vr" focusKey="act-vr" icon="download" label="Update VR" lit={type.color} onPress={setUpAgain} />);
   } else if (pc && !parked) {
     if (appid && game.t !== 'realvr') {
-      buttons.push(steam.signedIn
+      main.push(steam.signedIn
         ? <Button key="steam" focusKey="act-steam" primary color={type.color} icon="download" label="Get from Steam" autoFocus onPress={() => enqueue(game, 'steam', {appid})} />
         : <Button key="steam" focusKey="act-steam" primary color={type.color} icon="person" label="Sign in to Steam" autoFocus onPress={() => nav.push('add', {key: game.k, mode: 'steam'})} />);
     }
-    buttons.push(<Button key="folder" focusKey="act-folder" icon="folder" label="Add from a folder" autoFocus={!buttons.length} onPress={() => nav.push('add', {key: game.k, mode: 'folder'})} />);
-    buttons.push(<Button key="link" focusKey="act-link" icon="link" label="Paste a link" onPress={() => nav.push('add', {key: game.k, mode: 'link'})} />);
+    main.push(<Button key="folder" focusKey="act-folder" icon="folder" label="Add from a folder" autoFocus={!main.length} onPress={() => nav.push('add', {key: game.k, mode: 'folder'})} />);
+    main.push(<Button key="link" focusKey="act-link" icon="link" label="Paste a link" onPress={() => nav.push('add', {key: game.k, mode: 'link'})} />);
   }
   // Quest store games start Meta's platform, which needs an account (data/meta.js): one sign-in for all of them.
   if (game.t === 'quest' && !meta) {
-    buttons.push(<Button key="meta" focusKey="act-meta" icon="person" label="Sign in to Meta" autoFocus={!buttons.length}
+    main.push(<Button key="meta" focusKey="act-meta" icon="person" label="Sign in to Meta" autoFocus={!main.length}
       onPress={() => nav.push('add', {mode: 'meta'})} />);
-  }
-  // Played here: the player can say it works, and again for a mod or a fix that came in since. A PS VR2 game works on its own,
-  // so there it's about the mod in it.
-  const modsIn = info && !job ? inPlay(game).map(mod => mod.id) : [];
-  if (info && !job && (game.t !== 'ps5vr' || modsIn.length) && !sentWorks(game.k, modsIn)) {
-    buttons.push(<Button key="works" focusKey="act-works" icon="check" label="It works" onPress={() => setAsking(true)} />);
   }
   // Something changed here that got the game going: others can have it as a fix (ui/sharefix.jsx).
   if (mine && mine.state !== 'listed') {
-    buttons.push(<Button key="share" focusKey="act-share" icon={mine.state === 'sent' ? 'clock' : mine.state === 'refused' ? 'warning' : 'share'} lit={mine.state === 'new' ? type.color : null}
+    main.push(<Button key="share" focusKey="act-share" icon={mine.state === 'sent' ? 'clock' : mine.state === 'refused' ? 'warning' : 'share'} lit={mine.state === 'new' ? type.color : null}
       label={mine.state === 'sent' ? 'My fix: waiting' : mine.state === 'refused' ? 'My fix: not taken' : 'Share my fix'} onPress={() => setSharing(true)} />);
   }
-  // A PC game with its own tile can play on a Quest instead of PS VR2 (data/remote.js).
-  if (info?.tile && !job && pc) {
-    buttons.push(<Button key="stream" focusKey="act-stream" icon="cast" label={streaming ? 'Streams to headset' : 'Stream to headset'}
-      onPress={() => {
-        try {
-          const on = setStreams(info.tile, !streaming);
-          setStreamTick(tick => tick + 1);
-          if (on) {
-            setStreamHelp(true);
-            placeCaptureHelper().catch(error => note(`stream: capture helper: ${error?.message || error}`));
-          }
-          else showToast(`${game.n} plays on PS VR2 again from its next start`);
-        } catch (error) {
-          showToast(error.message, {error: true});
-        }
-      }} />);
+
+  // Played here: the player can say it works, and again for a mod or a fix that came in since. A PS VR2 game works on its own,
+  // so there it's about the mod in it.
+  const modsIn = here ? inPlay(game).map(mod => mod.id) : [];
+  if (here && (game.t !== 'ps5vr' || modsIn.length) && !sentWorks(game.k, modsIn)) {
+    about.push(<ActionIcon key="works" focusKey="act-works" icon="check" label="It works" onPress={() => setAsking(true)} />);
+  }
+  // After a run, or after an install that stopped. For a PS5 game it's the mod that's reported: the one in it, or the
+  // one that didn't go in.
+  const modFailed = payload?.failed && payload.failed.error !== 'Cancelled' ? payload.failed : null;
+  const stopped = !info && !job && failed && failed.error !== 'Cancelled';
+  if ((info || stopped) && !job && game.t !== 'other' && (game.t !== 'ps5vr' || modsIn.length || modFailed)) {
+    about.push(<ActionIcon key="report" focusKey="act-report" icon="warning" label="Report" onPress={() => setReporting(true)} />);
+  }
+  // The player's own newest report of this game can come down again, logs and all (Leonard, 11-06).
+  const reported = sentReports(game.k)[0];
+  if (reported) {
+    about.push(<ActionIcon key="unreport" focusKey="act-unreport" icon="trash" label="Take back" onPress={() => setUnreporting(reported.id)} />);
+  }
+  about.push(<ActionIcon key="fav" focusKey="act-fav" icon="star" label="Favourite" lit={isFavourite(game.k) ? COLOR.gold : null} autoFocus={!main.length}
+    onPress={() => showToast(toggleFavourite(game.k) ? `${game.n} is in Favourites` : `${game.n} left Favourites`)} />);
+  // Clips the player recorded in this game, to send to the showcase (screens/showcase.jsx).
+  if (here && game.t !== 'ps5vr') {
+    about.push(<ActionIcon key="showcase" focusKey="act-showcase" icon="video" label="Showcase" onPress={() => setShowcasing(true)} />);
+  }
+  // How to play starts closed (user 11-16); the pref was `guide` (open by default) before 1.0.
+  about.push(<ActionIcon key="guide" focusKey="act-guide" icon="question" label="Guide" lit={prefs.howTo ? type.color : null} onPress={() => setPref('howTo', !prefs.howTo)} />);
+
+  // PICTURE. The game's picture settings (data/vrset.js): sharpening, smooth edges, upscaling, colours; the same on every track.
+  const vrAt = here ? vrPlace(game, info) : null;
+  if (vrAt) {
+    const set = settingTick >= 0 ? vrCount(vrValues(vrAt)) : 0;
+    row(picture, 'vrset', {icon: 'picture', label: 'Picture settings', value: set ? `${set} set` : 'as it is', set: Boolean(set), opens: true, onPress: () => setVrOpen('picture')});
   }
   // The size a PC game renders at: Ghost VR's pick, or fixed for a heavy game (data/picture.js).
-  if (info?.tile && !job && pc && game.t !== 'quest') {
+  if (tiled && game.t !== 'quest') {
     const scale = streamTick >= 0 ? pictureScale(info.tile) : null;
-    buttons.push(<Button key="picture" focusKey="act-picture" icon="picture" label={pictureLabel(scale)}
-      onPress={() => {
-        try {
-          const next = nextPictureSize(info.tile);
-          setStreamTick(tick => tick + 1);
-          showToast(next ? `${game.n} renders ${pictureSize(next)} per eye from its next start` : `Ghost VR picks ${game.n}’s picture size again from its next start`);
-        } catch (error) {
-          showToast(error.message, {error: true});
-        }
-      }} />);
+    row(picture, 'picture', {icon: 'eye', label: 'Picture size', value: pictureWords(scale), set: Boolean(scale),
+      onStep: by => change(() => nextPictureSize(info.tile, by), next => (next ? `${pictureSize(next)} per eye from the next start` : 'From the next start'))});
+  }
+  // Texture filtering: a PC or Quest game's slanted surfaces kept sharp (data/textures.js).
+  if (tiled) {
+    const textures = streamTick >= 0 ? texturesOf(info.tile) : null;
+    row(picture, 'textures', {icon: 'layers', label: 'Texture filtering', value: textureWords(textures), set: textures.aniso > 0,
+      onStep: by => change(() => nextTextures(info.tile, by))});
+  }
+  // AI upscaling for a game with DLSS, FSR or XeSS of its own (data/upscaling.js): put in and set in a window of its own.
+  const upscaling = tiled && game.t !== 'quest' && streamTick >= 0 ? upscalingOf(info.tile) : null;
+  if (upscaling?.has?.length) {
+    const picked = upscaling.on && vrAt ? vrValues(vrAt).upscaler : 0;
+    row(picture, 'upscale', {icon: 'upscale', label: 'AI upscaling', value: picked ? vrWords('upscaler', picked) : upscalingWords(upscaling), set: upscaling.on, opens: true, onPress: () => setVrOpen('upscale')});
+  }
+  // What the game's own engine draws: shadows, reflections, far detail (data/graphics.js), for Unreal and Unity on PS4 and
+  // Unreal on PC. With UEVR the rest is its highest (Ghost VR's default) or what the player sets in the game.
+  const inTile = tiled ? graphicsWay(info) : null, engine = vrAt && game.t === 'psvr' && here ? engineOf(info.id) : inTile ? 'unreal' : 'other';
+  if (vrAt && engine !== 'other') {
+    const own = inTile === 'uevr' && ownGraphics(info.tile), words = settingTick >= 0 ? graphicsWords(vrValues(vrAt), vrAt.side, graphicsWithout(engine)) : '';
+    row(picture, 'graphics', {icon: 'image', label: 'Graphics', value: words || (inTile !== 'uevr' ? 'as they are' : own ? 'set in the game' : 'highest'), set: own || Boolean(words), opens: true,
+      onPress: () => setVrOpen('graphics')});
+  }
+  // ASTRO BOT 1.00's extras (AstroBotVR2's, user 11-24: the game's own extras on its page).
+  if (here && game.t === 'psvr' && info.id === ASTRO_ID) {
+    const on = settingTick >= 0 && titleSetting(info.id, ASTRO_EXTRAS) === 'on';
+    row(picture, 'astro', {icon: 'addon', label: ASTRO_EXTRAS.label, value: settingWords(ASTRO_EXTRAS, on ? 'on' : null), set: on, opens: true, onPress: () => setAstroOpen(true)});
+  }
+
+  // PLAYING. The settings menu inside the headset (core/vrmenu.h): opened with L1 + R1 + touchpad, off for a game that
+  // needs those buttons itself.
+  if (vrAt) {
+    const on = settingTick >= 0 && vrValues(vrAt).menu !== 0;
+    row(playing, 'vrmenu', {icon: 'vr2', label: vrRow('menu').label, value: vrWords('menu', on ? 1 : 0), set: !on,
+      onStep: () => change(() => { setVrValues(vrAt, {...vrValues(vrAt), menu: on ? 0 : 1}); return !on; },
+        next => (next ? 'In the headset: L1 + R1 + touchpad, or both grips and both sticks' : 'Off for this game'))});
+    // Turning with the stick, blinders, the height of the view (core/comfort.h).
+    const eased = settingTick >= 0 ? vrCount(vrValues(vrAt), COMFORT_GROUPS) : 0, preset = vrPreset(vrValues(vrAt));
+    row(playing, 'comfort', {icon: 'seat', label: 'Comfort', value: !eased ? 'as it is' : preset > 0 ? VR_PRESETS[preset][0] : `${eased} set`, set: Boolean(eased), opens: true,
+      onPress: () => setVrOpen('comfort')});
+    // What each button does, left-handed play, grips that stay on, the sticks (core/buttons.h).
+    const mapped = settingTick >= 0 ? vrCount(vrValues(vrAt), BUTTON_GROUPS) + buttonsChanged(gameButtons(vrAt)) : 0;
+    row(playing, 'buttons', {icon: 'pad', label: 'Buttons', value: mapped ? `${mapped} set` : 'as they are', set: Boolean(mapped), opens: true, onPress: () => setVrOpen('buttons')});
+    // The game's rumble in the headset and the triggers, its strength, and rumble that got stuck (core/haptics.h).
+    const felt = settingTick >= 0 ? vrCount(vrValues(vrAt), FEEL_GROUPS) : 0;
+    row(playing, 'feel', {icon: 'rumble', label: 'Rumble and triggers', value: felt ? `${felt} set` : 'as it is', set: Boolean(felt), opens: true, onPress: () => setVrOpen('feel')});
+    // Pictures between the game's own (xr_frames.c; made.c for PS4 games), and quad views (core/quads.h).
+    const gen = settingTick >= 0 ? vrValues(vrAt) : {}, made = vrHas('frames', vrAt.side) ? 'frames' : 'double';
+    const faster = [gen.rate ? `${gen.rate} a second` : null, gen.later ? 'less delay' : null, gen[made] ? `${vrWords(made, gen[made])} made` : null, gen.eyes ? 'eyes in turns' : null, gen.turbo ? 'turbo' : null, gen.quads ? 'quad views' : null].filter(Boolean);
+    row(picture, 'frames', {icon: 'frames', label: 'Frame rate', value: !faster.length ? 'as it is' : faster.join(', ').length > 18 ? `${faster.length} set` : faster.join(', '),
+      set: faster.length > 0, opens: true, onPress: () => setVrOpen('frames')});
+    // Frames, GPU time and temperatures in front of the player (core/perf.h), in a running game too.
+    const perf = settingTick >= 0 ? vrValues(vrAt).perf : 0;
+    row(picture, 'perf', {icon: 'speed', label: vrRow('perf').label, value: vrWords('perf', perf), set: Boolean(perf),
+      onStep: by => change(() => { setVrValues(vrAt, {...vrValues(vrAt), perf: vrStep('perf', perf, by)}); }, null)});
   }
   // The angle of the hands and the laser in a PC game (data/handangle.js): Ancient Dungeon's laser pointed too high.
-  if (info?.tile && !job && pc && game.t !== 'quest') {
+  if (tiled && game.t !== 'quest') {
     const offset = streamTick >= 0 ? handOffset(info.tile) : null;
-    buttons.push(<Button key="pchandangle" focusKey="act-pchandangle" icon="sliders" label={handOffsetLabel(offset)}
-      onPress={() => {
-        try {
-          const next = nextHandOffset(info.tile);
-          setStreamTick(tick => tick + 1);
-          showToast(next === null ? `${game.n}’s hands go back to Ghost VR’s angle from its next start`
-            : `${game.n}’s hands and laser turn ${Math.abs(next)}° ${next > 0 ? 'up' : 'down'} from its next start`);
-        } catch (error) {
-          showToast(error.message, {error: true});
-        }
-      }} />);
+    row(playing, 'pchandangle', {icon: 'sliders', label: 'Hand angle', value: handOffsetWords(offset), set: offset !== null,
+      onStep: by => change(() => nextHandOffset(info.tile, by))});
   }
-  // A UEVR game's graphics: its highest (Ghost VR's default) or what the player sets in the game (data/tiles.js).
-  if (info?.tile && !job && pc && info?.method === 'uevr') {
-    const own = streamTick >= 0 && ownGraphics(info.tile);
-    buttons.push(<Button key="graphics" focusKey="act-graphics" icon="sliders" label={own ? 'Graphics: game\u2019s own' : 'Graphics: highest'}
-      onPress={() => {
-        try {
-          setOwnGraphics(info.tile, !own);
-          setStreamTick(tick => tick + 1);
-          showToast(own ? `${game.n} starts at its highest graphics settings again` : `${game.n} keeps the graphics settings you pick in the game from its next start`);
-        } catch (error) {
-          showToast(error.message, {error: true});
-        }
-      }} />);
-  }
-  // Steam's versions of a game Ghost VR downloaded from Steam (its Properties > Betas): the press steps through
-  // them, Get downloads the one picked into the same folder, only the files that differ (data/install.js
-  // steamVersions). HL:A's public build stayed on its loading screen (496 525 534 538), previous_release runs.
-  if (info?.tile && !job && pc && info.source === 'steam' && game.i?.steam && info.path) {
-    const versions = streamTick >= 0 ? steamVersions(info.path) : {branch: 'public', branches: []};
-    const shown = wantBranch || versions.branch;
-    buttons.push(<Button key="steam-version" focusKey="act-steam-version" icon="layers" label={`Steam version: ${shown}`}
-      onPress={async () => {
-        try {
-          let list = versions.branches;
-          if (!list.length) {
-            if (!steamState().signedIn) throw new Error('Sign in to Steam to see this game’s versions');
-            showToast(`Asking Steam for ${game.n}’s versions…`);
-            list = (await refreshSteamVersions(game, info.path)).branches;
-            setStreamTick(tick => tick + 1);
-            if (!list.length) throw new Error(`Steam lists no other version of ${game.n}`);
-          }
-          const names = list.map(item => item.name);
-          const next = names[(names.indexOf(shown) + 1) % names.length];
-          const picked = list.find(item => item.name === next);
-          setWantBranch(next === versions.branch ? null : next);
-          const when = picked?.updated ? new Date(picked.updated * 1000).toISOString().slice(0, 10) : '';
-          showToast(next === versions.branch ? `${game.n} stays on ${next}`
-            : `${next}${picked?.description ? `: ${picked.description}` : ''}${when ? ` (${when})` : ''}. Press Get ${next} to download it`);
-        } catch (error) {
-          showToast(error.message, {error: true});
-        }
-      }} />);
-    if (wantBranch && wantBranch !== versions.branch) {
-      buttons.push(<Button key="steam-version-get" focusKey="act-steam-version-get" icon="download" label={`Get ${wantBranch}`}
-        onPress={() => {
-          enqueue(game, 'steam', {appid: game.i.steam, path: info.path, branch: wantBranch});
-          setWantBranch(null);
-          showToast(`${game.n} moves to Steam's ${wantBranch} version: only the files that differ download`);
-        }} />);
-    }
-  }
-  // Steam online (G3, data/steamonline.js): Valve's own Steam client beside the game instead of the offline emulator.
-  // Offered only with features.txt's online-steam line, for a PC game whose copy names its Steam app.
-  if (info?.tile && !job && pc && game.t !== 'quest' && onlineFeature()) {
-    const online = streamTick >= 0 && isOnline(game);
-    buttons.push(<Button key="steam-online" focusKey="act-steam-online" icon="globe" label={online ? 'Steam: online' : 'Steam: offline'}
-      onPress={() => {
-        try {
-          if (online) {
-            setOnline(game, false);
-            showToast(`${game.n} uses Steam offline again from its next start`);
-          } else {
-            const why = onlineBlocker(game, info, entryTextOf(info.tile));
-            if (why) throw new Error(why);
-            setOnline(game, true);
-            showToast(`${game.n} starts with Steam online (experimental): your Steam session is in the game\u2019s own folder while it runs`);
-          }
-          setStreamTick(tick => tick + 1);
-        } catch (error) {
-          showToast(error.message, {error: true});
-        }
-      }} />);
+  if (here && game.t === 'psvr' && info.id) {
+    // The Move controllers' angle in the hand (Creed 477).
+    const value = settingTick >= 0 ? titleSetting(info.id, HAND_ANGLE) : null;
+    row(playing, 'handangle', {icon: 'sliders', label: HAND_ANGLE.label, value: value === null ? 'as it is' : settingWords(HAND_ANGLE, value), set: Boolean(value),
+      onStep: by => change(() => nextTitleSetting(info.id, HAND_ANGLE, by))});
   }
   // PS VR games take Move 0 as either hand; a PS4 player held the wands the other way round, a Sense
   // controller can't be (data/tgovr.js). Offered unless the catalog says the game has no Move: 129 of its
   // 370 PS VR games have no controller list, Vader Immortal among them (reports 123, 124: hands swapped,
   // no button).
   const controllers = game.c || [];
-  if (info && !job && game.t === 'psvr' && (!controllers.length || controllers.some(c => c === 'move' || c === 'move_opt'))) {
-    buttons.push(<Button key="swap" focusKey="act-swap" icon="repeat" label={isSwapped(game.k) ? 'Hands swapped' : 'Swap hands'}
-      onPress={() => {
-        const on = toggleSwapped(game.k);
-        writeGameProfiles(game);
-        showToast(on ? `Left and right swap in ${game.n} from its next start` : `Left and right go back to usual in ${game.n} from its next start`);
-      }} />);
+  if (here && game.t === 'psvr' && (!controllers.length || controllers.some(c => c === 'move' || c === 'move_opt'))) {
+    const swapped = isSwapped(game.k);
+    row(playing, 'swap', {icon: 'repeat', label: 'Swap hands', value: swapped ? 'on' : 'off', set: swapped,
+      onStep: () => change(() => { toggleSwapped(game.k); writeGameProfiles(game); })});
   }
   // A light-bar game (catalog f: h): the one setting that puts the controller in the player's hands, here where
   // the player looks, as well as in Settings (report 393).
-  if (info && !job && game.t === 'psvr' && game.f?.includes('h')) {
-    buttons.push(<Button key="hands" focusKey="act-hands" icon="person" label={hands ? 'Hand tracking: on' : 'Hand tracking: off'}
-      onPress={() => {
-        let on;
-        try { on = setHands(!hands); } catch (error) { showToast(error.message, {error: true}); return; }
-        setHandsState(on);
-        showToast(on ? 'Hand tracking on from the next PS VR game you start' : 'Hand tracking off');
-      }} />);
+  if (here && game.t === 'psvr' && game.f?.includes('h')) {
+    row(playing, 'hands', {icon: 'person', label: 'Hand tracking', value: hands ? 'on' : 'off', set: hands,
+      onStep: () => change(() => setHandsState(setHands(!hands)), 'For every PS VR game, from the next start')});
   }
-  // The eye pictures' filter for every PS VR game (TGOVR filter.c, from AstroBotVR2): off unless set here.
-  if (info && !job && game.t === 'psvr' && info.id) {
-    for (const [setting, key] of [[SHARPEN, 'sharpen'], [SMOOTH, 'smooth'], [HAND_ANGLE, 'handangle']]) {
-      const value = settingTick >= 0 ? titleSetting(info.id, setting) : null;
-      buttons.push(<Button key={key} focusKey={`act-${key}`} icon="picture" label={settingLabel(setting, value)} lit={value ? type.color : null}
-        onPress={() => {
-          let now;
-          try { now = nextTitleSetting(info.id, setting); } catch (error) { showToast(error.message, {error: true}); return; }
-          setSettingTick(t => t + 1);
-          showToast(`${settingLabel(setting, now)} in ${game.n} from its next start`);
-        }} />);
+  // A PC game with its own tile can play on a Quest instead of PS VR2 (data/remote.js).
+  if (tiled) {
+    row(playing, 'stream', {icon: 'cast', label: 'Stream to headset', value: streaming ? 'on' : 'off', set: streaming, onStep: () => change(() => {
+      const on = setStreams(info.tile, !streaming);
+      if (on) {
+        setStreamHelp(true);
+        placeCaptureHelper().catch(error => note(`stream: capture helper: ${error?.message || error}`));
+      }
+      return on;
+    }, on => (on ? null : 'On PS VR2 again from the next start'))});
+  }
+
+  // THIS COPY. Steam's versions of a game Ghost VR downloaded from Steam (its Properties > Betas): the press steps through
+  // them, Get downloads the one picked into the same folder, only the files that differ (data/install.js
+  // steamVersions). HL:A's public build stayed on its loading screen (496 525 534 538), previous_release runs.
+  if (tiled && info.source === 'steam' && game.i?.steam && info.path) {
+    const versions = streamTick >= 0 ? steamVersions(info.path) : {branch: 'public', branches: []};
+    const shown = wantBranch || versions.branch;
+    row(copy, 'steam-version', {icon: 'layers', label: 'Steam version', value: shown, set: shown !== 'public', onStep: async by => {
+      try {
+        let list = versions.branches;
+        if (!list.length) {
+          if (!steamState().signedIn) throw new Error('Sign in to Steam to see this game’s versions');
+          showToast('Asking Steam');
+          list = (await refreshSteamVersions(game, info.path)).branches;
+          reread();
+          if (!list.length) throw new Error('Steam lists no other version');
+        }
+        const names = list.map(item => item.name);
+        const next = names[(names.indexOf(shown) + by + names.length) % names.length];
+        const picked = list.find(item => item.name === next);
+        setWantBranch(next === versions.branch ? null : next);
+        const when = picked?.updated ? new Date(picked.updated * 1000).toISOString().slice(0, 10) : '';
+        const says = [picked?.description, when].filter(Boolean).join(', ');
+        if (next !== versions.branch && says) showToast(says);
+      } catch (error) {
+        showToast(error.message, {error: true});
+      }
+    }});
+    if (wantBranch && wantBranch !== versions.branch) {
+      row(copy, 'steam-version-get', {icon: 'download', label: `Get ${wantBranch}`, set: true, onPress: () => {
+        enqueue(game, 'steam', {appid: game.i.steam, path: info.path, branch: wantBranch});
+        setWantBranch(null);
+        showToast('Only the files that differ download');
+      }});
     }
   }
-  // ASTRO BOT 1.00's extras (AstroBotVR2's, user 11-24: the game's own extras on its page).
-  if (info && !job && game.t === 'psvr' && info.id === ASTRO_ID) {
-    const on = settingTick >= 0 && titleSetting(info.id, ASTRO_EXTRAS) === 'on';
-    buttons.push(<Button key="astro" focusKey="act-astro" icon="sliders" label={settingLabel(ASTRO_EXTRAS, on ? 'on' : null)}
-      lit={on ? type.color : null} onPress={() => setAstroOpen(true)} />);
+  // Steam online (G3, data/steamonline.js): Valve's own Steam client beside the game instead of the offline emulator.
+  // Offered only with features.txt's online-steam line, for a PC game whose copy names its Steam app.
+  if (tiled && game.t !== 'quest' && onlineFeature()) {
+    const online = streamTick >= 0 && isOnline(game);
+    row(copy, 'steam-online', {icon: 'globe', label: 'Steam', value: online ? 'online' : 'offline', set: online, onStep: () => change(() => {
+      const why = online ? '' : onlineBlocker(game, info, entryTextOf(info.tile));
+      if (why) throw new Error(why);
+      setOnline(game, !online);
+    }, online ? undefined : 'Experimental: your Steam session is in the game\u2019s folder while it runs')});
   }
-  for (const version of familyOf(game).filter(other => other !== game)) {
-    buttons.push(<Button key={version.k} focusKey={`act-${version.k}`} icon={installInfo(version) ? 'ps5' : 'layers'}
-      label={`${PLATFORM[version.t] || 'PC'} version`} onPress={() => nav.replace('game', {key: version.k, exact: true})} />);
+  // The player's own launch arguments, after Ghost VR's (Discord suggestion 1572174627155873842, impurfect)
+  if (tiled && game.t !== 'quest') {
+    const args = streamTick >= 0 ? customArgsOf(info.tile) : '';
+    row(copy, 'args', {icon: 'settings', label: 'Launch arguments', value: args ? shorter(args) : 'none', set: Boolean(args), opens: true, onPress: async () => {
+      const text = await askText(nav, {title: `Launch arguments for ${game.n}`, value: args, placeholder: '-vr -force-d3d11'});
+      if (text == null) return;
+      change(() => { if (!setCustomArgs(info.tile, text)) throw new Error('This game’s tile has no record yet: reinstall its VR first'); });
+    }});
   }
-  buttons.push(<IconButton key="fav" focusKey="act-fav" icon="star" lit={isFavourite(game.k) ? COLOR.gold : null} autoFocus={!buttons.length}
-    onPress={() => showToast(toggleFavourite(game.k) ? `${game.n} is in Favourites` : `${game.n} left Favourites`)} />);
-  // How to play starts closed (user 11-16); the pref was `guide` (open by default) before 1.0.
-  buttons.push(<Button key="guide" focusKey="act-guide" icon="question" label={prefs.howTo ? 'Hide how to play' : 'How to play'}
-    lit={prefs.howTo ? type.color : null} onPress={() => setPref('howTo', !prefs.howTo)} />);
-  // Clips the player recorded in this game, to send to the showcase (screens/showcase.jsx).
-  if (info && !job && game.t !== 'ps5vr') {
-    buttons.push(<Button key="showcase" focusKey="act-showcase" icon="video" label="Showcase" onPress={() => setShowcasing(true)} />);
+  if (here && pc && !behind) row(copy, 'vr', {icon: 'refresh', label: 'Reinstall VR', onPress: setUpAgain});
+  // The game's other versions: in the panel, or beside the ways to get it while nothing else is there.
+  for (const version of familyOf(game).filter(one => one !== game)) {
+    const key = version.k, icon = installInfo(version) ? 'ps5' : 'layers', label = `${PLATFORM[version.t] || 'PC'} version`;
+    const open = () => nav.replace('game', {key: version.k, exact: true});
+    if (here && game.t !== 'ps5vr') row(copy, key, {icon, label, opens: true, onPress: open});
+    else main.push(<Button key={key} focusKey={`act-${key}`} icon={icon} label={label} onPress={open} />);
   }
-  // In the first row so it's seen without scrolling: after a run, or after an install that stopped.
-  // For a PS5 game it's the mod that's reported: the one in it, or the one that didn't go in.
-  const modFailed = payload?.failed && payload.failed.error !== 'Cancelled' ? payload.failed : null;
-  const stopped = !info && !job && failed && failed.error !== 'Cancelled';
-  if ((info || stopped) && !job && game.t !== 'other' && (game.t !== 'ps5vr' || modsIn.length || modFailed)) {
-    buttons.push(<Button key="report" focusKey="act-report" icon="warning" label="Report a problem" onPress={() => setReporting(true)} />);
+  if (here && pc) {
+    row(copy, 'remove', {icon: 'trash', label: sure ? 'Press again to remove' : 'Remove', tone: sure ? COLOR.bad : undefined, onBlur: () => setSure(false), onPress: () => {
+      if (!sure) { setSure(true); return; }
+      setSure(false);
+      enqueue(game, 'remove', {path: info.path, tile: info.tile, source: info.source});
+    }});
   }
-  // The player's own newest report of this game can come down again, logs and all (Leonard, 11-06).
-  const reported = sentReports(game.k)[0];
-  if (reported) {
-    buttons.push(<Button key="unreport" focusKey="act-unreport" icon="close" label={`Delete my report #${reported.id}`} onPress={() => setUnreporting(reported.id)} />);
-  }
+  const panels = [['PICTURE', picture], ['PLAYING', playing], ['THIS COPY', copy]].filter(([, rows]) => rows.length);
 
   const how = recipe ? `PS5 game, in VR with ${recipe.mod} by ${recipe.by}.`
     : game.t === 'other' ? OTHER_HOW[game.w] || HOW.other
@@ -931,9 +960,19 @@ export function GameScreen({params, hide, covered}) {
               <Text numberOfLines={2} className="font-semi text-[15px] text-warn">{`Last time it ended: ${ended.text}`}</Text>
             ) : null}
             <FocusScope focusKey="game-actions" wrap>
-              {/* Wider than the text column, so Report a problem stays in this row beside the star. */}
-              <View className="flex-row flex-wrap gap-[12px]" style={{width: px(1280 - 2 * LEFT)}}>{buttons}</View>
+              <View className="flex-row flex-wrap gap-x-[12px] gap-y-[14px]" style={{width: px(WIDE)}}>
+                {main}
+                {main.length ? <View className="w-[8px]" /> : null}
+                {about}
+              </View>
             </FocusScope>
+            {panels.length ? (
+              <Stepping focusKey="game-settings">
+                <View className="flex-row gap-[16px]" style={{width: px(WIDE), marginTop: px(8)}}>
+                  {panels.map(([title, rows]) => <Panel key={title} title={title} width={(WIDE - 2 * 16) / 3}>{rows}</Panel>)}
+                </View>
+              </Stepping>
+            ) : null}
             {pc && !info && !job && !parked ? <DownloadsTo /> : null}
           </View>
           <View className="gap-[16px]" style={{marginTop: px(26)}}>
@@ -945,7 +984,7 @@ export function GameScreen({params, hide, covered}) {
           </View>
         </ScrollView>
         <View className={showcasing ? 'hidden' : 'absolute right-[56px] bottom-[18px]'}>
-          <Hints items={[['square', 'Favourite']]} />
+          <Hints items={[...(panels.length ? [['shoulders', 'Change']] : []), ['square', 'Favourite']]} />
         </View>
         {asking ? <WorksDialog game={game} color={type.color} onClose={closeAsking} /> : null}
         {confirming && !reporting ? <ConfirmDialog game={game} since={confirming} fix={confirming === 'fix' ? modById(params.fix) : null} color={type.color} onClose={closeConfirming}
@@ -953,6 +992,12 @@ export function GameScreen({params, hide, covered}) {
         {showcasing ? <ShowcasePanel game={game} onClose={closeShowcase} /> : null}
         {streamHelp ? <StreamDialog game={game} color={type.color} onClose={closeStreamHelp} /> : null}
         {astroOpen ? <AstroExtrasDialog id={info?.id} color={type.color} onClose={() => { closeAstro(); setSettingTick(t => t + 1); }} /> : null}
+        {vrOpen === 'upscale' && vrAt ? <UpscalePanel game={game} info={info} place={vrAt} color={type.color} onClose={closeVr}
+          onJob={source => { closeVr(); enqueue(game, source); }} />
+          : vrOpen === 'graphics' && vrAt ? <GraphicsPanel info={info} place={vrAt} color={type.color} onClose={closeVr} />
+          : vrOpen && vrAt ? <VrPanel key={vrOpen} kind={vrOpen} place={vrAt} pad={takesPad(game)} color={type.color} onClose={closeVr}
+            without={EYE_METHODS.includes(info.method) ? [] : ['eyes']} onSaved={(now, before) => { if (now.eyes !== before.eyes) syncEyes(info.tile); }}
+            hint={(key, value) => (key === 'eyes' && value && upscalingOf(info.tile).on ? 'AI upscaling smears with this on.' : null)} /> : null}
         {sharing && mine ? <ShareFixDialog game={game} mine={mine} color={type.color} onClose={closeSharing} /> : null}
         {reporting ? <ReportDialog game={game} failed={game.t === 'ps5vr' ? modFailed : info ? null : failed} color={type.color} onClose={closeReporting} /> : null}
         {unreporting ? <UnreportDialog id={unreporting} color={type.color} onClose={closeUnreporting} /> : null}

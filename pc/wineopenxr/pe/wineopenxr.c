@@ -1411,6 +1411,21 @@ __declspec(dllexport) XrResult XRAPI_CALL xrGetInstanceProcAddr(XrInstance insta
     return w_GetInstanceProcAddr(instance, name, fn);
 }
 
+/* For the upscaler DLL in the game (core/upscale.h, pc/upscale): PS5XR's answer, below 0 when there is none */
+__declspec(dllexport) INT32 WINAPI gvrUpscale(void *ask);
+__declspec(dllexport) INT32 WINAPI gvrUpscale(void *ask)
+{
+#ifdef _WIN64
+    static UINT64 fn;
+    if (!fn)
+        fn = native_proc("gvrUpscale");
+    return fn ? (INT32)forward(fn, (UINT64)(UINT_PTR)ask, 0, 0, 0, 0, 0, 0, 0) : -1;
+#else
+    (void)ask; /* OptiScaler and the AI upscalers are 64-bit only */
+    return -1;
+#endif
+}
+
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
 {
     if (reason == DLL_PROCESS_ATTACH) {

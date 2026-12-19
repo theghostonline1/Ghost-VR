@@ -8,6 +8,7 @@ group's x and y in s2 and s3 (inreg), the thread's x and y in v0 and v1, as COMP
 2 user SGPRs, TGID x and y and TIDIG 1 sets them up. Everything else must be inlined, and the code
 may not use scratch memory, calls or constant data of its own. GCN_GROUP (threads in a group, 64 by
 default: 8x8) lets the compiler use the registers a group that small leaves it, rather than spill.
+GCN_DEFINES: flags for the C compiler ("-DPASS=3").
 
 The header holds the code as `static const u32 <name>[]` plus <NAME>_VGPRS and <NAME>_SGPRS,
 as tools/gcn_asm.py writes them.
@@ -18,6 +19,7 @@ LLVM = os.environ.get("LLVM") or "/opt/homebrew/opt/llvm/bin"
 TARGET = ["-mtriple=amdgcn-amd-amdpal", "-mcpu=gfx701"]
 ENTRY = os.environ.get("GCN_ENTRY", "filter_main")
 GROUP = int(os.environ.get("GCN_GROUP", "64"))
+DEFINES = os.environ.get("GCN_DEFINES", "").split()
 
 
 def run(*cmd):
@@ -31,7 +33,7 @@ def main(src, dst, name):
     with tempfile.TemporaryDirectory() as d:
         ll, cs, s, o, b = (os.path.join(d, n) for n in ("a.ll", "cs.ll", "a.s", "a.o", "a.bin"))
         run(LLVM + "/clang", "-target", "amdgcn-amd-amdpal", "-mcpu=gfx701", "-O2", "-nogpulib",
-            "-ffast-math", "-S", "-emit-llvm", "-o", ll, src)
+            "-ffast-math", *DEFINES, "-S", "-emit-llvm", "-o", ll, src)
         ir = open(ll).read()
         # the entry: the amdgpu_cs calling convention, constants and group in SGPRs
         pat = (r"^define (?:hidden |dso_local )*void @%s\(ptr addrspace\(4\) ([^%%]*)%%0, "

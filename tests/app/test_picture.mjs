@@ -19,13 +19,13 @@ writeFileSync(join(temp, 'picture.mjs'), readFileSync(join(source, 'picture.js')
   .replace("import {FileSystem} from '@ps5-react/core';", 'const {FileSystem} = globalThis.__gv;')
   .replace("import {DATA_DIR, note} from './state.js';", "const DATA_DIR = '/data/ghostvr', note = t => globalThis.__gv.notes.push(t);")
   .replace("import {envWith} from './remote.js';", envWith));
-const {nextPictureSize, pictureScale, pictureSize, pictureLabel, PICTURE_SIZES} = await import(join(temp, 'picture.mjs'));
+const {nextPictureSize, pictureScale, pictureSize, pictureWords, PICTURE_SIZES} = await import(join(temp, 'picture.mjs'));
 
 let failed = 0;
 const expect = (what, ok) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed += 1; };
 const ini = '/data/ghostvr/games/FAKE79012/entry.ini';
 files.set(ini, '[game]\nid = FAKE79012\n\n[env]\nMESA_VK_WSI_HEADLESS_SWAPCHAIN=true\n');
-expect('a new tile: auto', pictureScale('FAKE79012') === null && pictureLabel(null) === 'Picture size: auto');
+expect('a new tile: auto', pictureScale('FAKE79012') === null && pictureWords(null) === 'auto');
 const seen = [];
 for (let i = 0; i < PICTURE_SIZES.length; i++) seen.push(nextPictureSize('FAKE79012'));
 expect('the button steps 100, 85, 72, 59, 50 %, then auto', JSON.stringify(seen) === JSON.stringify([1, 0.85, 0.72, 0.5882, 0.5, null]));

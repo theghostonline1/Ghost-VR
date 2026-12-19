@@ -32,11 +32,14 @@ static int g_sense_on;
 static struct { u32 wants_sense; } g_vr; /* a game with Move or Aim controllers (sense_into_pad leaves it alone) */
 struct pose { float pos[3], rot[4]; };
 struct tracked { struct pose pose, head, eye[2]; float vel[3], ang_vel[3], acc[3]; u32 status, quality; };
-struct sense_state { u32 connected, tracked, intercepted, buttons, touch, trigger; float stick[2], pos[3], rot[4], vel[3], angvel[3], imu_acc[3], imu_gyro[3]; };
+struct sense_state { u32 connected, tracked, intercepted, buttons, touch, trigger, l2, r2; float stick[2], pos[3], rot[4], vel[3], angvel[3], imu_acc[3], imu_gyro[3]; };
 static void sense_poll(void) {}
 static int sense_connected(int side) { return g_sense_on; }
 static void sense_read(int side, int x, struct sense_state *s) { memset(s, 0, sizeof *s); s->connected = g_sense_on; s->buttons = side ? 0x2000 : 0; }
 static void sense_vibrate(int side, float amp, u32 ms) {}
+static int buttons_side(int side) { return side; } /* buttons.c */
+static int feel_hand(int side, float amp) { return 0; } /* feel.c */
+static void feel_pad_rumble(s32 h, const u8 v[2], u8 out[2]) { out[0] = v[0], out[1] = v[1]; }
 #define VRT_DEVICE_GUN 3
 static void vr_device_pose(u32 type, s32 handle, u64 time, struct tracked *out) { memset(out, 0, sizeof *out); }
 

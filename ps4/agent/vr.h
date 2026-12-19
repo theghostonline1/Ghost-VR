@@ -57,6 +57,7 @@ struct vr_frame {
   /* WideNear: the near picture is whole inside range[0] and gives way to the wide one by range[1]
    * (view tangent radius around its centre); 0, 0 for other frames */
   float near_range[2];
+  u64 handed_us; /* when the game handed it over (perf.c) */
 };
 
 struct vr_state {

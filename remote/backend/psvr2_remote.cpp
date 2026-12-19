@@ -1730,10 +1730,13 @@ int ps5xr_remote_audio(const int16_t * pcm, uint32_t frames, uint32_t channels, 
 }
 void psvr2_set_trigger(int, uint32_t, const uint8_t[4]) {}
 void psvr2_set_weapon_triggers(int) {}
+void psvr2_set_pad_triggers(const uint32_t[2], const uint8_t[8]) {}
 void psvr2_inject(int, int, const psvr2_pose *, int, const psvr2_controller *, uint64_t) {}
 
 int psvr2_worn(void) { return psvr2_ready(); }
 int psvr2_gaze(psvr2_pose *) { return 0; } /* the remote backend is the PC side: no eye tracker here */
+int psvr2_gaze_tan(float t[2], uint64_t) { t[0] = t[1] = 0; return 0; }
+int psvr2_pad(uint32_t * buttons, float left[2]) { *buttons = 0, left[0] = left[1] = 0; return 0; } /* the host's pad comes by ps5xr_host_pad */
 int psvr2_hands_supported(void) { return 0; } /* the remote backend has no cameras */
 void psvr2_hands_enable(int) {}
 int psvr2_hand_joints(int, uint64_t, psvr2_hand *) { return 0; }

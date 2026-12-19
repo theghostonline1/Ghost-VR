@@ -19,6 +19,7 @@ src = open(sys.argv[1]).read()
 out = sys.argv[2]
 code = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
 code = re.sub(r"//[^\n]*", "", code)
+code = re.sub(r"^[ \t]*#(?:[^\n]*\\\n)*[^\n]*", "", code, flags=re.M)
 code = re.sub(r"\s+", " ", code)
 funcs = []
 for m in re.finditer(r"([A-Za-z_][\w \*]*?)\b(psvr2_\w+)\s*\(([^()]*)\)\s*;", code):

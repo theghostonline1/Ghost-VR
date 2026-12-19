@@ -8,12 +8,12 @@ CFLAGS := -target x86_64-unknown-freebsd12 -ffreestanding -fno-builtin -nostdlib
 	-fno-unwind-tables -mno-red-zone -std=gnu11 -fno-omit-frame-pointer -I../../core
 SRCS := core.c table.c defaults.c hmd.c vrtracker.c camera.c move.c system.c sense.c vr.c vr2.c \
 	compose.c gen1.c ps5compat.c mirror.c video.c exitlog.c np_score.c netlog.c waitprof.c aim.c hand.c mods.c \
-	filter.c astro.c astro_pads.c astro_head.c astro_aniso.c
+	filter.c gaze.c menu.c feel.c comfort.c buttons.c perf.c made.c engine.c graphics.c astro.c astro_pads.c astro_head.c astro_aniso.c
 # the payload's shader translator, for libSceVrHand's shaders (hand.c)
 OBJS := $(SRCS:%.c=build/%.o) build/gvr_stats.o build/psvr1_optics.o build/rdna2gcn.o
 CORE := ../../core
 HDRS := agent.h psvr1.h vr.h vr2.h hooks_decl.h nids_gen.h hooks.inc defaults.inc imports.inc \
-	mirror_gcn.h mirror_nv12_gcn.h compose_gcn.h filter_gcn.h warp.h
+	mirror_gcn.h mirror_nv12_gcn.h compose_gcn.h filter_gcn.h made_gcn.h made_plan.h made_out.h warp.h
 
 all: build/agent.elf
 
@@ -27,12 +27,19 @@ mirror_nv12_gcn.h: mirror_nv12.s ../tools/gcn_asm.py
 	python3 ../tools/gcn_asm.py mirror_nv12.s $@ k_mirror_nv12_gcn
 
 # the compositor, written in C (../gpu/compose.c), compiled for the PS4's GPU (gfx701)
-compose_gcn.h: ../gpu/compose.c ../tools/gcn_cc.py
+compose_gcn.h: ../gpu/compose.c $(CORE)/look.h ../tools/gcn_cc.py
 	GCN_ENTRY=compose_main python3 ../tools/gcn_cc.py ../gpu/compose.c $@ k_compose_gcn
 
 # the eye pictures' filter (sharpen, FXAA: filter.c), from AstroBotVR2's tools/gpu/filter.c
-filter_gcn.h: ../gpu/filter.c ../tools/gcn_cc.py
+filter_gcn.h: ../gpu/filter.c $(CORE)/look.h ../tools/gcn_cc.py
 	python3 ../tools/gcn_cc.py ../gpu/filter.c $@ k_filter_gcn
+
+# made pictures (frame generation: made.c), a shader for each pass
+made_gcn.h: ../gpu/made.c ../tools/gcn_cc.py
+	rm -f $@.part
+	for p in 0 1 2 3 4 5 6; do GCN_DEFINES=-DPASS=$$p GCN_ENTRY=made_main python3 ../tools/gcn_cc.py ../gpu/made.c $@.one k_made_$$p && \
+		cat $@.one >>$@.part || exit 1; done
+	rm -f $@.one && mv $@.part $@
 
 build/rdna2gcn.o: ../payload/rdna2gcn.c ../payload/rdna2gcn.h ../payload/rdna2gcn_tables.h compat/string.h
 	@mkdir -p build

@@ -30,17 +30,31 @@ export const UEVR_TOP_SETTINGS = [
   '# Ghost VR: end',
 ];
 
-/** A user_script.txt with no block of ours: the game keeps the graphics settings the player picks in it. */
-export const withoutTopSettings = own => withTopSettings(own).split('\n').slice(UEVR_TOP_SETTINGS.length).join('\n');
+/* With AI upscaling in (upscaling.js) the game's own upscaler goes on by itself, drawing two thirds of each side: Unreal's
+ * plugins are switched by these, and a game without one ignores its line. */
+const UPSCALER_ON = {DLSS: ['r.NGX.Enable 1', 'r.NGX.DLSS.Enable 1'], FSR: ['r.FidelityFX.FSR2.Enabled 1', 'r.FidelityFX.FSR3.Enabled 1'], XeSS: ['r.XeSS.Enabled 1']};
+const topBlock = (upscaler, inTurns, own, graphics = []) => {
+  const on = UPSCALER_ON[upscaler], lines = UEVR_TOP_SETTINGS.slice(0, -1);
+  if (own) return [lines[0], ...graphics, UEVR_TOP_SETTINGS.at(-1)];
+  return [...(on ? lines.flatMap(line => (line === 'r.ScreenPercentage 100' ? ['r.ScreenPercentage 67', 'r.TemporalAA.Upsampling 1'] : [line])) : lines),
+    ...(on || (inTurns ? UEVR_IN_TURNS : [])), ...graphics, UEVR_TOP_SETTINGS.at(-1)];
+};
 
-/** A user_script.txt with our block first (an earlier block of ours replaced) and the profile's own lines after. */
-export function withTopSettings(own) {
-  const first = UEVR_TOP_SETTINGS[0], last = UEVR_TOP_SETTINGS.at(-1);
-  let rest = own || '';
-  const end = rest.indexOf(last);
-  if (rest.startsWith(first) && end >= 0) rest = rest.slice(end + last.length).replace(/^\r?\n/, '');
-  return [...UEVR_TOP_SETTINGS, rest].join('\n');
+/* One eye a tick (eyes.js): the two would share one temporal history, which doubles every edge. FXAA in its place: the first
+ * is Unreal 4's, the second Unreal 5's. With an AI upscaler in, which is temporal itself, they stay out. */
+export const UEVR_IN_TURNS = ['r.PostProcessAAQuality 2', 'r.AntiAliasingMethod 1'];
+
+/** A user_script.txt with no block of ours: the game keeps the graphics settings the player picks in it. */
+export function withoutTopSettings(own) {
+  const first = UEVR_TOP_SETTINGS[0], last = UEVR_TOP_SETTINGS.at(-1), text = own || '';
+  const end = text.indexOf(last);
+  return text.startsWith(first) && end >= 0 ? text.slice(end + last.length).replace(/^\r?\n/, '') : text;
 }
+
+/** A user_script.txt with our block first (an earlier block of ours replaced) and the profile's own lines after. `upscaler`: the
+ * game's own one to switch on ('DLSS', 'FSR', 'XeSS'). `inTurns`: UEVR draws one eye at a time. `graphics`: the player's own
+ * lines from the game's page (graphics.js), after ours; with `alone` those only, everything else as it is set in the game. */
+export const withTopSettings = (own, upscaler, inTurns, graphics, alone) => [...topBlock(upscaler, inTurns, alone, graphics), withoutTopSettings(own)].join('\n');
 
 // Which profile a folder holds: our mark in it, 'base' for the pack's own, else the player's mod's name.
 export const UEVR_WHOSE = '.ghostvr-profile';

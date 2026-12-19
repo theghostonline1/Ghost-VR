@@ -1,0 +1,301 @@
+#version 450
+/* A made picture: one between two finished eye pictures (or a little ahead of the newer one), from the pictures alone.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 theghostonline
+ *
+ * A is the older picture, B the newer, both as they go to the headset (both eyes side by side in a buffer). The head's
+ * turn between them is taken out first (turn[]: where a pixel of B's view lies in A), so what is left is what moved in
+ * the game. v is a motion from A to B in output pixels; the picture is made at time t (0 = A, 1 = B, more = ahead of B):
+ * a surface at p then was at p - t v in A and is at p + (1 - t) v in B. The motion is looked for at time m (the middle,
+ * or B itself when looking ahead), from coarse to fine: every 4 x 4 texels of a level the best of the coarser level's
+ * motions, then a few least-squares steps on its 8 x 8 texels. */
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const int PASS = 0;
+layout(constant_id = 1) const int TENBIT = 0;
+
+const int HALF = 0, TURN = 1, SHRINK = 2, MATCH = 3, CALM = 4, PICK = 5, DRAW = 6;
+const int GRID = 33; /* turn[]: points across and down an eye */
+
+layout(binding = 0) uniform sampler2DArray halfA;  /* half size: luma, two colour differences, 1 = inside the picture */
+layout(binding = 1) uniform sampler2DArray halfB;
+layout(binding = 2) uniform sampler2DArray pyrA;   /* quarter size and down: luma, its slope across and down, colour */
+layout(binding = 3) uniform sampler2DArray pyrB;
+layout(binding = 4) uniform sampler2DArray field;  /* the motions, a level each: v, how badly it fits */
+layout(binding = 5) uniform sampler2DArray dense;  /* v for each half-size pixel, how much of B, how badly it fits */
+layout(binding = 6, rgba16f) uniform writeonly image2DArray outF;
+layout(binding = 7, rgba8) uniform writeonly image2DArray outH;
+layout(binding = 8, std430) readonly buffer PictureA { uint pa[]; };
+layout(binding = 9, std430) readonly buffer PictureB { uint pb[]; };
+layout(binding = 10, std430) writeonly buffer PictureOut { uint po[]; };
+layout(binding = 11, std430) readonly buffer Turn { vec2 turn[]; }; /* eye, down, across: pixels to add; after both eyes' the second set (seen()) */
+layout(binding = 13) uniform sampler2DArray calm;  /* a cell's surroundings: their motion, and how little its own fits */
+layout(binding = 12, std430) buffer Found { uint found_cells, found_lost, found_seen, found_wrong; }; /* what MATCH saw, for the scene cuts */
+
+layout(push_constant) uniform Push {
+    ivec4 size;  /* an eye's width and height, the level (PICK, DRAW: the right eye's t), 1 = the head turned (turn[] counts), 2 = its second set does */
+    vec4 k;      /* t (the left eye's), m, 1 = the coarsest level, weight of a smooth motion */
+} pc;
+float when(int eye) { return eye == 0 ? pc.k.x : intBitsToFloat(pc.size.z); }
+
+vec3 unpack(uint c) { return TENBIT != 0 ? vec3(c & 1023u, (c >> 10) & 1023u, (c >> 20) & 1023u) / 1023.0 : unpackUnorm4x8(c).rgb; }
+uint pack(vec3 c)
+{
+    if (TENBIT == 0) return packUnorm4x8(vec4(c, 1));
+    const uvec3 u = uvec3(clamp(c, 0.0, 1.0) * 1023.0 + 0.5);
+    return u.r | (u.g << 10) | (u.b << 20) | (3u << 30);
+}
+uint at(ivec2 p, int eye) { p = clamp(p, ivec2(0), pc.size.xy - 1); return uint(p.y) * uint(2 * pc.size.x) + uint(eye * pc.size.x + p.x); }
+vec3 bilinA(vec2 p, int eye) /* p in pixels, centres at .5 */
+{
+    const vec2 q = p - 0.5, f = fract(q); const ivec2 i = ivec2(floor(q));
+    return mix(mix(unpack(pa[at(i, eye)]), unpack(pa[at(i + ivec2(1, 0), eye)]), f.x),
+               mix(unpack(pa[at(i + ivec2(0, 1), eye)]), unpack(pa[at(i + ivec2(1, 1), eye)]), f.x), f.y);
+}
+vec3 bilinB(vec2 p, int eye)
+{
+    const vec2 q = p - 0.5, f = fract(q); const ivec2 i = ivec2(floor(q));
+    return mix(mix(unpack(pb[at(i, eye)]), unpack(pb[at(i + ivec2(1, 0), eye)]), f.x),
+               mix(unpack(pb[at(i + ivec2(0, 1), eye)]), unpack(pb[at(i + ivec2(1, 1), eye)]), f.x), f.y);
+}
+vec2 grid(vec2 p, int set)
+{
+    const vec2 q = clamp(p / vec2(pc.size.xy), 0.0, 1.0) * float(GRID - 1);
+    const ivec2 i = min(ivec2(q), ivec2(GRID - 2)); const vec2 f = q - vec2(i);
+    const int o = set * GRID * GRID + i.y * GRID + i.x;
+    return p + mix(mix(turn[o], turn[o + 1], f.x), mix(turn[o + GRID], turn[o + GRID + 1], f.x), f.y);
+}
+vec2 turned(vec2 p, int eye) { return (pc.size.w & 1) == 0 ? p : grid(p, eye); } /* a pixel of B's view -> where A shows it */
+vec2 seen(vec2 p, int eye) { return (pc.size.w & 2) == 0 ? p : grid(p, 2 + eye); } /* a pixel of the picture that is made -> of B's view: an eye drawn for an older head */
+vec2 locked(vec2 p, int eye) { return turned(p, eye) - p; } /* the motion (of B's pixel p) of what hangs at the head: it goes with the turn */
+bool inside(vec2 p) { return all(greaterThanEqual(p, vec2(0))) && all(lessThanEqual(p, vec2(pc.size.xy))); }
+
+/* -- half size, and the levels below it ----------------------------------------------------------------------- */
+void half_size(ivec3 g)
+{
+    const ivec2 p = g.xy * 2;
+    const vec3 c = (unpack(pb[at(p, g.z)]) + unpack(pb[at(p + ivec2(1, 0), g.z)]) + unpack(pb[at(p + ivec2(0, 1), g.z)]) +
+                    unpack(pb[at(p + ivec2(1, 1), g.z)])) * 0.25;
+    const float y = dot(c, vec3(0.299, 0.587, 0.114));
+    imageStore(outH, g, vec4(y, (c.b - y) * 0.5 + 0.5, (c.r - y) * 0.5 + 0.5, 1));
+}
+void turn_half(ivec3 g)
+{
+    const vec2 q = turned((vec2(g.xy) + 0.5) * 2.0, g.z);
+    imageStore(outH, g, vec4(textureLod(halfA, vec3(q * 0.5 / vec2(textureSize(halfA, 0).xy), g.z), 0.0).rgb, inside(q) ? 1 : 0));
+}
+void shrink(ivec3 g)
+{
+    /* level 1 comes from halfB, the others from pyrB: the caller binds A's there for A's */
+    const int l = pc.size.z;
+    const vec2 p = vec2(g.xy) * 2.0 + 1.0, r = 1.0 / vec2(l == 1 ? textureSize(halfB, 0).xy : textureSize(pyrB, l - 2).xy);
+    vec4 s[5];
+    const vec2 o[5] = vec2[5](vec2(0), vec2(-2, 0), vec2(2, 0), vec2(0, -2), vec2(0, 2));
+    for (int i = 0; i < 5; i++) {
+        const vec3 uv = vec3((p + o[i]) * r, g.z);
+        if (l == 1) {
+            const vec4 h = textureLod(halfB, uv, 0.0);
+            s[i] = vec4(h.x, 0, 0, h.y - h.z);
+        } else {
+            s[i] = textureLod(pyrB, uv, float(l - 2));
+        }
+    }
+    imageStore(outF, g, vec4(s[0].x, (s[2].x - s[1].x) * 0.5, (s[4].x - s[3].x) * 0.5, s[0].w));
+}
+
+/* -- the motion of a level's cells ----------------------------------------------------------------------------- */
+const int CELL = 4;
+const float UNFIT_LO = 0.03, UNFIT_HI = 0.09; /* misfit: a cell's motion counts below, not at all above */
+float misfit(vec2 c, vec2 v, int eye, float lod, vec2 r, float m) /* c, v in the level's texels; 16 of the 64 texels */
+{
+    float e = 0.0;
+    for (int y = -3; y <= 3; y += 2)
+        for (int x = -3; x <= 3; x += 2) {
+            const vec2 d = c + vec2(x, y);
+            const vec4 a = textureLod(pyrA, vec3((d - m * v) * r, eye), lod), b = textureLod(pyrB, vec3((d + (1.0 - m) * v) * r, eye), lod);
+            e += abs(a.x - b.x) + 0.5 * abs(a.w - b.w);
+        }
+    return e / 16.0;
+}
+void match(ivec3 g)
+{
+    const int l = pc.size.z, eye = g.z;
+    const ivec2 cells = imageSize(outF).xy;
+    if (any(greaterThanEqual(g.xy, cells))) return;
+    const float lod = float(l - 1), scale = float(2 << l), m = pc.k.y; /* scale: output pixels a texel */
+    const vec2 r = 1.0 / vec2(textureSize(pyrB, l - 1).xy), c = (vec2(g.xy) + 0.5) * float(CELL);
+    const float smoothly = pc.k.w; /* a motion unlike the others has to fit this much better, per texel */
+    const float still = misfit(c, vec2(0), eye, lod, r, m);
+    vec2 best = vec2(0), about = vec2(0);
+    float low = still;
+    if (pc.k.z != 0.0) {
+        for (int y = -4; y <= 4; y++)
+            for (int x = -4; x <= 4; x++) {
+                const float e = misfit(c, vec2(x, y), eye, lod, r, m) + smoothly * length(vec2(x, y));
+                if (e < low) low = e, best = vec2(x, y);
+            }
+    } else {
+        /* the nine coarser cells around it */
+        const ivec2 many = textureSize(field, l).xy; /* mip l of the field = level l + 1 */
+        const vec2 q = c * 0.5 / float(CELL); const ivec2 n = ivec2(floor(q));
+        vec2 can[9]; int k = 0;
+        for (int y = -1; y <= 1; y++)
+            for (int x = -1; x <= 1; x++)
+                can[k++] = texelFetch(field, ivec3(clamp(n + ivec2(x, y), ivec2(0), many - 1), eye), l).xy / scale;
+        about = can[4];
+        low = still + smoothly * length(about);
+        for (int i = 0; i < 9; i++) {
+            const float e = misfit(c, can[i], eye, lod, r, m) + smoothly * length(can[i] - about);
+            if (e < low) low = e, best = can[i];
+        }
+        if ((pc.size.w & 1) != 0) {
+            const vec2 h = locked(c * scale, eye) / scale;
+            const float e = misfit(c, h, eye, lod, r, m) + smoothly * length(h - about);
+            if (e < low) low = e, best = h;
+        }
+    }
+    /* least squares on the whole 8 x 8, its mean difference left out (a light switched on is no motion) */
+    vec2 v = best;
+    for (int it = 0; it < 4; it++) {
+        float xx = 0, xy = 0, yy = 0, sr = 0; vec2 sg = vec2(0), gr = vec2(0);
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 8; x++) {
+                const vec2 d = c + vec2(x, y) - 3.5;
+                const vec3 a = textureLod(pyrA, vec3((d - m * v) * r, eye), lod).xyz, b = textureLod(pyrB, vec3((d + (1.0 - m) * v) * r, eye), lod).xyz;
+                const vec2 s = m * a.yz + (1.0 - m) * b.yz; const float e = b.x - a.x;
+                xx += s.x * s.x, xy += s.x * s.y, yy += s.y * s.y, sg += s, sr += e, gr += s * e;
+            }
+        gr -= sg * sr / 64.0; xx -= sg.x * sg.x / 64.0; xy -= sg.x * sg.y / 64.0; yy -= sg.y * sg.y / 64.0;
+        const float hold = 0.0008; /* pulls to the start where the picture says nothing */
+        gr += hold * (v - best); xx += hold, yy += hold;
+        const vec2 s = vec2(yy * gr.x - xy * gr.y, xx * gr.y - xy * gr.x) / max(xx * yy - xy * xy, 1e-9);
+        v -= clamp(s, -1.5, 1.5);
+        if (dot(s, s) < 4e-4) break; /* 0.02 texels */
+    }
+    if (any(isnan(v)) || distance(v, best) > 4.0) v = best;
+    const float e = misfit(c, v, eye, lod, r, m) + smoothly * length(v - about);
+    if (e < low) low = e, best = v;
+    const float fits = misfit(c, best, eye, lod, r, m);
+    imageStore(outF, g, vec4(best * scale, fits, still));
+    if (l == 1) { /* how the two pictures go together, for the one who decides (a cut: nothing fits) */
+        float mean = 0.0, all = 0.0, s[16];
+        for (int i = 0; i < 16; i++) {
+            const vec2 d = c + vec2(i & 3, i >> 2) * 2.0 - 3.0;
+            const vec4 b = textureLod(pyrB, vec3((d + (1.0 - m) * best) * r, eye), lod);
+            mean += s[i] = b.x + 0.5 * b.w;
+        }
+        for (int i = 0; i < 16; i++) all += abs(s[i] - mean / 16.0);
+        all /= 16.0;
+        atomicAdd(found_cells, 1u);
+        if (fits > 0.5 * (UNFIT_LO + UNFIT_HI)) atomicAdd(found_lost, 1u);
+        if (max(all, fits) > 0.008) { /* something to see there, in one or the other */
+            atomicAdd(found_seen, 1u);
+            if (fits > 0.5 * all) atomicAdd(found_wrong, 1u);
+        }
+    }
+}
+
+/* Nothing fits (a blade's swing, sparks, what was hidden): tearing it into pieces looks worse than no motion of its own,
+ * so there the newer picture is carried along by what moves around it, softly in and out. For each cell: the motion
+ * around it, from the cells that fit, and how lost it is itself. */
+void calm_cells(ivec3 g)
+{
+    const ivec2 many = textureSize(field, 0).xy, few = textureSize(field, 1).xy;
+    if (any(greaterThanEqual(g.xy, many))) return;
+    vec2 v = vec2(0); float w = 0.0, lost = 0.0;
+    const ivec2 c = g.xy / 2;
+    for (int y = -3; y <= 3; y++)
+        for (int x = -3; x <= 3; x++) {
+            const vec4 f = texelFetch(field, ivec3(clamp(c + ivec2(x, y), ivec2(0), few - 1), g.z), 1);
+            const float s = exp(-0.15 * float(x * x + y * y)) / (f.z * f.z + 2e-4);
+            v += f.xy * s, w += s;
+        }
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++)
+            lost += smoothstep(UNFIT_LO, UNFIT_HI, texelFetch(field, ivec3(clamp(g.xy + ivec2(x, y), ivec2(0), many - 1), g.z), 0).z) * float((2 - abs(x)) * (2 - abs(y)));
+    imageStore(outF, g, vec4(v / w, min(lost / 8.0, 1.0), 0));
+}
+
+/* -- every half-size pixel's own -------------------------------------------------------------------------------- */
+float unlike(vec2 p, vec2 v, int eye, vec2 r, float t)
+{
+    const vec2 o[5] = vec2[5](vec2(0), vec2(-2, 0), vec2(2, 0), vec2(0, -2), vec2(0, 2));
+    float e = 0.0;
+    for (int i = 0; i < 5; i++) {
+        const vec4 a = textureLod(halfA, vec3((p + o[i] - t * v) * r, eye), 0.0), b = textureLod(halfB, vec3((p + o[i] + (1.0 - t) * v) * r, eye), 0.0);
+        const vec3 d = abs(a.xyz - b.xyz);
+        e += (d.x + d.y + d.z) * (i == 0 ? 2.0 : 1.0);
+    }
+    return e / 6.0;
+}
+void pick(ivec3 g)
+{
+    const float t = when(g.z);
+    if (t == 0.0 || t == 1.0) { /* that picture itself */
+        imageStore(outF, g, vec4(0, 0, t, 0));
+        return;
+    }
+    const vec2 p = vec2(g.xy) + 0.5, r = 1.0 / vec2(textureSize(halfB, 0).xy);
+    const vec2 q = p / (2.0 * float(CELL)) - 0.5, f = fract(q); const ivec2 n = ivec2(floor(q)), many = textureSize(field, 0).xy;
+    vec2 c[4];
+    for (int i = 0; i < 4; i++)
+        c[i] = texelFetch(field, ivec3(clamp(n + ivec2(i & 1, i >> 1), ivec2(0), many - 1), g.z), 0).xy;
+    vec2 v = mix(mix(c[0], c[1], f.x), mix(c[2], c[3], f.x), f.y);
+    const vec2 least = min(min(c[0], c[1]), min(c[2], c[3])), most = max(max(c[0], c[1]), max(c[2], c[3]));
+    if (any(greaterThan(most - least, vec2(1.5)))) { /* the cells around it don't agree: whose motion is this pixel's? */
+        v = vec2(0);
+        float w = 0.0;
+        for (int i = 0; i < 4; i++) {
+            const float e = unlike(p, c[i] * 0.5, g.z, r, t);
+            const float near = ((i & 1) == 1 ? f.x : 1.0 - f.x) * ((i >> 1) == 1 ? f.y : 1.0 - f.y) + 0.02;
+            const float s = near / (e * e + 1e-5);
+            v += c[i] * s, w += s;
+        }
+        v /= w;
+    }
+    /* thin things in front of it all (a score, a menu, a cockpit's frame) are smaller than a cell: they stand still, or
+     * hang at the head. Where the cells' motion doesn't fit a pixel and one of these does, it's theirs */
+    const float e = unlike(p, v * 0.5, g.z, r, t);
+    float own = 0.0;
+    if (e > 0.012) {
+        vec2 h = vec2(0);
+        float eh = unlike(p, h, g.z, r, t);
+        if ((pc.size.w & 1) != 0) {
+            const vec2 h1 = locked(p * 2.0, g.z);
+            const float e1 = unlike(p, h1 * 0.5, g.z, r, t);
+            if (e1 < eh) eh = e1, h = h1;
+        }
+        own = 1.0 - smoothstep(0.25, 0.5, eh / e);
+        v = mix(v, h, own);
+    }
+    const vec4 around = textureLod(calm, vec3(p / (2.0 * float(CELL)) / vec2(many), g.z), 0.0);
+    const float lost = around.z * (1.0 - own);
+    v = mix(v, around.xy, lost);
+    imageStore(outF, g, vec4(v, mix(clamp(t, 0.0, 1.0), 1.0, lost), lost));
+}
+
+/* -- the picture ------------------------------------------------------------------------------------------------- */
+void draw(ivec3 g)
+{
+    if (any(greaterThanEqual(g.xy, pc.size.xy))) return;
+    const float t = when(g.z);
+    const vec2 p = seen(vec2(g.xy) + 0.5, g.z);
+    const vec4 d = textureLod(dense, vec3(p * 0.5 / vec2(textureSize(dense, 0).xy), g.z), 0.0);
+    const vec2 ba = turned(p - t * d.xy, g.z), bb = p + (1.0 - t) * d.xy;
+    float w = d.z;
+    if (!inside(ba)) w = 1.0;
+    else if (!inside(bb)) w = 0.0;
+    const vec3 a = bilinA(ba, g.z), b = bilinB(bb, g.z);
+    po[at(g.xy, g.z)] = pack(mix(a, b, w));
+}
+
+void main()
+{
+    const ivec3 g = ivec3(gl_GlobalInvocationID);
+    if (PASS == HALF) half_size(g);
+    else if (PASS == TURN) turn_half(g);
+    else if (PASS == SHRINK) shrink(g);
+    else if (PASS == MATCH) match(g);
+    else if (PASS == CALM) calm_cells(g);
+    else if (PASS == PICK) pick(g);
+    else draw(g);
+}

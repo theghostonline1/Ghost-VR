@@ -91,6 +91,7 @@ writeFileSync(join(stubs, 'entry.mjs'), 'export const gameData = () => ({});');
 writeFileSync(join(stubs, 'steam.mjs'), 'export const downloadApp = async () => {}, steamState = () => ({signedIn: false}), ownsApp = () => true, verifiedOwned = async () => globalThis.__gvOwned ?? null;');
 const url = name => pathToFileURL(join(stubs, name)).href;
 const code = text(join(source, 'install.js'))
+  .replace("import {syncEyes} from './eyes.js';", 'const syncEyes = () => false;').replace("import {syncGraphics} from './graphics.js';", 'const syncGraphics = () => false;')
   .replace("'@ps5-react/core'", `'${url('core.mjs')}'`)
   .replace("'./state.js'", `'${url('state.mjs')}'`)
   .replace("'./tiles.js'", `'${url('tiles.mjs')}'`)

@@ -376,6 +376,29 @@ static volatile int g_flip_pending;
 static volatile int g_flip_handle, g_flip_index, g_flip_mode;
 static volatile u64 g_flip_arg;
 
+/* Hmd2 sets the flip as it puts a refresh's pass together, after the pass before is done: from then on it reads this
+ * frame's pictures and no older one's. */
+static struct gen1_take g_take;
+static volatile u32 g_take_seq;
+static void took(u64 frame) {
+  __atomic_fetch_add(&g_take_seq, 1, __ATOMIC_ACQ_REL);
+  g_take.count++;
+  if (frame != g_take.frame)
+    g_take.frame = frame, g_take.at = g_take.count;
+  g_take.us = now_us();
+  __atomic_fetch_add(&g_take_seq, 1, __ATOMIC_ACQ_REL);
+}
+struct gen1_take gen1_taken(void) {
+  struct gen1_take t;
+  u32 a;
+  do {
+    a = __atomic_load_n(&g_take_seq, __ATOMIC_ACQUIRE);
+    t = *(volatile struct gen1_take *)&g_take;
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+  } while ((a & 1) || a != __atomic_load_n(&g_take_seq, __ATOMIC_ACQUIRE));
+  return t;
+}
+
 /* Agc's sceAgcAcbSetFlip -> AgcDriver's SetFlip: the packet space becomes one NOP, the flip is
  * kept for the CPU (cpu_flip) */
 static int set_flip(u32 **cursor, u32 size_dw, u32 engine, int handle, int index, int mode,
@@ -389,12 +412,15 @@ static int set_flip(u32 **cursor, u32 size_dw, u32 engine, int handle, int index
   *cursor = p + size_dw;
   g_flip_handle = handle, g_flip_index = index, g_flip_mode = mode, g_flip_arg = arg;
   __atomic_store_n(&g_flip_pending, 1, __ATOMIC_RELEASE);
+  took(arg);
   return 0;
 }
 
 /* headset refreshes Hmd2 has flipped: the game's 120 Hz events follow them (hooks.c) */
 static volatile u32 g_refreshes;
+static volatile u64 g_refresh_us;
 u32 gen1_refreshes(void) { return __atomic_load_n(&g_refreshes, __ATOMIC_ACQUIRE); }
+u64 gen1_refresh_us(void) { return __atomic_load_n(&g_refresh_us, __ATOMIC_ACQUIRE); } /* when the last one was */
 
 /* Which of vr2.c's frames each refresh showed: Hmd2's flipArg is the frame number vr2.c gave it
  * (AstroBotVR2 92dcfef). A refresh with the same one as the refresh before showed it again. */
@@ -413,6 +439,7 @@ static void cpu_flip(void) {
   if (rc && errors++ < 8)
     LOG("gen1: headset flip -> 0x%x", rc);
   if (!rc) {
+    __atomic_store_n(&g_refresh_us, now_us(), __ATOMIC_RELEASE);
     __atomic_fetch_add(&g_refreshes, 1, __ATOMIC_RELEASE);
     if (g_flip_arg == g_shown_arg)
       g_again++;

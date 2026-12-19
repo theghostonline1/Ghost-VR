@@ -40,6 +40,20 @@ void ps5xr_tv_sim_display(ps5xr_tv_sim_flip_fn flip);
 void ps5xr_set_host(const ps5xr_host_config *cfg);
 void ps5xr_host_shutdown(void);
 
+/* The settings menu in the headset (xr_menu.c) sees the DualSense before the game: the host hands each sample here
+ * first (bridge_unix.c gives this to prospero-win's title as wineopenxr_pad). In: the sample. Out: what the game gets
+ * of it. neutral: the game sees the pad untouched. */
+typedef struct {
+    uint32_t size;                    /* of this struct, as the caller knows it */
+    uint32_t held, pressed, released; /* libScePad's bits; edges since the last sample */
+    uint8_t lx, ly, rx, ry, l2, r2;
+    uint8_t neutral;
+    uint8_t motors;                   /* out: 1 = set the pad's motors to large and small now (xr_feel.c) */
+    uint8_t large, small;             /* in: what the game's rumble runs them at, before any strength */
+    uint8_t rumble, free0;            /* out: the game's own rumble strength, percent */
+} ps5xr_pad;
+int ps5xr_host_pad(ps5xr_pad *p);     /* 1 = something is kept from the game */
+
 /* Given out by xrGetInstanceProcAddr as "xrSetVulkanLoaderPS5XR": the Vulkan
  * entry point the app's VkInstance/VkDevice belong to (XR_KHR_vulkan_enable,
  * where the app creates them itself). */

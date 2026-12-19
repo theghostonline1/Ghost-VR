@@ -19,7 +19,7 @@ writeFileSync(join(temp, 'handangle.mjs'), readFileSync(join(source, 'handangle.
   .replace("import {FileSystem} from '@ps5-react/core';", 'const {FileSystem} = globalThis.__gv;')
   .replace("import {DATA_DIR, note} from './state.js';", "const DATA_DIR = '/data/ghostvr', note = t => globalThis.__gv.notes.push(t);")
   .replace("import {envWith} from './remote.js';", envWith));
-const {nextHandOffset, handOffset, handOffsetLabel, HAND_OFFSETS, BASE_PITCH} = await import(join(temp, 'handangle.mjs'));
+const {nextHandOffset, handOffset, handOffsetWords, HAND_OFFSETS, BASE_PITCH} = await import(join(temp, 'handangle.mjs'));
 // what PS5XR's cfg_float reads: the value of PW_PS5XR_<KEY> in the tile's [env]
 const envValue = (text, key) => Number((String(text).split('\n').find(l => l.startsWith(`PW_PS5XR_${key}=`)) || '=NaN').split('=')[1]);
 
@@ -27,11 +27,11 @@ let failed = 0;
 const expect = (what, ok) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed += 1; };
 const ini = '/data/ghostvr/games/FAKE79012/entry.ini';
 files.set(ini, '[game]\nid = FAKE79012\n\n[env]\nMESA_VK_WSI_HEADLESS_SWAPCHAIN=true\nPW_PS5XR_RENDER_SCALE=0.85\n');
-expect('a new tile: as it is, no lines', handOffset('FAKE79012') === null && handOffsetLabel(null) === 'Hand angle: as it is');
+expect('a new tile: as it is, no lines', handOffset('FAKE79012') === null && handOffsetWords(null) === 'as it is');
 const first = nextHandOffset('FAKE79012');
 let text = files.get(ini);
 expect('4° down: grip and aim at 28 (PS5XR\'s 32 - 4)', first === -4 && envValue(text, 'GRIP_PITCH') === 28 &&
-  envValue(text, 'AIM_PITCH') === 28 && handOffsetLabel(first) === 'Hand angle: 4° down');
+  envValue(text, 'AIM_PITCH') === 28 && handOffsetWords(first) === '4° down');
 expect('the lines are in [env], the others stay', text.slice(text.indexOf('[env]')).includes('PW_PS5XR_AIM_PITCH=28') &&
   text.includes('MESA_VK_WSI_HEADLESS_SWAPCHAIN=true') && text.includes('PW_PS5XR_RENDER_SCALE=0.85'));
 const seen = [first];

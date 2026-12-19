@@ -25,7 +25,7 @@ mkdir -p "$OUT"
 # shellcheck disable=SC2086
 cc -dynamiclib -std=gnu11 -O1 -g $SAN -Wall -Wno-unused-parameter -Wno-missing-field-initializers \
 	-DPS5XR_HOSTED=1 -I"$RT" -I"$GV/core" -I"$GV/pc/ps5xr/third_party/openxr/include" -I"$VK/include" \
-	"$RT/xr_instance.c" "$RT/xr_session.c" "$RT/xr_input.c" "$RT/xr_vulkan.c" "$RT/xr_exports.c" "$RT/xr_log.c" "$RT/xr_tv.c" \
+	"$RT/xr_instance.c" "$RT/xr_session.c" "$RT/xr_input.c" "$RT/xr_vulkan.c" "$RT/xr_exports.c" "$RT/xr_set.c" "$RT/xr_menu.c" "$RT/xr_feel.c" "$RT/xr_comfort.c" "$RT/xr_buttons.c" "$RT/xr_perf.c" "$RT/xr_frames.c" "$RT/xr_made.c" "$RT/xr_log.c" "$RT/xr_tv.c" \
 	"$GV"/core/*.c "$HERE/hmd_$HMD.c" "$HERE/loader_shim.c" \
 	-L"$VK/lib" -lvulkan -Wl,-rpath,"$VK/lib" -install_name @rpath/libps5xr_$HMD.dylib \
 	-o "$OUT/libps5xr_$HMD.dylib" 2>&1 | grep -v 'ld: warning' || true

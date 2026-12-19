@@ -31,7 +31,16 @@ struct filter_k {
   float sharp;  /* CAS: 0 off ... 1 the most */
   float fxaa;   /* FXAA: 0 off ... 1 all of it */
   int quality;  /* 1: FXAA's PC quality form */
+  /* the compare view: pixels left of split[0] stay as the game drew them, and from column `mid` on (where the other
+   * eye's picture starts in a texture both share) those left of split[1]; all 0 = everything filtered */
+  float split[2];
+  int mid, pad;
+  float area[4];    /* 144: the cone the sharpening is kept to (core/look.h look_area, agent/gaze.c) */
+  float view[2][4]; /* 160: per side of `mid`, a pixel's tangents: x = [0] + px * [2], y (down) = [1] + py * [3] */
 };
+#ifdef __AMDGPU__ /* agent/filter.c struct consts writes it: the two must agree (a host may align a T# less) */
+_Static_assert(sizeof(struct filter_k) == 192 && __builtin_offsetof(struct filter_k, area) == 144, "agent/filter.c struct consts");
+#endif
 
 #ifdef __AMDGPU__
 #define K __attribute__((address_space(4))) const struct filter_k
@@ -57,6 +66,16 @@ float sqrtf(float);
 #define SQRT(x) sqrtf(x)
 #endif
 
+#define LOOK_FN static inline __attribute__((always_inline)) float
+#ifndef __AMDGPU__
+float powf(float, float);
+float floorf(float);
+#define LOOK_POW powf
+#define LOOK_FLOOR floorf
+#define LOOK_SQRT sqrtf
+#endif
+#include "../../core/look.h"
+
 static inline float mn(float a, float b) { return a < b ? a : b; }
 static inline float mx(float a, float b) { return a > b ? a : b; }
 static inline float4 mn4(float4 a, float4 b) {
@@ -77,7 +96,7 @@ static inline float4 sample_in(K *k, float u, float v) {
 }
 
 /* FXAA 3.11, console: the centre's colour, smoothed where it is on an edge */
-static float4 fxaa(K *k, float u, float v, float4 m) {
+static inline __attribute__((always_inline)) float4 fxaa(K *k, float u, float v, float4 m) {
   const float edge_threshold = 0.125f, edge_threshold_min = 0.05f, edge_sharpness = 8.0f;
   float hx = 0.5f * k->rw, hy = 0.5f * k->rh;
   float l_nw = luma(sample_in(k, u - hx, v - hy));
@@ -109,7 +128,7 @@ static float4 fxaa(K *k, float u, float v, float4 m) {
 }
 
 /* FXAA 3.11, PC quality preset 12 */
-static float4 fxaa_q(K *k, float u, float v, float4 m) {
+static inline __attribute__((always_inline)) float4 fxaa_q(K *k, float u, float v, float4 m) {
   const float edge_threshold = 0.166f, edge_threshold_min = 0.0833f, subpix = 0.75f;
   const float rx = k->rw, ry = k->rh;
   float l_m = luma(m);
@@ -187,7 +206,7 @@ static float4 fxaa_q(K *k, float u, float v, float4 m) {
 }
 
 /* one pixel of one dispatch */
-static inline void filter_pixel(K *k, int x, int y) {
+static inline __attribute__((always_inline)) void filter_pixel(K *k, int x, int y) {
   if (x >= k->w || y >= k->h)
     return;
   if (k->mode == 0) {
@@ -196,12 +215,26 @@ static inline void filter_pixel(K *k, int x, int y) {
   }
   float4 e = LOAD(k->src, x, y);
   float4 out = e;
+  float left = k->split[0], right = k->split[1];
+  if ((float)x < (x >= k->mid ? right : left)) {
+    STORE(e, k->dst, x, y);
+    return;
+  }
   if (k->fxaa > 0) {
     float cu = ((float)x + 0.5f) * k->rw, cv = ((float)y + 0.5f) * k->rh;
     float4 f = k->quality ? fxaa_q(k, cu, cv, e) : fxaa(k, cu, cv, e);
     out = e + (f - e) * k->fxaa;
   }
-  if (k->sharp > 0) {
+  float sharp = k->sharp;
+  if (k->area[2] != 0) {
+    /* (both sides' numbers read, then one taken: a choice of address needs a load this shader has no buffer for) */
+    float s = x >= k->mid ? 1.0f : 0.0f;
+    float px = (float)x + 0.5f, py = (float)y + 0.5f;
+    float l[2] = {k->view[0][0] + px * k->view[0][2], k->view[0][1] + py * k->view[0][3]};
+    float r[2] = {k->view[1][0] + px * k->view[1][2], k->view[1][1] + py * k->view[1][3]};
+    sharp *= look_area(l[0] + (r[0] - l[0]) * s, l[1] + (r[1] - l[1]) * s, k->area[0], k->area[1], k->area[2], k->area[3]);
+  }
+  if (sharp > 0) {
     /* CAS: a b c / d e f / g h i, the edges of the picture repeated */
     int xl = x > 0 ? x - 1 : x, xr = x + 1 < k->w ? x + 1 : x;
     int yu = y > 0 ? y - 1 : y, yd = y + 1 < k->h ? y + 1 : y;
@@ -212,7 +245,7 @@ static inline void filter_pixel(K *k, int x, int y) {
     float4 lo = mn4(mn4(mn4(d, e), mn4(f, b)), h), hi = mx4(mx4(mx4(d, e), mx4(f, b)), h);
     lo += mn4(lo, mn4(mn4(a, c), mn4(g, i)));
     hi += mx4(hi, mx4(mx4(a, c), mx4(g, i)));
-    float peak = -1.0f / (8.0f - 3.0f * k->sharp); /* lerp(8, 5, sharp) */
+    float peak = -1.0f / (8.0f - 3.0f * sharp); /* lerp(8, 5, sharp) */
     float4 w;
     float lo_c[3] = {lo.x, lo.y, lo.z}, hi_c[3] = {hi.x, hi.y, hi.z}, w_c[3];
     for (int ch = 0; ch < 3; ch++) {

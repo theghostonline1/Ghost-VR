@@ -14,7 +14,7 @@ It's one app with your whole VR library: install, play and say what works, all f
 - **PC games**: Add a game from Steam, a folder or a link, and play it from its own tile.
 - **How it works**: What goes on between the game and your headset.
 
-> **Tell me how your games go.** The library has every VR game I could find, over 15,000, and most haven't been reported on yet. Give yours a go and press **It works** or **Report a problem** either way. Both show up for everyone on theghostonline.dev/gvr, and reports are what the fixes come from.
+> **Tell me how your games go.** The library has every VR game I could find, over 15,000, and most haven't been reported on yet. Give yours a go and press **It works** or **Report** either way. Both show up for everyone on theghostonline.dev/gvr, and reports are what the fixes come from.
 
 ### What Ghost VR does
 
@@ -144,11 +144,12 @@ mtp's AstroBotVR2 work for **ASTRO BOT Rescue Mission 1.00** (CUSA12392). Open A
 
 Any other copy of Astro Bot runs the same as before. The game stays at 60 fps reprojected to 120 Hz.
 
-### Sharpen and Smooth edges
+### Make it look and play better
 
-Every PS VR game's page has **Sharpen** (25% to 100%) and **Smooth edges** (light, full, high quality). They
-work on the picture the game hands over, before it reaches the headset, and are off until you set them, game by
-game. They cost a little GPU time, so turn them back off if a game starts to stutter.
+Every PS VR game's page has **Picture settings** (sharpness, smoother edges, colours), **Frame rate** (90 or 120 frames from the
+game itself, or pictures made between its own), **Comfort**, **Buttons** and **Rumble and triggers**. Games made with Unreal 4 or Unity
+have **Graphics** too: shadows, far detail, picture size. All of it is off until you set it, game by game, and most of it changes
+while you play, also from the menu in the headset (L1 + R1 + touchpad). See [Picture, comfort and buttons](https://theghostonline.dev/manual/ghost-vr/game-settings.html).
 
 
 ## PC VR games
@@ -299,9 +300,13 @@ controller pulses when the stick becomes the d-pad. UEVR's usual d-pad needs a t
 controllers don't have, so Ghost VR switches every UEVR game to this way once. If you pick another way in
 UEVR's menu, yours stays.
 
-**Graphics.** The game's page has a **Graphics** button. **Highest** (the default) puts the game on its
-top settings every time it starts, which looks best in the lenses. **Game's own** leaves the settings you
-pick in the game alone, so you can lower them when a game runs slow.
+**Graphics.** Ghost VR puts an Unreal game on its top settings every time it starts, which looks best in the lenses. When a
+game runs slow, open **Graphics** on its page and lower shadows, reflections or far detail one by one, or pick **faster** or
+**fastest**. **The rest: set in the game** leaves everything else to the game's own menu.
+
+**More frames.** **Frame rate** on the game's page makes pictures between the game's own, or lets the game draw one eye at a time
+and fills in the other. A game with DLSS, FSR or XeSS has **AI upscaling** too. See
+[Picture, comfort and buttons](https://theghostonline.dev/manual/ghost-vr/game-settings.html).
 
 > **Older copies of RE7, RE2 and RE3.** REFramework has a separate build for older versions of these games, like RE7 from before its ray tracing update. If an older copy closes on its first start because REFramework can't read it, open Ghost VR again and give it a few seconds: it reads which version REFramework found and swaps in the right build. Then press Play.
 
@@ -336,6 +341,94 @@ Flat2VR packs and other VR mods are in the list too. Ghost VR installs some of t
 game's page says so. For the rest, add the game with the mod already in its folder.
 
 
+## Picture, comfort and buttons
+
+Every game's page has its settings in panels: **Picture**, **Playing** and **This copy**. They work the same for PS4, PC
+and Quest games. Everything starts as the game made it, and a changed row shows in the game's colour.
+
+Cross gives the next choice, L1 and R1 go back and forward, **Reset** puts a window back.
+
+### Change them in the headset
+
+Press **L1 + R1 + touchpad**. With the Sense controllers, squeeze both grips and click both sticks. A menu opens in front
+of you with the same settings, and a change shows at once. When you close it you choose whether to keep them. Say nothing for 15
+seconds and the old ones come back, so a picture too dark to read fixes itself.
+
+A game that needs those buttons itself: turn **Headset menu** off on its page.
+
+### If a game stops starting
+
+New settings are on trial at first. If the game crashes right after you changed something, it starts without your settings
+next time, and the window says so. Change one to try again.
+
+### Picture settings
+
+| Setting | What it does |
+|---|---|
+| **Sharpen, Smooth edges, Upscaling** | Clearer detail, softer stair steps, and how a smaller picture is made big. Catmull-Rom is a good first try |
+| **Sharp area** | Sharpening only where you look, or only in the middle. Costs about half. Needs eye tracking on in the PS5's settings |
+| **Brightness, Contrast, Mid tones, Saturation, Warmth** | The colours |
+| **Lift dark areas, Black level** | Dark scenes you can see into |
+| **Highlights, Dither, Colour depth** (PC) | Softer bright spots and smoother skies |
+| **Compare** | Your settings on the right half only |
+
+### Graphics
+
+What the game's own engine draws. It's there for PS4 games made with Unreal 4 or Unity, for flat games with UEVR, and for
+PC VR games made with Unreal.
+
+- **Presets**: faster, fastest or nicer, in one press.
+- **Shadows, Shadow distance, Ambient shadows, Reflections, Lumen light**: the usual first things to lower.
+- **Far detail, Texture filter, Picture size**: how clear things are far away and close up.
+- **Glow, Fog and light rays, Lens effects**: motion blur and blurry backgrounds are part of Lens effects.
+- **Clean-up pauses**: Unreal tidies its memory about once a minute, and you may feel it. This makes it rarer.
+
+PS4 games change while you play. PC games take them at their next start. Start a PS4 game once and the window shows only what its
+engine has.
+
+### Frame rate
+
+| Setting | What it does |
+|---|---|
+| **Game frames** (PS4) | 90 or 120 frames from the game itself instead of 60. A heavy game stays at half. If the world runs too fast, set it back |
+| **Less delay** (PS4) | A newer head position, for a game with time to spare |
+| **Frame generation** | Pictures made between the game's own. PC: auto, 2x, 3x or 4x. PS4: 2x |
+| **Made pictures** | Between two (cleaner) or ahead (no extra delay) |
+| **Eyes drawn** (UEVR, REFramework) | The game draws one eye at a time, half the work, and the other one is filled in for the same moment |
+| **Turbo** (PC) | The game doesn't wait for the headset |
+| **Quad views** (PC) | For games that draw a sharp middle by themselves, such as DCS World and Pavlov |
+
+### AI upscaling
+
+For PC games with DLSS, FSR or XeSS of their own. **Install** downloads what it needs once, about 124 MB. The game then draws fewer
+pixels and the AI fills in the rest, best where you look. Your own DLSS files go in the folder the window names.
+
+Not for games with Easy Anti-Cheat.
+
+### Comfort
+
+Four presets, or set it yourself: **turning** in steps or smoothly with the right stick, **blinders** that darken the edges while you move,
+your **height**, **playing seated** in a standing game, and **look further** for when your neck doesn't turn enough.
+
+### Buttons
+
+- **What each button does**: give any button another job, make it stay on, or use one as a shift key for a second set.
+- **Left-handed** swaps the hands, the sticks and the rumble.
+- **Grips** and **Aim** can be press on, press off instead of held.
+- **Crouch** on a stick click, a **dead zone** for a drifting stick, and how quickly the sticks respond.
+
+### Rumble and triggers
+
+The game's own rumble can shake the **headset** too, and give the **adaptive triggers** a light pull, a gun's click or a bow's draw.
+**Stuck rumble** ends one the game forgot to stop.
+
+### Performance view
+
+Frames a second, or everything: what the game draws, what was made, what the headset shows, the slowest one percent, the time each picture takes
+and the temperatures. **Controller turned over** shows it only while you hold a Sense controller upside down.
+**Settings > In the headset > Performance view** turns it on for every game.
+
+
 ## PS5 games with VR mods
 
 Some PS5 games made for the TV get a VR mode from a community mod. Some of these mods run next to the game as a
@@ -367,7 +460,7 @@ Everything else is on VIVR's own page: open it from **Mods** on the game's page,
 version it has **Update**, and **Remove** takes VIVR off again. Restart the console after that so the copy that's still
 running ends. VIVR's own settings stay in /data/vivr.
 
-> **Problems with VIVR.** A notification that says "no VR this time" means the game lost its PS VR2 mark: press **Reinstall** on VIVR's page and start the game again. For anything else, press **Report a problem**. VIVR is thenayr's, so you can also ask on [its page](https://github.com/thenayr/vivr/issues) or its Discord.
+> **Problems with VIVR.** A notification that says "no VR this time" means the game lost its PS VR2 mark: press **Reinstall** on VIVR's page and start the game again. For anything else, press **Report**. VIVR is thenayr's, so you can also ask on [its page](https://github.com/thenayr/vivr/issues) or its Discord.
 
 ### Mods that change the game's files
 
@@ -436,7 +529,7 @@ and which loader comes with them. Ghost VR also:
 A mod that can't go in says why on its page. Cheat Engine tables, mods for the old QModManager and mods for
 32-bit games are some of them.
 
-> **Problems with a mod.** A mod is its maker's. If it doesn't work in the game, ask on its Nexus Mods page (**Its page** shows the address as a code for your phone). If Ghost VR doesn't install it right, press **Report a problem** on the game's page.
+> **Problems with a mod.** A mod is its maker's. If it doesn't work in the game, ask on its Nexus Mods page (**Its page** shows the address as a code for your phone). If Ghost VR doesn't install it right, press **Report** on the game's page.
 
 
 ## Quest games
@@ -446,7 +539,7 @@ Ghost VR can run Meta Quest games. A Quest game is an Android app, so Ghost VR r
 
 Meta's Quest store games are in the library (**Library > Quest**), over 6,500 of them.
 
-> **How Quest games run so far.** Open Brush, the free painting app, runs at about 54 frames a second once it has warmed up. Players have got Batman: Arkham Shadow and GORN 2 going, both with some stutter in the headset. Tell me how yours goes with **Report a problem** or **It works**.
+> **How Quest games run so far.** Open Brush, the free painting app, runs at about 54 frames a second once it has warmed up. Players have got Batman: Arkham Shadow and GORN 2 going, both with some stutter in the headset. Tell me how yours goes with **Report** or **It works**.
 
 1. **Get your own copy** of the game: its `.apk` and, for bigger games, its `.obb` files. They come
    from your own Quest (developer mode, then copy them off) or your own Meta library.
@@ -503,7 +596,7 @@ Ghost VR Wireless is the headset app of [WiVRn](https://github.com/WiVRn/WiVRn),
 wireless VR streamer, changed to take the one picture the PS5 can send. Its source is in the Ghost VR
 repo under `remote/`.
 
-> **New in 0.9.17, fixed in 0.9.18.** Streaming came in 0.9.17. It works with PC VR games that have their own tile (the ones that start from Home). PS4 PS VR games and Quest games don't stream yet. 0.9.18 streams on TVs below 4K, opens the app on a Quest 1, and stops the "Gameplay recording paused" messages from repeating. Tell me how it goes with **Report a problem** on the game's page.
+> **New in 0.9.17, fixed in 0.9.18.** Streaming came in 0.9.17. It works with PC VR games that have their own tile (the ones that start from Home). PS4 PS VR games and Quest games don't stream yet. 0.9.18 streams on TVs below 4K, opens the app on a Quest 1, and stops the "Gameplay recording paused" messages from repeating. Tell me how it goes with **Report** on the game's page.
 
 ### What you need
 
@@ -522,8 +615,8 @@ running (other payload managers can't start it).
    plugged in: `adb install -r GhostVR-Wireless-26.9-gv2.apk`. It installs over the 0.9.17 one and sits
    next to WiVRn if you have that too. **On a Quest 1** use `GhostVR-Wireless-26.9-gv2-quest1.apk`
    instead: the Quest 1 doesn't open an app that names the Quest 3.
-3. **In Ghost VR on the PS5**, open the game's page and press **Stream to headset**. The button then
-   says **Streams to headset**. Press it again to go back to PS VR2.
+3. **In Ghost VR on the PS5**, open the game's page and turn **Stream to headset** on, under Playing.
+   Turn it off to go back to PS VR2.
 
 ### Play
 
@@ -564,7 +657,7 @@ pairing until the game starts again.
   Ghost VR Wireless and type the address from the TV's "waiting for your headset" message. Some routers
   don't pass the Quest's search on between Wi-Fi and a cable.
 - **"the PS5's screen capture didn't start"** on the TV: the PS5 refused its video encoder three times
-  and stopped trying until the headset connects again. Send **Report a problem** from the game's page,
+  and stopped trying until the headset connects again. Send **Report** from the game's page,
   the report carries the reason.
 - **"typed a wrong PIN" or "isn't paired"** on the TV: check the PIN under Settings > Streaming > Stream to headset,
   or open **Pair another headset** for a second Quest.
@@ -572,7 +665,7 @@ pairing until the game starts again.
   itself once it runs.
 - **"runs another version"** on the TV: the headset app and Ghost VR come as a pair. Install the APK
   from the same release as your Ghost VR.
-- Anything else: **Report a problem** on the game's page. The report carries the stream's own log
+- Anything else: **Report** on the game's page. The report carries the stream's own log
   lines (connection, pairing, frames sent and lost), so nobody needs the Quest's logs.
 
 
@@ -586,7 +679,7 @@ The PC side is [WiVRn](https://github.com/WiVRn/WiVRn)'s server, the open source
 The PS5 side is WiVRn's own headset app, built for the PS5 as **Ghost VR Stream from PC**. Ghost VR
 installs it for you the first time. Its source is in the Ghost VR repo under `remote/client/`.
 
-> **Tell me how it goes with your PC.** I made it against a server that speaks WiVRn's protocol on my Mac. If it doesn't connect to your PC or drops out, send **Report a problem** right after. Hand tracking isn't sent to the PC.
+> **Tell me how it goes with your PC.** I made it against a server that speaks WiVRn's protocol on my Mac. If it doesn't connect to your PC or drops out, send **Report** right after. Hand tracking isn't sent to the PC.
 
 ### What you need
 
@@ -636,7 +729,7 @@ headset lists the WiVRn servers it finds on the network instead.
 - **Home**: Your games in rows: Favourites, what works for other players, what's on your console.
 - **Library**: Every game, in lists down the left. Search finds games in the list you're on.
 - **Mods**: VR mods and players' fixes, with who made them. The ones for your games come first.
-- **A game's page**: Its versions (PS4, PC, PS5), its mods, install and play, It works and Report a problem.
+- **A game's page**: Its versions (PS4, PC, PS5), its mods, install and play, its settings, It works and Report.
 - **Works**: Games other players marked as working. It updates every 30 seconds.
 - **Settings**: How Ghost VR and your games behave. See [Settings](https://theghostonline.dev/manual/ghost-vr/settings.html).
 
@@ -645,10 +738,12 @@ headset lists the WiVRn servers it finds on the network instead.
 - **Install / Play** for the version you pick.
 - **How to play** opens the steps for that kind of game and what to do if it doesn't start. It
   stays open on every game page until you close it.
+- **Picture**, **Playing** and **This copy** hold its settings: sharpness and colours, graphics, frame rate, comfort, buttons and
+  rumble. See [Picture, comfort and buttons](https://theghostonline.dev/manual/ghost-vr/game-settings.html).
 - **Picture size** (PC games) is Ghost VR's pick until you set a smaller size per eye for a heavy
   game. It takes effect from the game's next start.
 - **It works** tells everyone the game runs for you. It goes to the shared list other players see.
-- **Report a problem** sends what Ghost VR logged about the game's last run. See
+- **Report** sends what Ghost VR logged about the game's last run. See
   [Sending a report](https://theghostonline.dev/manual/ghost-vr/reports.html).
 - **Mods** and **Fixes from players** list what others made for this game. Each opens its own page.
 - **Share my fix** shows up when you changed something that got the game going. See [Share a fix](https://theghostonline.dev/manual/ghost-vr/app.html#share-a-fix).
@@ -730,7 +825,7 @@ Settings has its sections down the left. Move onto one and its options show on t
 
 | Setting | What it does |
 |---|---|
-| **Show the resolution** | Both eyes show the size the game draws each eye at, what goes to the headset, the frame rate and the refresh. PC games show it at once, PS4 games from their next start |
+| **Performance view** | Frames a second, or everything: sizes, times and temperatures, in front of you in every game. One game only: on its page. See [Picture, comfort and buttons](game-settings.html#performance-view) |
 | **Rumble in games** | How strong the Sense controllers rumble in games: 100%, 75%, 50%, 25% or off. Some PS4 games rumble harder than you'd like next to PS VR2 games, so turn it down here. PS4 games take it from their next start |
 
 ### Link Discord
@@ -778,7 +873,7 @@ Nothing here helps? [Send a report](https://theghostonline.dev/manual/ghost-vr/r
 
 1. **Play the game** until the problem happens. If you can, press **Create** to take a screenshot or save a
    clip of it, then close the game.
-2. **Open its page** in Ghost VR, pick **Report a problem** and the kind of problem.
+2. **Open its page** in Ghost VR, pick **Report** and the kind of problem.
 3. **Say exactly what happened.** The keyboard opens by itself: what you did, what you saw and when. The
    report can't be sent without it, because a log alone rarely says what the problem looked like.
 4. **Pick your screenshots or a clip.** The game's own captures show up under the logs, newest first: up to 4
@@ -805,7 +900,7 @@ needs fixing. When a release fixes a game, its reports there say so.
 
 When a release fixes a game, Ghost VR notices the next time you open it after playing that game, and the
 game's page asks **Did it work?** Press **It works** and the fix counts as working for everyone on the
-public list. **Still broken** opens **Report a problem**, so that run's log gets looked at.
+public list. **Still broken** opens **Report**, so that run's log gets looked at.
 **Not now** asks again with the next release.
 
 A fix from another player asks the same thing once you've played with it. Your answer shows the next player whether it works.
@@ -1267,7 +1362,7 @@ PS VR API sets it, so TGOVR finds where the two most common engines keep it:
 | Engine | Known PS VR games | What TGOVR does |
 |---|---|---|
 | **Unity** | 73 | Patches the game's own render-scale function so it asks for 1.5x. Beat Saber goes from 1344x1512 to 2016x2268 an eye. Unity checks the memory first, so it's safe |
-| **Unreal Engine 4** | 67 | Can keep the game's screen percentage up, but Unreal doesn't check memory first and Moss ran out of it, so this stays something you turn on by hand |
+| **Unreal Engine 4** | 67 | Can keep the game's screen percentage up, but Unreal doesn't check memory first and Moss ran out of it, so you pick it yourself: Graphics > Picture size on the game's page. If the game crashes with it, it's off at the next start |
 
 ### PC games
 
@@ -1281,8 +1376,8 @@ PS5XR does two things for every PC game:
 
 ### See it yourself
 
-**Settings > In the headset > Show the resolution** puts the numbers in both eyes: the size the game draws
-each eye at, what goes to the headset, the frame rate and the refresh.
+**Performance view** on a game's page, set to everything, puts the numbers in front of you: the size the game draws each eye at,
+what goes to the headset, the frame rate and the refresh.
 
 
 ## Behind the app

@@ -1,0 +1,85 @@
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index c664fdd..0190fcb 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -442,6 +442,10 @@ static int rumble_drive(PwPadPs5 *pad, PwRumbleHold *hold, uint32_t percent, int
+ 
+     *sent = pw_rumble_hold_step(hold, now_ns() / 1000000u, changed, left, right, peak_left, peak_right, &out_left, &out_right);
+     if (!*sent) return PW_OK;
++    if (percent > PW_GAME_RUMBLE_MAX) { /* more than the game asks for (a VR game's own strength), up to the motors' full */
++        uint64_t l = (uint64_t)out_left * percent / PW_GAME_RUMBLE_MAX, r = (uint64_t)out_right * percent / PW_GAME_RUMBLE_MAX;
++        out_left = l > 65535u ? 65535u : (uint32_t)l, out_right = r > 65535u ? 65535u : (uint32_t)r;
++    }
+     return pw_pad_ps5_vibrate(pad, pw_rumble_motor(pw_wine_rumble_level(out_left, percent)),
+                               pw_rumble_motor(pw_wine_rumble_level(out_right, percent)));
+ }
+@@ -762,6 +766,17 @@ static int wine_present(void *context, const void *bgra, uint32_t width, uint32_
+ static int display_request, display_closed;
+ enum { PW_WINE64_QUIESCE_MS = 500 };
+ 
++/* The DualSense on its way to a PS VR2 game, as PS5XR takes it first (pc/ps5xr ps5xr_host.h ps5xr_pad, through
++ * wineopenxr.prx's wineopenxr_pad): its settings menu in the headset, opened with L1 + R1 + touchpad, has the pad
++ * while it is open. In: the sample. Out: what the game gets of it; neutral = the pad untouched. The game's rumble
++ * goes along for the headset's motor and the triggers (large, small: what it runs the motors at now, before any
++ * strength); motors = 1: they are to run at large and small now, until the game changes its rumble. rumble: the
++ * game's own rumble strength in percent. */
++typedef struct PwVrPad {
++    uint32_t size, held, pressed, released;
++    uint8_t lx, ly, rx, ry, l2, r2, neutral, motors, large, small, rumble, free0;
++} PwVrPad;
++
+ /* Wine's dlsym, for the exports of the modules it loaded (libvulkan.prx). */
+ static void *(*wine_dlsym_fn)(void *, const char *);
+ 
+@@ -4374,10 +4389,26 @@ int main(int argc, char **argv)
+         const PwPadPs5 *seen = &pad;
+         int switch_inputs = 0;
+         int others_idle = 0;
+-        if (pad_read && (invite_pending || helper_asks || set_menu || osk_status == PW_OK || has_other_input)) {
+-            uint32_t held = pad.core.previous_buttons, pressed = pad.core.pressed_edges,
+-                     released = pad.core.released_edges;
+-            int neutral = 0;
++        PwVrPad vr = {.size = sizeof(vr), .held = pad.core.previous_buttons, .pressed = pad.core.pressed_edges,
++                      .released = pad.core.released_edges, .lx = pad.left_stick.x, .ly = pad.left_stick.y,
++                      .rx = pad.right_stick.x, .ry = pad.right_stick.y, .l2 = pad.l2, .r2 = pad.r2,
++                      .large = (uint8_t)(rumble_holds[0].sent_left >> 8), .small = (uint8_t)(rumble_holds[0].sent_right >> 8),
++                      .rumble = 100};
++        int vr_kept = 0;
++        if (pad_read) {
++            static int (*vr_pad)(PwVrPad *);
++            /* the game loads the module when it starts VR: looked for every two seconds until then */
++            if (!vr_pad && wine_dlsym_fn && tick % (2 * PW_WINE64_TICKS_PER_S) == 0) {
++                vr_pad = (int (*)(PwVrPad *))(uintptr_t)wine_dlsym_fn(NULL, "wineopenxr_pad");
++                if (vr_pad) PS5LOG_LOG("PW_WINE64 vr pad: the menu in the headset sees it first");
++            }
++            vr_kept = vr_pad && vr_pad(&vr);
++            if (vr.motors) (void)pw_pad_ps5_vibrate(&pad, vr.large, vr.small);
++        }
++        uint32_t pad_rumble = game_input.rumble * vr.rumble / 100u; /* the game's own strength on the profile's */
++        if (pad_read && (vr_kept || invite_pending || helper_asks || set_menu || osk_status == PW_OK || has_other_input)) {
++            uint32_t held = vr.held, pressed = vr.pressed, released = vr.released;
++            int neutral = vr_kept && vr.neutral;
+ 
+             if (invite_pending || helper_asks) {
+                 PwInvitePromptView view;
+@@ -4432,6 +4463,11 @@ int main(int argc, char **argv)
+             }
+             others_idle = neutral;
+             game_pad = pad;
++            if (vr_kept) {
++                game_pad.left_stick.x = vr.lx, game_pad.left_stick.y = vr.ly;
++                game_pad.right_stick.x = vr.rx, game_pad.right_stick.y = vr.ry;
++                game_pad.l2 = vr.l2, game_pad.r2 = vr.r2;
++            }
+             if (has_other_input) {
+                 /* While the menu or the keyboard has the pad, the touchpad is theirs. */
+                 if (neutral) {
+@@ -4604,7 +4640,7 @@ int main(int argc, char **argv)
+                 uint32_t peak_left = 0, peak_right = 0;
+                 int changed = rumble_peak_at ? rumble_peak_at(0, &left, &right, &peak_left, &peak_right)
+                                              : rumble(&left, &right);
+-                int sent, vibrate = rumble_drive(&pad, &rumble_holds[0], game_input.rumble, changed, left, right,
++                int sent, vibrate = rumble_drive(&pad, &rumble_holds[0], pad_rumble, changed, left, right,
+                                                  peak_left, peak_right, &sent);
+                 if (sent && (!vibrations++ || vibrate != PW_OK))
+                     PS5LOG_LOG("PW_WINE64 rumble left=%u right=%u scale=%u status=%s rc=%d",

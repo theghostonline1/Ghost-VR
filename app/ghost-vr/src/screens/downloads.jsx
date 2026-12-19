@@ -14,7 +14,7 @@ import {gameByKey} from '../catalog/index.js';
 import {typeOf} from '../theme.js';
 import {STEP_LABEL, cancel, clearFinished, getJobs, subscribeJobs} from '../data/jobs.js';
 
-const SOURCE = {steam: 'Steam', link: 'Link', folder: 'Folder', vr: 'VR build', nexusmod: 'Nexus Mods', 'nexusmod-remove': 'Nexus Mods'};
+const SOURCE = {steam: 'Steam', link: 'Link', folder: 'Folder', vr: 'VR build', nexusmod: 'Nexus Mods', 'nexusmod-remove': 'Nexus Mods', upscaler: 'AI upscaling', 'upscaler-remove': 'AI upscaling'};
 
 function remaining(job) {
   if (job.state !== 'running' || job.steps[job.step] !== 'download' || !job.total || !job.bytes || !job.startedAt) return '';
@@ -30,7 +30,7 @@ const JobRow = memo(function JobRow({job, index, width, nextFocusLeft, onOpen, o
   const type = typeOf(game);
   const whole = job.state === 'done' ? 1 : (job.step + job.progress) / job.steps.length;
   const step = job.steps[job.step];
-  const line = job.state === 'done' ? (job.source === 'remove' || job.source.endsWith('-remove') ? 'Removed' : job.source === 'nexusmod' ? 'In the game from its next start' : 'Ready on the Home screen')
+  const line = job.state === 'done' ? (job.source === 'remove' || job.source.endsWith('-remove') ? 'Removed' : job.source === 'nexusmod' || job.source === 'upscaler' ? 'In the game from its next start' : 'Ready on the Home screen')
     : job.state === 'failed' ? job.error
       : job.state === 'queued' ? 'Waiting for the one before it'
         : job.wait ? WAIT[job.wait]

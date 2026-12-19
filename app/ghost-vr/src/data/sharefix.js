@@ -9,11 +9,12 @@
 //   Using one keeps what was there before, so undoing it brings back that and not a default.
 import {FileSystem, Http} from '@ps5-react/core';
 import {customArgsOf, setCustomArgs, uevrHomes, uevrPersistentDir} from './tiles.js';
-import {HAND_OFFSETS, handOffset, handOffsetLabel, withHandOffset} from './handangle.js';
+import {HAND_OFFSETS, handOffset, handOffsetWords, withHandOffset} from './handangle.js';
 import {PICTURE_SIZES, pictureScale, withPictureScale} from './picture.js';
 import {ASTRO_EXTRAS, ASTRO_ID, ASTRO_OPTIONS, HAND_ANGLE, SHARPEN, SMOOTH, setTitleSetting, titleSetting} from './titlesettings.js';
 import {steamVersions} from './install.js';
 import {UEVR_DEFAULTS, UEVR_PROFILE, sameValue, uevrOptions, withUevrOptions} from './uevr.js';
+import {withoutEyes} from './eyes.js';
 import {consoleFirmware} from './reports.js';
 import {firmwareOf} from './payloadmods.js';
 import {checkFixesWith, feedMod, feedMods} from './modfeed.js';
@@ -81,7 +82,7 @@ export function fixLines(fix) {
   if (fix.exe) out.push(['Program', fix.exe]);
   if (fix.branch) out.push(['Steam version', fix.branch]);
   if (fix.scale) out.push(['Picture size', `${Math.round(fix.scale * 100)}%`]);
-  if (fix.hands) out.push(['Hand angle', handOffsetLabel(fix.hands).replace('Hand angle: ', '')]);
+  if (fix.hands) out.push(['Hand angle', handOffsetWords(fix.hands)]);
   for (const [file, value] of Object.entries(fix.title || {})) out.push([TITLE[file].label, TITLE[file].words[value]]);
   for (const [key, value] of Object.entries(fix.uevr || {})) out.push([`UEVR: ${spaced(key)}`, UEVR_WORDS[key]?.[Number(value)] || short(value)]);
   return out;
@@ -106,7 +107,7 @@ function nowFor(fix, info) {
   if (fix.title) now.title = Object.fromEntries(Object.keys(fix.title).map(file => [file, titleSetting(info.id, TITLE[file])]));
   if (fix.uevr) {
     const files = uevrFiles(info.tile);
-    const have = files ? uevrOptions(textOf(files.used || files.laid)) : {};
+    const have = files ? withoutEyes(info.tile, files.used ? 'used' : 'laid', uevrOptions(textOf(files.used || files.laid))) : {};
     now.uevr = Object.fromEntries(Object.keys(fix.uevr).map(key => [key, have[key] ?? null]));
   }
   return now;
@@ -141,7 +142,7 @@ export function changesOf(game, info) {
     for (const [name, value] of Object.entries(all)) if (value !== null) fix[name] = value;
     const files = info.method === 'uevr' ? uevrFiles(info.tile) : null;
     if (files?.used) {
-      const have = uevrOptions(textOf(files.used)), laid = uevrOptions(textOf(files.laid)), set = {};
+      const have = withoutEyes(info.tile, 'used', uevrOptions(textOf(files.used))), laid = withoutEyes(info.tile, 'laid', uevrOptions(textOf(files.laid))), set = {};
       for (const [key, value] of Object.entries(UEVR_DEFAULTS)) {
         if (key === 'VR_DPadShiftingMethod' && sameValue(have[key], value)) continue;   // Ghost VR's own, whatever the profile says
         // a fix may have gone into the profile beside the game: what that said before is the one to hold against

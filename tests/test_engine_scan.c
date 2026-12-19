@@ -97,7 +97,7 @@ int main(void) {
             (unsigned long long)factor);
       CHECK(caves[0] != caves[1] && caves[1] != caves[2] && caves[0] != caves[2], "%s: three distinct slots", k[t].id);
       uint8_t stub[3][13];
-      es_unity_stub_capped(stub, caves, fn, factor, 2.1f);
+      es_unity_stub_capped(stub, caves, fn, factor, 2.1f, 0);
       int32_t ja, jb, jc, d, dc;
       memcpy(&d, stub[0] + 4, 4), memcpy(&ja, stub[0] + 9, 4), memcpy(&dc, stub[1] + 4, 4), memcpy(&jb, stub[1] + 9, 4);
       memcpy(&jc, stub[2] + 5, 4);

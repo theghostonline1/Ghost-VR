@@ -26,7 +26,7 @@ import {AddScreen} from './src/screens/add.jsx';
 import {appEvents, showToast} from './src/app/events.js';
 import {getJobs, subscribeJobs} from './src/data/jobs.js';
 import {gameByKey, gameByPs5} from './src/catalog/index.js';
-import {getState, prefs, setPref} from './src/data/state.js';
+import {getState, note, prefs, setPref} from './src/data/state.js';
 import {restoreSteam, steamState, subscribeSteam} from './src/data/steam.js';
 import {recheckReframeworkBuilds, recheckSteamStubs} from './src/data/install.js';
 import {watchWorks} from './src/data/works.js';
@@ -44,7 +44,11 @@ import {checkSent} from './src/data/sharefix.js';
 import {resumeEboot, saveCrashes} from './src/data/reports.js';
 import {writeTgovrProfiles, applyAutoloadDefault, settleSwapDefaults, tgovrStale, TGOVR_STALE} from './src/data/tgovr.js';
 import {applyRuntimeFix, refreshAddon} from './src/data/tiles.js';
+import {refreshUpscaling} from './src/data/upscaling.js';
 import {refreshFace, updateInBackground} from './src/data/update.js';
+
+// the games with a tile of their own, as upscaling.js looks them over
+const tiledGames = () => installedGames().map(game => ({game, title: installInfo(game)?.tile})).filter(one => one.title);
 
 const SCREENS = {
   home: HomeScreen, library: LibraryScreen, mods: ModsScreen, settings: SettingsScreen,
@@ -197,7 +201,7 @@ function Shell() {
   const [toast, showToast] = useToast();
   useFeedback();
   useStubChecks();
-  useEffect(() => { saveCrashes().then(applyRuntimeFix); refreshInstalled(); restoreSteam(); watchWorks(); try { settleSwapDefaults(); } catch {} writeTgovrProfiles(); try { applyAutoloadDefault(); } catch {} refreshFixes().then(() => writeTgovrProfiles()).then(refreshFeed).then(() => sayFileMods()).then(sayPulled).then(saySent).then(() => refreshNexus()).catch(() => {}); }, []);
+  useEffect(() => { saveCrashes().then(applyRuntimeFix).then(() => refreshUpscaling(tiledGames())).catch(error => note(`upscaling: ${error?.message || error}`)); refreshInstalled(); restoreSteam(); watchWorks(); try { settleSwapDefaults(); } catch {} writeTgovrProfiles(); try { applyAutoloadDefault(); } catch {} refreshFixes().then(() => writeTgovrProfiles()).then(refreshFeed).then(() => sayFileMods()).then(sayPulled).then(saySent).then(() => refreshNexus()).catch(() => {}); }, []);
   // The app updates itself out of the way, a little after start (data/update.js).
   useEffect(() => { const id = setTimeout(() => refreshFace().then(updateInBackground), 6000); return () => clearTimeout(id); }, []);
   // an eboot.bin a report began sending before the app was closed carries on (reports.js resumeEboot)

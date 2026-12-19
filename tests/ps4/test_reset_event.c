@@ -14,7 +14,7 @@ static int fails;
 
 static u64 g_now;
 static u64 now_us(void) { return g_now; }
-static struct { u64 changed; } g_seat;
+static struct { u64 changed; float lift, high; u64 lift_from; } g_seat;
 #include "reset_src.inc"
 
 /* what seat_reset does for the event, at a time in seconds */
@@ -46,7 +46,9 @@ int main(void) {
   /* a player's own recentre much later still gets its event, 2 s on */
   reseat(80.0);
   EXPECT("not before the seat has held still 2 s", play(80.0, 81.9) == 0);
+  g_seat.lift = 0.2f; /* the player's height setting: away while the game counts from the head, back half a second later */
   EXPECT("then once", play(81.9, 90.0) == 1);
+  EXPECT("and the player's height starts again after it", g_seat.lift == 0 && g_seat.lift_from > 82000000 && g_seat.lift_from < 82700000);
   /* the event waits for the game to read the head in the new seat (two reads) as before */
   reseat(100.0);
   g_now = (u64)(103.0 * 1e6);

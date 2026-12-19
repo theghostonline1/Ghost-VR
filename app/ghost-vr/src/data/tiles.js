@@ -23,6 +23,11 @@ import {needSpace} from './drives.js';
 import {STREAM_ENV, streams, streamingGames} from './remote.js';
 import {pictureScale, withPictureScale} from './picture.js';
 import {handOffset, withHandOffset} from './handangle.js';
+import {refreshTextures, withPlayersTextures} from './textures.js';
+import {upscalingOf} from './upscalerstate.js';
+import {eyesInTurns} from './vrset.js';
+import {syncEyes} from './eyes.js';
+import {syncGraphics, unrealLinesOf} from './graphics.js';
 import RELEASE from './runtimes.json';
 import {isOnline, sweepOnline} from './steamonline.js';
 import {lastRunEnd} from './reports.js';
@@ -216,7 +221,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '1.1.0-1';
+const FIX = '1.4.0-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 // The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
 // a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
@@ -451,7 +456,7 @@ export function uevrPersistentDir(title) {
 /** Writes every UEVR profile's user_script.txt of a tile's game as its choice says, and the copy UEVR reads once the
  * game has started; how many it wrote. */
 export function writeUevrScripts(title, record = readJson(`${GAMES}/${title}/game.json`)) {
-  const own = ownGraphics(title);
+  const own = ownGraphics(title), upscaling = upscalingOf(title), inTurns = eyesInTurns(title), lines = unrealLinesOf(title);
   const homes = record ? uevrHomes(record) : [];
   const folders = homes.map(home => `${record.dir}/${home ? `${home}/` : ''}${UEVR_PROFILE}`);
   const persistent = homes.length ? uevrPersistentDir(title) : null;
@@ -460,7 +465,7 @@ export function writeUevrScripts(title, record = readJson(`${GAMES}/${title}/gam
     FileSystem.mkdir(folder, {recursive: true});
     const file = `${folder}/user_script.txt`;
     const text = FileSystem.exists(file) ? FileSystem.readFile(file) : '';
-    FileSystem.writeFile(file, own ? withoutTopSettings(text) : withTopSettings(text), {sync: true});
+    FileSystem.writeFile(file, own && !lines.length ? withoutTopSettings(text) : withTopSettings(text, upscaling.on ? upscaling.has?.[0] : '', inTurns, lines, own), {sync: true});
   }
   return folders.length;
 }
@@ -774,15 +779,22 @@ export function refreshAddon(titles = gameTitles()) {
   return done;
 }
 
-/** The resolution debug view: PS5XR (PC games) and TGOVR (PS4 games) draw the game's eye size, what goes
- * to the headset and the frame rate in both eyes while this file is there. */
-const OSD_FLAG = `${DATA_DIR}/osd`;
-export const osdOn = () => FileSystem.exists(OSD_FLAG);
-export function setOsd(on) {
-  if (on) FileSystem.writeFile(OSD_FLAG, 'resolution\n', {sync: true});
-  else if (FileSystem.exists(OSD_FLAG)) FileSystem.remove(OSD_FLAG);
-  note(`resolution view ${on ? 'on' : 'off'}`);
-  return osdOn();
+/** The performance view for every game at once (core/perf.h prf_everywhere): PS5XR (PC and Quest games) and TGOVR (PS4
+ * games) look at this file while they run, and its first letter says how much: "fps" = frames a second, anything else
+ * everything (up to 1.3 it switched the resolution view on, with "resolution" in it). A game's own setting is the
+ * `perf` of data/vrset.js; the larger of the two counts. */
+const PERF_FILE = `${DATA_DIR}/osd`;
+export const PERF_WORDS = ['off', 'frames a second', 'everything'];
+export function perfView() {
+  if (!FileSystem.exists(PERF_FILE)) return 0;
+  try { return String(FileSystem.readFile(PERF_FILE)).startsWith('f') ? 1 : 2; } catch { return 2; }
+}
+export const nextPerfView = (level, by = 1) => (level + by + PERF_WORDS.length) % PERF_WORDS.length;
+export function setPerfView(level) {
+  if (level) FileSystem.writeFile(PERF_FILE, level === 1 ? 'fps\n' : 'everything\n', {sync: true});
+  else if (FileSystem.exists(PERF_FILE)) FileSystem.remove(PERF_FILE);
+  note(`performance view in every game: ${PERF_WORDS[level]}`);
+  return perfView();
 }
 
 /** Rumble in games (report 405): the Sense controllers' strength as a percent of the game's own, in the file
@@ -1302,8 +1314,8 @@ export async function applyRuntimeFix() {
   } catch (error) {
     note(`backgrounds: ${error?.message || error}`);
   }
-  for (const [what, step] of [['profiles.lst', () => listTilesInIndex()], ['winedebug', () => refreshWinedebug()], ['dxvk', () => refreshDxvk()],
-    ['overrides', () => refreshOverrides()], ['sound', () => refreshSound()], ['launch', () => refreshLaunchArgs()], ['settings', () => refreshSettings()], ['program home', () => refreshProgramHome()], ['script extenders', () => refreshExtended()], ['add-on', () => refreshAddon()],
+  for (const [what, step] of [['profiles.lst', () => listTilesInIndex()], ['winedebug', () => refreshWinedebug()], ['dxvk', () => refreshDxvk()], ['textures', () => refreshTextures(gameTitles())],
+    ['overrides', () => refreshOverrides()], ['sound', () => refreshSound()], ['launch', () => refreshLaunchArgs()], ['settings', () => refreshSettings()], ['program home', () => refreshProgramHome()], ['script extenders', () => refreshExtended()], ['add-on', () => refreshAddon()], ['eyes', () => gameTitles().forEach(syncEyes)], ['graphics', () => gameTitles().forEach(syncGraphics)],
     ['steam online', () => sweepOnline(gameTitles())]]) {
     try {
       step();
@@ -1449,11 +1461,12 @@ async function fetchRuntime(name, progress, probe) {
   note(`runtime ${name} ${version} installed`);
 }
 
-/** A new entry.ini with the picture size (picture.js) and the hand angle (handangle.js) the player set on the tile. */
+/** A new entry.ini with the picture size (picture.js), the hand angle (handangle.js) and the texture filtering
+ * (textures.js) the player set on the tile. */
 export function withPlayersOwn(text, title) {
   const scale = pictureScale(title), angle = handOffset(title);
   const sized = scale ? withPictureScale(text, scale) : text;
-  return angle === null ? sized : withHandOffset(sized, angle);
+  return withPlayersTextures(angle === null ? sized : withHandOffset(sized, angle), title);
 }
 
 async function buildTile(game, record, title, progress) {

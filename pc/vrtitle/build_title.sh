@@ -48,6 +48,8 @@ else
     git -C "$root" apply "$here/patches/0010-runtime-media.patch"
     # entry.ini steam_net = on keeps the emulator's networking: Source 2's local socket pair (Half-Life: Alyx)
     git -C "$root" apply "$here/patches/0011-steam-net.patch"
+    # the DualSense goes past PS5XR first (its settings menu in the headset keeps the presses from the game), the rumble with it
+    git -C "$root" apply "$here/patches/0012-vr-pad-first.patch"
 fi
 foundation=$pcvr/refs/boilerplate-9c0b994
 export PS5_PAYLOAD_SDK=$pcvr/refs/sdk/ps5-payload-sdk

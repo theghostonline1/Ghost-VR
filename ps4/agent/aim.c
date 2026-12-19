@@ -164,10 +164,11 @@ void sense_into_pad(u8 *d) {
     d[4] = further(d[4], stick8(l.stick[0])), d[5] = further(d[5], stick8(-l.stick[1]));
   if (ro)
     d[6] = further(d[6], stick8(r.stick[0])), d[7] = further(d[7], stick8(-r.stick[1]));
-  if (lo && l.trigger > d[8])
-    d[8] = (u8)l.trigger;
-  if (ro && r.trigger > d[9])
-    d[9] = (u8)r.trigger;
+  u32 l2 = l.l2 > r.l2 ? l.l2 : r.l2, r2 = l.r2 > r.r2 ? l.r2 : r.r2;
+  if (l2 > d[8])
+    d[8] = (u8)l2;
+  if (r2 > d[9])
+    d[9] = (u8)r2;
   static u32 said;
   if (b && !said++)
     LOG("aim: the Sense controllers' presses go to the game's DualShock 4 too (it has no Move or Aim controller)");
@@ -187,7 +188,7 @@ static void aim_fill(u8 *d) {
   *(u32 *)d = (l.connected ? l.buttons : 0) | (r.connected ? r.buttons : 0);
   d[4] = stick8(l.stick[0]), d[5] = stick8(-l.stick[1]);
   d[6] = stick8(r.stick[0]), d[7] = stick8(-r.stick[1]);
-  d[8] = (u8)l.trigger, d[9] = (u8)r.trigger;
+  d[8] = (u8)(l.l2 > r.l2 ? l.l2 : r.l2), d[9] = (u8)(l.r2 > r.r2 ? l.r2 : r.r2);
   struct tracked t;
   vr_device_pose(VRT_DEVICE_GUN, AIM_HANDLE, 0, &t);
   memcpy(d + 0x0c, t.pose.rot, 16);
@@ -260,11 +261,17 @@ s32 h_scePadSetVibration(s32 h, const u8 *v) {
   if (aim_handle(h) && real_on())
     h = g_real;
   else if (aim_handle(h)) {
-    if (v)
-      sense_vibrate(1, (float)(v[0] > v[1] ? v[0] : v[1]) / 255.0f, 0);
+    if (v) {
+      float a = (float)(v[0] > v[1] ? v[0] : v[1]) / 255.0f;
+      feel_hand(buttons_side(1), a);
+      sense_vibrate(buttons_side(1), a, 0);
+    }
     return 0;
   }
-  s32 rc = CALL_ORIG(s32(*)(s32, const u8 *), scePadSetVibration, h, v);
+  u8 mine[2];
+  if (v)
+    feel_pad_rumble(h, v, mine); /* the headset and the triggers shake with it, at this game's strength (feel.c) */
+  s32 rc = CALL_ORIG(s32(*)(s32, const u8 *), scePadSetVibration, h, v ? mine : v);
   static u32 n;
   static s32 last_h;
   static u8 last[2];

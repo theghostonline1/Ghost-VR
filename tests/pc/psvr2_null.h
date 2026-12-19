@@ -1,5 +1,6 @@
 /* The null PS VR2 of host tests (psvr2_null.c): what it reports and what it got. */
 #pragma once
+#include <pthread.h>
 #include <stdint.h>
 
 #include "psvr2.h"
@@ -9,7 +10,7 @@ typedef struct {
     psvr2_pose head;     /* tracker space; keep the orientation identity */
     float ipd;
     uint32_t eye_w, eye_h;
-    void *buffers[8];    /* the output buffers psvr2_output_start got */
+    void *buffers[10];    /* the output buffers psvr2_output_start got */
     int last_buf;        /* the last psvr2_submit */
     uint64_t last_frame;
     psvr2_pose last_pose;
@@ -19,8 +20,23 @@ typedef struct {
     uint64_t dmem_largest; /* psvr2_direct_largest_free (tests set it; 0 = unknown) */
     int unworn;          /* psvr2_worn reads 0 (HL:A 499: the sensor read "off" from open to exit while it was played) */
     uint64_t gpu_us;     /* the last psvr2_note_gpu */
+    int gaze;            /* the eyes are tracked, at these tangents (x right, y up) */
+    float gaze_at[2];
     warp_axis warp[2][2]; /* the last psvr2_set_warp */
+    int tenbit;          /* psvr2_output_start was told PSVR2_OUT_10BIT */
+    uint64_t ahead_us;   /* added to psvr2_now_us (tests let time pass without waiting) */
+    int rush;            /* on thread `rusher` sceKernelUsleep moves ahead_us on instead of sleeping: frames back to back */
+    pthread_t rusher;
     psvr2_controller ctl[2]; /* what psvr2_get_controller reports (left, right) */
+    float buzz[2];       /* the last psvr2_haptic and psvr2_set_trigger of each side */
+    uint32_t trigger[2];
+    uint32_t pad;        /* the DualSense psvr2_pad reports: its buttons; pad_on = it is there */
+    int pad_on;
+    int paced;           /* psvr2_begin_frame keeps the mode's beat, as psvr2.c's does: a frame a refresh, its display 14 ms on */
+    void (*shown)(int buf, uint64_t display_us, int again); /* each refresh's picture (paced) */
 } null_hmd;
 
 extern null_hmd g_null;
+/* this thread's timers on time, and a thread started that way (pthread_create's shape) */
+void exact_timers(void);
+int exact_thread(pthread_t *t, const pthread_attr_t *at, void *(*run)(void *), void *with);

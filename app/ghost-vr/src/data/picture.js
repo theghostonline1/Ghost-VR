@@ -38,18 +38,18 @@ export function withPictureScale(text, scale) {
   return scale ? envWith(lines, `${KEY}${scale}`, true) : lines;
 }
 
-/** The next size after the tile's current one, written for its next start. Returns the new scale. */
-export function nextPictureSize(title) {
+/** The size `by` steps along from the tile's current one (-1: back), written for its next start. Returns the new scale. */
+export function nextPictureSize(title, by = 1) {
   const path = entryOf(title);
   const text = textOf(path);
   if (!text) throw new Error('This game’s tile has no start file yet. Press Reinstall VR first.');
   const now = pictureScaleIn(text);
   const at = PICTURE_SIZES.findIndex(s => s === now);
-  const next = PICTURE_SIZES[(at + 1) % PICTURE_SIZES.length];
+  const next = PICTURE_SIZES[(at + by + PICTURE_SIZES.length) % PICTURE_SIZES.length];
   FileSystem.writeFile(path, withPictureScale(text, next), {sync: true});
   note(`picture size: ${title} ${next ? `${next} (${pictureSize(next)})` : 'Ghost VR picks'}`);
   return next;
 }
 
 /** The game page's words for a scale. */
-export const pictureLabel = scale => (scale ? `Picture ${Math.round(scale * 100)}%` : 'Picture size: auto');
+export const pictureWords = scale => (scale ? `${Math.round(scale * 100)}%` : 'auto');

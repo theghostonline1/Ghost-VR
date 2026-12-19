@@ -17,7 +17,7 @@
  * Chosen by measurement (tests/ps4/test_compose.c, research/06 section 5a): against the ideal panel
  * picture of four 4K game pictures, Lanczos-3 deringed gave 30.57 dB / SSIM 0.918 for a Beat Saber
  * size eye at 1.3x, EASU 30.31 / 0.915, Catmull-Rom 30.19, one bilinear sample 29.21, and Hmd2
- * reading the game's texture itself (the old way) 29.42 / 0.901.
+ * reading the game's texture itself (the old way) 29.42 / 0.901. filter 3: Catmull-Rom, for a player who picks it.
  *
  * Built for the PS4's GPU (gfx701) by tools/gcn_cc.py into agent/compose_gcn.h; on the host,
  * tests/ps4/test_compose.c runs the same code.
@@ -50,11 +50,12 @@ struct ck_layer {
   float rmul, radd;     /* 80: a round edge: alpha times clamp(|tan| * rmul + radd) */
   float tw, th;         /* 88: the texture's size, texels */
   float x0, y0, x1, y1; /* 96: the texels this eye may read (its half of a shared texture) */
-  int filter;           /* 112: 2 Lanczos-3, 1 EASU, 0 one bilinear sample */
-  int pad[3];
+  int filter;           /* 112: 3 Catmull-Rom, 2 Lanczos-3, 1 EASU, 0 one bilinear sample */
+  int filter0;          /* 116: the same, left of ck.split (the compare view) */
+  int pad[2];
 };
 
-/* One eye's dispatch (agent/compose.c struct cc: 160 bytes, then the layers) */
+/* One eye's dispatch (agent/compose.c struct cc: 224 bytes, then the layers) */
 struct ck {
   int8 out;                 /* 0: the eye picture written (2_10_10_10 or 16_16_16_16 float) */
   int8 colu;                /* 32: 1D 32-bit float: column -> position across the view, 0..1 */
@@ -63,9 +64,24 @@ struct ck {
   float grid;               /* 108: a grid every this many degrees (checks; 0 = none) */
   float tx0, tdx, ty0, tdy; /* 112: tan x = tx0 + u * tdx, tan y = ty0 + v * tdy (y down) */
   float minc[3];            /* 128: the game's minimum colour (SetOutputMinColor) */
-  int pad1[5];
-  struct ck_layer layer[4]; /* 160 */
+  float split;              /* 140: the compare view: pixels left of this column as without the player's settings */
+  float contrast, inv_gamma, lift, black; /* 144: the colour controls (core/look.h, on display values) */
+  float gain[3], saturation; /* 160 */
+  int look;                 /* 176: 1 when one of them is set */
+  int menu;                 /* 180: 1 while the menu is open */
+  int pad1[2];
+  float area[4];            /* 192: the cone the upscaler is kept to (look.h look_area, agent/gaze.c); n = 0: everywhere */
+  float blind[2];           /* 208: the blinders (core/comfort.h): dark past this view tangent, times this; 0: none */
+  float pad2[2];
+  struct ck_layer layer[4]; /* 224 (a layer begins on 32 bytes, as its T# does) */
+  int8 panel;               /* 736: the settings menu in the headset (agent/menu.c), RGBA8, alpha not multiplied in */
+  int4 panels;              /* 768: its S# */
+  float prow[3][4];         /* 784: view tangent -> its u, v (core/vrmenu.h vrm_rows) */
 };
+/* the agent writes these by its own struct: the two must agree */
+_Static_assert(sizeof(struct ck_layer) == 128, "a layer");
+_Static_assert(__builtin_offsetof(struct ck, area) == 192 && __builtin_offsetof(struct ck, layer) == 224 &&
+               __builtin_offsetof(struct ck, panel) == 736 && __builtin_offsetof(struct ck, prow) == 784, "agent/compose.c struct cc");
 
 #ifdef __AMDGPU__
 #define K __attribute__((address_space(4))) const struct ck
@@ -109,6 +125,15 @@ static inline float mx(float a, float b) { return a > b ? a : b; }
 static inline float ab(float a) { return a < 0 ? -a : a; }
 static inline float sat(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 static inline int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+#define LOOK_FN static inline __attribute__((always_inline)) float
+#ifndef __AMDGPU__
+float powf(float, float);
+#define LOOK_POW powf
+#define LOOK_FLOOR FLOOR
+#define LOOK_SQRT SQRT
+#endif
+#include "../../core/look.h"
 
 /* EASU's per-quadrant direction and edge length (FsrEasuSetF): a, b c d, e around c, w its
  * bilinear weight */
@@ -264,14 +289,42 @@ static inline __attribute__((always_inline)) float4 lanczos(KL *l, float pu, flo
   return r;
 }
 
-/* the layer's colour where it covers the view tangent (tx, ty); with alpha (one bilinear sample)
- * only when asked */
-static inline __attribute__((always_inline)) float4 layer_colour(KL *l, float tx, float ty, int alpha) {
+/* Catmull-Rom over 4x4 texels in five bilinear samples (the corners' small weights left out), inside the texels
+ * this eye may read; the same as PS5XR's (layer.comp up_catmull) */
+static inline __attribute__((always_inline)) float4 catmull(KL *l, float pu, float pv) {
+  float at[2] = {pu * l->tw, pv * l->th}, size[2] = {l->tw, l->th};
+  float lo[2] = {l->x0 + 0.5f, l->y0 + 0.5f}, hi[2] = {l->x1 - 0.5f, l->y1 - 0.5f};
+  float w0[2], w3[2], w12[2], t0[2], t12[2], t3[2];
+  for (int a = 0; a < 2; a++) {
+    float base = FLOOR(at[a] - 0.5f) + 0.5f, f = at[a] - base;
+    float w1 = 1.0f + f * f * (-2.5f + 1.5f * f), w2 = f * (0.5f + f * (2.0f - 1.5f * f));
+    w0[a] = f * (-0.5f + f * (1.0f - 0.5f * f)), w3[a] = f * f * (-0.5f + 0.5f * f), w12[a] = w1 + w2;
+    t0[a] = mn(mx(base - 1.0f, lo[a]), hi[a]) / size[a];
+    t12[a] = mn(mx(base + w2 / w12[a], lo[a]), hi[a]) / size[a];
+    t3[a] = mn(mx(base + 2.0f, lo[a]), hi[a]) / size[a];
+  }
+  float4 c = SAMPLE(l->t, l->s, t12[0], t0[1]) * (w12[0] * w0[1]) + SAMPLE(l->t, l->s, t0[0], t12[1]) * (w0[0] * w12[1]) +
+             SAMPLE(l->t, l->s, t12[0], t12[1]) * (w12[0] * w12[1]) + SAMPLE(l->t, l->s, t3[0], t12[1]) * (w3[0] * w12[1]) +
+             SAMPLE(l->t, l->s, t12[0], t3[1]) * (w12[0] * w3[1]);
+  c = c * (1.0f / (w12[0] * (w0[1] + w3[1]) + w12[1] * (w0[0] + w3[0] + w12[0])));
+  c.x = mx(c.x, 0), c.y = mx(c.y, 0), c.z = mx(c.z, 0);
+  return c;
+}
+
+/* the layer's colour where it covers the view tangent (tx, ty), read as `filter` says; with alpha (one bilinear
+ * sample) only when asked. share: how much of the filter's reading (the sharp area: 0 past its rim, where one
+ * bilinear sample is all that is read). */
+static inline __attribute__((always_inline)) float4 layer_colour(KL *l, int filter, float share, float tx, float ty, int alpha) {
   float u = tx * l->sx + l->ox, v = ty * l->sy + l->oy;
-  if (!l->filter)
+  if (!filter || share <= 0)
     return SAMPLE(l->t, l->s, u, v);
-  float4 c = l->filter == 2 ? lanczos(l, u, v) : easu(l, u, v);
-  c.w = alpha ? SAMPLE(l->t, l->s, u, v).w : 1.0f;
+  float4 c = filter == 2 ? lanczos(l, u, v) : filter == 1 ? easu(l, u, v) : catmull(l, u, v);
+  c.w = 1.0f;
+  if (alpha || share < 1) {
+    float4 one = SAMPLE(l->t, l->s, u, v);
+    c.x = one.x + (c.x - one.x) * share, c.y = one.y + (c.y - one.y) * share, c.z = one.z + (c.z - one.z) * share;
+    c.w = one.w;
+  }
   return c;
 }
 
@@ -279,7 +332,12 @@ static inline void compose_pixel(K *k, int x, int y) {
   if (x >= k->w || y >= k->h)
     return;
   float tx = k->tx0 + LOAD1(k->colu, x) * k->tdx, ty = k->ty0 + LOAD1(k->rowv, y) * k->tdy;
-  float4 c = layer_colour(&k->layer[0], tx, ty, 0);
+  int plain = (float)x < k->split; /* the compare view's left side */
+  /* (both read, then one taken: a choice of address would need a kind of load this shader has no buffer for) */
+#define FILTER(l) ((l)->filter0 + !plain * ((l)->filter - (l)->filter0))
+  /* the sharp area: where the upscaler is whole (the compare view's left side is without it) */
+  float share = k->area[2] != 0 && !plain ? look_area(tx, ty, k->area[0], k->area[1], k->area[2], k->area[3]) : 1.0f;
+  float4 c = layer_colour(&k->layer[0], FILTER(&k->layer[0]), share, tx, ty, 0);
   float r = SQRT(tx * tx + ty * ty);
   for (int i = 1; i < 4; i++) {
     if (i >= k->nlayers)
@@ -288,10 +346,33 @@ static inline void compose_pixel(K *k, int x, int y) {
     float u = tx * l->sx + l->ox, v = ty * l->sy + l->oy;
     if (!(u >= 0 && u <= 1 && v >= 0 && v <= 1 && ab(tx) <= l->cellx && ab(ty) <= l->celly))
       continue; /* outside the layer (or its cell): nothing */
-    float4 s = layer_colour(l, tx, ty, 1);
+    float4 s = layer_colour(l, FILTER(l), share, tx, ty, 1);
     float a = s.w * l->amul + l->aadd;
     a *= sat(r * l->rmul + l->radd); /* a round layer's edge (a WideNear near picture) */
     c.x += (s.x - c.x) * a, c.y += (s.y - c.y) * a, c.z += (s.z - c.z) * a;
+  }
+  /* the player's colour controls (the game's page or the menu) */
+  if (k->look && !plain) {
+    float g[3] = {c.x, c.y, c.z};
+    for (int i = 0; i < 3; i++)
+      g[i] = look_tone(g[i], k->gain[i], k->contrast, k->inv_gamma, k->lift, k->black);
+    float l = look_luma(g[0], g[1], g[2]);
+    c.x = look_sat(g[0], l, k->saturation), c.y = look_sat(g[1], l, k->saturation), c.z = look_sat(g[2], l, k->saturation);
+  }
+  /* the blinders: the view's edges dark while the player is moved or turned */
+  if (k->blind[1] > 0) {
+    float keep = sat(1.0f - (r - k->blind[0]) * k->blind[1]);
+    keep = keep * keep * (3.0f - 2.0f * keep);
+    c.x *= keep, c.y *= keep, c.z *= keep;
+  }
+  /* the settings menu: over everything, in its own colours */
+  if (k->menu) {
+    float w = k->prow[2][0] * tx + k->prow[2][1] * ty + k->prow[2][2];
+    float u = k->prow[0][0] * tx + k->prow[0][1] * ty + k->prow[0][2], v = k->prow[1][0] * tx + k->prow[1][1] * ty + k->prow[1][2];
+    if (w > 0 && u >= 0 && u <= w && v >= 0 && v <= w) {
+      float4 s = SAMPLE(k->panel, k->panels, u / w, v / w);
+      c.x += (s.x - c.x) * s.w, c.y += (s.y - c.y) * s.w, c.z += (s.z - c.z) * s.w;
+    }
   }
   /* a check grid: lines every k->grid degrees of the view, one stored pixel wide (atan to 1e-5) */
   if (k->grid > 0) {

@@ -89,6 +89,7 @@ writeFileSync(join(stubs, 'mods.mjs'), text(join(source, 'mods.js')).replace("im
 writeFileSync(join(stubs, 'uevr.mjs'), text(join(source, 'uevr.js')).replace("import {feedFix, liveFix} from './fixes.js';", 'const feedFix = () => undefined, liveFix = () => undefined;').replace("import {DATA_DIR} from './state.js';", "const DATA_DIR = '/data/ghostvr';")
   .replace("import PACKS from './uevrpacks.json';", 'const PACKS = {};'));
 writeFileSync(join(stubs, 'install.mjs'), text(join(source, 'install.js'))
+  .replace("import {syncEyes} from './eyes.js';", 'const syncEyes = () => false;').replace("import {syncGraphics} from './graphics.js';", 'const syncGraphics = () => false;')
   .replace("'@ps5-react/core'", `'${url('core.mjs')}'`)
   .replace("'./state.js'", `'${url('state.mjs')}'`)
   .replace("'./tiles.js'", `'${url('tiles.mjs')}'`)

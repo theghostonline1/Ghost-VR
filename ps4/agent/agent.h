@@ -77,9 +77,9 @@ struct agent_header {
    * ue4_pct (0 = left alone), through the statics its PS VR plugin keeps the value's address in */
   u32 ue4_pct;
   u64 ue4_value[4];
-  /* written by the injector: the resolution debug view is on (/data/ghostvr/osd), and the render
-   * scale it set for the game's engine, in percent (0 = the game's own) */
-  u32 osd, render_pct;
+  /* written by the injector: the render scale it set for the game's engine, in percent (0 = the game's own);
+   * `unused` was the resolution view's switch, now perf.c's g_perf_in */
+  u32 unused, render_pct;
   /* written by the injector: hand tracking for light-bar games is on (/data/tgovr/hands, the app's
    * Settings > PS VR GAMES > Hand tracking; off by default since 0.9.10: four games took the console
    * down inside sceVrHandInitialize) */
@@ -99,7 +99,7 @@ struct agent_header {
   u32 hand_work;
 };
 _Static_assert(__builtin_offsetof(struct agent_header, ue4_value) == 120, "agent header");
-_Static_assert(__builtin_offsetof(struct agent_header, osd) == 152, "agent header");
+_Static_assert(__builtin_offsetof(struct agent_header, unused) == 152, "agent header");
 _Static_assert(__builtin_offsetof(struct agent_header, hands) == 160, "agent header");
 _Static_assert(__builtin_offsetof(struct agent_header, mods) == 164, "agent header");
 _Static_assert(__builtin_offsetof(struct agent_header, rumble) == 168, "agent header");

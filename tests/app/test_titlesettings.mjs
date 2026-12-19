@@ -2,7 +2,8 @@
 // Copyright (C) 2026 theghostonline
 // A PS4 game's own settings for TGOVR (app/ghost-vr/src/data/titlesettings.js): the page's buttons step
 // through the values, each written where TGOVR reads it (/data/tgovr/titles/<TITLEID>/<file>, the values
-// payload main.c filter_settings and astrobot.c understand), and the default takes the file away.
+// payload main.c and astrobot.c understand), and the default takes the file away. Sharpen and Smooth edges are
+// in the game's vr.ini now (vrset.js, test_vrset.mjs) and go by their old names here.
 import {readFileSync, writeFileSync, mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, dirname} from 'node:path';
@@ -15,10 +16,14 @@ const files = new Map();
 const dirs = new Set();
 globalThis.__gv = {FileSystem: {exists: p => files.has(p) || dirs.has(p), readFile: p => files.get(p),
   writeFile: (p, t) => files.set(p, t), remove: p => files.delete(p), mkdir: p => dirs.add(p)}, notes: []};
-writeFileSync(join(temp, 'titlesettings.mjs'), readFileSync(join(source, 'titlesettings.js'), 'utf8')
-  .replace("import {FileSystem} from '@ps5-react/core';", 'const {FileSystem} = globalThis.__gv;')
-  .replace("import {ON_CONSOLE} from './console.js';", 'const ON_CONSOLE = true;')
-  .replace("import {note} from './state.js';", 'const note = t => globalThis.__gv.notes.push(t);'));
+for (const name of ['titlesettings', 'vrset']) {
+  writeFileSync(join(temp, `${name}.mjs`), readFileSync(join(source, `${name}.js`), 'utf8')
+    .replace("import {FileSystem} from '@ps5-react/core';", 'const {FileSystem} = globalThis.__gv;')
+    .replace("import {ON_CONSOLE} from './console.js';", 'const ON_CONSOLE = true;')
+    .replace("import {note} from './state.js';", 'const note = t => globalThis.__gv.notes.push(t);')
+    .replace("import {DATA_DIR, note} from './state.js';", "const DATA_DIR = '/data/ghostvr', note = t => globalThis.__gv.notes.push(t);")
+    .replace("from './vrset.js'", "from './vrset.mjs'"));
+}
 const m = await import(join(temp, 'titlesettings.mjs'));
 
 let failed = 0;
@@ -30,12 +35,12 @@ const seen = [];
 for (let i = 0; i < m.SHARPEN.values.length; i++) seen.push(m.nextTitleSetting(id, m.SHARPEN));
 expect('Sharpen steps 25, 50, 75, 100 %, then off', JSON.stringify(seen) === JSON.stringify(['0.25', '0.5', '0.75', '1', null]));
 m.nextTitleSetting(id, m.SHARPEN); m.nextTitleSetting(id, m.SHARPEN);
-expect('50 %: /data/tgovr/titles/CUSA04318/sharpen.txt says 0.5, as filter_settings reads it',
-  files.get('/data/tgovr/titles/CUSA04318/sharpen.txt') === '0.5\n');
+expect('50 %: in /data/tgovr/titles/CUSA04318/vr.ini, as vr_settings reads it',
+  files.get('/data/tgovr/titles/CUSA04318/vr.ini') === 'sharpen = 0.5\n');
 for (let i = 0; i < 3; i++) m.nextTitleSetting(id, m.SHARPEN);
-expect('off again: the file is gone', !files.has('/data/tgovr/titles/CUSA04318/sharpen.txt'));
+expect('off again: the file is gone', !files.has('/data/tgovr/titles/CUSA04318/vr.ini'));
 m.setTitleSetting(id, m.SMOOTH, '2');
-expect('Smooth edges high quality: fxaa.txt 2 (FXAA\'s quality form)', files.get('/data/tgovr/titles/CUSA04318/fxaa.txt') === '2\n'
+expect('Smooth edges high quality: smooth 2 (FXAA\'s quality form)', files.get('/data/tgovr/titles/CUSA04318/vr.ini') === 'smooth = 2\n'
   && m.settingLabel(m.SMOOTH, '2') === 'Smooth edges: high quality');
 expect('Astro Bot extras off until set', m.titleSetting(m.ASTRO_ID, m.ASTRO_EXTRAS) === null);
 m.nextTitleSetting(m.ASTRO_ID, m.ASTRO_EXTRAS);

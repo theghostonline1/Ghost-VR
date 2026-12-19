@@ -21,7 +21,8 @@
 
 #include "ps5xr_host.h"
 #include "psvr2_null.h"
-#include "xr_internal.h" /* osd_spot's session and warp axes */
+#include "xr_internal.h" /* the session's warp axes */
+#include "xr_perf.h"
 
 void eye_size(uint32_t *w, uint32_t *h); /* xr_instance.c */
 
@@ -317,7 +318,9 @@ static uint16_t half(double v)
         return 0;
     int e;
     double m = frexp(v, &e); /* v = m * 2^e, m in [0.5, 1) */
-    return (uint16_t)(((e + 14) << 10) | ((int)lround((m * 2 - 1) * 1024) & 0x3ff));
+    if (e < -13)
+        return 0;
+    return (uint16_t)(((e + 14) << 10) + (int)lround((m * 2 - 1) * 1024)); /* + : rounding up to the next power carries */
 }
 
 /* Acquires the next image of `s`, fills every layer i with tex[i], releases it. */
@@ -1045,28 +1048,61 @@ int main(void)
         }
     }
 
-    /* 16. The resolution debug view (the app's /data/ghostvr/osd; PW_PS5XR_OSD here): two lines of text on a
-     * darkened box in the lower middle of both eyes, the picture elsewhere as it was. */
+    /* 16. The performance view (xr_perf.c; PW_PS5XR_OSD here as the app's switch for every game): its box in front of
+     * both eyes, through each eye's own warp, so the two pictures of it fuse; the game's picture beside it as it was.
+     * The row looked at is above its letters. test_picture.c holds every pixel of it. */
     {
-        setenv("PW_PS5XR_OSD", "1", 1);
-        frame_with_projection(stage_space);
+        const double ty = (PRF_LOW_M + 7 * PRF_M_PER_PX) / PRF_AWAY_M, half = 0.5 * PRF_W * PRF_M_PER_PX;
+        const ps5xr_session *ps = sess_get(ss);
+        uint8_t *const was[2] = {malloc((size_t)eye_w * 4), malloc((size_t)eye_w * 4)}; /* the row without it */
+        long in = 0, beside = 0, wrong = 0;
+        for (int shown = 0; shown < 2; shown++) {
+            if (shown)
+                setenv("PW_PS5XR_OSD", "1", 1);
+            g_null.ahead_us += 2100000; /* the switch is looked at every 2 s */
+            for (int k = 0; k < 2; k++) {
+                frame_with_projection(view_space);
+                draw(&proj, (texture[2]){quad4, quad4}, VK_FORMAT_R8G8B8A8_UNORM);
+                L[0] = (void *)&layer_proj;
+                out = end(L, 1);
+            }
+            for (int e = 0; out && ps && e < 2; e++) {
+                warp_axis ax[2] = {ps->warp[e][0], ps->warp[e][1]};
+                if (!(ax[0].lo + ax[0].hi > 0.0f)) {
+                    psvr2_info info;
+                    psvr2_get_info(&info);
+                    memset(ax, 0, sizeof ax);
+                    warp_eye(info.fov, e, 0.0f, ax);
+                }
+                const uint32_t y = (uint32_t)(warp_w_of_u(&ax[1], (ax[1].lo + ty) / (ax[1].lo + ax[1].hi)) * eye_h);
+                for (uint32_t x = 0; x < eye_w; x++) {
+                    const uint8_t *p = pixel(out, e, x, y);
+                    if (!shown) {
+                        memcpy(was[e] + x * 4, p, 4);
+                        continue;
+                    }
+                    const double tx = warp_u_of_w(&ax[0], (x + 0.5) / eye_w) * (ax[0].lo + ax[0].hi) - ax[0].lo;
+                    const double at = fabs(views_in[e].pose.position.x + PRF_AWAY_M * tx);
+                    if (fabs(at - half) < 20 * PRF_M_PER_PX) /* its round corners */
+                        continue;
+                    const uint8_t *b = was[e] + x * 4;
+                    in += at < half, beside += at > half;
+                    wrong += at > half ? memcmp(p, b, 4) != 0 : (p[0] + p[1] + p[2]) * 2 > b[0] + b[1] + b[2] + 60;
+                }
+            }
+        }
+        free(was[0]), free(was[1]);
+        const int rows = perf_rows();
+        CHECK(perf_level() == PRF_ALL && rows > 126 && rows <= PRF_H, "performance view: %d rows", rows);
+        CHECK(in > 200 && beside > 200 && !wrong, "performance view: %ld pixels of its box, %ld beside it, %ld wrong", in, beside, wrong);
+        printf("%-34s %s (%ld pixels of it, %ld beside it)\n", "performance view, both eyes", wrong ? "FAIL" : "ok", in, beside);
+        unsetenv("PW_PS5XR_OSD");
+        g_null.ahead_us += 2100000;
+        frame_with_projection(view_space);
         draw(&proj, (texture[2]){quad4, quad4}, VK_FORMAT_R8G8B8A8_UNORM);
         L[0] = (void *)&layer_proj;
-        out = end(L, 1);
-        for (int e = 0; out && e < 2; e++) {
-            int white = 0, dark = 0;
-            for (uint32_t y = eye_h * 64 / 100; y < eye_h * 70 / 100; y++)
-                for (uint32_t x = eye_w / 4; x < eye_w * 3 / 4; x++) {
-                    const uint8_t *p = pixel(out, e, x, y);
-                    white += p[0] == 255 && p[1] == 255 && p[2] == 255;
-                    dark += p[0] < 64 && p[1] < 64 && p[2] < 64;
-                }
-            CHECK(white > 50 && dark > 50, "osd: text on its box in the lower middle");
-            CHECK(!memcmp(pixel(out, e, eye_w / 4, eye_h / 4), pixel(out, e, eye_w / 4 + 1, eye_h / 4), 4) &&
-                      !memcmp(pixel(out, e, eye_w * 3 / 4, eye_h / 8), pixel(out, e, eye_w * 3 / 4 + 1, eye_h / 8), 4),
-                  "osd: the picture above it as it was");
-        }
-        unsetenv("PW_PS5XR_OSD");
+        end(L, 1);
+        CHECK(perf_level() == PRF_OFF, "performance view: off again");
     }
 
     /* 15. A flipped quad (OpenComposite's skybox override) through the layer pass, and one whose flip
@@ -1329,35 +1365,6 @@ int main(void)
         failures += !ok;
         for (int k = 0; k < 3; k++)
             xrDestroyActionSet(sets[k]);
-    }
-
-    /* The resolution view's text (osd_spot): both eyes' spots, taken back to directions through the same
-     * warp axes, agree but for the 1.5 m convergence; each picture's middle, where 0.9.20 drew it, is
-     * a few degrees apart between the eyes on PS VR2's asymmetric field of view (Imperfect 11-15). */
-    {
-        extern void osd_spot(ps5xr_session * s, int e, uint32_t *cx, uint32_t *y);
-        ps5xr_session *ps = sess_get(ss);
-        double tan_x[2], tan_y[2], mid_x[2];
-        for (int e = 0; ps && e < 2; e++) {
-            uint32_t cx, y;
-            osd_spot(ps, e, &cx, &y);
-            warp_axis ax[2] = {ps->warp[e][0], ps->warp[e][1]};
-            if (!(ax[0].lo + ax[0].hi > 0.0f)) {
-                psvr2_info info;
-                memset(ax, 0, sizeof ax);
-                psvr2_get_info(&info);
-                warp_eye(info.fov, e, 0.0f, ax);
-            }
-            tan_x[e] = warp_u_of_w(&ax[0], (double)cx / ps->eye_w) * (ax[0].lo + ax[0].hi) - ax[0].lo;
-            tan_y[e] = warp_u_of_w(&ax[1], (double)y / ps->eye_h) * (ax[1].lo + ax[1].hi) - ax[1].lo;
-            mid_x[e] = warp_u_of_w(&ax[0], 0.5) * (ax[0].lo + ax[0].hi) - ax[0].lo;
-        }
-        const double conv = atan(tan_x[0]) - atan(tan_x[1]), want = 2.0 * atan(0.032 / 1.5);
-        const double vert = fabs(atan(tan_y[0]) - atan(tan_y[1])), old = fabs(atan(mid_x[0]) - atan(mid_x[1]));
-        const int ok = ps && fabs(conv - want) < 0.004 && vert < 0.004 && fabs(atan(tan_y[0]) - atan(0.30)) < 0.01;
-        printf("%-34s %s (eyes %.2f deg apart, %.2f wanted; heights %.2f deg apart; picture middles %.1f deg off)\n",
-               "resolution view fuses", ok ? "ok" : "FAIL", conv * 57.2958, want * 57.2958, vert * 57.2958, old * 57.2958);
-        failures += !ok;
     }
 
     XR(xrRequestExitSession(ss));

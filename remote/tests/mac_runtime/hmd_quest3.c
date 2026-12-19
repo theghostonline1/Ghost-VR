@@ -311,6 +311,7 @@ void psvr2_haptic(int side, float amplitude, float seconds)
 void psvr2_headset_haptic(float amplitude) { (void)amplitude; }
 void psvr2_set_trigger(int side, uint32_t m, const uint8_t data[4]) { (void)side, (void)m, (void)data; }
 void psvr2_set_weapon_triggers(int hands) { (void)hands; }
+void psvr2_set_pad_triggers(const uint32_t m[2], const uint8_t d[8]) { (void)m, (void)d; }
 void psvr2_inject(int side, int pose_set, const psvr2_pose * pose, int input_set, const psvr2_controller * input,
                   uint64_t until_us)
 {
@@ -342,6 +343,8 @@ void psvr2_direct_memory(uint64_t * pool, uint64_t * allocated, uint64_t * large
 /* Eye gaze and hand tracking (psvr2.h, the Stream from PC work): a Quest 3 has no eye tracker, and this
  * stand-in doesn't simulate hands (hmd_psvr2.c does both for PS VR2). */
 int psvr2_gaze(psvr2_pose *out) { (void)out; return 0; }
+int psvr2_gaze_tan(float t[2], uint64_t now_us) { (void)now_us; t[0] = t[1] = 0; return 0; }
+int psvr2_pad(uint32_t *buttons, float left[2]) { *buttons = 0, left[0] = left[1] = 0; return 0; }
 int psvr2_hands_supported(void) { return 0; }
 void psvr2_hands_enable(int on) { (void)on; }
 int psvr2_hand_joints(int side, uint64_t time_us, psvr2_hand *out) { (void)side, (void)time_us, (void)out; return 0; }

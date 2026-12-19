@@ -21,6 +21,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "eye_turns.h"
+#include "gaze.h"
+#include "upscale.h"
+#include "quads.h"
 #include "psvr2.h"
 #include "warp.h"
 #include "xr_log.h"
@@ -60,9 +64,11 @@ int host_release_display(void);
  * the swapchain at the game's own texture size, both eyes side by side (Batman: Arkham VR 423: 8258x4129). */
 #define PS5XR_MAX_IMAGE_SIZE 16384
 #define OUT_BUFFERS 3
+#define OUT_MAX 10                /* with made pictures (xr_frames.h); ps5xr_session.out_count says how many there are */
 #define MAX_LAYERS 16            /* XrSystemGraphicsProperties.maxLayerCount */
-#define MAX_LAYER_PASSES (2 * MAX_LAYERS) /* layer pass dispatches a frame: one per layer and eye */
+#define MAX_LAYER_PASSES (2 * (MAX_LAYERS + 3)) /* layer pass dispatches a frame: one per layer and eye, the sharp parts' of quad views, the blinders' and the menu's */
 #define TS_SLOTS 4               /* frames of GPU timestamps in flight */
+#define LOOKS 5                  /* layer.comp's LOOK values: plain, then the picture settings with each upscaler */
 
 /* -- math -------------------------------------------------------------------- */
 typedef struct { float q[4]; float p[3]; } xpose; /* q = x,y,z,w */
@@ -91,8 +97,9 @@ typedef struct ps5xr_instance {
     char engine_name[XR_MAX_ENGINE_NAME_SIZE];
     struct {
         bool vulkan2, vulkan1, timespec, local_floor, refresh_rate, debug_utils, eye_gaze,
-            hand_tracking, depth_layer, visibility_mask, reattach_sets;
+            hand_tracking, depth_layer, visibility_mask, reattach_sets, quad_views, quad_gaze;
     } ext;
+    int quads, quad_detail;      /* quad views on offer to this game (quads.h QUADS_*; fixed at its start) */
     /* paths */
     char *paths[MAX_PATHS];
     uint32_t path_count;
@@ -171,6 +178,8 @@ typedef struct ps5xr_swapchain {
     uint32_t acquired_count;
     int32_t waited;          /* index waited and not released, -1 none */
     int32_t last_released;   /* index of the newest released image */
+    uint32_t releases;       /* so many so far, the last one then (eye_turns.h) */
+    uint64_t released_us;
     bool released_once;
     struct ps5xr_swapchain *next;
 } ps5xr_swapchain;
@@ -209,6 +218,7 @@ typedef struct {
     PFN_vkResetCommandBuffer ResetCommandBuffer;
     PFN_vkCmdPipelineBarrier CmdPipelineBarrier;
     PFN_vkCmdCopyImageToBuffer CmdCopyImageToBuffer;
+    PFN_vkCmdCopyBufferToImage CmdCopyBufferToImage;
     PFN_vkCmdBlitImage CmdBlitImage;
     PFN_vkCmdClearColorImage CmdClearColorImage;
     PFN_vkCmdFillBuffer CmdFillBuffer;
@@ -259,7 +269,10 @@ typedef struct {
     int tracked;
     psvr2_pose device, eyes[2];
     float lin_vel[3], ang_vel[3];
+    float gaze[2];               /* quad views: where their sharp part is (quads.h), one place a display time */
 } head_sample;
+
+typedef struct made_state made_state; /* xr_made.c */
 
 typedef struct ps5xr_session {
     uint32_t magic;
@@ -285,15 +298,18 @@ typedef struct ps5xr_session {
     struct { double busy_ms, peak_ms; uint64_t locked; } hz_cost; /* for refresh_learn, over out_cost's frames */
     uint32_t tm_reports; /* frame timing lines so far (the memory line goes with every 12th) */
     bool out_started;
-    /* the resolution debug view (/data/ghostvr/osd, or ps5xr.ini osd = 1): the game's eye image and
-     * the frame rate, drawn into both eyes after the compositor's fence */
-    int osd_on;                /* -1 not looked at yet, 0 off, 1 on */
-    uint64_t osd_checked_us, osd_t0_us, osd_frames0;
-    uint32_t osd_app_w, osd_app_h;
-    float osd_fps;
-    VkBuffer out_buf[OUT_BUFFERS];
-    VkDeviceMemory out_mem[OUT_BUFFERS];
-    void *out_ptr[OUT_BUFFERS];
+    bool quad;                 /* begun with quad views: two wide pictures, then two sharp ones */
+    uint32_t app_w, app_h;     /* what the game drew for an eye last, for the performance view (xr_perf.c) */
+    int out_count;
+    VkBuffer out_buf[OUT_MAX];
+    VkDeviceMemory out_mem[OUT_MAX];
+    void *out_ptr[OUT_MAX];
+    int in_flight;             /* turbo: the buffer the GPU may still be at, -1 none, and its timestamps' slot */
+    uint32_t in_flight_slot;
+    bool in_flight_timed;
+    xpose out_eye[2];          /* the eyes the last composed picture was drawn for, tracker space */
+    eye_turns turns;           /* a game that draws one eye at a time, looked for with VRSET_EYES on (xr_frames.c fills in the other) */
+    int turns_now;             /* ET_*, this frame */
     /* the picture check (vk_compose): a 16x16 grid of each eye of the game's image, copied here */
     VkBuffer pic_buf;
     VkDeviceMemory pic_mem;
@@ -301,9 +317,9 @@ typedef struct ps5xr_session {
     uint64_t pic_at_us;
     VkDeviceSize out_bytes;    /* each output buffer's size (a TV output's: 64 KiB pages, xr_tv imports them) */
     VkCommandPool cmd_pool;
-    VkCommandBuffer cmd[OUT_BUFFERS];
-    VkFence fence[OUT_BUFFERS];
-    bool fence_pending[OUT_BUFFERS];
+    VkCommandBuffer cmd[OUT_MAX];
+    VkFence fence[OUT_MAX];
+    bool fence_pending[OUT_MAX];
     VkImage scratch;           /* eye_w x eye_h x 2 for scaled / swizzled copies */
     VkDeviceMemory scratch_mem;
     VkFormat scratch_format;
@@ -314,7 +330,42 @@ typedef struct ps5xr_session {
     VkPipelineLayout lp_layout;
     VkPipeline lp_pipeline;
     VkDescriptorPool lp_pool;
-    VkDescriptorSet lp_sets[OUT_BUFFERS][MAX_LAYER_PASSES];
+    VkDescriptorSet lp_sets[OUT_MAX][MAX_LAYER_PASSES];
+    /* the player's picture settings (xr_set.h): layer.comp's second pipeline (LOOK = 1) and its values, one
+     * block for each output buffer; the filter pass (shaders/filter.comp) and the picture it writes */
+    VkPipeline lp_look[LOOKS]; /* by layer.comp's LOOK: 1 bilinear, 2 to 4 an upscaler; made when first picked */
+    bool look_bad[LOOKS];
+    VkPipeline lp_inset[LOOKS]; /* the same for a quad view's sharp part (INSET = 1), [0] without any LOOK */
+    bool inset_bad[LOOKS];
+    VkPipeline lp_blind; /* LOOK = 5, the blinders: made when they first close; blind_bad: it can't be */
+    bool blind_bad;
+    int look_state;            /* 0 not made yet, 1 ready, -1 unavailable */
+    VkBuffer look_buf;
+    VkDeviceMemory look_mem;
+    void *look_ptr;
+    gaze_state gaze;           /* the eyes, for the sharp area and quad views (sess_gaze) */
+    pthread_mutex_t gaze_lock;
+    bool tenbit;               /* the output buffers hold 2_10_10_10 (fixed at the output's start) */
+    int fl_state;              /* 0 not made yet, 1 ready, -1 unavailable */
+    VkDescriptorSetLayout fl_set_layout;
+    VkPipelineLayout fl_layout;
+    VkPipeline fl_pipeline;
+    VkDescriptorPool fl_pool;
+    VkDescriptorSet fl_sets[2];
+    VkImage fl_img;            /* fl_w x fl_h x 2 (an eye a layer), RGBA8 display values */
+    VkDeviceMemory fl_mem;
+    VkImageView fl_view;
+    uint32_t fl_w, fl_h;
+    bool fl_new;               /* just made: its layout is still undefined */
+    /* the menu in the headset (xr_menu.c), made when it is first opened */
+    int mn_state;              /* 0 not made yet, 1 made, 2 drawn, -1 unavailable */
+    int mn_what;               /* what is drawn in it: PANEL_* (xr_vulkan.c) */
+    ps5xr_swapchain mn_sc;     /* its one picture, RGBA8 sRGB; never handed out */
+    VkBuffer mn_buf;           /* what the CPU drew, on its way there */
+    VkDeviceMemory mn_mem;
+    void *mn_ptr;
+    uint8_t *mn_px;            /* drawn here first: the buffer may be slow to read back */
+    made_state *made;          /* made pictures (xr_made.h), NULL until wanted */
     /* frame timing (PLAN B6): GPU timestamps at xrBeginFrame, at the start of the compositor's
      * work (everything the app sent for the frame done) and at its end */
     VkQueryPool ts_pool;       /* TS_SLOTS x {begin, end, composed} */
@@ -364,6 +415,7 @@ typedef struct ps5xr_session {
     uint32_t lay_prev, lay_changed, lay_empty, lay_refused, lay_kinds_prev;
     double lock_miss;          /* share of recent locked frames that missed (EMA) */
     uint64_t lock_free_until;  /* after too many misses, no lock before this */
+    uint64_t lock_faster_at, lock_hold; /* when it last went faster; how long it isn't tried again after it didn't last */
     uint64_t vb_count0, vb_time0;
     double refresh_us;         /* the headset's refresh, measured from vblanks */
     float tm_last[4];          /* last window's averages (ms): wait, app, end, interval */
@@ -375,8 +427,14 @@ typedef struct ps5xr_session {
     head_sample samples[8];
     uint32_t sample_next;
     /* spaces */
-    xpose local;               /* LOCAL origin in tracker space */
+    xpose local;               /* LOCAL origin in tracker space, as the player turned it (sess_turn) */
     bool local_set;
+    xpose seat;                /* the same without what "look further" turns on top; its straight ahead at the recentre */
+    float ahead_deg, neck_deg;
+    struct { XrTime t; xpose at; float low; } was[8]; /* the origin of the last frames, by their display time */
+    float low;                 /* metres the player crouches with a button (comfort_low) */
+    uint32_t was_next;
+    pthread_mutex_t origin_lock; /* around all of these */
     uint64_t local_after_us;
     float floor_y;             /* tracker y of the floor (stage origin height) */
     ps5xr_space *spaces;
@@ -422,7 +480,12 @@ bool sess_space_pose(ps5xr_session *s, ps5xr_space *sp, XrTime time, xpose *out,
  * bad handle), and an eye as the headset shows it (tracker-space pose, tangents
  * {left, right, up, down}) for frames without a projection layer. */
 bool sess_locate_handle(ps5xr_session *s, XrSpace space, XrTime time, xpose *out);
+gaze_state sess_gaze(ps5xr_session *s);
+void sess_quad_part(ps5xr_session *s, const head_sample *h, int eye, float tan[4]);
+void sess_quad_drawn(ps5xr_session *s, XrTime time, int eye, xpose view, float tan[4]);
 void sess_eye_view(ps5xr_session *s, XrTime time, int eye, xpose *pose, float tan[4]);
+int32_t sess_upscale(gvr_upscale *a); /* the bridge's gvrUpscale (core/upscale.h) */
+bool sess_upscaler(void);             /* the game's upscaler runs on ours */
 xpose sess_ref_origin(ps5xr_session *s, XrReferenceSpaceType type, XrTime time);
 void sess_recenter(ps5xr_session *s, bool notify);
 void sess_recenter_checks(ps5xr_session *s, uint64_t now);
@@ -436,6 +499,7 @@ void input_sync_controllers(ps5xr_session *s, XrTime time);
 
 /* vulkan / compositor */
 XrResult vk_session_init(ps5xr_session *s, const XrGraphicsBindingVulkanKHR *binding);
+int32_t vk_memory_type(ps5xr_session *s, uint32_t bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags prefer);
 void vk_session_destroy(ps5xr_session *s);
 XrResult vk_output_start(ps5xr_session *s);
 /* xr_tv.c: the output on the TV for capture encoders (psvr2_info.tv_output) */

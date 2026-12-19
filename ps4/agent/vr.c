@@ -3,6 +3,7 @@
  * front of it, facing it), the way AstroQuest seats its headset. The controller, which nothing
  * locates, is held in front of the player and turned by its own motion sensors.
  * SPDX-License-Identifier: GPL-3.0-or-later */
+#include "comfort.h"
 #include "vr2.h"
 
 void vr_submit_frame(const struct vr_frame *src) {
@@ -84,6 +85,14 @@ static struct {
   u64 changed;
   float turn[4];    /* how far the view was turned (TurnView) since the reset */
   volatile u32 gen; /* bumps on every change */
+  volatile u32 seq; /* odd while pos, yaw and yaw_inv are written */
+  /* the player's own turning (comfort.c): pos and yaw without what "look further" turns on top of them, that in
+   * degrees, and where straight ahead was at the reset */
+  float own_pos[3], own_yaw[4], neck, ahead;
+  /* metres the game sees the head higher (height): 0 until the game took its reset, which counts from the head */
+  volatile float lift;
+  u64 lift_from, lift_t;
+  float high; /* `lift` without what crouching takes off it */
 } g_seat = {.turn = {0.0f, 0.0f, 0.0f, 1.0f}};
 static const float k_origin[3] = {0.0f, 0.0f, 1.5f};
 
@@ -100,6 +109,9 @@ static struct {
  * draws the controller's outline away from the controller. It goes out once the game has read
  * the head in the new seat. */
 static volatile u32 g_reset_owed, g_reset_after, g_hmd_reads;
+static void seat_lift_again(u32 us) {
+  g_seat.lift = g_seat.high = 0, g_seat.lift_from = now_us() + us;
+}
 /* The event waits until the seat has held still this long: the tracker settles in the first seconds
  * (Rick and Morty #128: re-seats at 0.06 m before the tracker had a height, after jumps of 0.06 and
  * 0.55 m, and at its own ResetLocalCoordinate, four in 3 s) and Owlchemy's games take the player's
@@ -109,7 +121,12 @@ static volatile u32 g_reset_owed, g_reset_after, g_hmd_reads;
 int vr_reset_event(int take) {
   if (!g_reset_owed || (s32)(g_hmd_reads - g_reset_after) < 0 || now_us() - g_seat.changed < RESET_SETTLE_US)
     return 0;
-  return take ? __atomic_exchange_n(&g_reset_owed, 0, __ATOMIC_ACQ_REL) : 1;
+  if (!take)
+    return 1;
+  u32 had = __atomic_exchange_n(&g_reset_owed, 0, __ATOMIC_ACQ_REL);
+  if (had)
+    seat_lift_again(500000);
+  return had;
 }
 
 /* ---- the controller ---- */
@@ -130,6 +147,27 @@ static struct {
  * Position), counted from its origin, which a recentre puts at the head. */
 static const float k_pad_offset[3] = {0.0f, -0.17f, -0.50f};
 
+/* The seat as one piece: written by the thread that reads the head, read by any. */
+static void seat_put(const float pos[3], const float yaw[4]) {
+  __atomic_fetch_add(&g_seat.seq, 1, __ATOMIC_ACQ_REL);
+  memcpy(g_seat.pos, pos, 12);
+  memcpy(g_seat.yaw, yaw, 16);
+  qconj(yaw, g_seat.yaw_inv);
+  __atomic_fetch_add(&g_seat.seq, 1, __ATOMIC_ACQ_REL);
+}
+static void seat_get(float pos[3], float yaw[4], float inv[4]) {
+  for (int i = 0; i < 64; i++) {
+    u32 a = __atomic_load_n(&g_seat.seq, __ATOMIC_ACQUIRE);
+    memcpy(pos, g_seat.pos, 12);
+    memcpy(yaw, g_seat.yaw, 16);
+    memcpy(inv, g_seat.yaw_inv, 16);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if (!(a & 1) && a == g_seat.seq)
+      return;
+    __builtin_ia32_pause();
+  }
+}
+
 static void seat_reset(const float p[3], const float q[4]) {
   float yaw[4], inv[4];
   yaw_of(q, yaw, inv);
@@ -148,9 +186,11 @@ static void seat_reset(const float p[3], const float q[4]) {
     memcpy(g_seat.prev_pos, p, 12);
     memcpy(g_seat.prev_yaw, yaw, 16);
   }
-  memcpy(g_seat.yaw, yaw, 16);
-  memcpy(g_seat.yaw_inv, inv, 16);
-  memcpy(g_seat.pos, p, 12);
+  seat_put(p, yaw);
+  memcpy(g_seat.own_pos, p, 12);
+  memcpy(g_seat.own_yaw, yaw, 16);
+  g_seat.neck = 0, g_seat.ahead = cmf_yaw(q);
+  seat_lift_again(10000000); /* a game that never takes its reset: after a while all the same */
   g_seat.turn[0] = g_seat.turn[1] = g_seat.turn[2] = 0.0f, g_seat.turn[3] = 1.0f;
   g_seat.changed = now_us();
   g_seat.had = 1;
@@ -170,16 +210,65 @@ static void to_game(const float seat_pos[3], const float seat_inv[4], const floa
   qrot(seat_inv, d, r);
   for (int i = 0; i < 3; i++)
     out->pos[i] = r[i] + k_origin[i];
+  out->pos[1] += g_seat.lift;
   qmul(seat_inv, q, out->rot);
 }
 
-static void from_game(const float seat_pos[3], const float seat_yaw[4], const struct pose *g,
+static void from_game(const float seat_pos[3], const float seat_yaw[4], float lift, const struct pose *g,
                       float p[3], float q[4]) {
-  float d[3] = {g->pos[0] - k_origin[0], g->pos[1] - k_origin[1], g->pos[2] - k_origin[2]}, r[3];
+  float d[3] = {g->pos[0] - k_origin[0], g->pos[1] - k_origin[1] - lift, g->pos[2] - k_origin[2]}, r[3];
   qrot(seat_yaw, d, r);
   for (int i = 0; i < 3; i++)
     p[i] = r[i] + seat_pos[i];
   qmul(seat_yaw, g->rot, q);
+}
+
+/* The head poses the game was given lately, each with the seat it was counted from. Looked at while the player turns
+ * or crouches (comfort.c): a smooth turn moves the seat with every read, and the game hands back a pose of a frame or three ago. */
+#define GIVEN 64
+static struct {
+  struct { float pos[3], rot[4], seat[3], yaw[4], lift; volatile u64 t; } e[GIVEN];
+  volatile u32 n;
+  volatile u64 until; /* looked at until then: a moment past the last turn */
+} g_given;
+
+static void given_note(const struct pose *g) {
+  u64 now = now_us();
+  u32 i = __atomic_fetch_add(&g_given.n, 1, __ATOMIC_ACQ_REL) % GIVEN;
+  __atomic_store_n(&g_given.e[i].t, 0, __ATOMIC_RELEASE);
+  memcpy(g_given.e[i].pos, g->pos, 12);
+  memcpy(g_given.e[i].rot, g->rot, 16);
+  memcpy(g_given.e[i].seat, g_seat.pos, 12);
+  memcpy(g_given.e[i].yaw, g_seat.yaw, 16);
+  g_given.e[i].lift = g_seat.lift;
+  __atomic_store_n(&g_given.e[i].t, now, __ATOMIC_RELEASE);
+}
+
+/* 1 = the seat of the pose nearest to g the game was given lately (its own prediction or an eye's pose may be a little
+ * off the one it read). */
+static int given_by(const struct pose *g, float seat[3], float yaw[4], float *lift) {
+  u64 now = now_us();
+  if (now >= g_given.until)
+    return 0;
+  float best = 0.0046f; /* 6 cm, or 4 degrees */
+  int at = -1;
+  for (int i = 0; i < GIVEN; i++) {
+    u64 t = __atomic_load_n(&g_given.e[i].t, __ATOMIC_ACQUIRE);
+    if (!t || now - t > 250000)
+      continue;
+    const float *p = g_given.e[i].pos, *r = g_given.e[i].rot;
+    float dx = p[0] - g->pos[0], dy = p[1] - g->pos[1], dz = p[2] - g->pos[2];
+    float dot = r[0] * g->rot[0] + r[1] * g->rot[1] + r[2] * g->rot[2] + r[3] * g->rot[3];
+    float off = dx * dx + dy * dy + dz * dz + 3.7f * (1.0f - dot * dot);
+    if (off < best)
+      best = off, at = i;
+  }
+  if (at < 0)
+    return 0;
+  memcpy(seat, g_given.e[at].seat, 12);
+  memcpy(yaw, g_given.e[at].yaw, 16);
+  *lift = g_given.e[at].lift;
+  return 1;
 }
 
 /* A render pose back to VrTracker2 space, for Hmd2. A pose the game drew a frame from just
@@ -192,11 +281,17 @@ void vr_game_to_tracker(const struct pose *g, float p[3], float q[4]) {
     memcpy(q, g->rot, 16);
     return;
   }
-  from_game(g_seat.pos, g_seat.yaw, g, p, q);
+  float seat[3], yaw[4], inv[4], lift = g_seat.lift;
+  if (given_by(g, seat, yaw, &lift)) { /* the player is turning: the seat it was counted from, whichever that was */
+    from_game(seat, yaw, lift, g, p, q);
+    return;
+  }
+  seat_get(seat, yaw, inv);
+  from_game(seat, yaw, lift, g, p, q);
   if (!g_head.valid || now_us() - g_seat.changed >= 250000)
     return;
   float pp[3], pq[4];
-  from_game(g_seat.prev_pos, g_seat.prev_yaw, g, pp, pq);
+  from_game(g_seat.prev_pos, g_seat.prev_yaw, lift, g, pp, pq);
   const float *h = g_head.rot;
   float a = q[0] * h[0] + q[1] * h[1] + q[2] * h[2] + q[3] * h[3];
   float b = pq[0] * h[0] + pq[1] * h[1] + pq[2] * h[2] + pq[3] * h[3];
@@ -222,11 +317,11 @@ static void turn_view(int right) {
   qrot(seat_turn, d, r);
   memcpy(g_seat.prev_pos, g_seat.pos, 12);
   memcpy(g_seat.prev_yaw, g_seat.yaw, 16);
-  for (int i = 0; i < 3; i++)
-    g_seat.pos[i] = at[i] - r[i];
-  qmul(seat_turn, g_seat.yaw, g_seat.yaw);
-  qnorm(g_seat.yaw);
-  qconj(g_seat.yaw, g_seat.yaw_inv);
+  float pos[3] = {at[0] - r[0], at[1] - r[1], at[2] - r[2]}, yaw[4];
+  qmul(seat_turn, g_seat.yaw, yaw);
+  qnorm(yaw);
+  seat_put(pos, yaw);
+  cmf_turn_about(g_seat.own_pos, g_seat.own_yaw, at, right ? -30.0f : 30.0f);
   g_seat.changed = now_us();
   qmul(turn, g_seat.turn, g_seat.turn); /* the view's turn since the reset */
   qnorm(g_seat.turn);
@@ -236,6 +331,70 @@ static void turn_view(int right) {
   qnorm(g_pad.align);
   g_pad.shown_ok = 0;
   LOG("vr: view turned a step to the %s", right ? "right" : "left");
+}
+
+/* ---- the player's own turning (comfort.c: steps, smooth, round, looking further) ----
+ * With each read of the head, before the game gets it: the seat turns about the head as in turn_view, a step or the
+ * little way since the last read. `kept` is where the hands last had the controller (g_kept.at). */
+static void seat_comfort(const float p[3], const float q[4], u64 now, float kept[3]) {
+  static volatile u32 busy;
+  if (__atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE))
+    return; /* another thread reads the head this moment */
+  float deg = comfort_turn(now);
+  float neck = comfort_neck(cmf_wrap(cmf_yaw(q) - g_seat.ahead)), more = neck - g_seat.neck;
+  if (deg != 0 || more > 0.005f || more < -0.005f) {
+    g_given.until = now + 300000;
+    int step = deg > 4.0f || deg < -4.0f;
+    if (step) {
+      memcpy(g_seat.prev_pos, g_seat.pos, 12);
+      memcpy(g_seat.prev_yaw, g_seat.yaw, 16);
+      LOG("vr: turned %f degrees to the %s (comfort)", deg < 0 ? -deg : deg, deg > 0 ? "left" : "right");
+    }
+    if (deg != 0)
+      cmf_turn_about(g_seat.own_pos, g_seat.own_yaw, p, deg);
+    float pos[3], yaw[4];
+    memcpy(pos, g_seat.own_pos, 12);
+    memcpy(yaw, g_seat.own_yaw, 16);
+    if (neck != 0)
+      cmf_turn_about(pos, yaw, p, neck);
+    seat_put(pos, yaw);
+    g_seat.neck = neck;
+    /* the controller is in the player's hands and turns with them, about the head */
+    float s, c, hs, hc;
+    cmf_sincos(deg + more, &s, &c);
+    cmf_sincos((deg + more) * 0.5f, &hs, &hc);
+    float turn[4] = {0, hs, 0, hc}, head[3];
+    qmul(turn, g_seat.turn, g_seat.turn);
+    qnorm(g_seat.turn);
+    qmul(turn, g_pad.align, g_pad.align);
+    qnorm(g_pad.align);
+    struct pose at;
+    to_game(pos, g_seat.yaw_inv, p, q, &at);
+    memcpy(head, at.pos, 12);
+    float *places[2] = {g_pad.shown, kept};
+    for (int i = 0; i < 2; i++) {
+      float x = places[i][0] - head[0], z = places[i][2] - head[2];
+      places[i][0] = head[0] + x * c + z * s, places[i][2] = head[2] - x * s + z * c;
+    }
+    if (step) {
+      g_seat.changed = now;
+      __atomic_fetch_add(&g_seat.gen, 1, __ATOMIC_RELEASE);
+      g_pad.shown_ok = 0;
+    }
+  }
+  /* the height the player picked, eased: half a metre a second; crouching with a button takes off from it */
+  float want = setting(VRSET_HEIGHT) * 0.01f, dt = (float)(now - g_seat.lift_t) * 1e-6f;
+  if (now < g_seat.lift_from)
+    want = 0;
+  if (want != g_seat.high) {
+    float by = 0.5f * (dt > 0.1f || dt < 0 ? 0.1f : dt), d = want - g_seat.high;
+    g_seat.high = d > by ? g_seat.high + by : d < -by ? g_seat.high - by : want;
+  }
+  g_seat.lift_t = now;
+  float lift = g_seat.high - comfort_low(now < g_seat.lift_from, now);
+  if (lift != g_seat.lift)
+    g_seat.lift = lift, g_given.until = now + 300000;
+  __atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
 }
 
 /* ---- the controller in the player's hands (PS VR2 hand tracking, hand.c) ----
@@ -567,6 +726,8 @@ void vr_get_pose(int hmd, u64 prediction_time, struct tracked *out) {
                k_origin[2] + k_pad_offset[2]);
     return;
   }
+  if (prediction_time)
+    prediction_time += vr2_made_delay(); /* a made picture goes first: the head as the frame itself is shown */
   float p[3], q[4];
   if (vr2_head_pose(prediction_time, p, q)) {
     /* The tracker starts in a provisional frame (IMU only) and moves to its map frame when it
@@ -593,7 +754,9 @@ void vr_get_pose(int hmd, u64 prediction_time, struct tracked *out) {
     for (s32 steps = __atomic_exchange_n(&g_turn_req, 0, __ATOMIC_RELAXED); steps;
          steps += steps > 0 ? -1 : 1)
       turn_view(steps > 0);
+    seat_comfort(p, q, now, g_kept.at);
     to_game(g_seat.pos, g_seat.yaw_inv, p, q, &out->pose);
+    given_note(&out->pose);
     head_velocity(&out->pose, prediction_time ? prediction_time : now, out->vel, out->ang_vel);
     memcpy(g_head.game_rot, out->pose.rot, 16);
     g_head.game_valid = 1;
@@ -633,7 +796,9 @@ void vr_tracker_to_game(const float pos[3], const float rot[4], struct pose *out
     memcpy(out->rot, rot, 16);
     return;
   }
-  to_game(g_seat.pos, g_seat.yaw_inv, pos, rot, out);
+  float seat[3], yaw[4], inv[4];
+  seat_get(seat, yaw, inv);
+  to_game(seat, inv, pos, rot, out);
 }
 
 /* v in world (game) space -> the frame of a body turned by q */

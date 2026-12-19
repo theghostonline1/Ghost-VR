@@ -37,18 +37,17 @@ export function withHandOffset(text, offset) {
   return envWith(envWith(rest, `${AIM}${BASE_PITCH + offset}`, true), `${GRIP}${BASE_PITCH + offset}`, true);
 }
 
-/** The next angle after the tile's current one, written for its next start. Returns the new offset. */
-export function nextHandOffset(title) {
+/** The angle `by` steps along from the tile's current one (-1: back), written for its next start. Returns the new offset. */
+export function nextHandOffset(title, by = 1) {
   const path = entryOf(title);
   const text = textOf(path);
   if (!text) throw new Error('This game’s tile has no start file yet. Press Reinstall VR first.');
   const now = handOffsetIn(text);
-  const next = HAND_OFFSETS[(HAND_OFFSETS.indexOf(now) + 1) % HAND_OFFSETS.length];
+  const next = HAND_OFFSETS[(HAND_OFFSETS.indexOf(now) + by + HAND_OFFSETS.length) % HAND_OFFSETS.length];
   FileSystem.writeFile(path, withHandOffset(text, next), {sync: true});
   note(`hand angle: ${title} ${next === null ? 'as Ghost VR has it' : `${next} degrees`}`);
   return next;
 }
 
 /** The game page's words for an offset. */
-export const handOffsetLabel = offset => (offset === null ? 'Hand angle: as it is'
-  : `Hand angle: ${Math.abs(offset)}° ${offset > 0 ? 'up' : 'down'}`);
+export const handOffsetWords = offset => (offset === null ? 'as it is' : `${Math.abs(offset)}° ${offset > 0 ? 'up' : 'down'}`);

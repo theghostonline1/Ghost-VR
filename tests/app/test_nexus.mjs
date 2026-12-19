@@ -470,5 +470,89 @@ const log = read(`${DATA}/app.log`);
 expect('the app’s log has no key, name or download address', !log.includes(KEY) && !/Tester|pagekey|\/cdn\//.test(log));
 expect('every request to Nexus says which app asks', asked.filter(one => one.url.startsWith('http://127.0.0.1') && !one.url.endsWith('/nexus')).every(one => one.headers['Application-Name'] === 'Ghost VR' && one.headers['Application-Version']));
 
+// --- AI upscaling (data/upscaling.js): its files in and out of a game, the shared ones, and the guard ---------------
+const up = await load('data/upscaling.js');
+const ups = await load('data/upscalerstate.js');
+const OURS = 'amd_fidelityfx_upscaler_dx12.dll', SHARED = `${DATA}/upscale`;
+releases['optiscaler/OptiScaler'] = ['v0.9.5', pack('Optiscaler_0.9.5-final.20261116.7z', {'OptiScaler.dll': 'opti', 'OptiScaler.ini': 'theirs', 'fakenvapi.dll': 'nvapi', 'fakenvapi.ini': 'n', [OURS]: 'amd fsr 3', 'amd_fidelityfx_dx12.dll': 'big', 'D3D12_Optiscaler/D3D12Core.dll': 'agility', 'Licenses/OptiScaler.txt': 'GPL', 'setup_windows.bat': 'x'})];
+releases['daniel-h-0/bc250-fsr4-fork'] = ['v4.0.0-rc12', pack('bc250-fsr4-dll-4.0.0-rc12.zip', {[OURS]: 'fsr 4', 'notices/LICENSE.txt': 'MIT'})];
+const ourKit = (mark, body) => { pack('upscale.zip', {[OURS]: body}); put('/app0/data/kit/upscale.zip'); copyFileSync(join(shelf, 'upscale.zip'), at('/app0/data/kit/upscale.zip')); put('/app0/data/kit/upscale.txt', `${mark}\n`); };
+ourKit('one', 'ours 1');
+const PAL = 'Pal/Binaries/Win64';
+const PALWORLD = game('steam:1623730', '/mnt/ext1/pal', `${PAL}/Palworld-Win64-Shipping.exe`, {'Pal/Content/Paks/a.pak': 'p', 'Engine/Plugins/Runtime/Nvidia/DLSS/Binaries/ThirdParty/Win64/nvngx_dlss.dll': 'd', [`${PAL}/uevr/UEVRBackend.dll`]: 'u', [`${PAL}/uevr-profile/user_script.txt`]: 'theirs 1\n'}, {method: 'uevr', ours: [`${PAL}/uevr`, `${PAL}/uevr-profile`]});
+const SIM = game('steam:1250410', '/mnt/ext1/sim', 'FlightSimulator.exe', {'dxgi.dll': 'the player’s own', 'libxess.dll': 'x', 'amd_fidelityfx_upscaler_dx12.dll': 'the game’s'}, {method: 'openxr'});
+const SABER = game('steam:620980', '/mnt/ext1/saber', 'Beat Saber.exe', {'Beat Saber_Data/a.dat': 'a'}, {method: 'openxr'});
+const PAV = game('steam:555160', '/mnt/ext1/pavlov', 'Pavlov/Binaries/Win64/Pavlov-Win64-Shipping.exe', {'nvngx_dlss.dll': 'd'});
+refreshInstalled();
+for (const one of [PALWORLD, SIM, SABER, PAV]) before.set(one, {tree: tree(one.dir), user: tree(one.user), ini: entry(one)});
+const at1 = one => installInfo(g(one));
+const upIn = one => over(queue.enqueue(g(one), 'upscaler')), upOut = one => over(queue.enqueue(g(one), 'upscaler-remove'));
+const script = () => read(`${PALWORLD.dir}/${PAL}/uevr-profile/user_script.txt`);
+
+expect('nothing is known of a game before it’s looked at', ups.upscalingOf(PALWORLD.title).has === null);
+expect('a game’s own upscalers are found in its folder', same((await up.knowUpscalers(at1(PALWORLD))).has, ['DLSS']) && same((await up.knowUpscalers(at1(SIM))).has, ['FSR', 'XeSS']) && same((await up.knowUpscalers(at1(SABER))).has, []));
+put(`${SABER.dir}/nvngx_dlss.dll`, 'd');
+expect('once is enough', same((await up.knowUpscalers(at1(SABER))).has, []));
+up.forgetUpscalers(SABER.title);
+expect('until the game’s files change', same((await up.knowUpscalers(at1(SABER))).has, ['DLSS']));
+unlinkSync(at(`${SABER.dir}/nvngx_dlss.dll`)); up.forgetUpscalers(SABER.title);
+job = await upIn(SABER);
+expect('a game without one says so and gets nothing', job.state === 'failed' && /no DLSS, FSR or XeSS/.test(job.error) && !there(SHARED), job.error);
+job = await upIn(PAV);
+expect('nor does one with Easy Anti-Cheat', job.state === 'failed' && /anti-cheat/.test(job.error) && !there(SHARED), job.error);
+github = false;
+job = await upIn(PALWORLD);
+expect('a download that fails leaves the game alone', job.state === 'failed' && !ups.upscalingOf(PALWORLD.title).on, job.error); asItWas('a failed download', PALWORLD);
+github = true;
+expect('the first one has something to download', !up.upscalersHere());
+job = await upIn(PALWORLD);
+expect('it goes in beside the game’s program', job.state === 'done' && read(`${PALWORLD.dir}/${PAL}/dxgi.dll`) === 'opti' && read(`${PALWORLD.dir}/${PAL}/fakenvapi.dll`) === 'nvapi', [job.error, Object.keys(tree(PALWORLD.dir))]);
+expect('with our settings, not its own', read(`${PALWORLD.dir}/${PAL}/OptiScaler.ini`) === up.optiIni() && /^FfxDx12SRPath=Z:\\data\\ghostvr\\upscale\r$/m.test(up.optiIni()));
+expect('and nothing of the package that isn’t needed', !Object.keys(tree(PALWORLD.dir)).some(path => /D3D12|setup_|Licenses|stage|amd_fid/.test(path)) && !there(`${SHARED}/.part`) && !there(`${SHARED}/.ours`));
+expect('every upscaler is in the shared folder under its own name', read(`${SHARED}/${OURS}`) === 'ours 1' && read(`${SHARED}/fsr3/gvr_fsr3.dll`) === 'amd fsr 3' && read(`${SHARED}/fsr4/gvr_fsr4.dll`) === 'fsr 4' && there(`${SHARED}/licenses/OptiScaler.txt`) && there(`${SHARED}/licenses/fsr4-LICENSE.txt`), Object.keys(tree(SHARED)));
+expect('the tile loads it', /^overrides = .*dxgi=n,b/m.test(entry(PALWORLD)), entry(PALWORLD));
+expect('a UEVR game’s DLSS goes on by itself, two thirds of each side', /^r\.NGX\.DLSS\.Enable 1$/m.test(script()) && /^r\.ScreenPercentage 67$/m.test(script()) && !/ScreenPercentage 100/.test(script()) && /theirs 1/.test(script()), script());
+expect('it isn’t among the Nexus mods', !mods.nexusModsIn(g(PALWORLD)).length);
+const gets = asked.length;
+job = await upIn(SIM);
+expect('the next game downloads nothing', job.state === 'done' && asked.length === gets && up.upscalersHere(), [job.error, asked.slice(gets).map(one => one.url)]);
+expect('and the player’s own file in its place is left alone', read(`${SIM.dir}/dxgi.dll`) === 'the player’s own' && read(`${SIM.dir}/winmm.dll`) === 'opti' && read(`${SIM.dir}/${OURS}`) === 'the game’s' && /winmm=n,b/.test(entry(SIM)), entry(SIM));
+job = await upIn(SIM);
+expect('twice is as good as once', job.state === 'done' && read(`${SIM.dir}/winmm.dll`) === 'opti' && !there(`${SIM.dir}/version.dll`), Object.keys(tree(SIM.dir)));
+
+// the game gets an update with it in
+mods.holdMods(SIM.dir, SIM.title);
+mods.releaseMods(SIM.dir, SIM.title);
+expect('an update of the game leaves it in', read(`${SIM.dir}/winmm.dll`) === 'opti' && read(`${SIM.dir}/dxgi.dll`) === 'the player’s own');
+
+// the guard: the first run with it in
+const both = [PALWORLD, SIM].map(one => ({game: g(one), title: one.title}));
+const runs = {};
+await up.refreshUpscaling(both, title => runs[title] || null);
+expect('with no run yet it stays', ups.upscalingOf(PALWORLD.title).on && ups.upscalingOf(SIM.title).on);
+runs[PALWORLD.title] = {mark: '100', end: 'clean'}; runs[SIM.title] = {mark: '200', end: 'unhandled'};
+await up.refreshUpscaling(both, title => runs[title]);
+expect('a run that went well settles it', ups.upscalingOf(PALWORLD.title).on && ups.upscalingOf(PALWORLD.title).trial === '');
+expect('one that crashed takes it out and says so', !ups.upscalingOf(SIM.title).on && ups.upscalingOf(SIM.title).left && ups.upscalingWords(ups.upscalingOf(SIM.title)) === 'off after a crash'); asItWas('after a crash', SIM);
+runs[PALWORLD.title] = {mark: '300', end: 'unhandled'};
+await up.refreshUpscaling(both, title => runs[title]);
+expect('a later crash of a settled game isn’t its fault', ups.upscalingOf(PALWORLD.title).on);
+
+// what's shared comes up to date by itself
+ourKit('two', 'ours 2');
+await up.refreshUpscaling(both, () => null);
+expect('an app update brings our DLL', read(`${SHARED}/${OURS}`) === 'ours 2');
+expect('no DLSS files: none shared', !up.hasDlssFiles() && !there(`${SHARED}/dlss`));
+put(`${up.DLSS_FOLDER}/HelixSR/amd_fidelityfx_dx12.dll`, 'helix'); put(`${up.DLSS_FOLDER}/HelixSR/nvngx_dlss.bin`, 'theirs');
+await up.refreshUpscaling(both, () => null);
+expect('the player’s DLSS files are taken as they are', up.hasDlssFiles() && read(`${SHARED}/dlss/gvr_dlss.dll`) === 'helix' && read(`${SHARED}/dlss/nvngx_dlss.bin`) === 'theirs' && read(`${up.DLSS_FOLDER}/HelixSR/amd_fidelityfx_dx12.dll`) === 'helix');
+rmSync(at(up.DLSS_FOLDER), {recursive: true});
+await up.refreshUpscaling(both, () => null);
+expect('and go when the player takes them away', !there(`${SHARED}/dlss`));
+
+job = await upOut(PALWORLD);
+expect('out again', job.state === 'done' && !ups.upscalingOf(PALWORLD.title).on && /ScreenPercentage 100/.test(script()) && !/NGX/.test(script()), [job.error, script()]);
+put(`${PALWORLD.dir}/${PAL}/uevr-profile/user_script.txt`, 'theirs 1\n'); asItWas('AI upscaling out', PALWORLD);
+
 console.log(failed ? `${failed} failed, ${passed} passed` : `ok  nexus mods: ${passed} passed`);
 process.exit(failed ? 1 : 0);

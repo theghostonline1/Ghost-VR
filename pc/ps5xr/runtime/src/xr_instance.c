@@ -3,6 +3,8 @@
  * time and the function table.
  */
 #include "xr_internal.h"
+#include "xr_frames.h"
+#include "xr_set.h"
 #include "ps5xr_host.h"
 
 #include <openxr/openxr_reflection.h>
@@ -164,6 +166,7 @@ int host_release_display(void)
 
 void ps5xr_host_shutdown(void)
 {
+    frames_halt();
     psvr2_shutdown();
 }
 
@@ -439,14 +442,23 @@ static const XrExtensionProperties kExtensions[] = {
      XR_META_performance_metrics_SPEC_VERSION},
     /* ours: action sets attach again on a running session (xr_input.c) */
     {XR_TYPE_EXTENSION_PROPERTIES, NULL, XR_PS5XR_REATTACH_ACTION_SETS_EXTENSION_NAME, 1},
+    /* quad views (quads.h), last: on offer only when the player asked for them (extension_count). Varjo's names are the
+     * ones games look for; OpenXR 1.1 has the same view configuration without an extension. */
+    {XR_TYPE_EXTENSION_PROPERTIES, NULL, XR_VARJO_QUAD_VIEWS_EXTENSION_NAME, XR_VARJO_quad_views_SPEC_VERSION},
+    {XR_TYPE_EXTENSION_PROPERTIES, NULL, XR_VARJO_FOVEATED_RENDERING_EXTENSION_NAME, XR_VARJO_foveated_rendering_SPEC_VERSION},
 };
+static uint32_t extension_count(void)
+{
+    const uint32_t n = sizeof kExtensions / sizeof *kExtensions;
+    return set_early(VRSET_QUADS) != 0.0f ? n : n - 2;
+}
 
 static XrResult XRAPI_CALL x_EnumerateInstanceExtensionProperties(const char *layer, uint32_t cap,
                                                                   uint32_t *count, XrExtensionProperties *props)
 {
     if (layer)
         return XR_ERROR_API_LAYER_NOT_PRESENT;
-    const uint32_t n = sizeof kExtensions / sizeof *kExtensions;
+    const uint32_t n = extension_count();
     *count = n;
     if (!cap)
         return XR_SUCCESS;
@@ -485,7 +497,7 @@ static XrResult XRAPI_CALL x_CreateInstance(const XrInstanceCreateInfo *info, Xr
     for (uint32_t i = 0; i < info->enabledExtensionCount; i++) {
         const char *e = info->enabledExtensionNames[i];
         bool known = false;
-        for (size_t k = 0; k < sizeof kExtensions / sizeof *kExtensions; k++)
+        for (size_t k = 0; k < extension_count(); k++)
             known |= !strcmp(e, kExtensions[k].extensionName);
         if (!known) {
             XRLOG("xrCreateInstance: extension %s not supported", e);
@@ -501,6 +513,15 @@ static XrResult XRAPI_CALL x_CreateInstance(const XrInstanceCreateInfo *info, Xr
         if (!strcmp(e, XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME)) inst->ext.eye_gaze = true;
         if (!strcmp(e, XR_EXT_HAND_TRACKING_EXTENSION_NAME)) inst->ext.hand_tracking = true;
         if (!strcmp(e, XR_PS5XR_REATTACH_ACTION_SETS_EXTENSION_NAME)) inst->ext.reattach_sets = true;
+        if (!strcmp(e, XR_VARJO_QUAD_VIEWS_EXTENSION_NAME)) inst->ext.quad_views = true;
+        if (!strcmp(e, XR_VARJO_FOVEATED_RENDERING_EXTENSION_NAME)) inst->ext.quad_gaze = true;
+    }
+    if (inst->ext.quad_views || XR_VERSION_MINOR(info->applicationInfo.apiVersion) >= 1) {
+        inst->quads = (int)set_early(VRSET_QUADS);
+        inst->quad_detail = (int)set_early(VRSET_QUADDETAIL);
+        if (inst->quads)
+            XRLOG("quad views: on offer (%s, detail %d)", inst->quads == QUADS_EYES ? "where the player looks" : "the middle",
+                  inst->quad_detail);
     }
     /* Core in OpenXR 1.1: an app can use LOCAL_FLOOR without enabling the extension (Unity does) */
     if (XR_VERSION_MINOR(info->applicationInfo.apiVersion) >= 1)
@@ -533,9 +554,12 @@ static XrResult XRAPI_CALL x_DestroyInstance(XrInstance instance)
     free(inst);
     render_probe_stop();
     debug_stop();
+    set_stop();
     XRLOG("instance destroyed");
-    if (host.shutdown_on_destroy)
+    if (host.shutdown_on_destroy) {
+        frames_halt();
         psvr2_shutdown();
+    }
     return XR_SUCCESS;
 }
 
@@ -618,11 +642,23 @@ static XrResult XRAPI_CALL x_GetSystemProperties(XrInstance instance, XrSystemId
             ((XrSystemHandTrackingPropertiesEXT *)n)->supportsHandTracking =
                 (inst_get(instance)->ext.hand_tracking && psvr2_hands_supported()) ? XR_TRUE : XR_FALSE;
             break;
+        case XR_TYPE_SYSTEM_FOVEATED_RENDERING_PROPERTIES_VARJO:
+            ((XrSystemFoveatedRenderingPropertiesVARJO *)n)->supportsFoveatedRendering =
+                inst_get(instance)->quads == QUADS_EYES ? XR_TRUE : XR_FALSE;
+            break;
         default:
             break;
         }
     }
     return XR_SUCCESS;
+}
+
+/* How many views a configuration has here: 2, 4 for quad views when they are on offer, 0 = not supported. */
+static uint32_t views_of(const ps5xr_instance *inst, XrViewConfigurationType vct)
+{
+    return vct == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO ? 2
+           : vct == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_QUAD_VARJO && inst->quads ? 4
+                                                                                 : 0;
 }
 
 static XrResult XRAPI_CALL x_EnumerateEnvironmentBlendModes(XrInstance instance, XrSystemId id,
@@ -633,7 +669,7 @@ static XrResult XRAPI_CALL x_EnumerateEnvironmentBlendModes(XrInstance instance,
         return XR_ERROR_HANDLE_INVALID;
     if (id != PS5XR_SYSTEM_ID)
         return XR_ERROR_SYSTEM_INVALID;
-    if (vct != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO)
+    if (!views_of(inst_get(instance), vct))
         return XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED;
     *count = 1;
     if (!cap)
@@ -649,10 +685,14 @@ static XrResult XRAPI_CALL x_EnumerateViewConfigurations(XrInstance instance, Xr
         return XR_ERROR_HANDLE_INVALID;
     if (id != PS5XR_SYSTEM_ID)
         return XR_ERROR_SYSTEM_INVALID;
-    *count = 1;
+    const uint32_t n = inst_get(instance)->quads ? 2 : 1;
+    *count = n;
     if (!cap)
         return XR_SUCCESS;
-    types[0] = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    if (cap < n)
+        return XR_ERROR_SIZE_INSUFFICIENT;
+    types[0] = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_QUAD_VARJO; /* the one to prefer first */
+    types[n - 1] = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
     return XR_SUCCESS;
 }
 
@@ -664,7 +704,7 @@ static XrResult XRAPI_CALL x_GetViewConfigurationProperties(XrInstance instance,
         return XR_ERROR_HANDLE_INVALID;
     if (id != PS5XR_SYSTEM_ID)
         return XR_ERROR_SYSTEM_INVALID;
-    if (vct != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO)
+    if (!views_of(inst_get(instance), vct))
         return XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED;
     props->viewConfigurationType = vct;
     props->fovMutable = XR_FALSE;
@@ -1005,6 +1045,7 @@ static void probe_write(const char *app, const probe_rec *r)
  * Quest 3 asks 2476x2594 through WiVRn). MADiSON 472 rendered at the Quest 3's size with nothing learning (the
  * learner and its memory watch only ran for PS VR2) and ran the console's direct memory out. */
 static uint32_t asked_w, asked_h;
+static bool asked_quads; /* a game that draws quad views: what it renders that way is learned apart too */
 
 static void probe_size(float f, uint32_t *w, uint32_t *h)
 {
@@ -1021,13 +1062,12 @@ static void probe_size(float f, uint32_t *w, uint32_t *h)
 
 void render_size(const char *app, uint32_t *w, uint32_t *h) { render_size_asked(app, 0, 0, w, h); }
 
-/* The game's record: its name, with "@stream" while a streamed headset asks its own size. */
+/* The game's record: its name, with "@stream" while a streamed headset asks its own size, "@quads" with quad views. */
 static void probe_key(const char *game, char *key, size_t n)
 {
-    if (asked_w && asked_h)
-        snprintf(key, n, "%.*s@stream", (int)(n > 8 ? n - 8 : 0), game);
-    else
-        snprintf(key, n, "%s", game);
+    const bool stream = asked_w && asked_h;
+    const size_t room = 1 + (stream ? 7 : 0) + (asked_quads ? 6 : 0);
+    snprintf(key, n, "%.*s%s%s", (int)(n > room ? n - room : 0), game, stream ? "@stream" : "", asked_quads ? "@quads" : "");
 }
 
 /* Decided once per launch (apps ask more than once). A streamed headset's asked size (ask_w x ask_h, 0 for PS VR2) is
@@ -1046,6 +1086,13 @@ void render_size_asked(const char *game, uint32_t ask_w, uint32_t ask_h, uint32_
         *h = probe.h;
         pthread_mutex_unlock(&probe.lock);
         return;
+    }
+    if (probe.decided && probe.open) { /* decided under another name first (ordinary views, then quads): not a launch of it */
+        probe_rec o = {0.0f, 2.0f, 0.0f, 0, 0};
+        if (probe_read(probe.app, &o) && o.pending > 0) {
+            o.pending--;
+            probe_write(probe.app, &o);
+        }
     }
     const float target = cfg_float("render_target", 1.7f);
     const float base = target > 1.0f ? 1.0f / target : 1.0f; /* 2000x2040 */
@@ -1409,20 +1456,26 @@ static XrResult XRAPI_CALL x_EnumerateViewConfigurationViews(XrInstance instance
         return XR_ERROR_HANDLE_INVALID;
     if (id != PS5XR_SYSTEM_ID)
         return XR_ERROR_SYSTEM_INVALID;
-    if (vct != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO)
+    const ps5xr_instance *inst = inst_get(instance);
+    const uint32_t n = views_of(inst, vct);
+    if (!n)
         return XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED;
-    *count = 2;
+    *count = n;
     if (!cap)
         return XR_SUCCESS;
-    if (cap < 2)
+    if (cap < n)
         return XR_ERROR_SIZE_INSUFFICIENT;
     uint32_t w, h;
     psvr2_info hmd;
     psvr2_get_info(&hmd);
-    render_size_asked(inst_get(instance)->app_name, hmd.render_w, hmd.render_h, &w, &h);
-    for (int i = 0; i < 2; i++) {
-        views[i].recommendedImageRectWidth = w;
-        views[i].recommendedImageRectHeight = h;
+    if (n == 4)
+        asked_quads = true;
+    render_size_asked(inst->app_name, hmd.render_w, hmd.render_h, &w, &h);
+    const quads_plan plan = quads_for(inst->quads, inst->quad_detail);
+    for (uint32_t i = 0; i < n; i++) {
+        const float share = n == 2 ? 1.0f : i < 2 ? plan.wide : plan.part;
+        views[i].recommendedImageRectWidth = n == 2 ? w : quads_px(w, share);
+        views[i].recommendedImageRectHeight = n == 2 ? h : quads_px(h, share);
         views[i].maxImageRectWidth = PS5XR_MAX_SWAPCHAIN_SIZE;
         views[i].maxImageRectHeight = PS5XR_MAX_SWAPCHAIN_SIZE;
         views[i].recommendedSwapchainSampleCount = 1;
@@ -1564,6 +1617,7 @@ static fn_entry kFns[] = {
     LOCAL_ENTRY(xrSessionInsertDebugUtilsLabelEXT, x_DebugLabelNoop)
     LOCAL_ENTRY(xrSessionEndDebugUtilsLabelRegionEXT, x_DebugLabelEnd)
     LOCAL_ENTRY(xrSetVulkanLoaderPS5XR, x_SetVulkanLoaderPS5XR)
+    LOCAL_ENTRY(gvrUpscale, sess_upscale)
     XR_SESSION_FNS(SESSION_ENTRY)
 };
 

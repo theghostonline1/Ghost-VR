@@ -45,6 +45,7 @@
 
 #include "pt.h"
 #include "../../core/engine_scan.h"
+#include "../../core/engine_rate.h"
 #include "../../core/unity_learn.h"
 #include "../../core/dmem_learn.h"
 #include "../../core/rumble.h"
@@ -93,7 +94,7 @@ struct a_header {
   uint32_t firmware;
   uint32_t ue4_pct;         /* the agent keeps a UE4 game's r.ScreenPercentage at least here */
   uint64_t ue4_value[4];    /* the statics holding the address of its value (engine_patch) */
-  uint32_t osd, render_pct; /* the resolution debug view (/data/ghostvr/osd), the render scale set (%) */
+  uint32_t unused, render_pct; /* (the resolution view's switch: now g_perf_in), the render scale set (%) */
   uint32_t hands;           /* hand tracking on (OUT_DIR/hands, the app's setting) */
   uint32_t mods;            /* this title's mod files are mounted at /tgovr_mods (mount_mods) */
   uint32_t rumble;          /* the Sense rumble strength chosen: 1 + percent (core/rumble.h), 0 = full */
@@ -102,7 +103,7 @@ struct a_header {
   uint32_t hand_work;       /* libSceVrHand's work memory for this firmware (core/fw hand_work), 0 = 60 MB */
 };
 _Static_assert(offsetof(struct a_header, ue4_value) == 120, "agent header");
-_Static_assert(offsetof(struct a_header, osd) == 152, "agent header");
+_Static_assert(offsetof(struct a_header, unused) == 152, "agent header");
 _Static_assert(offsetof(struct a_header, hands) == 160, "agent header");
 _Static_assert(offsetof(struct a_header, rumble) == 168, "agent header");
 _Static_assert(offsetof(struct a_header, hand_work) == 184, "agent header");
@@ -675,18 +676,13 @@ static long call_in_game4(pid_t pid, uint64_t fn, uint64_t a0, uint64_t a1, uint
 }
 
 /* ---- loading ---- */
-/* The eye pictures' filter for every PS VR game (agent filter.c, from AstroBotVR2 1.1.x by mtp): CAS
- * sharpening and FXAA on the game's eye pictures before they go to the headset, each off unless the
- * game's page in Ghost VR set it (OUT_DIR/titles/<TITLEID>/sharpen.txt 0 to 1, fxaa.txt 0 to 1, 2 its
- * PC quality form). aniso/aniso_back: Astro Bot's anisotropic filtering (astrobot.c). */
+/* Astro Bot's anisotropic filtering (astrobot.c), in the agent's g_filter_cfg. */
 struct a_filter_cfg {
-  float sharp, fxaa;
-  uint32_t aniso, fxaa_q;
+  uint32_t free0[2], aniso, free1;
   uint64_t aniso_back;
 };
 _Static_assert(sizeof(struct a_filter_cfg) == 24, "agent filter settings ABI");
 _Static_assert(offsetof(struct a_filter_cfg, aniso) == 8, "agent filter settings ABI");
-_Static_assert(offsetof(struct a_filter_cfg, fxaa_q) == 12, "agent filter settings ABI");
 _Static_assert(offsetof(struct a_filter_cfg, aniso_back) == 16, "agent filter settings ABI");
 static double title_setting(const char *tid, const char *name) {
   char path[128], line[32] = {0};
@@ -706,8 +702,11 @@ static double title_setting(const char *tid, const char *name) {
 
 #include "astrobot.c" /* Astro Bot 1.00's title module (AstroBotVR2's changes) */
 
-static void filter_settings(const char *tid, uint64_t lo);
+static void vr_settings(uint64_t lo);
 static void move_settings(const char *tid, uint64_t lo);
+static void perf_settings(uint64_t lo);
+static void engine_settings(uint64_t lo);
+static void vr_settings_open(pid_t pid, const char *tid);
 static uint32_t profile_for(const char *tid);
 
 /* what engine_patch found in this game (research/06 5b) */
@@ -717,8 +716,20 @@ static struct {
   uint64_t ue4_value[4];
   uint32_t render_pct; /* the scale set, for the resolution view (0 = the game's own) */
   int unity_raised;    /* the Unity stub went in this run (core/unity_learn.h) */
+  struct engine_in in; /* for the agent (engine.c): the engine's frame rate and settings (core/engine_rate.h) */
 } g_engine;
 static uint64_t g_vr_start_ms; /* mono_ms() when the agent's log said the first VR frame went out (0: not yet) */
+#define VRF_SAY(...) say(__VA_ARGS__)
+#include "../../core/vrset_file.h"
+static vrset_file g_set;       /* this game's VR settings (vr_settings) */
+static uint64_t g_set_ask_at;  /* g_vrset_ask in the game: what the player kept in the headset's menu (agent menu.c) */
+static uint64_t g_set_at;      /* g_vrset in the game; 0 = an agent of another payload's: not touched */
+static vrf_btn g_btn;          /* this game's button map, beside its settings (buttons.txt) */
+static btn_live g_btn_out;
+static uint64_t g_btn_at;      /* g_buttons in the game */
+#include "sensors.h"
+static prf_live g_perf;        /* for the performance view (agent perf.c): the sensors, and the app's switch */
+static uint64_t g_perf_at, g_perf_want_at; /* g_perf_in and g_perf_want in the game; 0 = an agent without it */
 static int g_dmem_marked;      /* the agent's log said the game's blocks fill its range (core/dmem_learn.h) */
 
 static int load_agent(pid_t pid) {
@@ -793,7 +804,6 @@ static int load_agent(pid_t pid) {
   hdr->ue4_pct = g_engine.ue4_n ? g_engine.ue4_pct : 0;
   {
     struct stat st;
-    hdr->osd = stat("/data/ghostvr/osd", &st) == 0;
     hdr->hands = stat(OUT_DIR "/hands", &st) == 0;
     hdr->hand_work = g_fw->hand_work;
     hdr->mods = g_mods_mounted;
@@ -817,8 +827,11 @@ static int load_agent(pid_t pid) {
     hdr->ue4_value[i] = i < g_engine.ue4_n ? g_engine.ue4_value[i] : 0;
   memset(hdr->title_id, 0, sizeof hdr->title_id);
   memcpy(hdr->title_id, g_title, strlen(g_title) < 15 ? strlen(g_title) : 15);
-  filter_settings(g_title, lo);
+  vr_settings_open(pid, g_title);
+  vr_settings(lo);
   move_settings(g_title, lo);
+  perf_settings(lo);
+  engine_settings(lo);
   astro_settings(pid, g_title, lo);
   if (hdr->gcn && g_gcn.magic == GCN_MAGIC) {
     uint32_t *dst = (uint32_t *)G2M(hdr->gcn);
@@ -1667,6 +1680,7 @@ static void restore_av_service(void) {
 }
 
 static void reset_game_state(void) {
+  g_set_at = g_set_ask_at = g_perf_at = g_perf_want_at = 0;
   g_vr_start_ms = 0;
   g_dmem_marked = 0;
   free(g_mirror);
@@ -2039,6 +2053,73 @@ static void move_off_mem_traps(pid_t pid) {
   pt_tid = keep;
 }
 
+/* Which engine a game has, for the app: its page shows the Graphics settings that engine knows (app src/data/graphics.js). */
+static void engine_note(int engine) {
+  const char *now = engine == GX_UNREAL ? "unreal\n" : engine == GX_UNITY ? "unity\n" : "other\n";
+  char path[160], was[16] = {0};
+  snprintf(path, sizeof path, OUT_DIR "/titles/%s", g_title);
+  mkdir(OUT_DIR "/titles", 0777);
+  mkdir(path, 0777);
+  snprintf(path, sizeof path, OUT_DIR "/titles/%s/engine.txt", g_title);
+  FILE *f = fopen(path, "r");
+  if (f) {
+    if (!fgets(was, sizeof was, f))
+      was[0] = 0;
+    fclose(f);
+  }
+  if (strcmp(was, now) != 0 && (f = fopen(path, "w")) != NULL) {
+    fputs(now, f);
+    fclose(f);
+  }
+}
+
+/* ---- the engines' frame rate and settings (core/engine_rate.h) ----
+ * What the agent needs of the game's engine while it runs, and the one thing that has to change before it starts: the
+ * frame sequence of Unreal's PS VR plugin, for a game whose page asks for 90 or 120 frames a second. */
+static void engine_find(pid_t pid, const struct es_mem *m) {
+  const uint64_t t0 = mono_ms();
+  struct engine_in *in = &g_engine.in;
+  const float rate = g_set.v[VRSET_RATE];
+  in->size = sizeof *in;
+  if (er_ue4_console(m, &in->con))
+    say("engine: Unreal 4, its console variables through 0x%lx (find 0x%x, set 0x%x, %u uses agree)",
+        (unsigned long)in->con.manager, in->con.find, in->con.set, in->con.seen);
+  else
+    memset(&in->con, 0, sizeof in->con);
+  in->unity_change = er_unity_call(m, "UnityEngine.PS4.VR.PlayStationVR::ChangeOutputModeHMD");
+  in->unity_rate = er_unity_call(m, "UnityEngine.PS4.VR.PlayStationVR::GetTargetFrameRate");
+  if (in->unity_change)
+    say("engine: Unity, its PlayStationVR.ChangeOutputModeHMD at 0x%lx", (unsigned long)in->unity_change);
+  const int unity = in->con.manager ? 0 : er_unity_graphics(m, in);
+  if (unity)
+    say("engine: Unity's graphics settings: %d of %d%s", unity, GX_UNITY_N, in->unity_limits ? "" : ", its filtering as it is");
+  const int engine = gx_engine(in);
+  engine_note(engine);
+  /* the settings that count from the start on are on trial from here */
+  if (engine != GX_NONE && (g_set.v[VRSET_FILTERING] != 0 || (engine == GX_UNITY && g_set.v[VRSET_DRAWN] != 0)))
+    vrf_on(&g_set);
+  struct er_sequence s;
+  const uint32_t want = rate >= 105 ? 120 : rate >= 45 ? 90 : 0;
+  if (want && er_ue4_sequence(m, want == 120 ? ER_SEQ_120 : ER_SEQ_90, &s)) {
+    uint8_t back[sizeof s.now];
+    const int ok = kernel_proc_copyin(pid, s.now, s.at, s.len) == 0 && kernel_proc_copyout(pid, s.at, back, s.len) == 0 &&
+                   !memcmp(back, s.now, s.len);
+    if (ok)
+      in->sequence = want;
+    vrf_on(&g_set); /* on trial from here, not from the first VR frame: it changes how the game starts */
+    say("engine: Unreal's PS VR plugin takes its native %u Hz mode (0x%lx, field 0x%x) -> %s", want, (unsigned long)s.at,
+        s.field, ok ? "ok" : "FAILED");
+  }
+  say("engine: looked through %lu MB in %lu ms%s", (unsigned long)(m->size >> 20), (unsigned long)(mono_ms() - t0),
+      want && !in->sequence && !in->unity_change ? "; no mode of its own for the frames asked for: by the clock alone" : "");
+}
+
+static void engine_settings(uint64_t lo) {
+  const uint64_t va = agent_sym("g_engine_in");
+  if (va)
+    *(struct engine_in *)(g_mirror + va - lo) = g_engine.in;
+}
+
 /* ---- the engines' render size (research/06 5b) ----
  * A PS4 game draws its eyes at a size its engine sets, nothing in the PS VR API. Two engines carry
  * most PS VR games (Unity 73, UE4 67 of the 162 whose engine is known), and each keeps that size in
@@ -2079,10 +2160,6 @@ static void engine_patch(pid_t pid) {
     }
     fclose(f);
   }
-  if (profile_for(g_title) & 0x8000) {
-    say("render size: the game's own (profile 0x8000)");
-    return;
-  }
   if (!g_eboot_end)
     find_eboot_text(pid);
   size_t size = g_eboot_end > EBOOT_BASE ? g_eboot_end - EBOOT_BASE : 0;
@@ -2100,8 +2177,24 @@ static void engine_patch(pid_t pid) {
     }
   }
   struct es_mem m = {b, EBOOT_BASE, size};
+  engine_find(pid, &m);
+  /* the player's own "Picture size" for this game (vr.ini `drawn`) comes before all of the above: Unity's through the
+   * stub, Unreal's in the agent (graphics.c) */
+  const float drawn = g_set.v[VRSET_DRAWN] >= 0.5f ? g_set.v[VRSET_DRAWN] : 0;
+  if (drawn > 0) {
+    unity = drawn, ue4 = 0;
+    if (drawn > 1.5f)
+      unity_max = 2.5f;
+  }
+  if (drawn <= 0 && (profile_for(g_title) & 0x8000)) {
+    say("render size: the game's own (profile 0x8000)");
+    free(b);
+    return;
+  }
   g_engine.ue4_n = es_ue4_cvar_values(&m, "r.ScreenPercentage", g_engine.ue4_value, 4);
-  if (g_engine.ue4_n && !ue4)
+  if (g_engine.ue4_n && drawn > 0)
+    say("render size: UE4, %d%% of its own, asked for on its page", (int)(drawn * 100 + 0.5f));
+  else if (g_engine.ue4_n && !ue4)
     say("render size: UE4, its own size (render.txt \"ue4 160\" raises it; no memory check, it may stop a game)");
   if (g_engine.ue4_n && ue4) {
     g_engine.ue4_pct = ue4;
@@ -2111,15 +2204,17 @@ static void engine_patch(pid_t pid) {
   }
   uint64_t fn, calls[8];
   int nc = es_unity_set_render_scale(&m, &fn, calls, 8);
-  if (nc && unity > 1.0f) {
-    uint64_t caves[3] = {0}, factor = es_find_float(&m, unity);
-    int ncave = es_caves(&m, 13, fn, caves, 3);
+  if (nc && unity != 1.0f) {
+    uint64_t caves[4] = {0}, factor = es_find_float(&m, unity);
+    int ncave = es_caves(&m, 13, fn, caves, 4);
+    if (!factor && ncave == 4 && kernel_proc_copyin(pid, &unity, caves[3], 4) == 0)
+      factor = caves[3]; /* the game has no such number: in a padding slot of its own */
     if (ncave < 3 || !factor) {
       say("render size: Unity SetRenderScale at 0x%lx (%d calls), but %d of 3 padding slots or no %.2f (0x%lx) for "
           "the stub: its own size", (unsigned long)fn, nc, ncave, unity, (unsigned long)factor);
     } else {
       uint8_t stub[3][13], back[13];
-      es_unity_stub_capped(stub, caves, fn, factor, unity_max);
+      es_unity_stub_capped(stub, caves, fn, factor, unity_max, unity < 1);
       int ok = 1;
       for (int k = 2; ok && k >= 0; k--) /* the last first: a call reaches only finished slots */
         ok = kernel_proc_copyin(pid, stub[k], caves[k], 13) == 0 && kernel_proc_copyout(pid, caves[k], back, 13) == 0 &&
@@ -2130,14 +2225,14 @@ static void engine_patch(pid_t pid) {
              kernel_proc_copyout(pid, calls[c] + 1, &got, 4) == 0 && got == rel;
       }
       say("render size: Unity SetRenderScale at 0x%lx: %d calls and jumps through a stub at 0x%lx/0x%lx/0x%lx that "
-          "multiplies the scale by %.2f up to %.2f (never below the game's own) -> %s", (unsigned long)fn, nc,
+          "multiplies the scale by %.2f up to %.2f%s -> %s", (unsigned long)fn, nc,
           (unsigned long)caves[0], (unsigned long)caves[1], (unsigned long)caves[2], unity, unity_max,
-          ok ? "ok" : "FAILED");
+          unity > 1 ? " (never below the game's own)" : "", ok ? "ok" : "FAILED");
       if (ok)
-        g_engine.render_pct = (uint32_t)(unity * 100.0f + 0.5f), g_engine.unity_raised = 1;
+        g_engine.render_pct = (uint32_t)(unity * 100.0f + 0.5f), g_engine.unity_raised = drawn <= 0;
     }
   } else if (nc) {
-    say("render size: Unity, its own scale (render.txt)");
+    say("render size: Unity, its own scale (%s)", drawn > 0 ? "asked for on its page" : "render.txt");
   }
   if (!g_engine.ue4_n && !nc)
     say("render size: neither UE4's nor Unity's found: the game's own");
@@ -2533,6 +2628,7 @@ static int inject(pid_t pid) {
         title_name(g_title, name, sizeof name, ver, sizeof ver);
         keep_eboot(g_title, ver); /* for the game's reports: where in its code it crashed or stalled */
       }
+      vr_settings_open(pid, g_title);
       engine_patch(pid); /* before the game runs: Unity sizes its eye pictures as it starts */
       int er = inject_at_entry(pid, bound ? 5000 : 30000);
       if (er == -3)
@@ -2660,6 +2756,8 @@ static void dmem_learn(void) {
 
 /* Relay the agent's log and serve its requests until the game ends (0) or a newer injector
  * asks this one to leave (1). */
+static void vr_settings_tick(pid_t pid);
+static void perf_tick(pid_t pid);
 static int serve(pid_t pid, intptr_t proc, int adopted) {
   uint64_t shared = mirror_header()->shared;
   uint64_t rpos = 0;
@@ -2743,6 +2841,10 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
       kernel_proc_copyin(pid, &zero, shared + offsetof(struct a_shared_head, repatch), 4);
     }
     if (ticks % 25 == 24) {
+      step("the game's VR settings");
+      vr_settings_tick(pid);
+      step("the performance view");
+      perf_tick(pid);
       step("peek");
       peek(pid);
       step("the maps near the agent");
@@ -2887,6 +2989,7 @@ int main(void) {
       usleep(500000);
       kernel_end_say_crash(pid, g_title, &crashed);
       unity_learn(crashed, gone_ms);
+      vrf_over(&g_set, crashed);
     }
     done = pid;
     reset_game_state();
@@ -2908,16 +3011,123 @@ static void move_settings(const char *tid, uint64_t lo) {
     say("Move controllers: turned %+d degrees in the hand (the game's page: handangle.txt)", (int)deg);
 }
 
-static void filter_settings(const char *tid, uint64_t lo) {
-  uint64_t va = agent_sym("g_filter_cfg");
+/* The game's own VR settings (core/vrset.h: the picture and more, OUT_DIR/titles/<TITLEID>/vr.ini, from its page in
+ * Ghost VR) into the agent's g_vrset before it starts, and again whenever the file changes while the game runs.
+ * Until the page has written a vr.ini, its older sharpen.txt and fxaa.txt count. Settings a game crashed with in the
+ * first SETTINGS_PROVEN_MS of its VR are left off at its next start (core/vrset_file.h). */
+#define SETTINGS_PROVEN_MS 10000
+static uint64_t g_set_since_ms; /* when the settings on trial reached the headset */
+static uint32_t g_set_serial, g_set_asked;
+
+/* Kept in the headset's menu: written as the game's vr.ini, which the next look at the file then puts on trial like any
+ * other change. The game is the one that says what to write, so it is held to the table's ranges (vrf_save). */
+static void vr_settings_kept(pid_t pid) {
+  vrset_live a;
+  if (!g_set_ask_at || kernel_proc_copyout(pid, g_set_ask_at, &a, sizeof a) != 0 || a.serial == g_set_asked || a.n != VRSET_N)
+    return;
+  g_set_asked = a.serial;
+  for (int i = 0; i < VRSET_N; i++)
+    if (!(a.v[i] >= vrset_defs[i].lo && a.v[i] <= vrset_defs[i].hi))
+      a.v[i] = vrset_defs[i].def;
+  say("settings: kept in the headset's menu%s", vrf_save(&g_set, a.v) == 0 ? "" : ", but not written: this run only");
+}
+
+/* read once a run, before the game's code is looked at (engine_find) */
+static void vr_settings_open(pid_t pid, const char *tid) {
+  static pid_t read_for;
+  char dir[128];
+  float old[VRSET_N];
+  if (read_for == pid)
+    return;
+  read_for = pid;
+  vrset_defaults(old);
+  old[VRSET_SHARPEN] = vrset_clamp(VRSET_SHARPEN, (float)title_setting(tid, "sharpen.txt"));
+  old[VRSET_SMOOTH] = vrset_clamp(VRSET_SMOOTH, (float)title_setting(tid, "fxaa.txt"));
+  snprintf(dir, sizeof dir, OUT_DIR "/titles/%s", tid);
+  vrf_open(&g_set, dir, VRSET_PS4, old);
+}
+
+static void vr_settings(uint64_t lo) {
+  const uint64_t va = agent_sym("g_vrset");
   if (!va)
     return;
-  struct a_filter_cfg *c = (struct a_filter_cfg *)(g_mirror + va - lo);
-  memset(c, 0, sizeof *c);
-  c->sharp = (float)clampd(title_setting(tid, "sharpen.txt"), 0, 1);
-  double fx = title_setting(tid, "fxaa.txt");
-  c->fxaa = (float)clampd(fx, 0, 1), c->fxaa_q = fx >= 2;
-  if (c->sharp > 0 || c->fxaa > 0)
-    say("pictures: sharpened %d%%, FXAA %d%% %s(the game's page: sharpen.txt, fxaa.txt)",
-        (int)(c->sharp * 100 + 0.5f), (int)(c->fxaa * 100 + 0.5f), c->fxaa_q ? "quality " : "");
+  vrset_live *l = (vrset_live *)(g_mirror + va - lo);
+  memcpy(l->v, g_set.v, sizeof l->v);
+  l->n = VRSET_N, l->serial = g_set_serial = 1;
+  g_set_at = g_base + va - lo;
+  const uint64_t ask = agent_sym("g_vrset_ask");
+  g_set_ask_at = ask ? g_base + ask - lo : 0;
+  g_set_asked = 0;
+  g_set_since_ms = 0;
+  const uint64_t buttons = agent_sym("g_buttons");
+  memset(&g_btn, 0, sizeof g_btn);
+  g_btn_at = buttons ? g_base + buttons - lo : 0;
+  if (g_btn_at) {
+    vrf_buttons(&g_set, &g_btn);
+    g_btn_out.map = g_btn.map, g_btn_out.serial = 1;
+    *(btn_live *)(g_mirror + buttons - lo) = g_btn_out;
+  }
+}
+
+/* The app's switch for the performance view of every game (Settings): the file, and its first letter (core/perf.h). */
+static uint32_t perf_everywhere(void) {
+  char first = 0;
+  FILE *f = fopen("/data/ghostvr/osd", "r");
+  if (!f)
+    return PRF_OFF;
+  if (fread(&first, 1, 1, f) != 1)
+    first = 0;
+  fclose(f);
+  return (uint32_t)prf_everywhere(1, first);
+}
+
+static void perf_settings(uint64_t lo) {
+  const uint64_t in = agent_sym("g_perf_in"), want = agent_sym("g_perf_want");
+  if (!in || !want)
+    return;
+  memset(&g_perf, 0, sizeof g_perf);
+  g_perf.everywhere = perf_everywhere();
+  *(prf_live *)(g_mirror + in - lo) = g_perf;
+  g_perf_at = g_base + in - lo, g_perf_want_at = g_base + want - lo;
+}
+
+/* Twice a second while the game runs: the switch, and every 2 s the console's sensors, while they are on view. */
+static void perf_tick(pid_t pid) {
+  static unsigned n;
+  uint32_t want = 0;
+  if (!g_perf_at || n++ % 4)
+    return;
+  prf_live now = g_perf;
+  now.everywhere = perf_everywhere();
+  if (kernel_proc_copyout(pid, g_perf_want_at, &want, sizeof want) == 0 && want)
+    sensors_read(&now.sense, n % 12 == 1 || !now.sense.watts);
+  if (!memcmp(&now, &g_perf, sizeof now))
+    return;
+  g_perf = now;
+  kernel_proc_copyin(pid, &g_perf, g_perf_at, sizeof g_perf);
+}
+
+/* twice a second while the game runs: a changed vr.ini into it, and the trial */
+static void vr_settings_tick(pid_t pid) {
+  if (!g_set_at)
+    return;
+  vr_settings_kept(pid);
+  if (g_btn_at && vrf_buttons(&g_set, &g_btn)) {
+    g_btn_out.map = g_btn.map, g_btn_out.serial++;
+    kernel_proc_copyin(pid, &g_btn_out.map, g_btn_at + offsetof(btn_live, map), sizeof g_btn_out.map);
+    kernel_proc_copyin(pid, &g_btn_out.serial, g_btn_at, sizeof g_btn_out.serial);
+  }
+  if (vrf_poll(&g_set)) {
+    g_set_serial++, g_set_since_ms = 0;
+    kernel_proc_copyin(pid, g_set.v, g_set_at + offsetof(vrset_live, v), sizeof g_set.v);
+    kernel_proc_copyin(pid, &g_set_serial, g_set_at + offsetof(vrset_live, serial), sizeof g_set_serial);
+  }
+  if (!g_set.trial || !g_vr_start_ms)
+    return;
+  if (!g_set_since_ms) {
+    g_set_since_ms = mono_ms();
+    vrf_on(&g_set);
+  } else if (mono_ms() - g_set_since_ms >= SETTINGS_PROVEN_MS) {
+    vrf_proven(&g_set);
+  }
 }

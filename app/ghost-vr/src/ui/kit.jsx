@@ -66,20 +66,6 @@ export function Button({icon, label, onPress, primary, color = '#5f7dff', autoFo
   );
 }
 
-/** A square glass button holding one icon; `lit` gives the icon and rim a colour while it's on. */
-export function IconButton({icon, onPress, lit, focusKey, autoFocus}) {
-  const [focused, setFocused] = useState(false);
-  const rim = lit && !focused ? {borderColor: lit} : undefined;
-  return (
-    <View onPress={onPress} autoFocus={autoFocus} focusKey={focusKey}
-      onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-      className="w-[56px] h-[56px] items-center justify-center rounded-2xl bg-gradient-to-b from-lifted/85 to-raised/75 border-2 border-white/15 focused:border-snow focused:from-accent/60 focused:to-lifted/90"
-      style={rim}>
-      <Icon name={icon} size={22} color={lit || (focused ? COLOR.snow : COLOR.soft)} />
-    </View>
-  );
-}
-
 // Ghost Stream's segmented control: every choice in view, a pill glides to the chosen one.
 function SegmentLabel({text, selected}) {
   const focused = useIsFocused();

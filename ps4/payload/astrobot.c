@@ -138,8 +138,7 @@ static uint64_t agent_sym(const char *name) {
 }
 
 /* aniso.txt: 2, 4, 8 or 16, anisotropic filtering of the game's textures (agent astro_aniso.c), through
- * the agent's g_filter_cfg (struct a_filter_cfg, main.c: its sharpening and FXAA are every game's,
- * filter_settings) */
+ * the agent's g_filter_cfg (struct a_filter_cfg, main.c) */
 #define ANISO_AT 0xef08c0 /* the game's setSamplers; 15 bytes of it replaced */
 static uint64_t g_aniso_entry; /* aniso_entry in the game, 0: no anisotropic filtering */
 static uint64_t g_aniso_back;  /* where the agent goes back to, as written into it */

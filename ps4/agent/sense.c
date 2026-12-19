@@ -103,7 +103,7 @@ void sense_start_early(void) {
     LOG("sense: early poller -> 0x%x", rc);
 }
 
-int sense_read(int side, u64 time, struct sense_state *out) {
+static int sense_raw(int side, u64 time, struct sense_state *out) {
   memset(out, 0, sizeof *out);
   out->rot[3] = 1.0f;
   s32 h = g_s.pad[side & 1];
@@ -128,6 +128,7 @@ int sense_read(int side, u64 time, struct sense_state *out) {
   out->stick[0] = ((float)raw[4] - 128.0f) / 127.0f;
   out->stick[1] = -((float)raw[5] - 128.0f) / 127.0f;
   out->trigger = out->intercepted ? 0 : raw[8] > raw[9] ? raw[8] : raw[9];
+  *(side ? &out->r2 : &out->l2) = out->trigger;
   memcpy(out->imu_acc, raw + 0x14, 12);
   memcpy(out->imu_gyro, raw + 0x20, 12);
   if (!g_s.registered[side] || !sceVrTracker2GetResult)
@@ -147,6 +148,20 @@ int sense_read(int side, u64 time, struct sense_state *out) {
     memcpy(out->angvel, res + 0x90, 12);
   }
   return 1;
+}
+
+/* what the game's `side` gets: the controller in that hand, or the other one with the hands swapped (buttons.c). The menu
+ * in the headset sees it first (menu.c), then the player's button map, then their own turning the sticks (comfort.c) */
+int sense_read(int side, u64 time, struct sense_state *out) {
+  int phys = buttons_side(side);
+  int on = sense_raw(phys, time, out);
+  feel_sense(phys, out);
+  if (on)
+    perf_sense(phys, out), menu_sense(phys, out);
+  buttons_sense(phys, out);
+  if (on)
+    comfort_sense(side & 1, out);
+  return on;
 }
 
 int sense_connected(int side) { return g_s.connected[side & 1]; }
@@ -171,8 +186,9 @@ void sense_vibrate(int side, float amp, u32 ms) {
     g_s.vib_mode[side] = 1; /* once: the intensity call answers for itself */
   }
   amp = amp < 0 ? 0 : amp > 1 ? 1 : amp;
-  /* the strength the player chose (Settings > In the headset > Rumble in games, core/rumble.h) */
-  u8 m = (u8)(amp * rumble_factor(tgovr_hdr.rumble) * 255.0f + 0.5f);
+  /* the strength the player chose (Settings > In the headset > Rumble in games, core/rumble.h), and this game's */
+  float a = amp * rumble_factor(tgovr_hdr.rumble) * setting(VRSET_RUMBLE);
+  u8 m = (u8)((a > 1 ? 1 : a) * 255.0f + 0.5f);
   s32 vrc = scePadVrControllerSetVibration(h, m);
   ps5compat_borrow(0);
   static u32 nv, nok;
@@ -183,4 +199,10 @@ void sense_vibrate(int side, float amp, u32 ms) {
   g_s.amp[side] = amp;
   g_s.amp_until[side] = amp > 0 && ms ? now_us() + (u64)ms * 1000 : 0;
   unlock();
+}
+
+int sense_triggers(const void *effects) {
+  if (!g_s.connected[0] || !g_s.connected[1] || !scePadVrControllerSetTriggerEffects)
+    return -1;
+  return scePadVrControllerSetTriggerEffects(g_s.pad[0], g_s.pad[1], effects);
 }

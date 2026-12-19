@@ -320,6 +320,7 @@ void psvr2_haptic(int side, float amplitude, float seconds)
 void psvr2_headset_haptic(float amplitude) { (void)amplitude; }
 void psvr2_set_trigger(int side, uint32_t m, const uint8_t data[4]) { (void)side, (void)m, (void)data; }
 void psvr2_set_weapon_triggers(int hands) { (void)hands; }
+void psvr2_set_pad_triggers(const uint32_t m[2], const uint8_t d[8]) { (void)m, (void)d; }
 void psvr2_inject(int side, int pose_set, const psvr2_pose * pose, int input_set, const psvr2_controller * input,
                   uint64_t until_us)
 {
@@ -370,6 +371,17 @@ int psvr2_gaze(psvr2_pose * out)
 	return 1;
 }
 int psvr2_take_recenter(void) { return 0; }
+int psvr2_gaze_tan(float t[2], uint64_t now_us)
+{
+	const float yaw = 0.1745f * sinf((float)((double)(now_us - t0_us) / 1e6) * 0.7f); /* psvr2_gaze's */
+	t[0] = -tanf(yaw), t[1] = 0.f;
+	return 1;
+}
+int psvr2_pad(uint32_t * buttons, float left[2])
+{
+	*buttons = 0, left[0] = left[1] = 0.f;
+	return 0;
+}
 void psvr2_take_pace(float out[4]) { memset(out, 0, 16); }
 void psvr2_set_mirror(int on) { (void)on; }
 void psvr2_set_dualsense(int use) { (void)use; }

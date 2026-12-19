@@ -16,7 +16,6 @@
  * in 2_10_10_10 like the headset buffer, half the memory of the old RGBA16F at more precision than
  * the games' 8-bit pictures have.
  * SPDX-License-Identifier: GPL-3.0-or-later */
-#include "osd_text.h" /* core/: the debug view's text */
 #include "vr2.h"
 #include "compose_gcn.h"
 #include "psvr1_optics.h"
@@ -32,7 +31,7 @@ struct cc_layer {
   float rmul, radd;
   float tw, th;
   float x0, y0, x1, y1;
-  u32 filter, pad[3];
+  u32 filter, filter0, pad[2];
 };
 /* gpu/compose.c struct ck */
 struct cc {
@@ -41,13 +40,24 @@ struct cc {
   float grid;
   float tx0, tdx, ty0, tdy;
   float minc[3];
-  u32 pad1[5];
+  float split;
+  float contrast, inv_gamma, lift, black;
+  float gain[3], saturation;
+  u32 look, menu, pad1[2];
+  float area[4], blind[2], pad2[2];
   struct cc_layer layer[VR_MAX_LAYERS];
+  u32 panel[8], panels[4];
+  float prow[3][4];
 };
 _Static_assert(sizeof(struct cc_layer) == 128, "cc layer");
 _Static_assert(__builtin_offsetof(struct cc, w) == 96, "cc header");
 _Static_assert(__builtin_offsetof(struct cc, minc) == 128, "cc header");
-_Static_assert(__builtin_offsetof(struct cc, layer) == 160, "cc header");
+_Static_assert(__builtin_offsetof(struct cc, gain) == 160, "cc header");
+_Static_assert(__builtin_offsetof(struct cc, look) == 176, "cc header");
+_Static_assert(__builtin_offsetof(struct cc, area) == 192, "cc header");
+_Static_assert(__builtin_offsetof(struct cc, layer) == 224, "cc header");
+_Static_assert(__builtin_offsetof(struct cc, panel) == 736, "cc panel");
+_Static_assert(__builtin_offsetof(struct cc, prow) == 784, "cc panel");
 
 #define WARP_K 1.3          /* the warp's strength (warp.h) */
 #define MARGIN_DEG 5.0      /* past PS VR2's field of view, each way */
@@ -81,6 +91,24 @@ static struct {
   u32 filter;
 } g_c;
 
+/* The player's upscaler (core/vrset.h `upscale`) as gpu/compose.c's filter; 0 (auto) = `own`, what TGOVR picks */
+static u32 compose_upscale(float set, u32 own) {
+  static const u8 k_filter[5] = {0, 0 /* bilinear */, 3 /* Catmull-Rom */, 2 /* Lanczos-3 */, 1 /* FSR 1's EASU */};
+  u32 i = (u32)set;
+  return i >= 1 && i <= 4 ? k_filter[i] : own;
+}
+
+/* a colour control, an upscaler, the blinders, the menu or the performance view: only the compositor does those */
+int compose_wanted(void) {
+  if (menu_showing())
+    return 1;
+  vrset_look k;
+  float v[VRSET_N];
+  for (int i = 0; i < VRSET_N; i++)
+    v[i] = setting(i);
+  return vrset_look_of(v, &k) || v[VRSET_UPSCALE] >= 1 || v[VRSET_BLINDERS] != 0 || v[VRSET_DOUBLE] != 0;
+}
+
 /* The upscale for the next passes (gpu/compose.c filter: 2 Lanczos-3 over 6x6 texels, 0 one bilinear sample).
  * DRIVECLUB VR (reports 191, 275) left the compositor so little of the GPU that a pass took 9.4-9.8 ms (3 ms in
  * light games) while a quarter of the refreshes showed a frame again: its 60 fps came out at 43. Once a pass takes
@@ -104,6 +132,9 @@ static void make_tsharp_fmt(u32 t[8], u64 base, u32 w, u32 h, u32 pitch, u32 dfm
   t[4] = (pitch - 1) << 13;
   t[5] = t[6] = t[7] = 0;
 }
+
+/* the same for an RGBA8 picture of ours (menu.c) */
+void compose_rgba_tsharp(u32 t[8], u64 base, u32 w, u32 h, u32 pitch) { make_tsharp_fmt(t, base, w, h, pitch, 10, 0); }
 
 /* GCN T# of a 1D 32-bit float table (our column and row tables): X only */
 static void make_table_gcn(u32 t[8], u64 base, u32 n) {
@@ -243,7 +274,9 @@ int compose_init(const float hmd2_fov[4], struct compose_target *t, u32 n) {
      * across: kept to the old pictures' size instead (2048 at most) */
     float s = g_c.warp ? k_scales[i] : k_scales[i] * 0.5f;
     window_init(hmd2_fov, s, g_c.warp, &w, &h);
-    size_t need = target_bytes(w, h) * n;
+    size_t need = target_bytes(w, h) * n + (n > 2 ? made_bytes(w, h) : 0);
+    if (n > 2 && k_scales[i] < 0.8f)
+      return -2; /* a softer picture is too much for it */
     if ((need + keep <= room && need <= most) || i + 1 == sizeof k_scales / sizeof k_scales[0]) {
       scale = s;
       break;
@@ -289,6 +322,8 @@ int compose_init(const float hmd2_fov[4], struct compose_target *t, u32 n) {
     mask_init();
   return 0;
 }
+
+const struct warp_axis *compose_axes(void) { return &g_c.axis[0][0]; }
 
 /* Hmd2's tables for the registered layers: 1 and their T#s (eye, across/down), 0 without the warp */
 int compose_hmd2_tables(u32 t[2][2][8]) {
@@ -409,7 +444,8 @@ static void layer_consts(struct cc_layer *c, const struct vr_frame *f, u32 i, in
    * 10 type 14`) composed black with a pixel row while the TV mirror, which samples the same T#, showed it.
    * Such a layer takes the sampling path (filter 0), the same read as the mirror. */
   const u32 ttype = c->tsharp[3] >> 28;
-  c->filter = ttype == 14 || ttype == 15 ? 0 : g_c.filter;
+  c->filter = ttype == 14 || ttype == 15 ? 0 : compose_upscale(setting(VRSET_UPSCALE), g_c.filter);
+  c->filter0 = ttype == 14 || ttype == 15 ? 0 : g_c.filter;
   static u32 nmsaa;
   if (ttype == 14 || ttype == 15)
     LOG_FIRST(nmsaa, 1, "compose: layer %u is a multisampled texture (T# type %u): sampled, not loaded", i, ttype);
@@ -434,39 +470,6 @@ void compose_windows(const struct vr_frame *f, const struct compose_target *t, s
   }
 }
 
-/* The resolution debug view (/data/ghostvr/osd, the injector's header): the size the game draws each
- * eye at and the scale TGOVR set for its engine, what goes to the headset, the refresh and frames a
- * second, in the lower middle of both composed eye pictures (2_10_10_10, linear) once the pass is done. */
-static void compose_osd(const struct vr_frame *f, const struct compose_target *t) {
-  static u64 t0, n0, frames;
-  static u32 fps;
-  u64 now = now_us();
-  frames++;
-  if (!t0 || now - t0 >= 1000000) {
-    if (t0)
-      fps = (u32)((frames - n0) * 1000000 / (now - t0));
-    t0 = now, n0 = frames;
-  }
-  const struct vr_layer *base = &f->layer[0];
-  u32 w = tsharp_width(base->tsharp[0]), h = tsharp_height(base->tsharp[0]);
-  float sx = base->uv[0].scale_x, sy = base->uv[0].scale_y;
-  u32 ew = sx > 0.01f && sx <= 1.0f ? (u32)(w * sx + 0.5f) : w, eh = sy > 0.01f && sy <= 1.0f ? (u32)(h * sy + 0.5f) : h;
-  char a[96], b[96];
-  agent_snprintf(a, sizeof a, "GAME %ux%u PER EYE  OUT %ux%u", ew, eh, t->w, t->h);
-  if (tgovr_hdr.render_pct)
-    agent_snprintf(b, sizeof b, "%u HZ  %u FPS  RENDER x%u.%02u", g_vr.refresh_hz, fps, tgovr_hdr.render_pct / 100,
-                   tgovr_hdr.render_pct % 100);
-  else
-    agent_snprintf(b, sizeof b, "%u HZ  %u FPS  RENDER x1.00", g_vr.refresh_hz, fps);
-  u32 scale = t->h / 380 < 2 ? 2 : t->h / 380, lh = osd_height(scale);
-  for (int e = 0; e < 2; e++) {
-    u32 *pix = (u32 *)((u8 *)t->mem + (u64)t->pitch * t->h * 4 * e);
-    u32 wa = osd_width(a, scale), wb = osd_width(b, scale), y = t->h * 64 / 100;
-    osd_line(pix, t->pitch, t->w, t->h, t->w > wa ? (t->w - wa) / 2 : 0, y, scale, a, OSD_RGB10A2);
-    osd_line(pix, t->pitch, t->w, t->h, t->w > wb ? (t->w - wb) / 2 : 0, y + lh + scale, scale, b, OSD_RGB10A2);
-  }
-}
-
 int compose_frame(const struct vr_frame *f, const struct compose_target *t,
                   struct eye_window out[2]) {
   static int broken; /* a pass that never finished: no more passes this session */
@@ -480,6 +483,16 @@ int compose_frame(const struct vr_frame *f, const struct compose_target *t,
   u32 groups[2][2];
   compose_windows(f, t, out);
   const struct vr_layer *base = &f->layer[0];
+  vrset_look look;
+  float set[VRSET_N];
+  for (int i = 0; i < VRSET_N; i++)
+    set[i] = setting(i);
+  const int graded = vrset_look_of(set, &look);
+  float area[4] = {0, 0, 0, -1};
+  if (base->kind != LAYER_SCREEN)
+    gaze_area(area);
+  float blind[2];
+  comfort_cone(base->kind == LAYER_SCREEN, blind);
   for (int e = 0; e < 2; e++) {
     struct cc *c = k[e];
     memset(c, 0, sizeof *c);
@@ -502,6 +515,17 @@ int compose_frame(const struct vr_frame *f, const struct compose_target *t,
       c->tx0 = -out[e].left, c->tdx = out[e].left + out[e].right;
       c->ty0 = -out[e].up, c->tdy = out[e].up + out[e].down;
     }
+    c->menu = (u32)menu_panel(f, e, c->panel, c->panels, c->prow);
+    memcpy(c->area, area, sizeof c->area);
+    memcpy(c->blind, blind, sizeof c->blind);
+    c->look = (u32)graded;
+    c->contrast = look.contrast, c->inv_gamma = look.inv_gamma, c->lift = look.lift, c->black = look.black;
+    memcpy(c->gain, look.gain, sizeof c->gain);
+    c->saturation = look.saturation;
+    if (set[VRSET_COMPARE] != 0) { /* the sides change straight ahead (the middle of a flat screen) */
+      double ahead = base->kind == LAYER_SCREEN ? 0.5 : (double)out[e].left / (double)(out[e].left + out[e].right);
+      c->split = (float)((g_c.warp ? warp_w(&g_c.axis[e][0], ahead) : ahead) * t->w);
+    }
     consts[e] = (u64)c;
     groups[e][0] = (t->w + 7) / 8, groups[e][1] = (t->h + 7) / 8;
   }
@@ -512,7 +536,7 @@ int compose_frame(const struct vr_frame *f, const struct compose_target *t,
   int rc = gen1_submit_acb(cb, ndw);
   int done = 0;
   for (int i = 0; rc == 0 && i < 400 && !(done = *label == seq); i++)
-    sceKernelUsleep(50);
+    vr2_nap(50);
   static u32 errors;
   if ((rc != 0 || !done) && errors++ < 8)
     LOG("compose: frame %u: submit 0x%x, %s", seq, rc, done ? "done" : "GPU timed out");
@@ -520,25 +544,26 @@ int compose_frame(const struct vr_frame *f, const struct compose_target *t,
     gen1_log_last("compose timed out");
   if (rc == 0 && !done) {
     for (int i = 0; i < 20000 && *label != seq; i++) /* up to 1 s more */
-      sceKernelUsleep(50);
+      vr2_nap(50);
     if (*label != seq) {
       broken = 1;
       LOG("compose: the GPU never finished a pass: composing stops");
     }
   }
-  if (rc == 0 && done && tgovr_hdr.osd)
-    compose_osd(f, t);
   /* how long a pass takes, submit to done (an upper bound: the CPU polls every 50 us), every 10 s */
   static u64 sum, worst, n, at;
   if (rc == 0 && done) {
     u64 d = now_us() - t0;
+    perf_ours((u32)d);
+    perf_sizes(f, t->w, t->h);
     sum += d, n++, worst = d > worst ? d : worst;
     if (!at)
       at = t0;
     if (t0 - at >= 10000000) {
       LOG("compose: %lu passes, %lu us each (worst %lu) for 2 x %ux%u", (unsigned long)n,
           (unsigned long)(sum / n), (unsigned long)worst, t->w, t->h);
-      u32 next = compose_filter_next(g_c.filter, (vr_profile() & (PROFILE_BILINEAR | PROFILE_EASU)) != 0, sum / n,
+      u32 next = compose_filter_next(g_c.filter, (vr_profile() & (PROFILE_BILINEAR | PROFILE_EASU)) != 0 ||
+                                                       set[VRSET_UPSCALE] >= 1, sum / n,
                                      g_vr.refresh_hz, g_frames_again_pct);
       if (next != g_c.filter) {
         LOG("compose: a pass takes %lu us, more than half a refresh, and %u%% of the refreshes showed a frame again: "

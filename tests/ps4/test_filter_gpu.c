@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include "gaze.h"
 typedef float float4 __attribute__((ext_vector_type(4)));
 typedef int int4 __attribute__((ext_vector_type(4)));
 typedef int int8 __attribute__((ext_vector_type(8)));
@@ -17,6 +18,9 @@ struct filter_k {
   float sharp;
   float fxaa;
   int quality;
+  float split[2];
+  int mid, pad;
+  float area[4], view[2][4];
 };
 void filter_host(const struct filter_k *k, int x, int y);
 
@@ -41,10 +45,12 @@ float4 SAMPLE_host(int8 t, int4 s, float u, float v) { /* bilinear, clamped */
 
 static int g_w = W, g_h = H; /* the drawn part */
 static int g_q; /* FXAA's quality form */
+static struct filter_k g_more = {.area = {0, 0, 0, -1}}; /* the sharp area and the ways out of the eyes */
 
 static void run(float sharp, float fxaa) {
   struct filter_k k = {.src = {0}, .dst = {1}, .mode = 0, .w = g_w, .h = g_h, .rw = 1.0f / W,
                        .rh = 1.0f / H, .sharp = sharp, .fxaa = fxaa, .quality = g_q};
+  memcpy(k.area, g_more.area, sizeof k.area), memcpy(k.view, g_more.view, sizeof k.view), k.mid = g_more.mid;
   for (int y = 0; y < H; y++)
     for (int x = 0; x < W; x++)
       filter_host(&k, x, y); /* the eye picture -> the copy */
@@ -179,6 +185,38 @@ int main(void) {
          diff(g_img[0], orig, 0, 0, 32, 48));
   bad |= flat_q > 0.01f;
   g_q = 0;
+  /* the sharp area: two eyes side by side in one texture (each 90 degrees wide, its middle off the half's own), a cone
+   * of 12 degrees to the right of and below straight ahead: sharpened inside as everywhere, untouched past the rim */
+  for (int y = 0; y < H; y++)
+    for (int x = 0; x < W; x++) {
+      const float v = 0.5f + 0.2f * sinf((float)x * 1.9f) * cosf((float)y * 1.3f);
+      orig[y][x] = (float4){v, v * 0.9f, 1 - v, 1};
+    }
+  static float4 all[H][W];
+  memcpy(g_img[0], orig, sizeof orig);
+  run(1, 0);
+  memcpy(all, g_img[0], sizeof all);
+  const float ox[2] = {14, 50}, step = 2.0f / 32;
+  g_more.mid = 32;
+  for (int e = 0; e < 2; e++)
+    g_more.view[e][0] = -ox[e] * step, g_more.view[e][1] = -30 * step, g_more.view[e][2] = g_more.view[e][3] = step;
+  gaze_cone_at(g_more.area, 0.2f, 0.1f, 12);
+  memcpy(g_img[0], orig, sizeof orig);
+  run(1, 0);
+  int in = 0, out = 0, wrong = 0;
+  for (int y = 0; y < H; y++)
+    for (int x = 0; x < W; x++) {
+      const float tx = ((float)x + 0.5f - ox[x >= 32]) * step, ty = ((float)y + 0.5f - 30) * step;
+      const float a = acosf((tx * 0.2f + ty * 0.1f + 1) / sqrtf((tx * tx + ty * ty + 1) * 1.05f)) * 57.29578f;
+      const float4 g = g_img[0][y][x], want = a < 12 ? all[y][x] : orig[y][x];
+      if (a > 11.8f && a < 12 + GAZE_RIM + 0.2f)
+        continue;
+      *(a < 12 ? &in : &out) += 1;
+      for (int c = 0; c < 4; c++)
+        wrong += fabsf(g[c] - want[c]) > 1e-5f;
+    }
+  printf("the sharp area in both halves of one texture: %d pixels inside, %d past it, %d wrong\n", in, out, wrong);
+  bad |= wrong || in < 60 || out < 2000;
   printf(bad ? "FAILED\n" : "ok\n");
   return bad;
 }

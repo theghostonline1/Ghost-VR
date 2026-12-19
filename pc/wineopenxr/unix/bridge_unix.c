@@ -289,6 +289,11 @@ int gv_runtime_pin(char *msg, size_t size)
 
 /* For the title: every exit path takes the headset down (VrTracker2 faults
  * if the process ends with it live). Found through ntdll's dlsym. */
+/* The title's DualSense before the game gets it (the shell's patch 0012): PS5XR's menu in the headset takes it while
+ * it is open (xr_menu.c). */
+int wineopenxr_pad(ps5xr_pad *p);
+int wineopenxr_pad(ps5xr_pad *p) { return ps5xr_host_pad(p); }
+
 void wineopenxr_shutdown(void)
 {
     ps5xr_host_shutdown();

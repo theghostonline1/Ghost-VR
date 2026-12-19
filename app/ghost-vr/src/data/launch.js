@@ -10,6 +10,8 @@ import {DATA_DIR, markPlayed, note} from './state.js';
 import {tool} from './engine.js';
 import {SFPC_TITLE, installStreamFromPc} from './tiles.js';
 import {prepareOnline} from './steamonline.js';
+import {syncEyes} from './eyes.js';
+import {syncGraphics} from './graphics.js';
 
 const APP_TITLE = 'PPSA99480';
 
@@ -23,6 +25,9 @@ export async function launch(game, progress = () => {}) {
     const title = info.kind === 'ps5' ? info.id : info.tile;
     if (!title) throw new Error(`${game.n} has no Home tile yet`);
     const online = info.kind === 'pc' ? await prepareOnline(game, progress) : '';
+    if (info.kind === 'pc') for (const [what, sync] of [['eyes', syncEyes], ['graphics', syncGraphics]]) {
+      try { sync(title); } catch (error) { note(`${what}: ${title}: ${error?.message || error}`); }
+    }
     markPlayed(game.k);
     if (online) note(`launch ${title}: ${online}`);
     await tool('launch', {title, wait: APP_TITLE}, {onReady: () => BackHandler.exitApp()});

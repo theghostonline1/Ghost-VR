@@ -419,6 +419,7 @@ static void set_pose(struct vr_frame *f, const struct hmd_tracker_state *ts) {
 /* Every frame of every kind ends here. */
 static s32 submit(struct vr_frame *f, u64 *label, s64 flip_arg, const char *what) {
   u32 n = __atomic_fetch_add(&g_vr.frames_in, 1, __ATOMIC_RELAXED);
+  f->handed_us = now_us();
   f->flip_arg = flip_arg;
   f->label = label;
   f->label_at_start = label ? *(volatile u64 *)label : 0;

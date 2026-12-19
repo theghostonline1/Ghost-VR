@@ -76,6 +76,8 @@ static void unlock(void) {}
 /* the strength the player chose (core/rumble.h; 0 = a header from before the setting) */
 #include "rumble.h"
 static struct { unsigned rumble; } tgovr_hdr;
+#include "vrset.h"
+static float setting(int id) { return vrset_defs[id].def; }
 
 #define sense_vibrate sense_vibrate_old
 #include "sense_old.inc"

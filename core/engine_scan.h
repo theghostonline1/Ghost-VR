@@ -226,12 +226,13 @@ static inline void es_put32(uint8_t *p, int64_t v) {
  * stays the game's). No padding run is longer than 15 bytes (functions are 16-aligned) and the Unity games hold no
  * such cap constant, hence three slots. xmm15 is no argument register and every xmm register is the called
  * function's to use (SysV), so SetRenderScale sees only xmm0 changed.
+ * A factor under 1 (the player wants the pictures smaller) makes c a vminss: the smaller of the two.
  * Why the cap: the two games whose own scale was 1.8 went to 2.7 (5184x2916 for both eyes) and both died in Unity's
  * graphics memory within seconds (Shadow Legend VR 401: heap error in mspace ALLOC_GFX 0.4 s after the first VR
  * frame; Racket Fury 145: UnityGfxDeviceWorker reads 0x30), while 2.1 ran (Beat Saber 1.4 x 1.5). 2.1 is also
  * where an eye (960x1080 at scale 1) reaches the PS VR2 panel's 2000x2040; more only costs memory. */
 static inline void es_unity_stub_capped(uint8_t out[3][13], const uint64_t at[3], uint64_t fn, uint64_t factor,
-                                        float cap) {
+                                        float cap, int smaller) {
   static const uint8_t a[4] = {0xc5, 0x7a, 0x59, 0x3d}, b[4] = {0xc5, 0x02, 0x5d, 0x3d}, c[4] = {0xc5, 0x82, 0x5f, 0xc0};
   memcpy(out[0], a, 4);
   es_put32(out[0] + 4, (int64_t)(factor - (at[0] + 8)));
@@ -242,6 +243,8 @@ static inline void es_unity_stub_capped(uint8_t out[3][13], const uint64_t at[3]
   out[1][8] = 0xe9;
   es_put32(out[1] + 9, (int64_t)(at[2] - (at[1] + 13)));
   memcpy(out[2], c, 4);
+  if (smaller)
+    out[2][2] = 0x5d;
   out[2][4] = 0xe9;
   es_put32(out[2] + 5, (int64_t)(fn - (at[2] + 9)));
   memcpy(out[2] + 9, &cap, 4);

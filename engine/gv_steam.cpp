@@ -144,6 +144,8 @@ struct OwnedState {
 std::atomic<bool> restored{false};
 bool restoring = false;
 bool signed_in = false;
+// Signing out deletes the saved session on the service's own thread; until somebody signs in again it counts as gone.
+std::atomic<bool> signed_out{false};
 bool offline = false;
 std::string account;
 bool qr_running = false;
@@ -232,6 +234,7 @@ void pump() {
       case steam::SteamEventKind::kAuthenticated:
       case steam::SteamEventKind::kOfflineSession:
         signed_in = true;
+        signed_out = false;
         offline = event.kind == steam::SteamEventKind::kOfflineSession;
         account = event.account_name;
         restoring = false;
@@ -309,6 +312,7 @@ std::string sign_out() {
     std::lock_guard<std::mutex> lock(guard);
     if (!owned.running) owned = OwnedState{};   // another account's games never count
   }
+  signed_out = true;
   get().service.SignOut();
   signed_in = false;
   offline = false;
@@ -853,7 +857,7 @@ std::string online_write(const std::string &args) {
       }
     }
   } wipe{loaded};
-  if (!loaded.ok() || !loaded.value() || loaded.value()->refresh_token.empty() || !loaded.value()->steam_id)
+  if (signed_out || !loaded.ok() || !loaded.value() || loaded.value()->refresh_token.empty() || !loaded.value()->steam_id)
     return error_reply("Sign in to Steam first.");
   const auto prefix = std::filesystem::path(prefixes_dir) / profile;
   struct stat drive {};

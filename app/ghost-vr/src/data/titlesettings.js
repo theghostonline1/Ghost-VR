@@ -2,22 +2,23 @@
 // Copyright (C) 2026 theghostonline
 // A PS4 game's own settings for TGOVR, from its page: /data/tgovr/titles/<TITLEID>/<name>, read by TGOVR each
 // time it gets into the game (payload main.c filter_settings, astrobot.c).
-//  - Every PS VR game: Sharpen (sharpen.txt, CAS 0-1) and Smooth edges (fxaa.txt, FXAA 0-1, 2 its high-quality
-//    form), the eye pictures' filter from AstroBotVR2 (pull request 19, mtp). Off unless set.
+//  - Every PS VR game: Sharpen (CAS 0-1) and Smooth edges (FXAA 0-1, 2 its high-quality form), the eye pictures'
+//    filter from AstroBotVR2 (pull request 19, mtp). Off unless set. They're two of the game's picture settings
+//    (vrset.js, vr.ini) and go by their old files' names here, which is how shared fixes name them (sharefix.js).
 //  - ASTRO BOT Rescue Mission 1.00 (CUSA12392): AstroBotVR2's extras (pull requests 19 and 24), extras.txt the
 //    switch (off unless set) and its options under AstroBotVR2's own file names and defaults. A file that isn't
 //    there is the default, so going back to the default removes it.
 import {FileSystem} from '@ps5-react/core';
 import {ON_CONSOLE} from './console.js';
 import {note} from './state.js';
+import {TITLES, ps4Place, setVrValues, vrValues} from './vrset.js';
 
-export const TITLES = '/data/tgovr/titles';
 export const ASTRO_ID = 'CUSA12392';
 
 /** Each setting: its file, the words on its button, and its values (null: the default, no file). */
-export const SHARPEN = {file: 'sharpen.txt', label: 'Sharpen', values: [null, '0.25', '0.5', '0.75', '1'],
+export const SHARPEN = {file: 'sharpen.txt', vr: 'sharpen', label: 'Sharpen', values: [null, '0.25', '0.5', '0.75', '1'],
   words: {null: 'off', '0.25': '25%', '0.5': '50%', '0.75': '75%', '1': '100%'}};
-export const SMOOTH = {file: 'fxaa.txt', label: 'Smooth edges', values: [null, '0.5', '1', '2'],
+export const SMOOTH = {file: 'fxaa.txt', vr: 'smooth', label: 'Smooth edges', values: [null, '0.5', '1', '2'],
   words: {null: 'off', '0.5': 'light', '1': 'full', '2': 'high quality'}};
 // The Move controllers' angle in the hand, which the player sets for a game whose hands look tilted in the headset
 // (Creed: Rise to Glory 477: "while holding vertically it tilts down slightly, 5-8 degrees"). Degrees about the
@@ -46,6 +47,10 @@ const preview = new Map();
 /** The value a setting has for a game (null: the default), as its file says. */
 export function titleSetting(id, setting, root = ON_CONSOLE ? '' : null) {
   if (!id) return null;
+  if (setting.vr) {
+    const value = vrValues(ps4Place(id, root || ''), root !== null)[setting.vr];
+    return setting.values.find(v => v !== null && Number(v) === value) ?? null;
+  }
   if (root === null) return preview.get(`${id}/${setting.file}`) ?? null;
   const path = pathOf(id, setting.file, root);
   try {
@@ -58,6 +63,11 @@ export function titleSetting(id, setting, root = ON_CONSOLE ? '' : null) {
 /** Sets a value (null: the default, the file removed). Back: the value it now has. */
 export function setTitleSetting(id, setting, value, root = ON_CONSOLE ? '' : null) {
   if (!id) return null;
+  if (setting.vr) {
+    const place = ps4Place(id, root || '');
+    setVrValues(place, {...vrValues(place, root !== null), [setting.vr]: Number(value ?? 0)}, root !== null);
+    return titleSetting(id, setting, root);
+  }
   if (root === null) {
     if (value === null) preview.delete(`${id}/${setting.file}`);
     else preview.set(`${id}/${setting.file}`, value);
@@ -75,12 +85,14 @@ export function setTitleSetting(id, setting, value, root = ON_CONSOLE ? '' : nul
   return titleSetting(id, setting, root);
 }
 
-/** The next value along (after the last, the default again). Back: the value it now has. */
-export function nextTitleSetting(id, setting, root = ON_CONSOLE ? '' : null) {
+/** The value `by` along (-1: back; past the ends it comes round). Back: the value it now has. */
+export function nextTitleSetting(id, setting, by = 1, root = ON_CONSOLE ? '' : null) {
   const now = titleSetting(id, setting, root);
   const at = setting.values.indexOf(now);
-  return setTitleSetting(id, setting, setting.values[(at + 1) % setting.values.length], root);
+  return setTitleSetting(id, setting, setting.values[(at + by + setting.values.length) % setting.values.length], root);
 }
 
-/** A button's words: "Sharpen: 50%". */
-export const settingLabel = (setting, value) => `${setting.label}: ${setting.words[value === null ? 'null' : value]}`;
+/** A value in words: "50%". */
+export const settingWords = (setting, value) => setting.words[value === null ? 'null' : value];
+/** With the setting's name: "Sharpen: 50%". */
+export const settingLabel = (setting, value) => `${setting.label}: ${settingWords(setting, value)}`;

@@ -64,9 +64,12 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {STREAM_ENV, streams, streamingGames} from './remote.js';", "const STREAM_ENV = 'PW_GV_REMOTE=1', streams = () => false, streamingGames = () => globalThis.__gv.streaming;")
   .replace("import {pictureScale, withPictureScale} from './picture.js';", 'const pictureScale = () => null, withPictureScale = x => x;')
   .replace("import {handOffset, withHandOffset} from './handangle.js';", 'const handOffset = () => null, withHandOffset = x => x;')
+  .replace("import {refreshTextures, withPlayersTextures} from './textures.js';", 'const refreshTextures = () => [], withPlayersTextures = x => x;')
+  .replace("import {upscalingOf} from './upscalerstate.js';", 'const upscalingOf = () => ({on: false});')
+  .replace("import {eyesInTurns} from './vrset.js';", 'const eyesInTurns = () => false;').replace("import {syncEyes} from './eyes.js';", 'const syncEyes = () => false;').replace("import {syncGraphics, unrealLinesOf} from './graphics.js';", 'const syncGraphics = () => false, unrealLinesOf = () => [];')
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {runtimes: {kit020: [], pw020: []}};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {SHADOWMOUNT_DOWN, UNIX_FIXES, registration, freeTitle, listTilesInIndex, refreshWinedebug, newUnrealCrash, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshExtended, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setOsd, osdOn, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, PE_FIXES, peFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, openVr32Left, is32Bit, OPENVR_0911, markOpenVr0911, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, syncUevrProfile, layUevrScripts, withHeadDpad, UEVR_DPAD, staleStages, ventureMoves, switchVenture, retiredVentures} = await import(join(temp, 'tiles.mjs'));
+const {SHADOWMOUNT_DOWN, UNIX_FIXES, registration, freeTitle, listTilesInIndex, refreshWinedebug, newUnrealCrash, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshExtended, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setPerfView, perfView, nextPerfView, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, PE_FIXES, peFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, openVr32Left, is32Bit, OPENVR_0911, markOpenVr0911, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, syncUevrProfile, layUevrScripts, withHeadDpad, UEVR_DPAD, staleStages, ventureMoves, switchVenture, retiredVentures} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -418,9 +421,14 @@ expect('winedmo: kit028 gets it', peFixFor(stage, '/data/ghostvr/runtime/kit028'
   `${stage}/pe/x86_64-windows/winedmo.dll/3`);
 expect('ntdll: pw020 keeps its own', peFixFor(stage, '/data/ghostvr/runtime/pw020', 'x86_64-windows', 'ntdll.dll') === null);
 expect('no file there, nothing', peFixFor(stage, '/data/ghostvr/runtime/kit012', 'i386-windows', 'ntdll.dll') === null);
-// The resolution view's switch: /data/ghostvr/osd, which PS5XR and TGOVR look for.
-expect('resolution view on: the flag file', setOsd(true) === true && files.has('/data/ghostvr/osd') && osdOn());
-expect('and off', setOsd(false) === false && !files.has('/data/ghostvr/osd'));
+// The performance view for every game: /data/ghostvr/osd, which PS5XR and TGOVR look at (core/perf.h prf_everywhere)
+expect('performance view: none without the file', perfView() === 0);
+expect('frames a second: a file that starts with f', setPerfView(1) === 1 && files.get('/data/ghostvr/osd') === 'fps\n');
+expect('everything: one that does not', setPerfView(2) === 2 && files.get('/data/ghostvr/osd') === 'everything\n');
+files.set('/data/ghostvr/osd', 'resolution\n');
+expect('the old resolution view switched on is everything', perfView() === 2);
+expect('off: no file', setPerfView(0) === 0 && !files.has('/data/ghostvr/osd'));
+expect('presses step off, frames a second, everything, off', [0, 1, 2].map(l => nextPerfView(l)).join() === '1,2,0');
 // Rumble in games (report 405): the percent TGOVR and PS5XR read (core/rumble.h); 100 = no file, the game's own
 expect('rumble: no file is the game\'s own strength', rumbleStrength() === 100);
 expect('rumble: presses step 100, 75, 50, 25, off, 100', [100, 75, 50, 25, 0].map(nextRumble).join() === '75,50,25,0,100');

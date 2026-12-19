@@ -66,7 +66,7 @@ export function nexusModsIn(game) {
   const here = installInfo(game);
   if (here?.kind !== 'pc' || !here.path) return [];
   const where = places(here), out = new Map();
-  for (const mod of readList(here.path).mods.filter(one => !one.loader).reverse()) {
+  for (const mod of readList(here.path).mods.filter(one => !one.loader && !one.upscaler).reverse()) {
     const key = `${mod.gid}/${mod.id}`;
     if (!out.has(key)) out.set(key, {id: mod.id, gid: mod.gid, domain: mod.domain, name: mod.name, by: mod.by, files: []});
     // a few of its files speak for a mod of thousands
@@ -532,6 +532,24 @@ export async function removeNexusMod(job, game, report) {
   finishUp(where, state, here, nexusGame(game), plugins);
   note(`nexus mod: ${id} out of ${game.k}`);
   report('remove', 1);
+}
+
+/** Something of Ghost VR's own among a game's files (upscaling.js), kept in the same list: `act` gets what it needs to put files
+ * in and take them out, then the list and the tile are saved as they are, also when it stopped halfway. */
+export async function inMods(game, act) {
+  const here = installInfo(game);
+  if (here?.kind !== 'pc' || !here.path) throw new Error(`Add ${game.n} to this console first`);
+  const where = places(here);
+  releaseMods(here.path, where.tile);
+  const state = readList(here.path);
+  try {
+    return await act({here, state, spelled: speller(here.path), overridesOf,
+      entry: more => ({n: nextOf(state), put: [], overrides: [], ...more}),
+      putIn: (mod, one) => putIn(where, state, here, mod, one), takeOut: mod => takeOut(where, state, here, mod)});
+  } finally {
+    saveList(here.path, state);
+    settle(where, state);
+  }
 }
 
 /** Every mod out of a game whose folder is the player's own and stays (jobs.js, before Remove puts the rest back). */

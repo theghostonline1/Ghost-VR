@@ -10,6 +10,7 @@
  * BeginFrame, SetParam (viewports, FOV tangents, the render pose, the
  * predicted display time) and a flip on the VR VideoOut port (bus 32).
  */
+#include "gaze.h"
 #include "gvr_stats.h"
 #include "psvr2.h"
 #include "xr_log.h"
@@ -70,6 +71,7 @@ int scePadReadState(int handle, void *data);
 int scePadVrControllerReadState(int handle, void *state);
 int scePadSetVibrationMode(int handle, int mode);
 int scePadSetVibration(int handle, const void *vibration);
+int scePadSetTriggerEffect(int handle, const void *effects);
 int scePadSetMotionSensorState(int handle, int enable);
 int scePadResetOrientation(int handle);
 static int pad_rumble(int h, int sense, uint8_t left, uint8_t right);
@@ -118,7 +120,7 @@ VRTRACKER2_FUNCS(DECLARE_PTR)
 #define VR_MODE_120HZ 0x2000f
 #define VR_QUEUE_FULL ((int)0x8A72001A)
 #define VO_BUSY ((int)0x80290009)
-#define MAX_BUFFERS 4
+#define MAX_BUFFERS 10 /* VideoOut takes 16; PS5XR uses 3, up to 10 with made pictures */
 
 /* -- module binding (PS5VR's) ----------------------------------------------- */
 typedef struct { const char *name; uint32_t offset; } export_sig_t;
@@ -581,7 +583,9 @@ static struct {
     int menu_held_fired[3];
     uint64_t menu_tap_until[2];
     int recenter_req;
-    int ds_peek;               /* hosted: the host's DualSense, read for the hold only */
+    int ds_peek;               /* hosted: the host's DualSense, read for the hold and the menu only */
+    pad_data_t pad_last;       /* its last sample, or the DualSense's own (psvr2_pad) */
+    int pad_ok;
 } P = {.sense = {-1, -1}, .ds = -1, .ds_peek = -1};
 
 enum { MENU_HOLD_US = 1000000, MENU_TAP_US = 150000 };
@@ -772,8 +776,10 @@ static void dualsense_read(void)
         return;
     }
     P.ds_connected = d.connected != 0;
-    if (!P.ds_connected || (d.buttons & PAD_INTERCEPTED))
+    P.pad_ok = P.ds_connected && !(d.buttons & PAD_INTERCEPTED);
+    if (!P.pad_ok)
         return;
+    P.pad_last = d;
     /* Options alone held for a second recentres (Options + Create is the
      * host's close combo). */
     menu_hold(2, (d.buttons & PAD_OPTIONS) && !(d.buttons & PAD_CREATE), psvr2_now_us());
@@ -813,9 +819,23 @@ static void dualsense_peek(void)
     memset(&d, 0, sizeof d);
     if (scePadReadState(P.ds_peek, &d) != 0 || !d.connected || (d.buttons & PAD_INTERCEPTED)) {
         P.menu_down_us[2] = 0;
+        P.pad_ok = 0;
         return;
     }
+    P.pad_last = d;
+    P.pad_ok = 1;
     menu_hold(2, (d.buttons & PAD_OPTIONS) && !(d.buttons & PAD_CREATE), psvr2_now_us());
+}
+
+int psvr2_pad(uint32_t *buttons, float left[2])
+{
+    pthread_mutex_lock(&pad_lock);
+    const int ok = P.pad_ok;
+    *buttons = ok ? P.pad_last.buttons : 0;
+    left[0] = ok ? stick_axis(P.pad_last.lx) : 0.0f;
+    left[1] = ok ? -stick_axis(P.pad_last.ly) : 0.0f;
+    pthread_mutex_unlock(&pad_lock);
+    return ok;
 }
 
 int psvr2_take_recenter(void)
@@ -1341,12 +1361,62 @@ static void triggers_apply(void)
         }
 }
 
+/* The DualSense's, the same effects through its own call: the pad PS5XR opened, or the host's. Given again when the
+ * pad came back; refused, once more in 5 s. Under pad_lock. */
+static struct {
+    int used, given, last_rc; /* given: to a pad that is still there */
+    trigger_command_t want[2];
+    uint64_t retry_us;
+    unsigned logged;
+} TP;
+
+static void pad_triggers_apply(void)
+{
+    const int h = P.ds >= 0 ? P.ds : P.ds_peek;
+    if (h < 0 || !P.pad_ok) {
+        TP.given = 0;
+        return;
+    }
+    const uint64_t now = psvr2_now_us();
+    if (TP.given || now < TP.retry_us)
+        return;
+    trigger_effect_t e = {.mask = 3, .command = {TP.want[0], TP.want[1]}};
+    const int rc = scePadSetTriggerEffect(h, &e);
+    TP.given = rc == 0;
+    TP.retry_us = rc == 0 ? 0 : now + 5000000;
+    if (TP.logged < 12 || rc != TP.last_rc) {
+        TP.logged++;
+        XRLOG("psvr2: DualSense triggers L2 %u %u %u %u R2 %u %u %u %u -> 0x%08x", e.command[0].mode, e.command[0].data[0],
+              e.command[0].data[1], e.command[0].data[2], e.command[1].mode, e.command[1].data[0], e.command[1].data[1],
+              e.command[1].data[2], rc);
+    }
+    TP.last_rc = rc;
+}
+
+void psvr2_set_pad_triggers(const uint32_t mode[2], const uint8_t data[8])
+{
+    pthread_mutex_lock(&pad_lock);
+    TP.used = 1;
+    for (int side = 0; side < 2; side++) {
+        trigger_command_t c = {.mode = mode[side]};
+        memcpy(c.data, data + 4 * side, 4);
+        if (memcmp(&c, &TP.want[side], sizeof c)) {
+            TP.want[side] = c;
+            TP.given = 0;
+        }
+    }
+    pad_triggers_apply();
+    pthread_mutex_unlock(&pad_lock);
+}
+
 /* Under pad_lock, once a frame: effects for controllers that came (back)
  * since they were set. */
 static void triggers_poll(void)
 {
     if (T.used)
         triggers_apply();
+    if (TP.used)
+        pad_triggers_apply();
 }
 
 void psvr2_set_trigger(int side, uint32_t mode, const uint8_t data[4])
@@ -1611,22 +1681,48 @@ int psvr2_worn(void)
  * with the head pose, as OpenXR locates the gaze space against its base.
  * Tracking runs only after InternalGazeStart (an ioctl on the Hmd2 device);
  * without it the result stays "not valid". Returns 1 when the pose is valid. */
-int psvr2_gaze(psvr2_pose *out)
+static int g_gaze_started;
+static uint64_t g_gaze_started_us, g_hands_started_us;
+
+/* The newest result (gaze.h). 0 = nothing to read it with. */
+static int gaze_read(uint8_t r[0x38], int *rc)
 {
     if (!H.loaded || !sceHmd2GazeGetResult || H.hmd < 0)
         return 0;
-    static int started;
-    if (!started && sceHmd2InternalGazeStart) {
-        started = 1;
+    if (!g_gaze_started && sceHmd2InternalGazeStart) {
+        g_gaze_started = 1, g_gaze_started_us = psvr2_now_us();
         XRLOG("psvr2: eye tracking start -> 0x%08x", sceHmd2InternalGazeStart());
     }
-    uint8_t param[0x10], r[0x38];
-    memset(param, 0, sizeof param);
-    *(uint32_t *)param = sizeof param;
-    *(int32_t *)(param + 4) = H.hmd;
-    memset(r, 0, sizeof r);
-    *(uint32_t *)r = sizeof r;
-    if (sceHmd2GazeGetResult(param, r) != 0 || *(int32_t *)(r + 4) != 0 || *(uint32_t *)(r + 0x10) != 1)
+    uint8_t param[0x10];
+    gaze_ask(param, r, H.hmd);
+    *rc = sceHmd2GazeGetResult(param, r);
+    return 1;
+}
+
+int psvr2_gaze_tan(float t[2], uint64_t now_us)
+{
+    static uint64_t calm;
+    static gaze_last last;
+    uint8_t r[0x38];
+    int rc;
+    if (!g_gaze_started && !gaze_may_start(&calm, psvr2_worn(), g_hands_started_us, now_us))
+        return 0;
+    const int fresh = gaze_read(r, &rc) && gaze_sample(rc, r, &last, t);
+    static uint64_t since;
+    if (gaze_never(&since, psvr2_worn(), fresh, now_us)) {
+        static psvr2_notify_t request;
+        snprintf(request.message, sizeof request.message, "%s", GAZE_NONE_SAY);
+        XRLOG("psvr2: no eye tracking sample in 30 s (the last 0x%08x, status %d): told the player", (unsigned)rc, *(int32_t *)(r + 4));
+        (void)sceKernelSendNotificationRequest(0, &request, sizeof request, 0);
+    }
+    return fresh;
+}
+
+int psvr2_gaze(psvr2_pose *out)
+{
+    uint8_t r[0x38];
+    int rc;
+    if (!gaze_read(r, &rc) || rc != 0 || *(int32_t *)(r + 4) != 0 || *(uint32_t *)(r + 0x10) != 1)
         return 0;
     const float *d = (const float *)(r + 0x14); /* unit, -z forward, headset space */
     /* The quaternion turning -z onto d: (cross(-z, d), 1 + dot(-z, d)), normalised. */
@@ -1850,6 +1946,10 @@ void psvr2_hands_enable(int on)
     *(void **)(p + 0x20) = g_hand_work;
     *(uint32_t *)(p + 0x28) = work;
     *(uint32_t *)(p + 0x2c) = 0x10000;
+    /* not within 5 s of the eye tracker's start either (gaze.h) */
+    while (g_gaze_started_us && psvr2_now_us() < g_gaze_started_us + GAZE_SETTLE_US)
+        usleep(100000);
+    g_hands_started_us = psvr2_now_us();
     int rc = sceVrHandInitialize(p);
     XRLOG("psvr2: sceVrHandInitialize -> 0x%08x", rc);
     if (rc == 0) {
@@ -1894,13 +1994,14 @@ int psvr2_hand_joints(int side, uint64_t time_us, psvr2_hand *out)
     return 1;
 }
 
-/* GFX10.3 image descriptor (T#) for linear RGBA8 with pitch == width: PS5VR's
- * probe encoding (hardware-validated). */
-static void tsharp_rgba8(uint32_t out[8], uint64_t gpu, uint32_t w, uint32_t h)
+/* GFX10.3 image descriptor (T#) for a linear picture with pitch == width: PS5VR's
+ * probe encoding (hardware-validated) for RGBA8, image format 56. 50 is 2_10_10_10_UNORM, the headset buffers'
+ * own format (ps4/agent/gen1.c gfx10_fmt) and that of the pictures TGOVR gives Hmd2. */
+static void tsharp_linear(uint32_t out[8], uint64_t gpu, uint32_t w, uint32_t h, uint32_t format)
 {
     memset(out, 0, 32);
     out[0] = (uint32_t)(gpu >> 8);
-    out[1] = (uint32_t)(gpu >> 40) | (56u << 20) | (((w - 1) & 3u) << 30);
+    out[1] = (uint32_t)(gpu >> 40) | (format << 20) | (((w - 1) & 3u) << 30);
     out[2] = (((w - 1) >> 2) & 0xfffu) | ((h - 1) << 14);
     out[3] = 4u | (5u << 3) | (6u << 6) | (7u << 9) | (9u << 28);
 }
@@ -2128,6 +2229,8 @@ int psvr2_output_start(uint32_t eye_w, uint32_t eye_h, void *const *buffers, int
 {
     if (!H.loaded || H.active || count < 2 || count > MAX_BUFFERS)
         return -1;
+    const uint32_t format = mode & PSVR2_OUT_10BIT ? 50 : 56;
+    mode &= ~PSVR2_OUT_10BIT;
     H.eye_w = eye_w;
     H.eye_h = eye_h;
     H.nbuf = (uint32_t)count;
@@ -2149,8 +2252,8 @@ int psvr2_output_start(uint32_t eye_w, uint32_t eye_h, void *const *buffers, int
     memset(H.layers, 0, sizeof H.layers);
     for (int b = 0; b < count; b++) {
         *(uint32_t *)H.layers[b] = 0x10; /* the same side-by-side texture twice */
-        tsharp_rgba8((uint32_t *)(H.layers[b] + 0x04), (uint64_t)(uintptr_t)buffers[b], tw, th);
-        tsharp_rgba8((uint32_t *)(H.layers[b] + 0x24), (uint64_t)(uintptr_t)buffers[b], tw, th);
+        tsharp_linear((uint32_t *)(H.layers[b] + 0x04), (uint64_t)(uintptr_t)buffers[b], tw, th, format);
+        tsharp_linear((uint32_t *)(H.layers[b] + 0x24), (uint64_t)(uintptr_t)buffers[b], tw, th, format);
         warp_layer(H.layers[b]);
         H.sets[b].layers = H.layers[b];
         H.sets[b].count = 1;
@@ -2160,7 +2263,7 @@ int psvr2_output_start(uint32_t eye_w, uint32_t eye_h, void *const *buffers, int
     memset(&attr, 0, sizeof attr);
     sceVideoOutSetBufferAttribute2(&attr, 0x8000000000000000ull, 0, tw, th, 0, 0, 0);
     rc = sceVideoOutRegisterBuffers2(H.vh, 0, 0, bufs, count, &attr, 0x10, NULL);
-    XRLOG("psvr2: RegisterBuffers2 %ux%u x%d -> 0x%08x", tw, th, count, rc);
+    XRLOG("psvr2: RegisterBuffers2 %ux%u x%d, %s bits a channel -> 0x%08x", tw, th, count, format == 50 ? "10" : "8", rc);
     if (rc != 0) {
         sceVideoOutClose(H.vh);
         H.vh = -1;

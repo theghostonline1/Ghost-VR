@@ -10,7 +10,10 @@
  * input: every input id they use is one eval_source reads. Sense buttons: cross/circle are A/B on the
  * right, square/triangle X/Y on the left, options/create the menu buttons.
  */
+#include "xr_buttons.h"
+#include "xr_feel.h"
 #include "xr_internal.h"
+#include "xr_menu.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -597,6 +600,7 @@ void input_sync_controllers(ps5xr_session *s, XrTime time)
     uint64_t us = xr_to_us(time);
     for (int side = 0; side < 2; side++)
         psvr2_get_controller(side, us, &s->ctl[side]);
+    menu_controllers(s->ctl); /* the menu in the headset sees them first (xr_menu.c) */
     s->ctl_time = time;
 }
 
@@ -737,8 +741,9 @@ static XrResult XRAPI_CALL u_SyncActions(XrSession session, const XrActionsSyncI
             if (!strstr(set->name, "weapon"))
                 continue;
             const int hand = sub_hand(s, info->activeActionSets[i].subactionPath);
-            weapon |= hand < 0 ? 3 : 1 << hand;
+            weapon |= hand < 0 ? 3 : 1 << buttons_side(hand);
         }
+        feel_own_triggers();
         psvr2_set_weapon_triggers(weapon);
     }
     const XrTime now = xr_now();
@@ -928,7 +933,7 @@ static XrResult haptic(XrSession session, const XrHapticActionInfo *info, float 
         src_val v = eval_source(s, a->binds[i]);
         if (v.type != SRC_HAPTIC || (want >= 0 && v.hand != want) || done[v.hand])
             continue;
-        psvr2_haptic(v.hand, amp, secs);
+        feel_hand(buttons_side(v.hand), amp, secs); /* the hand that holds it */
         done[v.hand] = true;
     }
     return s->state == XR_SESSION_STATE_FOCUSED ? XR_SUCCESS : XR_SESSION_NOT_FOCUSED;
@@ -963,9 +968,11 @@ static XrResult trigger(XrSession session, const XrHapticActionInfo *info, float
     const uint8_t data[4] = {(uint8_t)(code / 1000 % 10), (uint8_t)(code / 100 % 10), (uint8_t)(code / 10 % 10),
                              (uint8_t)(code % 10)};
     const int want = sub_hand(s, info->subactionPath);
+    if (code / 10000 % 10)
+        feel_own_triggers();
     for (int side = 0; side < 2; side++)
         if (want == -1 || want == side)
-            psvr2_set_trigger(side, (uint32_t)(code / 10000 % 10), data);
+            psvr2_set_trigger(buttons_side(side), (uint32_t)(code / 10000 % 10), data);
     return s->state == XR_SESSION_STATE_FOCUSED ? XR_SUCCESS : XR_SESSION_NOT_FOCUSED;
 }
 

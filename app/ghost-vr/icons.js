@@ -20,6 +20,7 @@ import eye from './assets/i/eye.png';
 import eyeoff from './assets/i/eyeoff.png';
 import file from './assets/i/file.png';
 import folder from './assets/i/folder.png';
+import frames from './assets/i/frames.png';
 import fwdTen from './assets/i/fwd10.png';
 import globe from './assets/i/globe.png';
 import home from './assets/i/home.png';
@@ -33,6 +34,7 @@ import moon from './assets/i/moon.png';
 import more from './assets/i/more.png';
 import music from './assets/i/music.png';
 import next from './assets/i/next.png';
+import pad from './assets/i/pad.png';
 import pause from './assets/i/pause.png';
 import person from './assets/i/person.png';
 import phone from './assets/i/phone.png';
@@ -42,9 +44,11 @@ import plus from './assets/i/plus.png';
 import prev from './assets/i/prev.png';
 import refresh from './assets/i/refresh.png';
 import repeat from './assets/i/repeat.png';
+import rumble from './assets/i/rumble.png';
 import replay from './assets/i/replay.png';
 import rss from './assets/i/rss.png';
 import search from './assets/i/search.png';
+import seat from './assets/i/seat.png';
 import server from './assets/i/server.png';
 import settings from './assets/i/settings.png';
 import share from './assets/i/share.png';
@@ -58,6 +62,7 @@ import stop from './assets/i/stop.png';
 import subs from './assets/i/subs.png';
 import trash from './assets/i/trash.png';
 import tv from './assets/i/tv.png';
+import upscale from './assets/i/upscale.png';
 import usb from './assets/i/usb.png';
 import warning from './assets/i/warning.png';
 import addonBig from './assets/ib/addon.png';
@@ -80,6 +85,7 @@ import eyeBig from './assets/ib/eye.png';
 import eyeoffBig from './assets/ib/eyeoff.png';
 import fileBig from './assets/ib/file.png';
 import folderBig from './assets/ib/folder.png';
+import framesBig from './assets/ib/frames.png';
 import fwdTenBig from './assets/ib/fwd10.png';
 import globeBig from './assets/ib/globe.png';
 import homeBig from './assets/ib/home.png';
@@ -93,6 +99,7 @@ import moonBig from './assets/ib/moon.png';
 import moreBig from './assets/ib/more.png';
 import musicBig from './assets/ib/music.png';
 import nextBig from './assets/ib/next.png';
+import padBig from './assets/ib/pad.png';
 import pauseBig from './assets/ib/pause.png';
 import personBig from './assets/ib/person.png';
 import phoneBig from './assets/ib/phone.png';
@@ -102,6 +109,8 @@ import plusBig from './assets/ib/plus.png';
 import prevBig from './assets/ib/prev.png';
 import refreshBig from './assets/ib/refresh.png';
 import repeatBig from './assets/ib/repeat.png';
+import rumbleBig from './assets/ib/rumble.png';
+import seatBig from './assets/ib/seat.png';
 import replayBig from './assets/ib/replay.png';
 import rssBig from './assets/ib/rss.png';
 import searchBig from './assets/ib/search.png';
@@ -118,6 +127,7 @@ import stopBig from './assets/ib/stop.png';
 import subsBig from './assets/ib/subs.png';
 import trashBig from './assets/ib/trash.png';
 import tvBig from './assets/ib/tv.png';
+import upscaleBig from './assets/ib/upscale.png';
 import usbBig from './assets/ib/usb.png';
 import warningBig from './assets/ib/warning.png';
 import vr2 from './assets/i/vr2.png';
@@ -153,6 +163,7 @@ export const ICONS = {
   eyeoff: [eyeoff, eyeoffBig],
   file: [file, fileBig],
   folder: [folder, folderBig],
+  frames: [frames, framesBig],
   fwd10: [fwdTen, fwdTenBig],
   globe: [globe, globeBig],
   home: [home, homeBig],
@@ -166,6 +177,7 @@ export const ICONS = {
   more: [more, moreBig],
   music: [music, musicBig],
   next: [next, nextBig],
+  pad: [pad, padBig],
   pause: [pause, pauseBig],
   person: [person, personBig],
   phone: [phone, phoneBig],
@@ -175,6 +187,8 @@ export const ICONS = {
   prev: [prev, prevBig],
   refresh: [refresh, refreshBig],
   repeat: [repeat, repeatBig],
+  rumble: [rumble, rumbleBig],
+  seat: [seat, seatBig],
   replay: [replay, replayBig],
   rss: [rss, rssBig],
   search: [search, searchBig],
@@ -191,6 +205,7 @@ export const ICONS = {
   subs: [subs, subsBig],
   trash: [trash, trashBig],
   tv: [tv, tvBig],
+  upscale: [upscale, upscaleBig],
   usb: [usb, usbBig],
   warning: [warning, warningBig],
 };

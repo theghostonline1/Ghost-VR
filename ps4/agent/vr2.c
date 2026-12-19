@@ -950,7 +950,7 @@ static int reproj_init(void) {
 static volatile u32 g_vr_mode; /* 0 off, else the Hmd2 mode */
 
 static int vr_mode_on(void) {
-  u64 mode = g_vr.refresh_code == 0x23 ? VR_MODE_90HZ : VR_MODE_120HZ;
+  u64 mode = rate_hz() == 90 ? VR_MODE_90HZ : VR_MODE_120HZ;
   if (g_vr_mode == mode)
     return 0;
   wait_headset_ready();
@@ -1125,7 +1125,7 @@ int vr2_head_pose(u64 time, float pos[3], float quat[4]) {
  * 0x8029000a): the game's eye texture pairs are collected first and registered together (set 0);
  * the composed buffers, if a game needs them, are a set of their own (set 1). */
 #define MAX_DIRECT 4
-#define NCOPY 2
+#define NCOPY 3 /* the third only with made pictures */
 #define COPY_FIRST 8 /* the composed buffers' indexes on the VR port */
 static u8 g_layers[MAX_DIRECT + NCOPY][2][0x130] __attribute__((aligned(16)));
 static struct layer_set g_sets[MAX_DIRECT + NCOPY];
@@ -1136,8 +1136,12 @@ static struct {
 } g_direct;
 static struct {
   struct compose_target t[NCOPY];
-  u32 ready, failed, cur;
+  u32 ready, failed, n;
+  u64 sent[NCOPY]; /* the frame each went out as last */
 } g_copy;
+static int submit_frame(u64 frame, int b, const struct vr_frame *f, const struct eye_window w[2], u32 tw[2], u32 th[2],
+                        int world_locked);
+#include "made_out.h"
 /* PS VR's lens view as Hmd2 layer 1 of the composed buffers. Hmd2 gives an overlay layer (param
  * +0x9c = 1) no render pose and leaves it out of reprojection (libSceHmd2 0xb1b1: pose, time and
  * frame zeroed; 0xc978 / 0xcb38 skip the reprojection maths when the layer's flag at 0xaf0 is 0),
@@ -1278,24 +1282,31 @@ static int copy_ready(const struct vr_frame *f) {
     return -1;
   /* sized for PS VR2's panel and field of view (compose.c), not the game's pictures */
   u32 tl[NCOPY][8], tr[NCOPY][8], tables[2][2][8];
-  if (compose_init(g_hmd2_fov, g_copy.t, NCOPY) != 0) {
+  g_copy.n = setting(VRSET_DOUBLE) != 0 ? NCOPY : 2;
+  int made = compose_init(g_hmd2_fov, g_copy.t, g_copy.n);
+  if (made == -2) {
+    LOG("made pictures: the game leaves too little memory: off");
+    g_copy.n = 2, made = compose_init(g_hmd2_fov, g_copy.t, 2);
+  }
+  if (made != 0) {
     g_copy.failed = 1; /* no memory: don't try on every frame */
     return -1;
   }
   u32 w = g_copy.t[0].w, h = g_copy.t[0].h;
-  for (u32 i = 0; i < NCOPY; i++) {
+  g_made.on = g_copy.n == NCOPY && made_init(w, h) == 0;
+  for (u32 i = 0; i < g_copy.n; i++) {
     memcpy(tl[i], g_copy.t[i].tsharp[0], 32);
     memcpy(tr[i], g_copy.t[i].tsharp[1], 32);
   }
   const u32(*tab)[2][8] = compose_hmd2_tables(tables) ? (const u32(*)[2][8])tables : 0;
   int set = g_direct.registered ? 1 : 0;
   g_lens.on = compose_lens_mask(g_lens.tsharp, &g_lens.size, &g_lens.tan) == 0;
-  if (g_lens.on && register_many(set, COPY_FIRST, NCOPY, MAX_DIRECT, (const u32(*)[8])tl,
+  if (g_lens.on && register_many(set, COPY_FIRST, g_copy.n, MAX_DIRECT, (const u32(*)[8])tl,
                                  (const u32(*)[8])tr, w, h, (const u32(*)[8])g_lens.tsharp, tab) != 0) {
     LOG("vr2: no lens view layer: composed buffers with one layer");
     g_lens.on = 0;
   }
-  if (!g_lens.on && register_many(set, COPY_FIRST, NCOPY, MAX_DIRECT, (const u32(*)[8])tl,
+  if (!g_lens.on && register_many(set, COPY_FIRST, g_copy.n, MAX_DIRECT, (const u32(*)[8])tl,
                                   (const u32(*)[8])tr, w, h, 0, tab) != 0) {
     g_copy.failed = 1;
     return -1;
@@ -1321,13 +1332,15 @@ static void watch_headset(u64 now) {
     if (irc == 0 && (int)(info[20] != 0) != mounted) {
       LOG("vr2: headset %s", mounted < 0 ? (info[20] ? "on" : "off")
                                          : (info[20] ? "put on" : "taken off"));
-      settle_at = mounted == 0 && info[20] ? now + 2000000 : 0;
+      settle_at = mounted == 0 && info[20] && setting(VRSET_WEARCENTRE) != 0 ? now + 2000000 : 0;
       mounted = info[20] != 0;
       g_vr.hmd_off = !mounted; /* the game pauses (system.c) */
+      feel_worn(mounted);
       astro_worn(mounted); /* Astro Bot 1.00's extras: the motor off with the headset (astro_head.c) */
     }
   }
   astro_tick(now);
+  feel_tick(now);
   /* PS VR2's attachment sensor: once the headset has been on for 2 s (strap done), the seat is
    * where the player is. */
   if (settle_at && now >= settle_at) {
@@ -1349,12 +1362,18 @@ static void pace(u64 now) {
   u32 fps = (u32)((u64)(g_vr.frames_in - frames0) * 1000000 / (now - since + 1));
   since = now, frames0 = g_vr.frames_in;
   u32 half = g_vr.refresh_hz == 120 && fps < 85;
+  g_half_rate = half; /* what the game is told */
+  u32 n = g_made.on && !g_made.off && !made_off() && setting(VRSET_DOUBLE) != 0 ? made_refreshes(g_vr.refresh_hz, fps) : 0;
+  if (n != g_made.n) {
+    LOG("vr2: made pictures: %s (%u fps at %u Hz)", n ? "one for each of the game's frames" : "none", fps, g_vr.refresh_hz);
+    g_made.n = n;
+  }
+  half = half && !n; /* every refresh, or every second one, gets a picture of its own then */
   if (half != applied) {
     int rc = sceHmd2ReprojectionSetRenderConfig(half, 0, 0);
     LOG("vr2: the game draws %u fps at %u Hz: %s rate (0x%x)", fps, g_vr.refresh_hz,
         half ? "half" : "full", rc);
     applied = half;
-    g_half_rate = half;
   }
 }
 
@@ -1388,7 +1407,7 @@ static void wait_label(const struct vr_frame *f) {
     return;
   u64 t0 = now_us();
   while (!*f->label && now_us() - t0 < 12000)
-    sceKernelUsleep(100);
+    vr2_nap(100);
   if (*f->label) {
     misses = 0;
     return;
@@ -1448,7 +1467,7 @@ static void stats_line(u64 now) {
   gen1_flip_counts(&r, &s, &a);
   if (t0) {
     u32 shown = s - s0, again = a - a0, handed = g_stat.handed - h0;
-    if (g_half_rate)
+    if (g_half_rate && !g_made.n)
       again = again > shown ? again - shown : 0;
     gvr_stats st;
     gvr_stats_init(&st);
@@ -1629,7 +1648,7 @@ static void note_eye_size(const struct vr_frame *f) {
 }
 
 static void game_loop(void) {
-  u64 frame = 0, stall_again = 0;
+  u64 stall_again = 0;
   u32 last = g_vr.frame_w;
   LOG("vr2: game frames -> headset");
   sense_vr_thread_polls();
@@ -1684,6 +1703,7 @@ static void game_loop(void) {
     }
     keep_render_size(now);
     u32 w = g_vr.frame_w;
+    made_send(0);
     if (w == last) {
       sceKernelUsleep(1000);
       continue;
@@ -1703,6 +1723,8 @@ static void game_loop(void) {
       continue; /* a 1x1 black "paused" picture: the headset keeps the last frame */
     VR_AT("the wait for the game's GPU work (its frame label)");
     wait_label(&f);
+    perf_frame(w, f.handed_us);
+    menu_frame(&f); /* the settings menu in the headset: a change shows in this frame */
     VR_AT("the eye pictures' filter");
     { /* the eye pictures' filter (sharpen, FXAA: the game's page; filter.c), the part of them drawn */
       u32 vw = 0, vh = 0;
@@ -1720,7 +1742,11 @@ static void game_loop(void) {
     int dr = direct_ready();
     if (dr == -1)
       continue; /* still seeing which eye textures the game uses */
-    int b = dr == 0 ? direct_index(&f) : -1;
+    int b = dr == 0 && !compose_wanted() ? direct_index(&f) : -1;
+    if (b < 0 && dr == 0 && copy_ready(&f) != 0)
+      b = direct_index(&f); /* only a setting asked for the compositor, and it has no memory: as without it */
+    if (b >= 0 && menu_showing())
+      menu_give_up("the game leaves no memory for the composed pictures");
     if (b >= 0) {
       for (int e = 0; e < 2; e++) {
         vr_eye_window(&f.layer[0], e, &win[e]);
@@ -1732,7 +1758,8 @@ static void game_loop(void) {
         LOG_FIRST(n, 2, "vr2: no buffers to compose into: frame dropped");
         continue;
       }
-      struct compose_target *t = &g_copy.t[g_copy.cur];
+      const int pair = next_pair();
+      struct compose_target *t = &g_copy.t[pair];
       if (!gen1_queue_ready()) {
         /* Hmd2 sets its GPU queue up (which composing runs on) at its first frame: the first
          * frames go out blank (a game whose frames are all copied, Beat Saber) */
@@ -1744,15 +1771,16 @@ static void game_loop(void) {
         if (compose_frame(&f, t, win) != 0)
           continue;
       }
-      b = COPY_FIRST + (int)g_copy.cur;
-      g_copy.cur = (g_copy.cur + 1) % NCOPY;
-      tw[0] = tw[1] = t->w, th[0] = th[1] = t->h;
+      made_frame(COPY_FIRST + pair, &f, win);
+      rate_frame(f.render_time, !g_made.n);
+      continue;
     }
-    frame++;
-    submit_frame(frame, b, &f, win, tw, th, f.layer[0].kind == LAYER_SCREEN);
+    made_send(1), g_made.have = g_made.plan.on = 0; /* the game's own pictures go out as they are */
+    submit_frame(++g_frame, b, &f, win, tw, th, f.layer[0].kind == LAYER_SCREEN);
+    rate_frame(f.render_time, 1);
   }
   vr_mode_off();
-  LOG("vr2: %lu frames", frame);
+  LOG("vr2: %lu frames, %u of them made", g_frame, g_made.made);
 }
 
 static void *vr2_thread(void *arg) {

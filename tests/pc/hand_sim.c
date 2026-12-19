@@ -289,6 +289,7 @@ int scePadOpen(int user, int type, int index, const void *p) { (void)user; (void
 int scePadReadState(int h, void *d) { (void)h; (void)d; return -1; }
 int scePadSetMotionSensorState(int h, int on) { (void)h; (void)on; return -1; }
 int scePadSetVibration(int h, const void *v) { (void)h; (void)v; return -1; }
+int scePadSetTriggerEffect(int h, const void *e) { (void)h; (void)e; return -1; }
 int scePadSetVibrationMode(int h, int m) { (void)h; (void)m; return -1; }
 int scePadVrControllerReadState(int h, void *d) { (void)h; (void)d; return -1; }
 

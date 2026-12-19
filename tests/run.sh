@@ -12,6 +12,34 @@ for t in tests/test_*.c; do
     cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$bin" "$t" core/*.c
     "$bin" || fail=1
 done
+# A game's own VR settings (vr.ini: core/vrset.h, vrset_file.h) as both tracks read them, and the bad-launch guard
+# with real files in an empty folder
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_vrset" tests/core/test_vrset.c -lm &&
+    "$out/test_vrset" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+rm -rf "$out/vrset_dir" && mkdir -p "$out/vrset_dir"
+# a game that draws one eye at a time, told by when its pictures come
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_eye_turns" tests/core/test_eye_turns.c -lm &&
+    "$out/test_eye_turns" || fail=1
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_vrset_file" tests/core/test_vrset_file.c -lm &&
+    "$out/test_vrset_file" "$out/vrset_dir" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# the settings menu in the headset (core/vrmenu.h, both tracks): the shortcut, every line, keep, undo, its place in the room
+cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_vrmenu" tests/core/test_vrmenu.c -lm &&
+    "$out/test_vrmenu" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# The player's button map, stay-on buttons, swapped hands, dead zone and crouching (core/buttons.h)
+cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_buttons" tests/core/test_buttons.c -lm &&
+    "$out/test_buttons" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# Turning, looking further, blinders and the comfort presets (core/comfort.h), on a simulated clock
+cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_comfort" tests/core/test_comfort.c -lm &&
+    "$out/test_comfort" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# The performance view's numbers and its picture (core/perf.h, both tracks), on a simulated clock
+cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_perf" tests/core/test_perf.c -lm &&
+    "$out/test_perf" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# Headset rumble, adaptive triggers and the watchdog from the game's own rumble (core/haptics.h), on a simulated clock
+cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_haptics" tests/core/test_haptics.c &&
+    "$out/test_haptics" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# what follows the eyes (core/gaze.h): smoothing, saccades, blinks, the tracker lost, the cone around them
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_gaze" tests/core/test_gaze.c -lm &&
+    "$out/test_gaze" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # The PS4 track's shader translator on a real Hmd2 shader (GVR_HMD2_LIB: a decrypted
 # libSceHmd2.sprx kept outside the repo; skipped without it).
 cc -std=c11 -O1 -w -Ips4/payload -o "$out/hmd2_shader" tests/hmd2_shader.c ps4/payload/rdna2gcn.c
@@ -28,7 +56,7 @@ a=ps4/agent
   awk '/^static s32 widenear\(/,/^}/' $a/hmd.c; awk '/^static float clampf/' $a/vr2.c
   awk '/^void vr_eye_window\(/,/^}/' $a/vr2.c; } > "$out/widenear_src.inc"
 cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -I"$out" -Icore -o "$out/test_widenear" \
-    tests/ps4/test_widenear.c && "$out/test_widenear" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+    tests/ps4/test_widenear.c $a/made.c && "$out/test_widenear" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # TGOVR's flips on the game's main port (system.c): Squadrons' blank flip as it leaves the headset
 { sed -n '/^#define VBL_USER_ID/,/^#define EVFILT_VIDEO_OUT_/p' $a/system.c
   awk '/^s32 h_sceKernelWaitEqueue\(/,/^}/' $a/system.c; awk '/^s32 h_sceVideoOutGetFlipStatus\(/,/^}/' $a/system.c
@@ -82,6 +110,30 @@ cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_outp
 grep '^#define END_AFTER_START_US' $a/system.c > "$out/reproj_events_src.inc"
 cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_reproj_events" tests/ps4/test_reproj_events.c && \
     "$out/test_reproj_events" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# "Game frames" and "Less delay" for PS4 games: core/game_rate.h against simulated games; the agent's event thread and
+# engine.c between a headset and games that wait on it; the engines' own switches in dumped games (kept outside git)
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-missing-field-initializers -fsanitize=address,undefined -Icore \
+    -o "$out/test_game_rate" tests/core/test_game_rate.c -lm && "$out/test_game_rate" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+{ awk '/^#define VBL_N/,/^static u32 g_vbl_status_reads/' $a/system.c; sed -n '/^#define VBL_USER_ID/,/^#define FLIP_USER_ID/p' $a/system.c
+  grep '^static volatile u32 g_mirror_flips_dropped' $a/system.c; echo 'static volatile u32 g_flips_raised;'
+  awk '/^static void nap_until\(/,/^}/' $a/system.c; awk '/^static void vr_events\(/,/^}/' $a/system.c
+  awk '/^static void \*vblank_thread\(void \*arg\) \{/,/^}/' $a/system.c; } > "$out/rate_clock_src.inc"
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -I"$out" -Icore -o "$out/test_rate_clock" \
+    tests/ps4/test_rate_clock.c && "$out/test_rate_clock" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+dumps=dumps/games; [ -d "$dumps" ] || dumps=../ghostvr/dumps/games
+cc -arch x86_64 -std=gnu11 -O1 -g -Wall -Wno-unused-function -Icore -Itests/ps4 -o "$out/test_engine_rate" tests/ps4/test_engine_rate.c && \
+    "$out/test_engine_rate" "$dumps" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# the Graphics settings: the agent's graphics.c and engine.c on stand-in engines, then on the engines of dumped games, and
+# the payload's part before a game runs
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -fno-sanitize=function -I$a -I"$out" -Icore -o "$out/test_graphics" \
+    tests/ps4/test_graphics.c && "$out/test_graphics" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+cc -arch x86_64 -std=gnu11 -O1 -g -w -I$a -I"$out" -Icore -Itests/ps4 -o "$out/test_graphics_real" tests/ps4/test_graphics_real.c && \
+    "$out/test_graphics_real" "$dumps" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+{ sed -n '/^\/\* what engine_patch found in this game/,/^} g_engine;/p' ps4/payload/main.c
+  for f in engine_note engine_find engine_patch; do awk "/^static void $f\\(/,/^}/" ps4/payload/main.c; done; } > "$out/graphics_start_src.inc"
+mkdir -p "$out/graphics_dir"
+cc -arch x86_64 -std=gnu11 -O1 -g -w -I"$out" -Icore -Itests/ps4 -o "$out/test_graphics_start" tests/ps4/test_graphics_start.c && \
+    "$out/test_graphics_start" "$dumps" "$out/graphics_dir" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # the PS VR setup dialog's status as a CommonDialog's (Hatsune Miku 309/319 waited for INITIALIZED)
 sed -n '/^static volatile u32 g_setup_status/,/^\/\* -* VR service dialog/p' $a/hmd.c | sed '$d' > "$out/setup_dialog_src.inc"
 cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_setup_dialog" tests/ps4/test_setup_dialog.c && \
@@ -105,6 +157,17 @@ cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -Icore -o "$ou
 # a Unity game that crashed right after its first VR frame with its scale raised keeps its own next time
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_unity_learn" \
     tests/ps4/test_unity_learn.c && "$out/test_unity_learn" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# One runtime, two headsets (PS VR2, Stream to headset): what the release build makes from psvr2.h compiles, and each of
+# its functions is in both backends (the PS5 link only warns about a missing one)
+mkdir -p "$out/dispatch"
+python3 remote/tools/gen_psvr2_dispatch.py pc/ps5xr/runtime/src/psvr2.h "$out/dispatch" >"$out/dispatch.txt" &&
+    cc -std=gnu11 -fsyntax-only -Wall -Werror -Ipc/ps5xr/runtime/src "$out/dispatch/psvr2_dispatch.c" || fail=1
+for name in $(sed -n 's/^#define \(psvr2_[a-z0-9_]*\) .*/\1/p' "$out/dispatch/remote_rename.h"); do
+    for backend in pc/ps5xr/runtime/src/psvr2.c remote/backend/psvr2_remote.cpp; do
+        grep -qE "^[a-z].*\b$name\(" "$backend" || { echo "$backend has no $name"; fail=1; }
+    done
+done
+echo "$(cat "$out/dispatch.txt"), in both backends"
 # PS5XR's Sense trigger effect lookup (psvr2.c) against stand-in libScePads: 12.40 by milpugeda's offset
 # (HLA-PSVR2 pull request 5), 13.60 by its own, other firmware by gv-tool's exports file; the code
 # before took nothing on 12.40 without the exports file
@@ -249,10 +312,39 @@ cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -I"$out" 
     tests/ps4/test_camera_pace.c -lm && "$out/test_camera_pace" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # The eye pictures' filter for every PS VR game (filter.c, AstroBotVR2 pull request 19): the shader on test
 # pictures, and filter_frame on TGOVR's frames (off by default, a shared texture once, 2D left alone)
-cc -O2 -w -o "$out/test_filter_gpu" tests/ps4/test_filter_gpu.c ps4/gpu/filter.c -lm && \
+cc -O2 -w -Icore -o "$out/test_filter_gpu" tests/ps4/test_filter_gpu.c ps4/gpu/filter.c -lm && \
     (cd "$out" && ./test_filter_gpu | tail -1); [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -Icore -o "$out/test_filter_frame" \
     tests/ps4/test_filter_frame.c -lm && "$out/test_filter_frame" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# Made pictures for PS4 games: made.c's command buffers on a simulated GPU queue that runs ps4/gpu/made.c, against
+# pictures whose answer is known; and a game and a headset round the frames' way out (made_out.h, made_plan.h)
+cc -std=gnu11 -O2 -D_FORTIFY_SOURCE=0 -Wall -Werror -Wno-unused-function -I$a -Icore -o "$out/test_made_ps4" tests/ps4/test_made.c -lm -lpthread && {
+    "$out/test_made_ps4" plays >"$out/made_ps4.txt" || { grep FAIL "$out/made_ps4.txt" | head; fail=1; }; tail -1 "$out/made_ps4.txt"
+    "$out/test_made_ps4" scenes >"$out/made_ps4.txt" || { grep FAIL "$out/made_ps4.txt" | head; fail=1; }; tail -1 "$out/made_ps4.txt"; } || fail=1
+# The settings menu in the headset for PS4 games: the agent's menu.c and compose.c with the GPU code they set up, the
+# payload writing what the player kept (functions cut out of main.c)
+{ grep -E '^(#define SETTINGS_PROVEN_MS|static uint64_t g_set_since_ms|static uint32_t g_set_serial)' ps4/payload/main.c
+  awk '/^static void vr_settings_kept\(/,/^}/' ps4/payload/main.c; awk '/^static void vr_settings_tick\(pid_t pid\) \{/,/^}/' ps4/payload/main.c
+  awk '/^static uint32_t perf_everywhere\(/,/^}/' ps4/payload/main.c; awk '/^static void perf_tick\(pid_t pid\) \{/,/^}/' ps4/payload/main.c; } > "$out/menu_payload.inc"
+mkdir -p "$out/menu_dir"
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -I"$out" -Icore -o "$out/test_menu" tests/ps4/test_menu.c \
+    ps4/gpu/compose.c && "$out/test_menu" "$out/menu_dir" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# Headset rumble, triggers, strength and the watchdog for PS4 games (feel.c with the real sense.c; the game's vibration
+# calls cut out of move.c and aim.c, the headset's motor out of astro_head.c) on a simulated console
+{ awk '/ the motor \*\/$/{on=1} / the test \(headbuzz/{on=0} on' $a/astro_head.c
+  awk '/^s32 h_sceMoveSetVibration\(/,/^}/' $a/move.c; awk '/^s32 h_scePadSetVibration\(/,/^}/' $a/aim.c; } > "$out/feel_src.inc"
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -I"$out" -Icore -o "$out/test_feel_ps4" \
+    tests/ps4/test_feel.c && "$out/test_feel_ps4" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# Turning, height and looking further in PS4 games: the agent's vr.c and comfort.c with a game that hands back the poses
+# it drew a few reads ago
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -Icore -o "$out/test_comfort_ps4" \
+    tests/ps4/test_comfort.c && "$out/test_comfort_ps4" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# The player's buttons in PS4 games (buttons.c): the real sense.c, move.c and aim.c on a simulated console, the pad's
+# way through system.c, the map from the payload's side (cut out of main.c)
+awk '/^static void player_pad\(/,/^}/' $a/system.c > "$out/buttons_src.inc"
+mkdir -p "$out/buttons_dir"
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -I"$out" -Icore -o "$out/test_buttons_ps4" \
+    tests/ps4/test_buttons.c && "$out/test_buttons_ps4" "$out/buttons_dir" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # Astro Bot 1.00's title module (AstroBotVR2's changes): every place against the real game's memory image
 # (GVR_ASTRO_EBOOT, astrovr/research/game/eboot_mem_128m.bin) with the built agent's symbols; its anisotropic
 # filtering on x86-64; its DualSense triggers and swipes on a simulated controller
@@ -266,7 +358,7 @@ cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -Icore -o
     tests/ps4/test_astro_pads.c -lm && "$out/test_astro_pads" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # TGOVR's compositor (ps4/gpu/compose.c, the GPU code) and warp through Hmd2's tables, simulated:
 # geometry always; picture quality with GVR_COMPOSE_REFS=<3840x2160 ppm>[:...] (research/06 5a)
-cc -std=gnu11 -O2 -Wall -Wno-unused-function -I$a -o "$out/test_compose" tests/ps4/test_compose.c -lm &&
+cc -std=gnu11 -O2 -Wall -Wno-unused-function -I$a -Icore -o "$out/test_compose" tests/ps4/test_compose.c -lm &&
     "$out/test_compose" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # TGOVR's list of waits going on (waitprof.c) with real threads
 cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -Icore -o "$out/test_waitprof" \
@@ -293,6 +385,9 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ips4/pa
 sed -n '/^+static int tile_reg_ensure/,/^+}/p' pc/vrtitle/patches/0005-prefix-registry.patch | sed 's/^+//' > "$out/reg_ensure.inc"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_reg_ensure" tests/pc/test_reg_ensure.c &&
     "$out/test_reg_ensure" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# What the upscaler decides without a GPU: the sharp part's place, the eye, the exposure, the back end
+cc -std=gnu11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Wno-unused-function -Werror -Icore -o "$out/test_upscale_plan" tests/pc/test_upscale_plan.c -lm &&
+    "$out/test_upscale_plan" || fail=1
 # the runtime's winegstreamer in a prefix older than it (pc/vrtitle 0010, Fallout 4 VR 587's voices)
 { sed -n '/^+static int tile_reg_merge/,/^+}/p' pc/vrtitle/patches/0010-runtime-media.patch
   sed -n '/^+static void tile_media/,/^+}/p' pc/vrtitle/patches/0010-runtime-media.patch; } | sed 's/^+//' > "$out/tile_media.inc"
@@ -357,7 +452,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
         -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/pc_layers" \
         tests/pc/test_layers.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_input.c \
-        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     # XR_PS5XR_reattach_action_sets: OpenComposite's inputs onto the running session, no restart (test_reattach.c)
     rm -f "$out/test_reattach"
@@ -365,7 +460,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
         -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_reattach" \
         tests/pc/test_reattach.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_input.c \
-        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     ASAN_OPTIONS=detect_leaks=0 "$out/test_reattach" 2>"$out/test_reattach.log" || { tail -5 "$out/test_reattach.log"; fail=1; }
     # the render size when the console's direct memory runs out (test_mem_learn.c: below 2000x2040, counted at once)
@@ -374,9 +469,53 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
         -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_mem_learn" \
         tests/pc/test_mem_learn.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_input.c \
-        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     ASAN_OPTIONS=detect_leaks=0 "$out/test_mem_learn" 2>"$out/test_mem_learn.log" || { tail -5 "$out/test_mem_learn.log"; fail=1; }
+    # the same haptics inside PS5XR: a game, its controllers and the host's pad played by the test (xr_feel.c)
+    cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Werror -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Icore \
+        -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_feel" tests/pc/test_feel.c $rt/xr_feel.c &&
+        "$out/test_feel" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+    # Made pictures (made.comp, xr_made.c, xr_frames.c; test_made.c, which has xr_frames.c in it): against scenes with an
+    # exact answer, the head turning, something flying, a score at the head, a cut, in 8 and 10 bits; and whole sessions on
+    # a headset that keeps its beat, where every refresh has to show a moving disc where it is at that moment.
+    rm -f "$out/test_made"
+    cc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-unused-function -Werror \
+        -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_made" \
+        tests/pc/test_made.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_input.c $rt/xr_vulkan.c \
+        $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c \
+        $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 | grep -v 'ld: warning' || true
+    mkdir -p "$out/made120" "$out/made90" "$out/turbo90" "$out/eyes120" "$out/eyes90"
+    made() { PW_PS5XR_OUTPUT_SCALE=0.5 "$out/test_made" "$@" >"$out/test_made.txt" 2>"$out/test_made.log" &&
+        tail -1 "$out/test_made.txt" || { grep FAIL "$out/test_made.txt"; tail -5 "$out/test_made.log"; fail=1; }; }
+    made scenes 1000 1024
+    made scenes 1000 1024 tenbit
+    made live "$out/made120" 120
+    made live "$out/made90" 90
+    made live "$out/eyes120" 120 turns # a game that draws one eye at a time: both eyes at one moment at every refresh
+    made live "$out/eyes90" 90 turns
+    made live "$out/turbo90" 90 turbo # xrEndFrame doesn't wait for the GPU: a game that took turns with it gets its full rate
+    # Quad views (core/quads.h, test_quads.c): nothing is offered with the setting off; on, the sharp pictures follow the
+    # eyes, lie where they were drawn in the finished picture, with and without the output warp, and a game that dies as
+    # it makes its instance isn't offered them again.
+    rm -f "$out/test_quads"
+    cc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-unused-function -Werror \
+        -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_quads" \
+        tests/pc/test_quads.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_input.c $rt/xr_vulkan.c \
+        $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c \
+        -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 | grep -v 'ld: warning' || true
+    rm -rf "$out/quads" && mkdir -p "$out/quads"
+    # "ask": what the upscaler DLL in a game (pc/upscale) is told of the settings and the eyes; "engine": the Graphics settings on trial
+    for how in "off 1" "eyes 1" "middle 1" "eyes 0" "ask 1" "engine 1"; do
+        rm -f "$out/quads/vr-trial.txt"
+        PW_PS5XR_OUTPUT_SCALE=0.5 PW_PS5XR_RENDER_TARGET=0.5 PW_PS5XR_WARP=${how#* } "$out/test_quads" "$out/quads" ${how% *} >"$out/quads.txt" 2>"$out/quads.log" &&
+            echo "$(tail -1 "$out/quads.txt") (warp ${how#* })" || { grep FAIL "$out/quads.txt"; tail -5 "$out/quads.log"; fail=1; }
+    done
+    rm -f "$out/quads/vr-trial.txt" && printf 'quads = 1\n' >"$out/quads/vr.ini"
+    guard="$("$out/test_quads" "$out/quads" die 2>/dev/null || true) $("$out/test_quads" "$out/quads" die 2>/dev/null || true)"
+    printf 'quads = 2\n' >"$out/quads/vr.ini"
+    guard="$guard $("$out/test_quads" "$out/quads" die 2>/dev/null || true)"
+    if [ "$guard" = "on off on" ]; then echo "test_quads (bad-launch guard): ok"; else echo "test_quads (bad-launch guard): FAILED: $guard"; fail=1; fi
     # rectilinear output (ps5xr.ini warp = 0)
     export PW_PS5XR_OUTPUT_SCALE=1.0 # the 1984x2048 output the references were drawn for
     PW_PS5XR_WARP=0 ASAN_OPTIONS=detect_leaks=0 "$out/pc_layers" 2>"$out/pc_layers.log" || { tail -20 "$out/pc_layers.log"; fail=1; }
@@ -384,6 +523,29 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
     ASAN_OPTIONS=detect_leaks=0 "$out/pc_layers" >"$out/pc_layers_warp.txt" 2>"$out/pc_layers_warp.log" &&
         echo "pc_layers (warp): $(tail -1 "$out/pc_layers_warp.txt")" ||
         { grep -E 'FAIL|wrong' "$out/pc_layers_warp.txt" | head -20; tail -5 "$out/pc_layers_warp.log"; fail=1; }
+    # A game's picture settings (xr_set.c, filter.comp, layer.comp; test_picture.c): nothing set is today's picture to
+    # the bit, each setting gives what TGOVR's own GPU code (ps4/gpu, built for the Mac) gives, 10-bit output, and the
+    # bad-launch guard over real starts: what a game died with right after it came on stays off until it's changed.
+    rm -f "$out/pc_picture"
+    cc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Werror -DPS5XR_HOSTED=1 -I$rt \
+        -Itests/pc -Icore -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/pc_picture" \
+        tests/pc/test_picture.c ps4/gpu/filter.c ps4/gpu/compose.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c \
+        $rt/xr_input.c $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan \
+        -Wl,-rpath,"$vk/lib" 2>&1 | grep -v 'ld: warning' || true
+    rm -rf "$out/vr" && mkdir -p "$out/vr/a" "$out/vr/b" "$out/vr/c"
+    picture() { PW_PS5XR_WARP=0 "$out/pc_picture" "$@" 2>>"$out/pc_picture.log"; }
+    : >"$out/pc_picture.log"
+    picture "$out/vr/a" >"$out/pc_picture.txt" && echo "pc_picture: $(tail -1 "$out/pc_picture.txt")" ||
+        { grep -E 'FAIL|wrong' "$out/pc_picture.txt" | head -20; tail -5 "$out/pc_picture.log"; fail=1; }
+    picture "$out/vr/b" tenbit >"$out/pc_picture10.txt" && echo "pc_picture (10-bit): $(tail -1 "$out/pc_picture10.txt")" ||
+        { grep -E 'FAIL|wrong' "$out/pc_picture10.txt" | head -20; fail=1; }
+    guard=
+    for step in 'saturation = -100:die' ':die' ':die' 'saturation = -100 # again|dither = 1:long' ':die' 'saturation = -100|contrast = 20:die'; do
+        if [ -n "${step%:*}" ]; then printf '%s\n' "${step%:*}" | tr '|' '\n' | sed 's/ #.*//' >"$out/vr/c/vr.ini"; fi
+        guard="$guard$(picture "$out/vr/c" "${step##*:}"), "
+    done
+    if [ "$guard" = "t on, b off, b off, o on, o on, t on, " ]; then echo "pc_picture (bad-launch guard): ok"
+    else echo "pc_picture (bad-launch guard): FAILED: $guard"; fail=1; fi
     # A game that frees the runtime and loads it again (research/10 4.1, tests/pc/test_reload.c): the
     # runtime as its own image under a stand-in ntdll folder, through prospero-win's pw_wine_dl rules
     # (remote/tests/pw_dl_sim.c), with its real debug server. Pinned (bridge init, as on the console)
@@ -393,7 +555,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
     reload_image() { # $1 the debug server's source, $2 the image
         cc -std=gnu11 -O1 -g -w -dynamiclib -DPS5XR_HOSTED=1 -DPSVR2_NULL_DEBUG_SERVER -I$rt -Itests/pc -Icore \
             -Iremote/backend -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -install_name @rpath/wineopenxr.so \
-            -o "$2" $rt/xr_instance.c $rt/xr_session.c $rt/xr_input.c $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_log.c \
+            -o "$2" $rt/xr_instance.c $rt/xr_session.c $rt/xr_input.c $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c \
             $rt/xr_tv.c "$1" tests/pc/psvr2_null.c tests/pc/reload_bridge.c remote/tests/mac_runtime/bridge_sim.c \
             core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 | grep -v 'ld: warning' || true
     }
@@ -431,6 +593,9 @@ if [ -f pc/opencomposite/out/openvr_api.dll ] && [ -x "$oc_wine/bin/wine" ]; the
 else
     echo "oc: skipped (no pc/opencomposite/out/openvr_api.dll or no Wine at $oc_wine)"
 fi
+# The upscaler for DLSS, FSR and XeSS games (pc/upscale) under Wine on the Mac's GPU, with a game, stand-in AI back ends, and
+# the real FSR 3.1 and OptiScaler if their packages are here (tests/win/run.sh)
+bash tests/win/run.sh "$out/upscale" || fail=1
 # The 32-bit wineopenxr.dll's OpenXR conversion (pc/wineopenxr/gen_xr32.py) under Wine's WoW64, against a mock PS5XR
 # reading the x86-64 structures (pc/wineopenxr/test/xr32_test.c)
 if [ -x "$oc_wine/bin/wine" ] && command -v i686-w64-mingw32-gcc >/dev/null; then
@@ -463,6 +628,12 @@ node --no-warnings tests/app/test_detect.mjs || fail=1
 node --no-warnings tests/app/test_tiles.mjs || fail=1
 node --no-warnings tests/app/test_space.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_picture.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+node --no-warnings tests/app/test_vrset.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# one eye at a time: UEVR's and REFramework's own switch with the setting (eyes.js)
+node --no-warnings tests/app/test_eyes.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# the Graphics settings: one table with core/engine_gfx.h, UEVR's script and an Unreal game's own Engine.ini
+node --no-warnings tests/app/test_graphics.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+node --no-warnings tests/app/test_buttons.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_titlesettings.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_entry.mjs || fail=1
 node --no-warnings tests/app/test_steamonline.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
@@ -476,6 +647,7 @@ node --no-warnings tests/app/test_sharefix.mjs | tail -1; [ "${PIPESTATUS[0]}" =
 node --no-warnings tests/app/test_jobs.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_steamversions.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_handangle.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+node --no-warnings tests/app/test_textures.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_console.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_fixes.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_update.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1

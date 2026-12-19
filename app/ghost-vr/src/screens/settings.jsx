@@ -16,7 +16,7 @@ import {Hints} from '../../ui.jsx';
 import {GAMES, BUILT, gameByKey} from '../catalog/index.js';
 import {addCustomGame, getState, setPref, subscribe} from '../data/state.js';
 import {askText} from './keyboard.jsx';
-import {gameTitles, nextRumble, osdOn, refreshSound, rumbleStrength, setOsd, setRumbleStrength} from '../data/tiles.js';
+import {gameTitles, PERF_WORDS, nextPerfView, nextRumble, perfView, refreshSound, rumbleStrength, setPerfView, setRumbleStrength} from '../data/tiles.js';
 import {clearAllSignIns, onlineFeature} from '../data/steamonline.js';
 import {handsOn, setHands, setTgovrAutoload, tgovrAutoload} from '../data/tgovr.js';
 import {chooseDrive, drives, preferredDrive} from '../data/drives.js';
@@ -152,7 +152,7 @@ export function SettingsScreen({hide, covered}) {
     if (section === 'discord' && !covered) refreshLink().then(checkSent).catch(() => { /* what's known stays */ });
   }, [section, covered]);
   const [autoload, setAutoload] = useState(() => { try { return tgovrAutoload(); } catch { return {possible: false, on: false}; } });
-  const [osd, setOsdState] = useState(() => { try { return osdOn(); } catch { return false; } });
+  const [perf, setPerfState] = useState(() => { try { return perfView(); } catch { return 0; } });
   const [hands, setHandsState] = useState(() => { try { return handsOn(); } catch { return false; } });
   const [rumble, setRumbleState] = useState(() => { try { return rumbleStrength(); } catch { return 100; } });
   const pick = useCallback(key => {
@@ -271,14 +271,11 @@ export function SettingsScreen({hide, covered}) {
         focusKey="set-sfpc-address" onPress={() => { askPcAddress(nav, prefs.sfpcAddress || ''); }} />,
     ],
     view: [
-      <Row key="osd" width={W} icon="info" label="Show the resolution" detail="With the frame rate, in both eyes"
-        on={osd} focusKey="set-osd" onPress={() => {
-          let on;
-          try { on = setOsd(!osd); } catch (error) { showToast(error.message, {error: true}); return; }
-          setOsdState(on);
-          showToast(on ? 'PS VR games show it from their next start' : 'Resolution view off');
+      <Row key="perf" width={W} icon="speed" label={`Performance view: ${PERF_WORDS[perf]}`} detail="In every game. Press to change"
+        focusKey="set-perf" onPress={() => {
+          try { setPerfState(setPerfView(nextPerfView(perf))); } catch (error) { showToast(error.message, {error: true}); }
         }} />,
-      <Row key="rumble" width={W} icon="phone" label={`Rumble in games: ${rumble ? `${rumble}%` : 'off'}`}
+      <Row key="rumble" width={W} icon="rumble" label={`Rumble in games: ${rumble ? `${rumble}%` : 'off'}`}
         detail="Press to change"
         focusKey="set-rumble" onPress={() => {
           let pct;

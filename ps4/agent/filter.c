@@ -1,7 +1,7 @@
 /* The eye pictures' filter, for every PS VR game (from AstroBotVR2's agent/filter.c by mtp, pull request
  * 19 of theghostonline/AstroBotVR2): sharpening (CAS) and smoothing of jagged edges (FXAA), both off unless
- * the game's page in Ghost VR set them (OUT_DIR/titles/<TITLEID>/sharpen.txt, fxaa.txt); the injector writes
- * the values into g_filter_cfg (filter_settings), with Astro Bot's anisotropic filtering (astro_aniso.c).
+ * the player set them (core/vrset.h `sharpen`, `smooth`; OUT_DIR/titles/<TITLEID>/vr.ini). They can come and go
+ * while the game runs: the memory is taken at the first frame that needs it.
  *
  * Each frame the game hands over gets, once its GPU work is done (vr2.c wait_label) and before it goes to
  * the headset or the compositor, one compute buffer on Hmd2's GPU queue: for each eye picture of its base
@@ -31,14 +31,20 @@ struct consts {
   u32 dst[8];
   s32 mode, w, h;
   float rw, rh, sharp, fxaa;
-  s32 quality; /* FXAA's PC quality form (fxaa.txt 2) */
+  s32 quality; /* FXAA's PC quality form (smooth = 2) */
+  float split[2]; /* the compare view: gpu/filter.c */
+  s32 mid, pad1;
+  float area[4], view[2][4]; /* the sharp area (gaze.c) */
 };
-_Static_assert(sizeof(struct consts) == 128, "filter constants");
+_Static_assert(sizeof(struct consts) == 192, "filter constants");
+_Static_assert(__builtin_offsetof(struct consts, area) == 144, "filter constants");
+_Static_assert(__builtin_offsetof(struct consts, split) == 128, "filter constants");
 _Static_assert(__builtin_offsetof(struct consts, dst) == 64, "filter constants");
 _Static_assert(__builtin_offsetof(struct consts, mode) == 96, "filter constants");
 
-/* written by the injector (payload/main.c, by this symbol's name) into the agent before it
- * starts */
+/* both written by the payload, by their symbols' names: the player's settings for this game (main.c vr_settings,
+ * before the agent starts and at each change) and Astro Bot's (astrobot.c) */
+__attribute__((used)) vrset_live g_vrset;
 __attribute__((used)) struct filter_cfg g_filter_cfg;
 
 void aniso_report(u64 now); /* astro_aniso.c */
@@ -52,7 +58,7 @@ struct __attribute__((aligned(256))) slot {
 };
 
 static struct {
-  float sharp, fxaa;
+  float sharp, fxaa, smooth; /* this frame's; smooth = the setting, fxaa its strength */
   u8 *mem; /* the shader, then the slots */
   u8 *tmp; /* the copy of one eye picture */
   u64 tmp_size;
@@ -193,12 +199,12 @@ void filter_frame(const struct vr_frame *f, u32 vw, u32 vh) {
   aniso_report(now);
   if (g_f.off)
     return;
+  const float sharp = setting(VRSET_SHARPEN), smooth = setting(VRSET_SMOOTH);
+  const int changed = sharp != g_f.sharp || smooth != g_f.smooth;
+  g_f.sharp = sharp, g_f.smooth = smooth, g_f.fxaa = smooth > 1 ? 1 : smooth;
+  if (sharp <= 0 && smooth <= 0)
+    return;
   if (!g_f.mem) {
-    g_f.sharp = g_filter_cfg.sharp, g_f.fxaa = g_filter_cfg.fxaa;
-    if (g_f.sharp <= 0 && g_f.fxaa <= 0) {
-      g_f.off = 1;
-      return;
-    }
     /* the first frames come before Hmd2 has submitted its own work, which is when its queue is
      * known (gen1.c): until then, left as they are */
     if (!gen1_queue_ready())
@@ -207,10 +213,10 @@ void filter_frame(const struct vr_frame *f, u32 vw, u32 vh) {
       g_f.off = 1;
       return;
     }
-    LOG("filter: sharpening %u%%, FXAA %u%% (%s; the game's page in Ghost VR)",
-        (u32)(g_f.sharp * 100 + 0.5f), (u32)(g_f.fxaa * 100 + 0.5f),
-        g_filter_cfg.fxaa_q ? "quality" : "console");
   }
+  if (changed)
+    LOG("filter: sharpening %u%%, FXAA %u%% (%s)", (u32)(g_f.sharp * 100 + 0.5f), (u32)(g_f.fxaa * 100 + 0.5f),
+        g_f.smooth >= 2 ? "quality" : "console");
   report(now);
   /* both eye pictures as the copy was made for: 2D, 32 bits a pixel (8_8_8_8 or 2_10_10_10),
    * the same pitch, height and tiling, one mip level, no array slice; the drawn part a group at
@@ -265,13 +271,15 @@ void filter_frame(const struct vr_frame *f, u32 vw, u32 vh) {
       u64 d = s->ts[1] - s->ts[0];
       g_f.s_gpu += d, g_f.n_gpu++, g_f.gpu_max = d > g_f.gpu_max ? d : g_f.gpu_max;
       g_f.done_cpu = now, g_f.done_gpu = s->ts[1];
+      if (g_f.cal_cpu && now > g_f.cal_cpu + 1000000 && g_f.done_gpu > g_f.cal_gpu) /* for the performance view */
+        perf_ours((u32)(d * (now - g_f.cal_cpu) / (g_f.done_gpu - g_f.cal_gpu)));
     }
   }
   /* the game's GPU done drawing the frame */
   if (f->label && !*f->label) {
     u64 t0 = now, t1 = now;
     while (!*f->label && (t1 = sceKernelGetProcessTime()) - t0 < WAIT_GAME_US)
-      sceKernelUsleep(100);
+      vr2_nap(100);
     if (!*f->label) {
       g_f.skipped_late++;
       return;
@@ -279,6 +287,22 @@ void filter_frame(const struct vr_frame *f, u32 vw, u32 vh) {
     g_f.waited++, g_f.s_wait += t1 - t0;
   }
   u32 seq = ++g_f.seq; /* = next */
+  /* the compare view: each eye's picture changes sides where it looks straight ahead (tangent 0: the mapping's
+   * offset). In a texture both eyes share, the eye further right starts at its own window's edge. */
+  float split[2] = {0, 0}, area[4];
+  s32 mid = 0;
+  int side[2] = {0, 1}; /* the eye left of `mid`, and the one from it on (a shared texture) */
+  gaze_area(area);
+  if (g_f.neyes == 1) {
+    struct eye_window w[2];
+    vr_eye_window(&f->layer[0], 0, &w[0]), vr_eye_window(&f->layer[0], 1, &w[1]);
+    side[1] = w[1].x >= w[0].x, side[0] = !side[1];
+    if (setting(VRSET_COMPARE) != 0 || area[2] != 0)
+      mid = (s32)w[side[1]].x;
+  }
+  if (setting(VRSET_COMPARE) != 0)
+    for (int i = 0; i < 2; i++)
+      split[i] = f->layer[0].uv[side[i]].offset_x * (float)tw;
   for (int eye = 0; eye < (int)g_f.neyes; eye++) {
     struct consts *c = &s->k[eye][0], *k = &s->k[eye][1];
     memset(c, 0, sizeof *c);
@@ -287,7 +311,17 @@ void filter_frame(const struct vr_frame *f, u32 vw, u32 vh) {
     memcpy(c->samp, f->layer[0].sampler, 16);
     c->mode = 0, c->w = (s32)vw, c->h = (s32)vh;
     c->rw = 1.0f / (float)tw, c->rh = 1.0f / (float)th;
-    c->sharp = g_f.sharp, c->fxaa = g_f.fxaa, c->quality = (s32)g_filter_cfg.fxaa_q;
+    c->sharp = g_f.sharp, c->fxaa = g_f.fxaa, c->quality = g_f.smooth >= 2;
+    c->split[0] = split[g_f.neyes == 1 ? 0 : eye], c->split[1] = split[g_f.neyes == 1 ? 1 : eye], c->mid = mid;
+    memcpy(c->area, area, sizeof c->area);
+    for (int i = 0; i < 2; i++) { /* the way out of the eye: the game's own mapping, backwards */
+      const struct hmd_eye_uv *uv = &f->layer[0].uv[g_f.neyes == 1 ? side[i] : eye];
+      if (uv->scale_x == 0 || uv->scale_y == 0)
+        c->area[0] = c->area[1] = c->area[2] = 0, c->area[3] = -1; /* no mapping: everywhere */
+      else
+        c->view[i][0] = -uv->offset_x / uv->scale_x, c->view[i][2] = c->rw / uv->scale_x,
+        c->view[i][1] = -uv->offset_y / uv->scale_y, c->view[i][3] = c->rh / uv->scale_y;
+    }
     *k = *c;
     memcpy(k->src, c->dst, 32);
     memcpy(k->dst, c->src, 32);
@@ -310,7 +344,7 @@ void filter_frame(const struct vr_frame *f, u32 vw, u32 vh) {
   if (seq == 1) {
     /* the first: done on the GPU in time? (the timestamps calibrate from here) */
     for (int i = 0; i < 500 && s->label != seq * 8 + 4; i++)
-      sceKernelUsleep(100);
+      vr2_nap(100);
     int done = s->label == seq * 8 + 4;
     LOG("filter: the first frame %s (label 0x%x, GPU clock %lu -> %lu)",
         done ? "done" : "NOT done in 50 ms: off", s->label, s->ts[0], s->ts[1]);

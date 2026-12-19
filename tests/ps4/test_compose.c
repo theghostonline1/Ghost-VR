@@ -24,6 +24,8 @@
 
 #include "../../ps4/gpu/compose.c"
 #include "warp.h"
+#include "gaze.h"
+#include "vrset.h"
 
 /* ---------------------------------------------------------------- textures (a T# = an index) */
 struct img {
@@ -122,7 +124,7 @@ static void consts(const struct eye *E, int filter) {
   l->amul = 1, l->cellx = l->celly = 1e30f, l->radd = 1;
   l->tw = (float)g_im[T_GAME].w, l->th = (float)g_im[T_GAME].h;
   l->x1 = l->tw, l->y1 = l->th;
-  l->filter = filter;
+  l->filter = l->filter0 = filter;
   g_im[T_COLU].w = E->w, g_im[T_COLU].f = E->pix[0];
   g_im[T_ROWV].w = E->h, g_im[T_ROWV].f = E->pix[1];
 }
@@ -196,7 +198,7 @@ static void game_draw(const struct eye *E, int gw, int gh, int pattern) {
 
 static void geometry(void) {
   for (int e = 0; e < 2; e++)
-    for (int filter = 0; filter < 3; filter++) {
+    for (int filter = 0; filter < 4; filter++) {
       struct eye E = {0};
       eye_set(&E, e, 1.3);
       const int gw = 1344, gh = 1512;
@@ -534,8 +536,125 @@ static void quality(char *refs) {
   }
 }
 
+/* The player's colour controls (core/look.h): with none set the picture is what it was; with them every pixel is
+ * look.h's answer for the pixel without; left of `split` (the compare view) nothing changes, the upscaler included. */
+static void colours(void) {
+  struct eye E = {0};
+  eye_set(&E, 0, 1.0);
+  img_alloc(&g_im[T_GAME], 1344, 1512);
+  for (int y = 0; y < 1512; y++)
+    for (int x = 0; x < 1344; x++)
+      g_im[T_GAME].px[(size_t)y * 1344 + x] = (float4){0.5f + 0.5f * sinf(x * 0.05f), y / 1511.0f, 0.5f + 0.5f * cosf((x + y) * 0.03f), 1};
+  const int x0 = E.w / 2 - 80, y0 = E.h / 2 - 60, W = 160, H = 120;
+  float4 *was = malloc(sizeof(float4) * W * H), *easu_ = malloc(sizeof(float4) * W * H);
+  const char *sets[] = {"brightness = 20\ncontrast = 40\nsaturation = -30\nwarmth = 50\n", "gamma = 1.2\n",
+                        "darklift = 66\nblack = 2\n", "saturation = -100\n", "contrast = -40\nsaturation = 30\nwarmth = -50\n"};
+  consts(&E, 2);
+  img_alloc(&g_im[T_OUT], E.w, E.h);
+  for (int f = 1; f < 3; f++) {
+    g_k.layer[0].filter = g_k.layer[0].filter0 = f;
+    for (int j = 0; j < H; j++)
+      for (int i = 0; i < W; i++) {
+        compose_host(&g_k, x0 + i, y0 + j);
+        (f == 2 ? was : easu_)[j * W + i] = g_im[T_OUT].px[(size_t)(y0 + j) * E.w + x0 + i];
+      }
+  }
+  for (int n = 0; n < 5; n++) {
+    float v[VRSET_N], worst = 0;
+    vrset_look l;
+    vrset_defaults(v);
+    vrset_parse(sets[n], strlen(sets[n]), VRSET_PS4, v);
+    CHECK(vrset_look_of(v, &l), "no colour in set %d", n);
+    g_k.look = 1, g_k.contrast = l.contrast, g_k.inv_gamma = l.inv_gamma, g_k.lift = l.lift, g_k.black = l.black;
+    memcpy(g_k.gain, l.gain, sizeof g_k.gain);
+    g_k.saturation = l.saturation;
+    g_k.split = n == 0 ? (float)(x0 + 40) : 0;
+    g_k.layer[0].filter0 = n == 0 ? 1 : 2; /* the compare view: EASU left, Lanczos-3 and the colours right */
+    int differ = 0;
+    for (int j = 0; j < H; j++)
+      for (int i = 0; i < W; i++) {
+        compose_host(&g_k, x0 + i, y0 + j);
+        float4 got = g_im[T_OUT].px[(size_t)(y0 + j) * E.w + x0 + i], in = was[j * W + i], want;
+        if (n == 0 && i < 40) {
+          want = easu_[j * W + i];
+        } else {
+          float g[3];
+          for (int c = 0; c < 3; c++)
+            g[c] = look_tone(in[c], l.gain[c], l.contrast, l.inv_gamma, l.lift, l.black);
+          float lum = look_luma(g[0], g[1], g[2]);
+          for (int c = 0; c < 3; c++)
+            want[c] = look_sat(g[c], lum, l.saturation);
+        }
+        for (int c = 0; c < 3; c++)
+          worst = fmaxf(worst, fabsf(got[c] - want[c])), differ += fabsf(got[c] - in[c]) > 0.01f;
+      }
+    /* the pixel without them was stored in 10 bits before look.h got it: a step or two on a steep part */
+    CHECK(worst < 3.0f / 1023, "colour set %d: %.4f off", n, worst);
+    CHECK(differ > W * H, "colour set %d changes next to nothing", n);
+  }
+  printf("colours: look.h's values in all 5 sets, the compare view's left side as without\n");
+  free(was), free(easu_);
+}
+
+/* The sharp area: the upscaler whole inside it, one bilinear sample past its rim (and nothing more read there), for
+ * each upscaler; a layer on top the same; the compare view's left side without it. */
+static void area(void) {
+  struct eye E = {0};
+  eye_set(&E, 0, 1.0);
+  img_alloc(&g_im[T_GAME], 1344, 1512);
+  for (int y = 0; y < 1512; y++)
+    for (int x = 0; x < 1344; x++)
+      g_im[T_GAME].px[(size_t)y * 1344 + x] = (float4){0.5f + 0.4f * sinf(x * 1.3f), 0.5f + 0.4f * cosf(y * 1.7f), 0.5f + 0.3f * cosf((x + y) * 0.9f), 1};
+  const double gx = 0.15, gy = -0.1; /* right of and above straight ahead (y down here) */
+  for (int f = 1; f < 4; f++) {
+    float4 *pass[3] = {0};
+    for (int p = 0; p < 3; p++) { /* bilinear, the upscaler everywhere, the area */
+      consts(&E, p ? f : 0);
+      g_k.area[3] = -1;
+      if (p == 2) {
+        gaze_cone_at(g_k.area, (float)gx, (float)gy, 10);
+        g_k.split = (float)E.w * 0.3f, g_k.layer[0].filter0 = 1;
+      }
+      img_alloc(&g_im[T_OUT], E.w, E.h);
+      for (int y = 0; y < E.h; y += 3)
+        for (int x = 0; x < E.w; x += 3)
+          compose_host(&g_k, x, y);
+      pass[p] = g_im[T_OUT].px, g_im[T_OUT].px = 0;
+    }
+    int in = 0, past = 0, left = 0, wrong = 0, rim = 0;
+    for (int y = 0; y < E.h; y += 3)
+      for (int x = (int)(E.w * 0.3f) / 3 * 3 + 3; x < E.w; x += 3) {
+        const double tx = -E.left + E.pix[0][x] * (E.left + E.right), ty = -E.up + E.pix[1][y] * (E.up + E.down);
+        const double a = acos((tx * gx + ty * gy + 1) / sqrt((tx * tx + ty * ty + 1) * (gx * gx + gy * gy + 1))) * 57.29577951;
+        const size_t i = (size_t)y * E.w + x;
+        const float4 got = pass[2][i];
+        if (a > 9.9 && a < 10 + GAZE_RIM + 0.1) {
+          for (int c = 0; c < 3; c++)
+            rim++, wrong += got[c] < fminf(pass[0][i][c], pass[1][i][c]) - 0.0011f || got[c] > fmaxf(pass[0][i][c], pass[1][i][c]) + 0.0011f;
+          continue;
+        }
+        const float4 want = a < 10 ? pass[1][i] : pass[0][i];
+        *(a < 10 ? &in : &past) += 1;
+        for (int c = 0; c < 3; c++)
+          wrong += fabsf(got[c] - want[c]) > 0.0011f;
+      }
+    if (f == 1) /* the compare view's left: TGOVR's own choice, whole */
+      for (int y = 0; y < E.h; y += 3)
+        for (int x = 0; x < (int)(E.w * 0.3f) - 3; x += 3, left++)
+          for (int c = 0; c < 3; c++)
+            wrong += fabsf(pass[2][(size_t)y * E.w + x][c] - pass[1][(size_t)y * E.w + x][c]) > 0.0011f;
+    CHECK(!wrong && in > 3000 && rim > 3000 && past > 50000, "the sharp area, filter %d: %d wrong (%d inside, %d past it, %d on the left)", f, wrong, in, past, left);
+    for (int p = 0; p < 3; p++)
+      free(pass[p]);
+  }
+  img_alloc(&g_im[T_OUT], 8, 8);
+  printf("the sharp area: each upscaler whole inside it, bilinear past it\n");
+}
+
 int main(void) {
   geometry();
+  colours();
+  area();
   char *refs = getenv("GVR_COMPOSE_REFS");
   if (refs && *refs)
     quality(strdup(refs));

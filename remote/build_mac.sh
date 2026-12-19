@@ -93,7 +93,7 @@ mkdir -p "$B/remote"
 CFLAGS_RT="-std=gnu11 -O1 -g -Wall -Wno-unused-parameter -Wno-missing-field-initializers -DPS5XR_HOSTED=1 \
   -I$RT -I$HERE/backend -I$GV/core -I$GV/pc/ps5xr/third_party/openxr/include -I$VK/include"
 NEWEST_RT=$(ls -t "$RT"/*.h "$GV"/core/*.h | head -1)
-for f in "$RT"/xr_instance.c "$RT"/xr_session.c "$RT"/xr_input.c "$RT"/xr_vulkan.c "$RT"/xr_exports.c "$RT"/xr_log.c "$RT"/xr_tv.c \
+for f in "$RT"/xr_instance.c "$RT"/xr_session.c "$RT"/xr_input.c "$RT"/xr_vulkan.c "$RT"/xr_exports.c "$RT"/xr_set.c "$RT"/xr_menu.c "$RT"/xr_feel.c "$RT"/xr_comfort.c "$RT"/xr_buttons.c "$RT"/xr_perf.c "$RT"/xr_frames.c "$RT"/xr_made.c "$RT"/xr_log.c "$RT"/xr_tv.c \
 	"$GV"/core/*.c "$HERE/tests/mac_runtime/mac_stubs.c" "$HERE/tests/xr_pattern.c"; do
 	o="$B/remote/$(basename "${f%.c}").o"
 	if [ ! -f "$o" ] || [ "$f" -nt "$o" ] || [ "$NEWEST_RT" -nt "$o" ]; then

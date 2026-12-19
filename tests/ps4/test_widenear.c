@@ -37,11 +37,14 @@ int agent_snprintf(char *out, size_t n, const char *fmt, ...) {
 u32 vr_profile(void) { return PROFILE_PSVR2_FOV; } /* no lens mask: not what's tested */
 static struct hmd_fov g_fov = {1.2074f, 1.1813f, 1.2629f, 1.2629f}; /* Bravo Team's GetFieldOfView */
 const struct hmd_fov *vr_title_fov(void) { return &g_fov; }
-size_t vr2_room(void) { return (size_t)320 << 20; }
+static size_t g_room = (size_t)320 << 20, g_taken_;
+size_t vr2_room(void) { return g_room; }
 int vr2_has_reserve(void) { return 1; }
-void *vr2_dalloc(size_t size, size_t align) { void *p = aligned_alloc(align, (size + align - 1) / align * align); memset(p, 0, size); return p; }
+void *vr2_dalloc(size_t size, size_t align) { g_taken_ += size; void *p = aligned_alloc(align, (size + align - 1) / align * align); memset(p, 0, size); return p; }
 void gen1_note_game_tsharp(const u32 *t) { (void)t; }
 int gen1_queue_ready(void) { return 1; }
+void comfort_cone(int flat, float out[2]) { (void)flat, out[0] = out[1] = 0; } /* (comfort.c: test_comfort.c) */
+void gaze_area(float out[4]) { out[0] = out[1] = out[2] = 0, out[3] = -1; } /* (gaze.c: test_filter_frame.c) */
 void gen1_log_last(const char *why) { (void)why; }
 volatile u32 g_frames_again_pct; /* vr2.c stats_line's, read by compose.c's filter step-down */
 static u8 *g_mem_for_label;
@@ -60,7 +63,16 @@ static s32 submit(struct vr_frame *f, u64 *label, s64 flip_arg, const char *what
 }
 #define HMD_ERR_PARAMETER_NULL (-1)
 static void set_pose(struct vr_frame *f, const struct hmd_tracker_state *ts) { (void)f, (void)ts; }
+vrset_live g_vrset; /* filter.c's */
+int menu_showing(void) { return 0; } /* menu.c: test_menu.c */
+int menu_panel(const struct vr_frame *f, int eye, u32 tsharp[8], u32 sampler[4], float row[3][4]) {
+  (void)f, (void)eye, (void)tsharp, (void)sampler, (void)row;
+  return 0;
+}
+void gen1_flip_counts(u32 *refreshes, u32 *shown, u32 *again) { *refreshes = *shown = *again = 0; }
 #include "widenear_src.inc"
+#include "perf.c"
+void vr2_nap(u32 us) { sceKernelUsleep(us); } /* vr2.c's: test_made.c */
 #include "compose.c"
 
 static void tsharp(u32 t[8], u64 base, u32 w, u32 h) { make_tsharp_fmt(t, base, w, h, w, 10, 0); }
@@ -115,6 +127,8 @@ int main(void) {
   *(volatile u32 *)(g_c.mem + LABEL_AT) = g_c.seq + 1;
   int rc = compose_frame(f, &t[0], out);
   EXPECT("compose_frame submits one pass", rc == 0 && g_submits == 1);
+  EXPECT("the performance view's sizes: the eye's part of the shared texture, and what goes out",
+         g_p.game_w == 672 && g_p.game_h == 756 && g_p.out_w == 2576 && g_p.out_h == 2728);
   for (int e = 0; e < 2; e++) {
     struct cc *c = (struct cc *)(g_c.mem + CONSTS_AT + (e ? 0x400 : 0));
     float hx = c->layer[1].cellx, hy = c->layer[1].celly, wx = c->layer[0].cellx, wy = c->layer[2].celly;
@@ -165,6 +179,54 @@ int main(void) {
     m.layer[0].tsharp[0][3] = (m.layer[0].tsharp[0][3] & 0x0fffffffu) | (9u << 28);
     layer_consts(&cl, &m, 0, 0);
     EXPECT("a plain 2D layer keeps the frame's upscale", cl.filter == g_c.filter && g_c.filter != 0);
+  }
+  /* the player's settings (core/vrset.h) in the pass's constants, taken up between two frames */
+  {
+    struct cc *c = (struct cc *)(g_c.mem + CONSTS_AT), *r = (struct cc *)(g_c.mem + CONSTS_AT + 0x400);
+    EXPECT("nothing set: no colours, no compare view, TGOVR's own upscaler", !c->look && c->split == 0 && !compose_wanted() &&
+           c->layer[0].filter0 == c->layer[0].filter);
+    vrset_defaults(g_vrset.v);
+    g_vrset.n = VRSET_N;
+    g_vrset.v[VRSET_SHARPEN] = 1;
+    EXPECT("sharpening alone doesn't need the compositor", !compose_wanted());
+    g_vrset.v[VRSET_CONTRAST] = 40, g_vrset.v[VRSET_WARMTH] = 50, g_vrset.v[VRSET_UPSCALE] = 4, g_vrset.v[VRSET_COMPARE] = 1;
+    *(volatile u32 *)(g_c.mem + LABEL_AT) = g_c.seq + 1;
+    EXPECT("a frame with settings composes", compose_frame(f, &t[0], out) == 0 && compose_wanted());
+    EXPECT("contrast and warmth in both eyes", c->look && r->look && c->contrast > 0.399f && c->contrast < 0.401f && c->gain[2] < c->gain[0] &&
+           r->gain[2] == c->gain[2] && c->saturation == 1 && c->inv_gamma == 1);
+    EXPECT("FSR 1 picked, TGOVR's own left of the compare view", c->layer[0].filter == 1 && c->layer[0].filter0 == 2);
+    /* straight ahead: 1.8418 + 5 degrees out, 0.9472 + 5 in, through the warp; the right eye mirrored */
+    printf("  compare view changes sides at %.1f and %.1f of %u\n", (double)c->split, (double)r->split, c->w);
+    EXPECT("the sides change straight ahead, mirrored", c->split > c->w * 0.5f && c->split < c->w * 0.75f &&
+           c->split + r->split > (float)c->w - 0.5f && c->split + r->split < (float)c->w + 0.5f);
+    for (int i = 0; i < 5; i++) {
+      static const u32 want[5] = {2, 0, 3, 2, 1};
+      g_vrset.v[VRSET_UPSCALE] = (float)i;
+      struct cc_layer cl;
+      layer_consts(&cl, f, 0, 0);
+      EXPECT("each upscaler's number", cl.filter == want[i]);
+    }
+    vrset_defaults(g_vrset.v);
+    *(volatile u32 *)(g_c.mem + LABEL_AT) = g_c.seq + 1;
+    EXPECT("and back to nothing set", compose_frame(f, &t[0], out) == 0 && !c->look && c->split == 0);
+  }
+  { /* made pictures: a third pair and the passes' own memory, in what the game leaves; under 0.85x the panel's density: none */
+    static const float fov[4] = {1.8418f, 0.9472f, 1.3290f, 1.3290f};
+    static const struct { u32 mb; int rc; float at_least; } c[] = {{320, 0, 1.25f}, {190, 0, 0.99f}, {160, 0, 0.99f}, {150, 0, 0.8f}, {100, -2, 0}};
+    for (u32 i = 0; i < sizeof c / sizeof *c; i++) {
+      struct compose_target three[3];
+      g_room = (size_t)c[i].mb << 20;
+      const size_t before = g_taken_;
+      const int rc = compose_init(fov, three, 3);
+      const size_t pairs = g_taken_ - before;
+      const int rc2 = rc == 0 ? made_init(three[0].w, three[0].h) : 0;
+      printf("  %u MB left: %d, %.2fx the panel, %ux%u, %zu MB of pictures, %zu MB for the passes\n", c[i].mb, rc, rc ? 0.0 : (double)g_c.scale,
+             rc ? 0 : three[0].w, rc ? 0 : three[0].h, pairs >> 20, (g_taken_ - before - pairs) >> 20);
+      EXPECT("made pictures' memory", rc == c[i].rc && rc2 == 0 && (rc || ((double)g_c.scale >= (double)c[i].at_least && g_taken_ - before + KEEP_FREE <= g_room)));
+      if (rc == 0)
+        for (int k = 0; k < 3; k++)
+          free(three[k].mem);
+    }
   }
   printf(fails ? "test_widenear: %d failed\n" : "test_widenear: all passed\n", fails);
   return fails != 0;

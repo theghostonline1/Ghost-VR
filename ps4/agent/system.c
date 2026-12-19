@@ -72,6 +72,78 @@ void agent_tick(void) {
 }
 
 /* ---------------------------------------------------------------- refresh events */
+static void nap_until(u64 at) {
+  for (u64 t; (t = now_us()) < at;)
+    sceKernelUsleep(at - t > 1500 ? (u32)(at - t - 1200) : 50);
+}
+
+/* The game's events once: the reprojection's start, the flip, the callbacks, the vblank, the reprojection's end. */
+static void vr_events(void) {
+  u64 started_at = now_us();
+  if (g_vr.start_eq)
+    sceKernelTriggerUserEvent(g_vr.start_eq, g_vr.start_id, 0);
+  {
+    /* At half rate a frame is shown for two refreshes, then the newest one the game handed over
+     * (reporting each frame as shown at once lets a 60 fps game run a frame per refresh). */
+    static u32 shown_for, shown_w;
+    u32 w = g_vr.frame_w, hold = vr2_half_rate() && !rate_every_second() ? 2 : 1;
+    if (++shown_for >= hold && w != shown_w) {
+      shown_w = w;
+      g_vr.vbl_flip_arg = g_vr.frame[w & 3].flip_arg;
+      shown_for = 0;
+    }
+    /* Sony's reprojection pass flips the game's display buffer on every refresh that has a frame,
+     * a frame shown again included, so games count flips as refreshes: WipEout waits for two per
+     * frame. flip_arg says nothing about a new frame: WipEout's is the buffer index, 0 first. */
+    if (shown_w && g_vr.flip_eq && g_vr.vr_active) {
+      g_vr.flip_count++;
+      __atomic_fetch_add(&g_flips_raised, 1, __ATOMIC_RELAXED);
+      sceKernelTriggerUserEvent(g_vr.flip_eq, FLIP_USER_ID, 0);
+    }
+  }
+  /* the game's callbacks around each reprojection pass (hmd.c) */
+  if (g_vr.reproj_cb[0] && g_vr.vr_active) {
+    u64 rec[2][9];
+    memset(rec, 0, sizeof rec);
+    void (*before)(void *) = g_vr.reproj_cb[0], (*after)(void *) = g_vr.reproj_cb[1];
+    rec[0][0] = rec[1][0] = now_us();
+    rec[0][3] = (u64)g_vr.reproj_cb_user[0], rec[1][3] = (u64)g_vr.reproj_cb_user[1];
+    if (before && after) {
+      before(rec[0]);
+      after(rec[1]);
+    }
+  }
+  if (g_vr.vbl_eq) {
+    u32 lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    g_vr.vbl_tsc = ((u64)hi << 32) | lo;
+    g_vr.vbl_time = now_us();
+    g_vr.vbl_count++;
+    for (int i = 0; i < VBL_N; i++)
+      if (g_vbl[i].moved)
+        sceKernelTriggerUserEvent(g_vbl[i].eq, VBL_USER_ID, 0);
+  }
+  if (g_vr.end_eq) {
+    /* Sony's reprojection raises the end event once its pass is built and the pass's flip submitted
+     * (libSceHmd sub_fff0: start 0x101af, SubmitFlip 0x106e4, end 0x1091d), not with the start. Blood & Truth
+     * clears each event and adds it again before it waits (eboot 0x18a4149-0x18a4207: DeleteUserEvent,
+     * AddUserEvent, WaitEqueue, for start 0x80 and end 0x81): raised together, the end was cleared before it
+     * waited, so every wait took a full refresh and its 60 fps came out at 30 (reports 171, 193, 212, 287:
+     * 600 start and 600 end waits a 10 s, 8.3 ms each, Frame 33.33ms). */
+    while (g_vr.start_eq && now_us() - started_at < END_AFTER_START_US)
+      sceKernelUsleep(100);
+    int rc = sceKernelTriggerUserEvent(g_vr.end_eq, g_vr.end_id, 0);
+    if (rc != 0) {
+      /* the real library adds the user event to the game's queue itself */
+      int a = sceKernelAddUserEvent(g_vr.end_eq, g_vr.end_id);
+      int rc2 = sceKernelTriggerUserEvent(g_vr.end_eq, g_vr.end_id, 0);
+      static u32 n;
+      LOG_FIRST(n, 4, "vblank: trigger -> 0x%x, AddUserEvent -> 0x%x, trigger -> 0x%x", rc, a,
+                rc2);
+    }
+  }
+}
+
 /* The PS VR reprojection's start and end-of-refresh events, which games pace on, and the main
  * port's vblank on the same queue. Once PS VR2 shows the game they follow the headset's own
  * refreshes (each flip Hmd2 makes); before that, and if a refresh is late, a clock at the rate of
@@ -83,7 +155,7 @@ static void *vblank_thread(void *arg) {
   u64 clock_since = 0;
   int said_again = 0;
   while (g_shared.cmd != CMD_QUIT) {
-    u32 hz = g_vr.refresh_code == 0x23 ? 90 : 120;
+    u32 hz = rate_hz();
     u64 period_ns = hz == 90 ? 1001000000ull / 90 : 1001000000ull / 120;
     u32 period_us = (u32)(period_ns / 1000);
     if (locked && last_sync + period_us - 1300 > now_us())
@@ -153,68 +225,12 @@ static void *vblank_thread(void *arg) {
         LOG("status: %u flip events of the TV mirror's kept from the game", g_mirror_flips_dropped);
       defaults_report();
     }
-    u64 started_at = now_us();
-    if (g_vr.start_eq)
-      sceKernelTriggerUserEvent(g_vr.start_eq, g_vr.start_id, 0);
-    {
-      /* At half rate a frame is shown for two refreshes, then the newest one the game handed over
-       * (reporting each frame as shown at once lets a 60 fps game run a frame per refresh). */
-      static u32 shown_for, shown_w;
-      u32 w = g_vr.frame_w, hold = vr2_half_rate() ? 2 : 1;
-      if (++shown_for >= hold && w != shown_w) {
-        shown_w = w;
-        g_vr.vbl_flip_arg = g_vr.frame[w & 3].flip_arg;
-        shown_for = 0;
-      }
-      /* Sony's reprojection pass flips the game's display buffer on every refresh that has a frame,
-       * a frame shown again included, so games count flips as refreshes: WipEout waits for two per
-       * frame. flip_arg says nothing about a new frame: WipEout's is the buffer index, 0 first. */
-      if (shown_w && g_vr.flip_eq && g_vr.vr_active) {
-        g_vr.flip_count++;
-        __atomic_fetch_add(&g_flips_raised, 1, __ATOMIC_RELAXED);
-        sceKernelTriggerUserEvent(g_vr.flip_eq, FLIP_USER_ID, 0);
-      }
-    }
-    /* the game's callbacks around each reprojection pass (hmd.c) */
-    if (g_vr.reproj_cb[0] && g_vr.vr_active) {
-      u64 rec[2][9];
-      memset(rec, 0, sizeof rec);
-      void (*before)(void *) = g_vr.reproj_cb[0], (*after)(void *) = g_vr.reproj_cb[1];
-      rec[0][0] = rec[1][0] = now_us();
-      rec[0][3] = (u64)g_vr.reproj_cb_user[0], rec[1][3] = (u64)g_vr.reproj_cb_user[1];
-      if (before && after) {
-        before(rec[0]);
-        after(rec[1]);
-      }
-    }
-    if (g_vr.vbl_eq) {
-      u32 lo, hi;
-      __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
-      g_vr.vbl_tsc = ((u64)hi << 32) | lo;
-      g_vr.vbl_time = now_us();
-      g_vr.vbl_count++;
-      for (int i = 0; i < VBL_N; i++)
-        if (g_vbl[i].moved)
-          sceKernelTriggerUserEvent(g_vbl[i].eq, VBL_USER_ID, 0);
-    }
-    if (g_vr.end_eq) {
-      /* Sony's reprojection raises the end event once its pass is built and the pass's flip submitted
-       * (libSceHmd sub_fff0: start 0x101af, SubmitFlip 0x106e4, end 0x1091d), not with the start. Blood & Truth
-       * clears each event and adds it again before it waits (eboot 0x18a4149-0x18a4207: DeleteUserEvent,
-       * AddUserEvent, WaitEqueue, for start 0x80 and end 0x81): raised together, the end was cleared before it
-       * waited, so every wait took a full refresh and its 60 fps came out at 30 (reports 171, 193, 212, 287:
-       * 600 start and 600 end waits a 10 s, 8.3 ms each, Frame 33.33ms). */
-      while (g_vr.start_eq && now_us() - started_at < END_AFTER_START_US)
-        sceKernelUsleep(100);
-      int rc = sceKernelTriggerUserEvent(g_vr.end_eq, g_vr.end_id, 0);
-      if (rc != 0) {
-        /* the real library adds the user event to the game's queue itself */
-        int a = sceKernelAddUserEvent(g_vr.end_eq, g_vr.end_id);
-        int rc2 = sceKernelTriggerUserEvent(g_vr.end_eq, g_vr.end_id, 0);
-        static u32 n;
-        LOG_FIRST(n, 4, "vblank: trigger -> 0x%x, AddUserEvent -> 0x%x, trigger -> 0x%x", rc, a,
-                  rc2);
-      }
+    /* once a refresh, as on PS VR; twice, or every second refresh, for a game at 90 or 120 frames (engine.c) */
+    const u64 t0_events = now_us();
+    const int rounds = rate_events(k, synced && g_vr.vr_active);
+    for (int e = 0; e < rounds; e++) {
+      nap_until(t0_events + rate_later_us() + (u64)e * period_us / 2);
+      vr_events();
     }
   }
   return 0;
@@ -1200,6 +1216,14 @@ static void pad_trace(s32 handle, const char *what, s32 rc, const u8 *d) {
   t[k].buttons = b;
 }
 
+/* one sample of the player's controller: the settings menu in the headset sees it first (menu.c), then the player's button
+ * map (buttons.c), then the turning stick (comfort.c) */
+static void player_pad(u8 *d) {
+  menu_pad(d);
+  buttons_pad(d);
+  comfort_pad(d);
+}
+
 s32 h_scePadRead(s32 handle, u8 *data, s32 num) {
   s32 got;
   if (aim_read(handle, data, num, &got, 0)) {
@@ -1209,6 +1233,10 @@ s32 h_scePadRead(s32 handle, u8 *data, s32 num) {
   s32 n = CALL_ORIG(s32(*)(s32, u8 *, s32), scePadRead, handle, data, num);
   if (g_player < 0 && n > 0)
     g_player = handle;
+  if (data && handle == g_player && n > 0)
+    feel_pad(handle, data + (u64)(n - 1) * 0x78); /* how far its triggers are pulled, and their effects (feel.c) */
+  for (s32 i = 0; data && handle == g_player && i < n; i++)
+    player_pad(data + (u64)i * 0x78);
   if (handle == g_player)
     n = astro_pad_read(handle, data, num, n); /* Astro Bot 1.00's extras: its triggers (astro_pads.c) */
   for (s32 i = 0; data && handle == g_player && i < n; i++) {
@@ -1216,6 +1244,7 @@ s32 h_scePadRead(s32 handle, u8 *data, s32 num) {
     vr_pad_read(data + (u64)i * 0x78);
   }
   pad_trace(handle, "Read", n, n > 0 && data ? data + (u64)(n - 1) * 0x78 : 0);
+  graphics_tick(0);
   return n;
 }
 
@@ -1229,17 +1258,20 @@ s32 h_scePadReadState(s32 handle, u8 *data) {
   if (g_player < 0 && rc == 0)
     g_player = handle;
   if (rc == 0 && data && handle == g_player) {
+    feel_pad(handle, data);
+    player_pad(data);
     astro_pad_read(handle, data, 1, 1);
     sense_into_pad(data);
     vr_pad_read(data);
   }
   pad_trace(handle, "ReadState", rc, rc == 0 ? data : 0);
+  graphics_tick(0);
   return rc;
 }
 
 /* A Move is there when a Sense controller is (a game then offers its Move controls). */
 s32 h_scePadIsMoveConnected(s32 user, s32 index) {
-  return sense_connected(index ? 0 : 1);
+  return sense_connected(buttons_side(index ? 0 : 1));
 }
 
 /* ---------------------------------------------------------------- system service */
@@ -1261,6 +1293,7 @@ s32 h_sceSystemServiceGetStatus(u8 *st) {
     last = st[4] | st[5] << 8;
     LOG("system: status as the game sees it: UI overlay %u, background %u", st[4], st[5]);
   }
+  graphics_tick(1);
   return rc;
 }
 

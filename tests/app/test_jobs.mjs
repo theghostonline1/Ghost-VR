@@ -40,7 +40,7 @@ const code = readFileSync(join(source, 'jobs.js'), 'utf8')
   .replace("'./state.js'", `'${url('state.mjs')}'`)
   .replace("'./steam.js'", `'${url('steam.mjs')}'`)
   .replace("'./drives.js'", `'${url('drives.mjs')}'`)
-  .replace("'./modfeed.js'", `'data:text/javascript,export const gameWantsNexus = game => Boolean(game.nexus)'`).replace("'./nexus.js'", `'data:text/javascript,export const nexusState = () => null'`).replace("'./nexusmods.js'", `'data:text/javascript,export const holdMods = () => {}, releaseMods = () => {}, removeNexusMods = () => {}, removeNexusMod = async () => {}, installNexusMod = (job, game) => globalThis.__nexusmod?.(job, game)'`);
+  .replace("'./modfeed.js'", `'data:text/javascript,export const gameWantsNexus = game => Boolean(game.nexus)'`).replace("'./nexus.js'", `'data:text/javascript,export const nexusState = () => null'`).replace("'./upscaling.js'", `'data:text/javascript,export const forgetUpscalers = tile => { (globalThis.__forgot ||= []).push(tile); }, removeUpscaler = async () => {}, installUpscaler = async (job, game) => globalThis.__upscaler?.(job, game)'`).replace("'./nexusmods.js'", `'data:text/javascript,export const holdMods = () => {}, releaseMods = () => {}, removeNexusMods = () => {}, removeNexusMod = async () => {}, installNexusMod = (job, game) => globalThis.__nexusmod?.(job, game)'`);
 writeFileSync(join(stubs, 'jobs.mjs'), code);
 const {STEP_LABEL, clearFinished, enqueue, getJobs, subscribeJobs, modJob} = await import(url('jobs.mjs'));
 

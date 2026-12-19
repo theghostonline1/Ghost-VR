@@ -15,6 +15,7 @@ import {downloadApp} from './steam.js';
 import {drives, preferredDrive} from './drives.js';
 import {gameWantsNexus} from './modfeed.js';
 import {nexusState} from './nexus.js';
+import {forgetUpscalers, installUpscaler, removeUpscaler} from './upscaling.js';
 import {holdMods, installNexusMod, releaseMods, removeNexusMod, removeNexusMods} from './nexusmods.js';
 
 export const STEPS = {
@@ -32,6 +33,9 @@ export const STEPS = {
   // A mod from Nexus Mods in a PC game here (nexusmods.js). A game can have several waiting.
   nexusmod: ['download', 'unpack', 'files'],
   'nexusmod-remove': ['remove'],
+  // AI upscaling in a PC game here (upscaling.js).
+  upscaler: ['download', 'unpack', 'files'],
+  'upscaler-remove': ['remove'],
 };
 
 export const STEP_LABEL = {download: 'Download', verify: 'Verify', unpack: 'Unpack', scan: 'Check files',
@@ -131,6 +135,8 @@ function runReal(job) {
   if (job.source === 'filemod-remove') return removeFileMod(job, gameByKey(job.key), reporter(job));
   if (job.source === 'nexusmod') return installNexusMod(job, gameByKey(job.key), reporter(job));
   if (job.source === 'nexusmod-remove') return removeNexusMod(job, gameByKey(job.key), reporter(job));
+  if (job.source === 'upscaler') return installUpscaler(job, gameByKey(job.key), reporter(job));
+  if (job.source === 'upscaler-remove') return removeUpscaler(job, gameByKey(job.key), reporter(job));
   const run = job.source === 'remove' ? runRemove : runInstall;
   // a folder of the player's own stays, as it was before Ghost VR and its mods
   if (job.source === 'remove' && job.detail.source === 'folder') removeNexusMods(gameByKey(job.key));
@@ -138,6 +144,7 @@ function runReal(job) {
   return Promise.resolve(run(job, gameByKey(job.key), reporter(job))).then(record => {
     // a game the player added by name takes the VR method its files showed
     if (job.source !== 'remove' && record?.method) setCustomType(job.key, record.method);
+    forgetUpscalers(record?.tile);
     return record;
   });
 }
@@ -163,6 +170,7 @@ async function runSteamDownload(job) {
   job.detail.path = job.detail.home = path;
   const record = await runInstall(job, game, report);
   if (record?.method) setCustomType(job.key, record.method);
+  forgetUpscalers(record?.tile);
   return record;
 }
 

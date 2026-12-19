@@ -19,6 +19,8 @@ import {UEVR_BASE, UEVR_BUILD, UEVR_PROFILE, UEVR_WHOSE, isOwnDownload, isUevrPr
   withIni, withTopSettings} from './uevr.js';
 import {isArchive, keeps, modRecipe, pickAsset, recipeExe, takes} from './mods.js';
 import {OPENVR_0911, is32Bit, publishTile, removeTile, unityVrArg, hmdArgFor, syncUevrProfile, uevrDpadOnce, writeUevrScripts} from './tiles.js';
+import {syncEyes} from './eyes.js';
+import {syncGraphics} from './graphics.js';
 import {cleanArgs} from './launchfile.js';
 import {tool} from './engine.js';
 import {downloadApp, steamState, verifiedOwned} from './steam.js';
@@ -1328,6 +1330,8 @@ export async function runInstall(job, game, report) {
   if (before?.tile && found.method === 'uevr') writeUevrScripts(record.tile, record);
   // the head-gesture d-pad (tiles.js uevrDpadOnce): a new UEVR tile gets it before its first start
   if (record.tile && found.method === 'uevr') uevrDpadOnce(record.tile, record);
+  if (record.tile) syncEyes(record.tile);   // a player's "one eye at a time" into what was just written
+  if (record.tile) syncGraphics(record.tile);
   FileSystem.writeFile(`${root}/${GAME_FILE}`, `${JSON.stringify(record, null, 2)}\n`, {sync: true});
   FileSystem.chmod(`${root}/${GAME_FILE}`, 0o666);
   return record;

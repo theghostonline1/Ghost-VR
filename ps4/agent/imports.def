@@ -48,6 +48,8 @@ libScePad.sprx           scePadSetTriggerEffect
 # the Sense controllers' own setters: the two above refuse pad types 3/4 (0x80920003, libScePad sub_13e0)
 libScePad.sprx           scePadVrControllerSetVibrationMode=Wf6-PNCyY20
 libScePad.sprx           scePadVrControllerSetVibration=DGCwN1Lmmys
+# both Sense controllers' trigger effects (feel.c)
+libScePad.sprx           scePadVrControllerSetTriggerEffects=v8P+9PRqg10
 # loaded by the game, maybe after the agent went in (video.c resolves them again)
 libSceVideodec2.sprx     sceVideodec2QueryComputeMemoryInfo
 libSceVideodec2.sprx     sceVideodec2AllocateComputeQueue
@@ -74,6 +76,9 @@ libSceHmd2.sprx          sceHmd2ReprojectionDisableVrMode
 libSceHmd2.sprx          sceHmd2ReprojectionBeginFrame
 libSceHmd2.sprx          sceHmd2ReprojectionSetParam
 libSceHmd2.sprx          sceHmd2ReprojectionSetRenderConfig
+# where the player looks (gaze.c)
+libSceHmd2.sprx          sceHmd2GazeGetResult
+libSceHmd2.sprx          sceHmd2InternalGazeStart
 libSceVrTracker2.sprx    sceVrTracker2QueryMemory
 libSceVrTracker2.sprx    sceVrTracker2Initialize
 libSceVrTracker2.sprx    sceVrTracker2RegisterDevice

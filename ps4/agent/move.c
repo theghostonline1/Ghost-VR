@@ -280,7 +280,7 @@ int move_camera_spheres(struct cam_sphere *out, int max) {
     if (!g_mv.m[i].open || !players_move(i) || !(c[0] | c[1] | c[2]))
       continue;
     int side = right_hand(g_mv.m[i].index);
-    if (!sense_connected(side))
+    if (!sense_connected(buttons_side(side)))
       continue;
     /* where the sphere is; a controller PS VR2 doesn't see is held at the player's side (vr.c),
      * where a PS Camera would see it */
@@ -299,7 +299,8 @@ s32 h_sceMoveSetVibration(s32 handle, u8 motor) {
   if (side < 0)
     return MOVE_ERR_INVALID_HANDLE;
   u32 i = (u32)(handle - MOVE_HANDLE_BASE);
-  if (g_mv.m[i].motor != motor) {
+  side = buttons_side(side); /* the controller the player holds it with */
+  if (feel_hand(side, (float)motor / 255.0f) || g_mv.m[i].motor != motor) {
     g_mv.m[i].motor = motor;
     sense_vibrate(side, (float)motor / 255.0f, 0);
   }

@@ -23,6 +23,10 @@ zip -qj9X "$kit/refw-settings.zip" pc/refw/ps5vr_settings.lua
   && mv "$t/scripts.zip" "$kit/uevr-scripts.zip" && rm -rf "$t" )
 # RE Engine plays its movies through Media Foundation, which Wine here doesn't have (pc/nullmedia)
 zip -qj9X "$kit/mfreadwrite.zip" pc/nullmedia/out/MFReadWrite.dll
+# our upscaler DLL (pc/upscale/build.sh), shared by the games that have AI upscaling in (upscaling.js); upscale.txt says
+# which build it is, so an update of the app brings the shared copy up to date
+( t=$(mktemp -d) && bash pc/upscale/build.sh "$t" && zip -qj9X "$kit/upscale.zip" "$t/amd_fidelityfx_upscaler_dx12.dll" \
+  && shasum -a 256 "$t/amd_fidelityfx_upscaler_dx12.dll" | cut -c1-16 > "$kit/upscale.txt" && rm -rf "$t" )
 # kit012's Wine with its wininet fixed (pc/winefix): laid over the stock copies (tiles.js applyWininetFix)
 zip -qj9X "$kit/wininet-fix.zip" pc/winefix/out/wininet.dll
 # PS5XR changes since the runtime parts on the release (tiles.js applyRuntimeFix): laid over every

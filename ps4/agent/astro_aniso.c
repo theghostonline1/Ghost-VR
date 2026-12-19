@@ -23,7 +23,6 @@
 _Static_assert(__builtin_offsetof(struct filter_cfg, aniso_back) == 16, "aniso_entry's jump");
 _Static_assert(sizeof(struct filter_cfg) == 24, "the injector's filter settings");
 _Static_assert(__builtin_offsetof(struct filter_cfg, aniso) == 8, "the injector's filter settings");
-_Static_assert(__builtin_offsetof(struct filter_cfg, fxaa_q) == 12, "the injector's settings");
 
 static volatile u32 g_aniso_calls, g_aniso_samplers, g_aniso_changed;
 

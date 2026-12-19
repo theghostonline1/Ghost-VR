@@ -265,6 +265,7 @@ void agent_boot(void) {
     g_vr.ipd = (float)tgovr_hdr.ipd_um * 1e-6f;
   memcpy(g_vr.title_id, tgovr_hdr.title_id, sizeof g_vr.title_id);
   g_vr.title_id[sizeof g_vr.title_id - 1] = 0;
+  graphics_boot();
   vr2_reserve(); /* before the game sizes its memory pools, when the agent is in that early */
   LOG("agent: boot in %s (profile 0x%x, user %d, eye distance %f mm)", g_vr.title_id,
       tgovr_hdr.profile, g_vr.user_id, g_vr.ipd * 1000.0f);

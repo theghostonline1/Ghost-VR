@@ -122,8 +122,15 @@ function sessionRun(tile, entryText = tail(`/data/ghostvr/games/${tile}/entry.in
  * fault ... no debugger, ending the process": DOOM VFR 408 and 11 more reports, with no trail but the address),
  * 'clean' when it ended any other way, null when there is no finished run. tiles.js refreshWinedebug turns Wine's
  * exception trace on for the next launch after an unhandled one. */
-export function lastRunEnd(tile) {
-  const run = sessionRun(tile);
+export const lastRunEnd = tile => endOf(sessionRun(tile));
+
+/** The newest run's text, how it ended (as lastRunEnd) and a mark that tells it from another run, or null. */
+export function lastRunFacts(tile) {
+  const text = sessionRun(tile);
+  return text ? {text, end: endOf(text), mark: String(at(text.split('\n', 1)[0]) || '')} : null;
+}
+
+function endOf(run) {
   if (!run) return null;
   if (/Unhandled .* no debugger, ending the process/.test(run)) return 'unhandled';
   // Wine ended before the game ever loaded VR, with no message box: UnLoop 457 (Unreal 5) left only its D3D12
@@ -516,7 +523,8 @@ function pcLogs(entry) {
   // What PS5XR's size learner decided for each game (picture size, memory verdicts), the graphics memory DXVK is
   // told (dxvk.conf) and the profile the shell wrote: a memory failure can't be judged without them.
   add('ps5xr-probe.txt', '/data/prospero-win/ps5xr-probe.txt', 16 * 1024);
-  add('dxvk.conf', '/data/ghostvr/dxvk.conf', 4096);
+  // (the game's own one when its textures are filtered by it: textures.js)
+  add('dxvk.conf', /^DXVK_CONFIG_FILE=Z:(\/data\/ghostvr\/\S+)$/m.exec(entry)?.[1] || '/data/ghostvr/dxvk.conf', 4096);
   if (profile) add('profile.txt', `/data/prospero-win/profiles/${profile}.profile`, 16 * 1024);
   if (dir) {
     add('reframework.log', `${exeDir}/re2_framework_log.txt`);
@@ -593,6 +601,7 @@ function pcLogs(entry) {
     add('uevr.log', exe ? `${user}/AppData/Roaming/UnrealVRMod/${stemOf(exe)}/log.txt` : null);
     // only a UEVR game's: a native game's folder can keep the loader's log from an older install (Subside 357)
     if (dir && iniValue(entry, 'method') === 'uevr') add('uevr_loader.log', `${exeDir}/uevr_loader.log`, 64 * 1024);
+    if (dir) add('upscaler.log', `${exeDir}/OptiScaler.log`, 64 * 1024);
     // UE4SS, which loads Ace Combat 7's cockpit mod (uevrpacks.json `own`): whether it started and found the mod
     if (dir && iniValue(entry, 'method') === 'uevr') add('ue4ss.log', `${exeDir}/ue4ss/UE4SS.log`, 64 * 1024);
     add('opencomposite.log', `${user}/AppData/Local/OpenComposite/logs/opencomposite.log`);
@@ -760,6 +769,7 @@ export const LOG_ABOUT = {
   'note.txt': 'What you wrote.',
   'eboot.txt': 'The game’s version, and its eboot.bin’s size and checksum.',
   'opencomposite.log': 'OpenComposite’s log (OpenVR games).',
+  'upscaler.log': 'OptiScaler’s log: what the game asked of its upscaler.',
   'game-log.txt': 'The game’s own log from its Log folder.',
   'sksevr.log': 'SKSEVR’s log: what it and its plugins loaded (Skyrim VR with mods).',
   'sksevr_loader.log': 'How SKSEVR started inside the game (Skyrim VR with mods).',

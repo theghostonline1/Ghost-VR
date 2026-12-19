@@ -30,14 +30,16 @@ int main(void) {
   static const uint8_t ret_scale[] = {0xc3}, ret_second[] = {0xc5, 0xf8, 0x28, 0xc1, 0xc3}; /* vmovaps xmm0, xmm1 */
   memcpy(page + 0x000, ret_scale, sizeof ret_scale);
   memcpy(page + 0x010, ret_second, sizeof ret_second);
-  float factor = 1.5f;
-  memcpy(page + 0x800, &factor, 4);
-  uint64_t at[3] = {base + 0x100, base + 0x240, base + 0x3b0}, at2[3] = {base + 0x500, base + 0x600, base + 0x700};
-  uint8_t stub[3][13], stub2[3][13];
-  es_unity_stub_capped(stub, at, base, base + 0x800, 2.1f);
-  es_unity_stub_capped(stub2, at2, base + 0x10, base + 0x800, 2.1f);
+  float factor = 1.5f, less = 0.7f;
+  memcpy(page + 0x800, &factor, 4), memcpy(page + 0x811, &less, 4); /* (in a padding slot: at any address) */
+  uint64_t at[3] = {base + 0x100, base + 0x240, base + 0x3b0}, at2[3] = {base + 0x500, base + 0x600, base + 0x700},
+           at3[3] = {base + 0x901, base + 0xa02, base + 0xb03};
+  uint8_t stub[3][13], stub2[3][13], stub3[3][13];
+  es_unity_stub_capped(stub, at, base, base + 0x800, 2.1f, 0);
+  es_unity_stub_capped(stub2, at2, base + 0x10, base + 0x800, 2.1f, 0);
+  es_unity_stub_capped(stub3, at3, base, base + 0x811, 2.1f, 1); /* the player asked for smaller pictures */
   for (int k = 0; k < 3; k++)
-    memcpy(page + (at[k] - base), stub[k], 13), memcpy(page + (at2[k] - base), stub2[k], 13);
+    memcpy(page + (at[k] - base), stub[k], 13), memcpy(page + (at2[k] - base), stub2[k], 13), memcpy(page + (at3[k] - base), stub3[k], 13);
   if (mprotect(page, 0x1000, PROT_READ | PROT_EXEC) != 0)
     return printf("FAIL: test_unity_cap: no exec page\n"), 1;
   float (*set)(float) = (float (*)(float))(uintptr_t)at[0];
@@ -57,6 +59,9 @@ int main(void) {
     float got = set(k[i].in);
     CHECK(fabsf(got - k[i].want) < 1e-6f, "%s: %.4f -> %.4f, want %.4f", k[i].why, k[i].in, got, k[i].want);
   }
+  float (*set3)(float) = (float (*)(float))(uintptr_t)at3[0];
+  CHECK(fabsf(set3(1.4f) - 0.98f) < 1e-6f && fabsf(set3(1.0f) - 0.7f) < 1e-6f && isnan(set3(NAN)),
+        "70%% asked for: 1.4 -> %.3f, 1 -> %.3f", set3(1.4f), set3(1.0f));
   CHECK(isnan(set(NAN)), "a NaN stays the game's (Unity refuses it)");
   CHECK(set2(1.8f, 7.25f) == 7.25f, "the second float argument (xmm1) reaches the function untouched");
   munmap(page, 0x1000);

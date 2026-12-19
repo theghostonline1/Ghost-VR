@@ -37,6 +37,27 @@ and marked as working from the console.
 - **Picture size:** every PC game picks the biggest size it holds by itself, and a heavy game can be
   set smaller on its page.
 
+## Settings for every game
+
+Every game's page has the same panels, for PS4, PC and Quest games. All of it is off until you turn it on, and most
+of it can be changed while you play: press **L1 + R1 + touchpad**, or squeeze both Sense grips and click both sticks.
+The [manual's page](https://theghostonline.dev/manual/ghost-vr/game-settings.html) has the details.
+
+- **Picture:** sharpening, smoother edges, better upscaling, colours, dark scenes you can see into, 10-bit colour on
+  PC. With eye tracking on, only where you look.
+- **Graphics:** shadows, reflections, far detail, texture filtering and more in Unreal games and in PS4 Unity games,
+  with presets.
+- **More frames:** 90 or 120 from Unreal and Unity PS4 games themselves, frame generation for every game, one eye at a
+  time with the other filled in for UEVR and REFramework, and quad views for the PC games that can draw them.
+- **AI upscaling:** FSR 4, FSR 3 or your own DLSS files in PC games that have DLSS, FSR or XeSS.
+- **Comfort:** turning in steps or smoothly, blinders, height, seated play, looking further than your neck turns.
+- **Buttons:** any button does any job, left-handed play, press on and off instead of holding, dead zones.
+- **Rumble and triggers:** the game's own rumble in the headset and on the adaptive triggers.
+- **Performance view:** what the game draws, what was made, what the headset shows, the slowest one percent, GPU time
+  and temperatures.
+
+If a game crashes after you changed something, it starts without your settings the next time.
+
 Every game page says what's known about that game. Players mark games as working from the app, so the
 list grows every day: [theghostonline.dev/gvr](https://theghostonline.dev/gvr/).
 
@@ -83,7 +104,9 @@ installing to playing, page by page, and explains how it all works under the hoo
 | Play | PS4 games from the app or Home, with TGOVR running. PC games from their own Home tile |
 | How to play | On the game's page: how that kind of game plays and what to do if it doesn't |
 | It works | On the game's page, once it really plays in VR. It shows as working for everyone |
-| Report a problem | On the game's page after playing it once. It sends that run's log |
+| Report | On the game's page after playing it once. It sends that run's log |
+| Picture, Playing, This copy | The three panels on every game's page, with all its settings |
+| Menu in the headset | L1 + R1 + touchpad, or both Sense grips and both sticks clicked in. You choose whether to keep what you changed |
 | Picture size | On a PC game's page: Ghost VR's pick, or a fixed size per eye for a heavy game, from its next start |
 | Showcase | On the game's page: pick a clip you recorded in that game and send it to #showcase on Discord. I watch each one before it goes up, and you can remove yours any time |
 | Stream to headset | On a PC game's page: the game plays on a Quest instead of PS VR2 from its next start. PIN and paired headsets in Settings > Streaming ([guide](https://theghostonline.dev/manual/ghost-vr/stream-to-headset.html)) |
@@ -141,7 +164,7 @@ If Ghost VR got a game into your headset, you can buy me a coffee.
 
 <a href="https://buymeacoffee.com/theghostonline"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-violet.png" alt="Buy Me a Coffee" height="50"></a> <a href="https://ko-fi.com/theghostonline"><img src="https://theghostonline.dev/assets/img/kofi-button.png" alt="Support on Ko-fi" height="50"></a>
 
-Can't donate? Testing games, pressing It works or Report a problem and sending clips to the showcase helps the most.
+Can't donate? Testing games, pressing It works or Report and sending clips to the showcase helps the most.
 Every release gets posted on Discord, and it's the quickest place to get help:
 [#ghost-vr](https://discord.gg/EDgef9yqbF).
 
@@ -157,6 +180,14 @@ contributors (GPL-3.0): its connection and session code runs on the PS5, Ghost V
 headset app with the patches in `remote/patches/wivrn/`, and Stream from PC is that same headset app
 built for the PS5 with the patches in `remote/patches/wivrn-client/`. Its video decoder follows
 [EVO Player](https://github.com/sainsaji/EVO-PLAYER-PS5) by sainsaji (GPL-3.0).
+
+Eye tracking inside PS4 games, the smoothing that follows your eyes and the way Unreal's PS VR games get to 90 and 120
+follow [SummerLessonVR2](https://github.com/mtp-24/SummerLessonVR2) by mtp (GPL-3.0). Sharpening and upscaling are AMD's FidelityFX
+CAS and FSR 1, smooth edges are FXAA by Timothy Lottes (NVIDIA).
+
+AI upscaling goes through [OptiScaler](https://github.com/optiscaler/OptiScaler) (GPL-3.0) and
+[bc250-fsr4-fork](https://github.com/daniel-h-0/bc250-fsr4-fork) (MIT). Ghost VR downloads both from their makers' own
+releases on your console when you press Install, and never includes them.
 
 Mods from Nexus Mods come through [Nexus Mods](https://www.nexusmods.com)' own API. Each mod is its maker's:
 Ghost VR downloads it on your console with your own account and never hosts it.

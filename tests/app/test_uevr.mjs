@@ -110,6 +110,7 @@ writeFileSync(join(stubs, 'mods.mjs'), text(join(source, 'mods.js')).replace("im
 writeFileSync(join(stubs, 'uevr.mjs'), text(join(source, 'uevr.js')).replace("import {feedFix, liveFix} from './fixes.js';", 'const feedFix = (name, key) => globalThis.__gvFeed?.[key], liveFix = () => undefined;').replace("import {DATA_DIR} from './state.js';", "const DATA_DIR = '/data/ghostvr';")
   .replace("import PACKS from './uevrpacks.json';", `const PACKS = ${JSON.stringify(PACKS)};`));
 writeFileSync(join(stubs, 'install.mjs'), text(join(source, 'install.js'))
+  .replace("import {syncEyes} from './eyes.js';", 'const syncEyes = () => false;').replace("import {syncGraphics} from './graphics.js';", 'const syncGraphics = () => false;')
   .replace("'@ps5-react/core'", `'${url('core.mjs')}'`)
   .replace("'./state.js'", `'${url('state.mjs')}'`)
   .replace("'./tiles.js'", `'${url('tiles.mjs')}'`)
@@ -442,6 +443,12 @@ expect('our block not repeated', withTopSettings(merged) === merged);
 const own = withoutTopSettings(merged);
 expect('487: the game\'s own graphics: no block of ours, theirs kept', !own.includes(UEVR_TOP_SETTINGS[1]) && own === withoutTopSettings(theirs) && own.trim() === theirs.trim());
 expect('487: back to highest gives the same script as before', withTopSettings(own) === merged);
+// AI upscaling in the game (upscaling.js): its own DLSS, FSR or XeSS goes on, and leaves no trace when it's out again
+const dlss = withTopSettings(merged, 'DLSS');
+expect('AI upscaling: two thirds of each side and the game’s upscaler on, the rest as before', /^r\.ScreenPercentage 67$/m.test(dlss) && /^r\.NGX\.DLSS\.Enable 1$/m.test(dlss) && !/ScreenPercentage 100/.test(dlss)
+  && UEVR_TOP_SETTINGS.filter(line => line !== 'r.ScreenPercentage 100').every(line => dlss.includes(line)) && dlss.startsWith(UEVR_TOP_SETTINGS[0]) && dlss.endsWith(withoutTopSettings(theirs)));
+expect('out again: the same script as before', withTopSettings(dlss) === merged && withoutTopSettings(dlss) === own);
+expect('another upscaler after it', /FidelityFX\.FSR3/.test(withTopSettings(dlss, 'FSR')) && !/NGX/.test(withTopSettings(dlss, 'FSR')) && /XeSS/.test(withTopSettings(dlss, 'XeSS')) && withTopSettings(theirs, 'nothing known') === merged);
 
 rmSync(temp, {recursive: true, force: true});
 {

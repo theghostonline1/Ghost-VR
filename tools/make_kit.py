@@ -16,6 +16,7 @@ RT = 'pc/ps5xr/runtime/src/'
 FILES = {RT + 'psvr2.c': 'src/psvr2.c', RT + 'psvr2.h': 'src/psvr2.h', RT + 'vr_exports.h': 'src/vr_exports.h',
          RT + 'warp.h': 'src/warp.h', RT + 'xr_log.c': 'src/xr_log.c', RT + 'xr_log.h': 'src/xr_log.h',
          'core/gvr_stats.c': 'src/gvr_stats.c', 'core/gvr_stats.h': 'src/gvr_stats.h', 'core/rumble.h': 'src/rumble.h',
+         'core/gaze.h': 'src/gaze.h',
          'core/fw/firmware.h': 'firmware/firmware.h', 'tests/pc/psvr2_null.c': 'mac/psvr2_null.c',
          'tests/pc/psvr2_null.h': 'mac/psvr2_null.h', 'kit/src/gv_modlog.h': 'src/gv_modlog.h',
          'kit/sample/hello_vr.c': 'sample/hello_vr.c', 'kit/Makefile': 'Makefile', 'kit/LOG.md': 'LOG.md'}

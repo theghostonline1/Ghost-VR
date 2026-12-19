@@ -1,0 +1,182 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+/*
+ * PS5XR's picture filter: the game's own eye picture smoothed (FXAA) and sharpened (CAS) into a picture of ours,
+ * which layer.comp then reads instead of the game's. The same filters, strengths and order as TGOVR's
+ * (ps4/gpu/filter.c), so a step on the game's page looks the same in a PS4, PC, flat or Quest game. It runs on the
+ * first projection layer only: text and menus a game shows as layers of their own stay as they are.
+ *
+ * FXAA is Timothy Lottes' FXAA 3.11, console form and PC quality preset 12; CAS is AMD's FidelityFX Contrast
+ * Adaptive Sharpening (MIT licence), without scaling. CAS's weights come from the unfiltered neighbourhood and go
+ * around the FXAA'd centre.
+ *
+ * The filters want display-like values. A UNORM picture holds them; an sRGB view or a float picture reads as linear
+ * light, whose square root stands in for them here (the sRGB curve itself only at the end, once a pixel).
+ *
+ * area: the cone the sharpening is kept to (look.h look_area, core/gaze.h): around the gaze, the middle, or everything.
+ * Outside it the sharpening's reads aren't made.
+ * Pixels left of `split` stay as the game drew them (the compare view).
+ *
+ * Build: shaders/build.sh writes filter_comp.h (SPIR-V words) next to the C code.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+#define LOOK_FN float
+#define LOOK_POW pow
+#define LOOK_FLOOR floor
+#define LOOK_SQRT sqrt
+#include "look.h"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2DArray src;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2DArray dst;
+
+/* Same layout as filter_pass in xr_vulkan.c. */
+layout(push_constant, std430) uniform Pass {
+    ivec4 rect;  /* the picture in the game's texture: x, y, width, height (texels) */
+    ivec4 mode;  /* 1 = display values (UNORM), texture layer read, layer written, FXAA: 0 console, 1 quality */
+    vec4 k;      /* CAS 0..1, FXAA 0..1, highlight knee (1 = none), split (pixels) */
+    vec4 area;   /* look_area's n and edge */
+    vec4 view;   /* a pixel's way out of the eye: tan x = x + px * z, tan y (up) = y + py * w */
+} p;
+
+vec2 texel; /* 1 / the texture's size */
+
+vec3 to_srgb(vec3 c)
+{
+    c = clamp(c, 0.0, 1.0);
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, greaterThanEqual(c, vec3(0.0031308)));
+}
+
+/* as read -> the values the filters work on, 0..1 */
+vec3 enter(vec3 c)
+{
+    if (p.mode.x != 0)
+        return c;
+    if (p.k.z < 1.0)
+        c = vec3(look_knee(c.r, p.k.z), look_knee(c.g, p.k.z), look_knee(c.b, p.k.z));
+    return sqrt(clamp(c, 0.0, 1.0));
+}
+
+/* and back, to display values */
+vec3 leave(vec3 c)
+{
+    return p.mode.x != 0 ? c : to_srgb(c * c);
+}
+
+vec3 load(ivec2 at)
+{
+    at = p.rect.xy + clamp(at, ivec2(0), p.rect.zw - 1);
+    return enter(texelFetch(src, ivec3(at, p.mode.y), 0).rgb);
+}
+
+/* pos in pixels of the picture; never past its edge texels */
+vec3 sample_in(vec2 pos)
+{
+    pos = clamp(pos, vec2(0.5), vec2(p.rect.zw) - 0.5);
+    return enter(textureLod(src, vec3((vec2(p.rect.xy) + pos) * texel, float(p.mode.y)), 0.0).rgb);
+}
+
+float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+float luma_at(vec2 pos) { return luma(sample_in(pos)); }
+
+vec3 fxaa_console(vec2 at, vec3 m)
+{
+    float l_nw = luma_at(at + vec2(-0.5, -0.5)), l_sw = luma_at(at + vec2(-0.5, 0.5));
+    float l_ne = luma_at(at + vec2(0.5, -0.5)) + 1.0 / 384.0, l_se = luma_at(at + vec2(0.5, 0.5));
+    float l_m = luma(m);
+    float l_max = max(max(l_ne, l_se), max(l_nw, l_sw)), l_min = min(min(l_ne, l_se), min(l_nw, l_sw));
+    if (max(l_max, l_m) - min(l_min, l_m) < max(0.05, l_max * 0.125))
+        return m;
+    float sw_ne = l_sw - l_ne, se_nw = l_se - l_nw;
+    vec2 d = vec2(sw_ne + se_nw, sw_ne - se_nw);
+    float len = length(d);
+    if (len < 1e-6)
+        return m;
+    d /= len;
+    vec3 a = sample_in(at - d * 0.5) + sample_in(at + d * 0.5);
+    float c = min(abs(d.x), abs(d.y)) * 8.0;
+    vec2 d2 = c > 0.0 ? clamp(d / c, -2.0, 2.0) : vec2(0.0);
+    vec3 b = (sample_in(at - d2 * 2.0) + sample_in(at + d2 * 2.0)) * 0.25 + a * 0.25;
+    float l_b = luma(b);
+    return l_b < l_min || l_b > l_max ? a * 0.5 : b;
+}
+
+vec3 fxaa_quality(vec2 at, vec3 m)
+{
+    float l_m = luma(m);
+    float l_s = luma_at(at + vec2(0, 1)), l_e = luma_at(at + vec2(1, 0));
+    float l_n = luma_at(at - vec2(0, 1)), l_w = luma_at(at - vec2(1, 0));
+    float hi = max(max(max(l_s, l_m), l_e), max(l_n, l_w)), lo = min(min(min(l_s, l_m), l_e), min(l_n, l_w));
+    float range = hi - lo;
+    if (range < max(0.0833, hi * 0.166))
+        return m;
+    float l_nw = luma_at(at + vec2(-1, -1)), l_se = luma_at(at + vec2(1, 1));
+    float l_ne = luma_at(at + vec2(1, -1)), l_sw = luma_at(at + vec2(-1, 1));
+    float l_ns = l_n + l_s, l_we = l_w + l_e;
+    float edge_h = abs(l_nw + l_sw - 2.0 * l_w) + 2.0 * abs(l_ns - 2.0 * l_m) + abs(l_ne + l_se - 2.0 * l_e);
+    float edge_v = abs(l_sw + l_se - 2.0 * l_s) + 2.0 * abs(l_we - 2.0 * l_m) + abs(l_nw + l_ne - 2.0 * l_n);
+    bool horz = edge_h >= edge_v;
+    float sub = clamp(abs(((l_ns + l_we) * 2.0 + (l_nw + l_sw + l_ne + l_se)) / 12.0 - l_m) / range, 0.0, 1.0);
+    sub = (3.0 - 2.0 * sub) * sub * sub;
+    float l_1 = horz ? l_n : l_w, l_2 = horz ? l_s : l_e;
+    float g_1 = abs(l_1 - l_m), g_2 = abs(l_2 - l_m);
+    bool first = g_1 >= g_2;
+    float gradient = 0.25 * max(g_1, g_2), across = first ? -1.0 : 1.0;
+    float middle = 0.5 * ((first ? l_1 : l_2) + l_m);
+    vec2 base = at + (horz ? vec2(0, across) : vec2(across, 0)) * 0.5, along = horz ? vec2(1, 0) : vec2(0, 1);
+    const float steps[5] = float[5](1.0, 1.5, 2.0, 4.0, 12.0);
+    vec2 n = base - along, q = base + along;
+    float end_n = luma_at(n) - middle, end_p = luma_at(q) - middle;
+    bool done_n = abs(end_n) >= gradient, done_p = abs(end_p) >= gradient;
+    for (int s = 1; s < 5 && !(done_n && done_p); s++) {
+        if (!done_n) {
+            n -= along * steps[s];
+            end_n = luma_at(n) - middle;
+            done_n = abs(end_n) >= gradient;
+        }
+        if (!done_p) {
+            q += along * steps[s];
+            end_p = luma_at(q) - middle;
+            done_p = abs(end_p) >= gradient;
+        }
+    }
+    float dst_n = horz ? at.x - n.x : at.y - n.y, dst_p = horz ? q.x - at.x : q.y - at.y;
+    bool below = l_m - middle < 0.0, near_n = dst_n < dst_p;
+    bool good = near_n ? (end_n < 0.0) != below : (end_p < 0.0) != below;
+    float span = dst_n + dst_p;
+    float move = max(good && span > 0.0 ? 0.5 - min(dst_n, dst_p) / span : 0.0, sub * sub * 0.75);
+    return sample_in(at + (horz ? vec2(0, across) : vec2(across, 0)) * move);
+}
+
+void main()
+{
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, p.rect.zw)))
+        return;
+    texel = 1.0 / vec2(textureSize(src, 0).xy);
+    vec2 pos = vec2(at) + 0.5;
+    vec3 e = load(at), c = e;
+    float sharp = p.k.x;
+    if (p.area.z != 0.0) {
+        vec2 t = p.view.xy + pos * p.view.zw;
+        sharp *= look_area(t.x, t.y, p.area.x, p.area.y, p.area.z, p.area.w);
+    }
+    if (pos.x >= p.k.w) {
+        if (p.k.y > 0.0)
+            c = mix(e, p.mode.w != 0 ? fxaa_quality(pos, e) : fxaa_console(pos, e), p.k.y);
+        if (sharp > 0.0) {
+            vec3 a = load(at + ivec2(-1, -1)), b = load(at + ivec2(0, -1)), c2 = load(at + ivec2(1, -1));
+            vec3 d = load(at + ivec2(-1, 0)), f = load(at + ivec2(1, 0));
+            vec3 g = load(at + ivec2(-1, 1)), h = load(at + ivec2(0, 1)), i = load(at + ivec2(1, 1));
+            vec3 lo = min(min(min(d, e), min(f, b)), h), hi = max(max(max(d, e), max(f, b)), h);
+            lo += min(lo, min(min(a, c2), min(g, i)));
+            hi += max(hi, max(max(a, c2), max(g, i)));
+            vec3 amp = clamp(min(lo, 2.0 - hi) / max(hi, vec3(1e-6)), 0.0, 1.0);
+            /* CAS's own range is -1/8 to -1/5 of the neighbours; under a strength of 0 (the fading rim) it goes to none */
+            vec3 w = sqrt(amp) * (-1.0 / (8.0 - 3.0 * p.k.x)) * (sharp / p.k.x);
+            c = clamp(((b + d + f + h) * w + c) / (w * 4.0 + 1.0), 0.0, 1.0);
+        }
+    }
+    imageStore(dst, ivec3(at, p.mode.z), vec4(leave(c), 1.0));
+}

@@ -41,6 +41,9 @@ Steam online downloads Valve's Steam client from Valve on the player's console (
 | EASU (the optional upscaler), a port of `FsrEasuF` from [AMD FidelityFX Super Resolution 1.0](https://github.com/GPUOpen-Effects/FidelityFX-FSR), Copyright (c) 2021 Advanced Micro Devices, Inc. | `ps4/gpu/compose.c` | MIT |
 | Sharpen, after [AMD FidelityFX Contrast Adaptive Sharpening](https://github.com/GPUOpen-Effects/FidelityFX-CAS), Copyright (c) 2020 Advanced Micro Devices, Inc. | `ps4/gpu/filter.c` | MIT |
 | Smooth edges, after FXAA 3.11 by Timothy Lottes, Copyright (c) 2010-2011 NVIDIA Corporation | `ps4/gpu/filter.c` | its own permissive notice (as is, no warranty) |
+| Eye smoothing (`core/gaze.h`) and the PS VR plugin's frame rates (`core/engine_rate.h`), after [SummerLessonVR2](https://github.com/mtp-24/SummerLessonVR2) by mtp | `core/` | GPL-3.0 |
+| The console's sensors (`sensors.c`), after [ps5-hwinfo](https://github.com/drakmor/ps5-hwinfo) by drakmor, [ps5upload](https://github.com/phantomptr/ps5upload) by phantomptr and the PS5 payload SDK's samples | `ps4/payload/` | GPL-3.0 |
+| Letters of the menu in the headset, made from [Inter](https://github.com/rsms/inter), Copyright 2016 The Inter Project Authors | `core/vrmenu_font.h` | OFL-1.1 |
 
 No Sony software is included. The PS VR2 libraries and the reprojection shader are built on your
 console from its own firmware the first time TGOVR runs.
@@ -69,11 +72,18 @@ and the rest of what the kit ships).
 | [PC5](https://github.com/bornaradusin/PC5) v1.0.0 template prefix, with [DXVK](https://github.com/doitsujin/dxvk) 2.6.2-prospero2 and [VKD3D-Proton](https://github.com/HansKristian-Work/vkd3d-proton) 2.14.1 | LGPL-2.1; zlib; LGPL-2.1-or-later |
 | [gbe_fork](https://github.com/Detanup01/gbe_fork) release-2026_09_27, `steam_api64.dll`, unmodified, with its `LICENSE` beside it | LGPL-3.0 |
 | wineopenxr (this repo, `pc/wineopenxr/`), after Proton's design; `include/dxvk-interop.h` and `include/vkd3d-proton-interop.h` copied from [Proton](https://github.com/ValveSoftware/Proton) commit e91ca2b | GPL-3.0-or-later; LGPL-2.1-or-later (the two headers) |
+| Picture settings, eye smoothing, sensors and the menu's letters in `wineopenxr.prx`: the same pieces as in TGOVR above (CAS, FSR 1's EASU, FXAA 3.11, `core/gaze.h`, `core/vrmenu_font.h`) | MIT; FXAA's own notice; GPL-3.0; OFL-1.1 |
+| `amd_fidelityfx_upscaler_dx12.dll`, Ghost VR's own upscaler under the name games load (this repo, `pc/upscale/`, in `data/kit/upscale.zip`), with the interface headers of AMD's [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) in `pc/upscale/ffx/`, Copyright (C) 2026 Advanced Micro Devices, Inc. | GPL-3.0-or-later; MIT (the headers) |
 | Wine modules rebuilt with Ghost VR's patches (`wineserver.prx`, `ntdll.dll`, `winebus.prx`, `wineps5.prx`; in `data/kit/runtime-fix.zip`): prospero-win d9c00be's own Wine 490f6d5 build plus the patches in `pc/wineserver/`, `pc/wine-kit/`, `pc/winebus/` and `pc/wineps5/` | LGPL-2.1-or-later |
 | `winedmo.dll` (this repo, `pc/winedmo/`, in `data/kit/runtime-fix.zip`): Wine 490f6d5's `dlls/winedmo` with Ghost VR's changes (it decodes as it demuxes), statically linked with [FFmpeg](https://ffmpeg.org) 7.1.1 built without its GPL parts (`pc/winedmo/ffmpeg-configure.sh`) | LGPL-2.1-or-later |
 | OpenXR loader 1.1.65 (The Khronos Group), `openxr_loader.dll` | Apache-2.0 |
 | OpenXR headers (The Khronos Group), `pc/ps5xr/third_party/openxr/include` | Apache-2.0 |
 | RE7 VR Reloaded 1.0.3 (`pc/games/re7/reloaded`), the Resident Evil 7 add-on, carried as in RE7-PSVR2 | as its author released it, no licence stated |
+
+AI upscaling downloads the rest on the player's console, from their makers' own releases, and Ghost VR ships none of it:
+[OptiScaler](https://github.com/optiscaler/OptiScaler) 0.9.5 (GPL-3.0), with AMD's FSR 3.1 in its package, and
+[bc250-fsr4-fork](https://github.com/daniel-h-0/bc250-fsr4-fork) 4.0.0-rc12 (MIT). NVIDIA's DLSS files are never downloaded or
+shipped: a player can use their own.
 
 ## Stream to headset
 
