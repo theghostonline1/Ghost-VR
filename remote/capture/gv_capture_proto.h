@@ -45,6 +45,8 @@ enum {
   GV_CAP_LOG = 5,   /* one line of the helper's log, for the title's log */
 };
 enum { GV_CAP_KEY = 1 };
+/* At the end of GV_CAP_ERROR's text when something else on the console holds its recorder. */
+#define GV_CAP_TAKEN ": the recorder is taken"
 
 typedef struct {
   uint32_t magic;

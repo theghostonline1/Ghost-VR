@@ -73,6 +73,7 @@ void gen1_flip_counts(u32 *refreshes, u32 *shown, u32 *again) { *refreshes = *sh
 #include "widenear_src.inc"
 #include "perf.c"
 void vr2_nap(u32 us) { sceKernelUsleep(us); } /* vr2.c's: test_made.c */
+void *vr2_spare_take(size_t size) { return 0; } /* vr2.c's: test_dmem_slot.c */
 #include "compose.c"
 
 static void tsharp(u32 t[8], u64 base, u32 w, u32 h) { make_tsharp_fmt(t, base, w, h, w, 10, 0); }

@@ -100,6 +100,7 @@ void gen1_flip_counts(u32 *refreshes, u32 *shown, u32 *again) { *refreshes = *sh
 #include "perf.c"
 void vr2_nap(u32 us) { sceKernelUsleep(us); } /* vr2.c's: test_made.c */
 size_t made_bytes(u32 w, u32 h) { (void)w, (void)h; return 0; }
+void *vr2_spare_take(size_t size) { return 0; } /* vr2.c's: test_dmem_slot.c */
 #include "compose.c"
 #include "menu.c"
 #include "buttons.c"

@@ -841,6 +841,28 @@ int main(void)
     out = end(L, 2);
     compare("second projection layer", out, views_in, base_rgba, &r, 1, 1, NULL);
 
+    /* 7b. The game's own picture with flags that ask to blend it by its alpha and next to none in it (Beat Saber 627,
+     * which keeps its glow there): it has nothing under it, so it is shown whole, alone and under a quad. */
+    frame_with_projection(view_space);
+    layer_proj.layerFlags =
+        XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT | XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
+    const texture faint[2] = {{{{40, 80, 120, 3}}}, {{{200, 100, 50, 0}}}};
+    /* With the warp off the picture is copied as it is, its alpha too, which nothing after it reads. */
+    const double as_is[2][4] = {{40, 80, 120, 3}, {200, 100, 50, 0}};
+    const double (*whole_picture)[4] = g_null.warp[0][0].strength > 0 ? base_rgba : as_is;
+    draw(&proj, faint, VK_FORMAT_R8G8B8A8_UNORM);
+    out = end(L, 1);
+    compare("a game's picture without alpha", out, views_in, whole_picture, NULL, 0, 0, NULL);
+    frame_with_projection(view_space);
+    layer_proj.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+    draw(&proj, faint, VK_FORMAT_R8G8B8A8_UNORM);
+    r = ref_quad(pose_at(0, 0, -1, 0, 0), 0.4, 0.2, &quad4, 0);
+    r.tw = 128;
+    XrCompositionLayerQuad over = xr_quad(view_space, &r, whole(&quads, 0));
+    L[1] = (void *)&over;
+    out = end(L, 2);
+    compare("  ...with a quad over it", out, views_in, whole_picture, &r, 1, 0, NULL);
+
     /* 8. Only a quad (a loading screen): black around it, the headset's own views. */
     begin(view_space);
     r = ref_quad(pose_at(0, 0, -2, 0, 0), 1.0, 0.5, &quad4, 0);
@@ -1128,29 +1150,49 @@ int main(void)
         CHECK(xrEndFrame(ss, &ei) == XR_ERROR_SWAPCHAIN_RECT_INVALID, "a flip past the image's top");
     }
 
-    /* 16. A layer on a space the app destroyed (report 217: Unity swapped LOCAL for LOCAL_FLOOR and
-     * ended a frame on the old one): XR_ERROR_HANDLE_INVALID, without reading the freed space
-     * (address sanitizer), and the next frame on a live space goes through. */
+    /* 16. A frame on a space the app destroyed a moment before (Unity swaps its floor space at a recentre while its
+     * render thread still has a frame that names the old one: 217, 583, 624, 627). It was refused and lost: it is shown where the space was, without reading the freed space (address sanitizer). The projection and a quad. */
     {
         XrReferenceSpaceCreateInfo rs = {XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
-        rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+        rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
         rs.poseInReferenceSpace.orientation.w = 1;
-        XrSpace gone;
+        XrSpace gone, later[4];
         XR(xrCreateReferenceSpace(ss, &rs, &gone));
-        frame_with_projection(view_space);
+        frame_with_projection(gone);
         XR(xrDestroySpace(gone));
+        for (int i = 0; i < 4; i++) { /* the new ones a recentre makes, of another kind and place */
+            rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+            rs.poseInReferenceSpace.position.x = 3;
+            XR(xrCreateReferenceSpace(ss, &rs, &later[i]));
+        }
+        r = ref_quad(pose_at(0.1, 0, -1, 0, 0), 0.4, 0.2, &quad4, 0);
+        r.tw = 128;
         XrCompositionLayerQuad dq = xr_quad(gone, &r, (XrSwapchainSubImage){quads.h, {{0, 0}, {128, 64}}, 0});
         L[0] = (void *)&layer_proj;
         L[1] = (void *)&dq;
+        int reused = 0; /* the allocator may hand the freed address out again: then the handle is a living space's */
+        for (int i = 0; i < 4; i++)
+            reused |= later[i] == gone;
+        if (!reused) {
+            out = end(L, 2);
+            compare("frame on a destroyed space", out, views_in, base_rgba, &r, 1, 0, NULL);
+        } else
+            printf("frame on a destroyed space: the address was handed out again, not compared\n");
+        for (int i = 0; i < 4; i++)
+            XR(xrDestroySpace(later[i]));
+
+        /* a handle that never was a space is still refused, and the next frame goes through */
+        frame_with_projection(view_space);
+        dq = xr_quad((XrSpace)0x1230, &r, (XrSwapchainSubImage){quads.h, {{0, 0}, {128, 64}}, 0});
         XrFrameEndInfo ei = {XR_TYPE_FRAME_END_INFO};
         ei.displayTime = frame_time;
         ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
         ei.layerCount = 2;
         ei.layers = L;
-        CHECK(xrEndFrame(ss, &ei) == XR_ERROR_HANDLE_INVALID, "a layer on a destroyed space");
+        CHECK(xrEndFrame(ss, &ei) == XR_ERROR_HANDLE_INVALID, "a layer on a handle that was never a space");
         frame_with_projection(view_space);
         L[0] = (void *)&layer_proj;
-        CHECK(end(L, 1) != NULL, "the frame after a destroyed space's layer");
+        CHECK(end(L, 1) != NULL, "the frame after a refused one");
     }
 
     /* The warp's tables against the compositor's formula (warp.h): Hmd2 looks the

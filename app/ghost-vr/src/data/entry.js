@@ -28,8 +28,14 @@ export const REFW_SETTINGS = ['re2_fw_config.txt VR_ForceAntiAliasing=false', 'r
 /** Class settings added since a tile was made: put in its [settings] once, unless it names that key. */
 export const SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']};
 
+// Quest games run at the 90 Hz a Quest 3 gives them, not at PS VR2's 120. Venture told them 120, and a game that steps its
+// world once a refresh had a third more to compute than on a Quest: The Thrill of the Fight 2 (616) simulated 120 steps a
+// second, fell behind them in a match and ran at 2 fps ("Game stalled: 1.076s ... ticks: 129") at 6 ms of graphics a frame.
+// PS5XR starts the headset at this rate and Venture tells the game PS5XR's (asked for later, the headset already runs).
+export const QUEST_RATE = 'PW_PS5XR_REFRESH=90';
+
 export const CLASS = {
-  quest: {overrides: '', env: [], settings: []},
+  quest: {overrides: '', env: [QUEST_RATE], settings: []},
   openvr: {overrides: 'openvr_api=n', env: ['DXVK_NO_VR=1'], settings: []},
   openxr: {overrides: '', env: [], settings: []},
   uevr: {overrides: 'version=n,b', env: [], settings: []},

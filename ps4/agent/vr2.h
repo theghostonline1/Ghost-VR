@@ -19,6 +19,7 @@ u64 vr2_module_base(int handle);
 void vr2_log_modules(const char *part);
 int vr2_override_in(u64 addr, const char *nid, void *fn);
 void *vr2_dalloc(size_t size, size_t align);
+void *vr2_spare_take(size_t size); /* above the game's range, with enough left there for the game; 0: no */
 /* video.c: decoder queues made before the PS5 libraries load */
 void video_queues_make(void);
 void vr2_reserve(void);
@@ -89,6 +90,7 @@ struct compose_target {
   u32 tsharp[2][8];  /* GCN T# of each eye (2_10_10_10, linear) */
 };
 int compose_init(const float hmd2_fov[4], struct compose_target *t, u32 n); /* n = 3: for made pictures too; -2: no room for those */
+int compose_another(struct compose_target *t); /* a pair more, like those; -1: no memory for it */
 const struct warp_axis *compose_axes(void); /* the window's edges and warp: eye, across/down */
 int compose_frame(const struct vr_frame *f, const struct compose_target *t,
                   struct eye_window out[2]);
@@ -147,6 +149,7 @@ void comfort_cone(int flat, float out[2]);
 
 /* buttons.c: what each button does in this game */
 void buttons_sense(int phys, struct sense_state *s);
+void buttons_held_first(u8 *d);
 void buttons_pad(u8 *d);
 int buttons_side(int side); /* the Sense controller that is the game's `side` (and the other way round) */
 int buttons_crouched(void);

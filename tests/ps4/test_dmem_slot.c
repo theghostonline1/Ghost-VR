@@ -83,7 +83,19 @@ static int sceKernelMapDirectMemory(void **va, size_t len, int prot, int flags, 
   static char space[1]; *va = space; return 0;
 }
 static int sceKernelMunmap(void *va, size_t len) { return 0; }
-static int sceKernelAvailableDirectMemorySize(s64 s, s64 e, size_t al, s64 *p, size_t *sz) { *p = 0, *sz = TOTAL; return 0; }
+static int sceKernelAvailableDirectMemorySize(s64 s, s64 e, size_t al, s64 *p, size_t *sz) {
+  *p = 0, *sz = TOTAL;
+  if (s < 0x4000000000l) return 0;
+  *sz = 0; /* in the extra segment: the largest free block */
+  for (s64 at = s; at < e;) {
+    s64 next = e, after = e;
+    for (int i = 0; i < g_n; i++)
+      if (g_used[i].b > at && g_used[i].a < next) next = g_used[i].a > at ? g_used[i].a : at, after = g_used[i].b;
+    if ((size_t)(next - at) > *sz) *sz = (size_t)(next - at), *p = at;
+    at = next == e ? e : after;
+  }
+  return *sz ? 0 : EBUSY_;
+}
 static int main_alloc(size_t len, size_t align, int type, s64 *phys) { return sim_alloc(0, (s64)TOTAL, len, align, type, phys); }
 static void *orig_sceKernelAllocateMainDirectMemory = main_alloc;
 static int sceKernelUsleep(u32 us) { return 0; }
@@ -349,6 +361,24 @@ int main(void) {
     restore_skyrim();
   }
 
+  { /* a third pair of eye pictures (2 x 2624x2728) from the spare above the game's range (Blood & Truth 644) */
+    setup();
+    const s64 spare = g_res.spare, top = g_res.spare_end;
+    const size_t pair = (size_t)2624 * 2728 * 8, used = g_res.used;
+    int n = g_n;
+    EXPECT("a third pair: taken from the spare", vr2_spare_take(pair) != 0 && g_n == n + 1 && g_used[n].a >= spare && g_used[n].b <= top);
+    EXPECT("a third pair: at its top, and the reserve is as it was", g_used[n].b == top && g_res.used == used);
+    s64 at = 0;
+    EXPECT("a third pair: 128 MB the game can't fit still go there",
+           sim_alloc(0x400000, (s64)TOTAL, (size_t)(TOTAL - 0x400000 - RESERVE_HIDE - 0x4000000), 0x10000, 0, &at) == 0 &&
+               h_sceKernelAllocateDirectMemory(0, (s64)TOTAL, 0x8000000, 0x10000, 0, &at) == 0 && at >= spare && at < top);
+    n = g_n;
+    EXPECT("a third pair: not when the game has taken the spare", vr2_spare_take(pair) == 0 && g_n == n);
+    const s64 seg = g_seg;
+    g_seg = 0, setup(), n = g_n;
+    EXPECT("a third pair: none without the extra segment", vr2_spare_take(pair) == 0 && g_n == n);
+    g_seg = seg;
+  }
   printf("%s: dmem slot %d failures\n", fails ? "FAIL" : "PASS", fails);
   return fails != 0;
 #endif

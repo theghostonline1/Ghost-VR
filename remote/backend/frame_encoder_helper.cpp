@@ -422,7 +422,7 @@ class helper_encoder : public frame_encoder
 	{
 		std::chrono::steady_clock::time_point last_start{};
 		std::string told;
-		bool pm_told = false, gave_up = false;
+		bool pm_told = false, taken_told = false, gave_up = false;
 		int failures = 0, refused = 0;
 		uint64_t seen = 0;
 		while (!stopping)
@@ -441,6 +441,7 @@ class helper_encoder : public frame_encoder
 				seen = activations;
 				gave_up = false;
 				failures = refused = 0;
+				taken_told = false;
 				told.clear();
 			}
 			if (gave_up)
@@ -477,7 +478,18 @@ class helper_encoder : public frame_encoder
 				}
 				if (err.rfind("Avcap2 capture couldn't start", 0) == 0)
 				{
-					if (++refused >= 3)
+					// Something else on the console holds the recorder (reports 594/595): the player can free it, so
+					// say what to close at once and keep trying, and the picture starts by itself.
+					if (err.find(GV_CAP_TAKEN) != std::string::npos)
+					{
+						if (!taken_told && o.tell)
+							o.tell("Ghost VR Wireless: something else is using the PS5's screen recorder. Stop Remote Play, "
+							       "Ghost Stream, Share Screen, a broadcast or a recording, and the picture starts by itself.");
+						taken_told = true;
+						refused = 0;
+						failures = 1; // every 5 s
+					}
+					else if (++refused >= 3)
 					{
 						gave_up = true;
 						XRLOG("remote: capture: refused three times in a row (%s): no more tries until a headset connects again",

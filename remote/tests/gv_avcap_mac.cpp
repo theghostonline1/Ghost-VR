@@ -414,6 +414,11 @@ int gv_avcap_open(const gv_avcap_config * c, gv_avcap_log_fn log)
 	return 0;
 }
 
+int gv_avcap_taken(void)
+{
+	return 0; // the simulated console always gives its recorder out
+}
+
 int gv_avcap_opened(uint32_t * width, uint32_t * height)
 {
 	if (!S.open)

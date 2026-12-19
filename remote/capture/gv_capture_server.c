@@ -124,7 +124,7 @@ static void serve_client(int fd, volatile int *stop) {
   int r = gv_avcap_open(&c, log_line);
   if (r) {
     char msg[96];
-    snprintf(msg, sizeof msg, "Avcap2 capture couldn't start (%#x)", (unsigned)r);
+    snprintf(msg, sizeof msg, "Avcap2 capture couldn't start (%#x)%s", (unsigned)r, gv_avcap_taken() ? GV_CAP_TAKEN : "");
     log_line(msg);
     g_client = -1;
     send_msg(fd, GV_CAP_ERROR, 0, 0, 0, 0, 0, msg, strlen(msg), NULL, 0);

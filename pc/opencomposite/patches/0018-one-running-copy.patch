@@ -1,0 +1,116 @@
+diff --git a/OCOVR/openvr_api.cpp b/OCOVR/openvr_api.cpp
+index 4b86ea3..641e4d0 100644
+--- a/OCOVR/openvr_api.cpp
++++ b/OCOVR/openvr_api.cpp
+@@ -71,11 +71,60 @@ static void* ipc_resource_manager()
+ 	return &manager;
+ }
+ 
++// Two copies of this DLL in one game. A Unity game's own plugin folder has one; a second one beside the exe, put there by
++// hand or by a mod, is the one its engine then loads by name. The engine starts VR in one copy and the game's scripts ask the
++// other, which never was started: no controllers for the whole game (The Thrill of the Fight, /gvr 618: 1,387 interfaces
++// refused). The copy that runs says so for its process, and the others pass their calls on to it.
++#ifdef _WIN32
++extern HMODULE openovr_module_id; // windows.cpp
++static const char* const running_copy_name = "OPENCOMPOSITE_RUNNING_COPY";
++static bool borrowed; // VR_Init here was answered by the copy that already runs
++
++static void announce_running_copy(bool on)
++{
++	char value[64];
++	snprintf(value, sizeof(value), "%lu:%llx", GetCurrentProcessId(), (unsigned long long)(uintptr_t)openovr_module_id);
++	SetEnvironmentVariableA(running_copy_name, on ? value : nullptr);
++}
++
++// The other copy in this process that runs VR, null if there is none (a child process inherits the variable, not the copy)
++static HMODULE running_copy()
++{
++	char value[64];
++	const DWORD length = GetEnvironmentVariableA(running_copy_name, value, sizeof(value));
++	if (running || !length || length >= sizeof(value))
++		return nullptr;
++
++	char* end = nullptr;
++	const unsigned long pid = strtoul(value, &end, 10);
++	if (pid != GetCurrentProcessId() || *end != ':')
++		return nullptr;
++	const HMODULE other = (HMODULE)(uintptr_t)strtoull(end + 1, nullptr, 16);
++	HMODULE loaded = nullptr;
++	if (!other || other == openovr_module_id
++	    || !GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)other, &loaded)
++	    || loaded != other)
++		return nullptr;
++	return other;
++}
++#endif
++
+ VR_INTERFACE void* VR_CALLTYPE VR_GetGenericInterface(const char* interfaceVersion, EVRInitError* error)
+ {
++#ifdef _WIN32
++	if (HMODULE other = running_copy()) {
++		using GetInterface = void*(VR_CALLTYPE*)(const char*, EVRInitError*);
++		if (auto ask = (GetInterface)(void*)GetProcAddress(other, "VR_GetGenericInterface")) {
++			OOVR_LOG_ONCEF("Another copy of this DLL runs VR in this game: %s and the rest come from it", interfaceVersion);
++			return ask(interfaceVersion, error);
++		}
++	}
++#endif
++
+ 	if (!running) {
+ 		OOVR_LOGF("[INFO] VR_GetGenericInterface called while OOVR not running, setting error=NotInitialized, for interfaceVersion=%s", interfaceVersion);
+-		*error = VRInitError_Init_NotInitialized;
++		if (error)
++			*error = VRInitError_Init_NotInitialized;
+ 		return NULL;
+ 	}
+ 
+@@ -314,10 +363,21 @@ VR_INTERFACE uint32_t VR_CALLTYPE VR_InitInternal2(EVRInitError* peError, EVRApp
+ 	if (running)
+ 		ERR("Cannot init VR: Already running!");
+ 
++#ifdef _WIN32
++	if (running_copy()) {
++		OOVR_LOG("VR_Init: another copy of this DLL already runs VR in this game, this one passes its calls on to it");
++		borrowed = true;
++		return current_init_token;
++	}
++#endif
++
+ 	running_ovr = true;
+ 
+ 	current_apptype = eApplicationType;
+ 	running = true;
++#ifdef _WIN32
++	announce_running_copy(true);
++#endif
+ 
+ 	// TODO seperate this from the rest of dllmain
+ 	IBackend* backend = DrvOpenXR::CreateOpenXRBackend(pStartupInfo);
+@@ -335,6 +395,10 @@ VR_INTERFACE bool VR_CALLTYPE VR_IsHmdPresent()
+ 	// If we're already running, then Oculus's implementation fails with XR_ERROR_RUNTIME_FAILURE
+ 	if (running)
+ 		return true;
++#ifdef _WIN32
++	if (running_copy())
++		return true;
++#endif
+ 
+ 	// At this point, we should NOT be running OpenXR, so setup a new session just for this
+ 	OOVR_FALSE_ABORT(xr_instance == XR_NULL_HANDLE);
+@@ -412,6 +476,16 @@ VR_INTERFACE bool VR_CALLTYPE VR_GetRuntimePath(char* pchPathBuffer, uint32_t un
+ 
+ VR_INTERFACE void VR_CALLTYPE VR_ShutdownInternal()
+ {
++#ifdef _WIN32
++	if (borrowed || running_copy()) {
++		OOVR_LOG("VR_Shutdown: VR runs in another copy of this DLL, it goes on there");
++		borrowed = false;
++		return;
++	}
++	if (running)
++		announce_running_copy(false);
++#endif
++
+ 	OOVR_LOG("OpenComposite shutdown");
+ 
+ 	// Reset interfaces

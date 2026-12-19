@@ -183,6 +183,19 @@ static XrResult sync_and_read(XrActionSet set, XrAction button)
     return xrGetActionStateBoolean(ss, &gi, &st);
 }
 
+static bool pressed(XrActionSet set, XrAction button)
+{
+    ((ps5xr_session *)ss)->state = XR_SESSION_STATE_FOCUSED; /* buttons go to the game in front only */
+    XrResult r = sync_and_read(set, button);
+    XrActionStateGetInfo gi = {XR_TYPE_ACTION_STATE_GET_INFO};
+    gi.action = button;
+    XrActionStateBoolean st = {XR_TYPE_ACTION_STATE_BOOLEAN};
+    if (XR_SUCCEEDED(r))
+        r = xrGetActionStateBoolean(ss, &gi, &st);
+    CHECK(XR_SUCCEEDED(r), "reading the button -> %d", r);
+    return XR_SUCCEEDED(r) && st.isActive && st.currentState;
+}
+
 static void xr_close(void)
 {
     XR(xrDestroySession(ss));
@@ -232,6 +245,153 @@ int main(void)
     r = sync_and_read(game2, game2_button);
     CHECK(r == XR_SUCCESS, "the third set's action answers %d", r);
     xr_close();
+
+    /* The menu button (The Thrill of the Fight 2, 616): Options is the left hand's when that is the only one the game has */
+    xr_open(0);
+    XrAction menu_button;
+    XrActionSet menu = make_set("menu", &menu_button, "/user/hand/left/input/menu/click");
+    XR(attach(&menu, 1));
+    g_null.ctl[0].connected = g_null.ctl[1].connected = 1;
+    g_null.ctl[0].buttons = g_null.ctl[1].buttons = 0;
+    CHECK(!pressed(menu, menu_button), "the menu button is up");
+    g_null.ctl[1].buttons = PSVR2_BTN_MENU;
+    CHECK(pressed(menu, menu_button), "Options presses a menu button the game has on the left hand only");
+    g_null.ctl[1].buttons = PSVR2_BTN_A | PSVR2_BTN_STICK;
+    CHECK(!pressed(menu, menu_button), "the right hand's other buttons don't");
+    g_null.ctl[1].buttons = 0;
+    g_null.ctl[0].buttons = PSVR2_BTN_MENU;
+    CHECK(pressed(menu, menu_button), "Create still does");
+    g_null.ctl[0].connected = 0;
+    g_null.ctl[0].buttons = 0;
+    xr_close();
+
+    xr_open(0);
+    XrAction left_menu, right_menu;
+    XrActionSet two = make_set("two", &left_menu, "/user/hand/left/input/menu/click");
+    XrActionCreateInfo ai = {XR_TYPE_ACTION_CREATE_INFO};
+    strcpy(ai.actionName, "other-menu");
+    strcpy(ai.localizedActionName, "other menu");
+    ai.actionType = XR_ACTION_TYPE_BOOLEAN_INPUT;
+    XR(xrCreateAction(two, &ai, &right_menu));
+    XrPath touch, at[2];
+    XR(xrStringToPath(xi, "/interaction_profiles/oculus/touch_controller", &touch));
+    XR(xrStringToPath(xi, "/user/hand/left/input/menu/click", &at[0]));
+    XR(xrStringToPath(xi, "/user/hand/right/input/menu/click", &at[1]));
+    XrActionSuggestedBinding b[2] = {{left_menu, at[0]}, {right_menu, at[1]}};
+    XrInteractionProfileSuggestedBinding sb = {XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+    sb.interactionProfile = touch;
+    sb.suggestedBindings = b;
+    sb.countSuggestedBindings = 2;
+    XR(xrSuggestInteractionProfileBindings(xi, &sb));
+    XR(attach(&two, 1));
+    g_null.ctl[0].connected = g_null.ctl[1].connected = 1;
+    g_null.ctl[1].buttons = PSVR2_BTN_MENU;
+    CHECK(!pressed(two, left_menu) && pressed(two, right_menu), "a game with a menu button on each hand keeps them apart");
+    g_null.ctl[1].buttons = 0;
+    xr_close();
+
+    /* Unity's Vive tracker profile puts up to 17 roles on one action (VR HOT 592, 609): refused, Unity attached nothing
+     * and the game had no controllers at all. */
+    static const char *const roles[] = {"handheld_object", "left_foot", "right_foot", "left_shoulder", "right_shoulder",
+                                        "left_elbow", "right_elbow", "left_knee", "right_knee", "waist", "chest",
+                                        "camera", "keyboard", "left_wrist", "right_wrist", "left_ankle", "right_ankle"};
+    xr_open(0);
+    XrAction hand_button, tracker;
+    XrActionSet unity = make_set("unity", &hand_button, "/user/hand/right/input/a/click");
+    XrActionSetCreateInfo ti = {XR_TYPE_ACTION_SET_CREATE_INFO};
+    strcpy(ti.actionSetName, "htcvivetracker");
+    strcpy(ti.localizedActionSetName, "HTC Vive Tracker");
+    XrActionSet trackers;
+    XR(xrCreateActionSet(xi, &ti, &trackers));
+    XrPath role[17], htcx, role_pose;
+    for (int i = 0; i < 17; i++) {
+        char p[96];
+        snprintf(p, sizeof p, "/user/vive_tracker_htcx/role/%s", roles[i]);
+        XR(xrStringToPath(xi, p, &role[i]));
+    }
+    XrActionCreateInfo pi = {XR_TYPE_ACTION_CREATE_INFO};
+    strcpy(pi.actionName, "devicepose");
+    strcpy(pi.localizedActionName, "Device Pose");
+    pi.actionType = XR_ACTION_TYPE_POSE_INPUT;
+    pi.countSubactionPaths = 17;
+    pi.subactionPaths = role;
+    r = xrCreateAction(trackers, &pi, &tracker);
+    CHECK(r == XR_SUCCESS, "an action with 17 tracker roles -> %d", r);
+    if (r == XR_SUCCESS) {
+        XR(xrStringToPath(xi, "/interaction_profiles/htc/vive_tracker_htcx", &htcx));
+        XR(xrStringToPath(xi, "/user/vive_tracker_htcx/role/right_ankle/input/grip/pose", &role_pose));
+        XrActionSuggestedBinding tb = {tracker, role_pose};
+        XrInteractionProfileSuggestedBinding ts = {XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+        ts.interactionProfile = htcx;
+        ts.suggestedBindings = &tb;
+        ts.countSuggestedBindings = 1;
+        XR(xrSuggestInteractionProfileBindings(xi, &ts));
+        XrActionSpaceCreateInfo as = {XR_TYPE_ACTION_SPACE_CREATE_INFO};
+        as.action = tracker;
+        as.subactionPath = role[16];
+        as.poseInActionSpace.orientation.w = 1;
+        XrSpace foot, here;
+        XR(xrCreateActionSpace(ss, &as, &foot));
+        XrActionSet sets[2] = {unity, trackers};
+        XR(attach(sets, 2));
+        XrInteractionProfileState ps = {XR_TYPE_INTERACTION_PROFILE_STATE};
+        XR(xrGetCurrentInteractionProfile(ss, role[16], &ps));
+        CHECK(ps.interactionProfile == XR_NULL_PATH, "a tracker role has no profile");
+        g_null.ctl[1].connected = 1;
+        g_null.ctl[1].buttons = PSVR2_BTN_A;
+        CHECK(pressed(unity, hand_button), "the hands work beside the trackers");
+        g_null.ctl[1].buttons = 0;
+        XR(sync_and_read(trackers, hand_button));
+        XrActionStateGetInfo gi = {XR_TYPE_ACTION_STATE_GET_INFO};
+        gi.action = tracker;
+        gi.subactionPath = role[16];
+        XrActionStatePose sp = {XR_TYPE_ACTION_STATE_POSE};
+        XR(xrGetActionStatePose(ss, &gi, &sp));
+        CHECK(!sp.isActive, "a tracker nobody wears isn't there");
+        /* the set destroyed with a pose space still around (address sanitizer) */
+        XrReferenceSpaceCreateInfo rs = {XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+        rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+        rs.poseInReferenceSpace.orientation.w = 1;
+        XR(xrCreateReferenceSpace(ss, &rs, &here));
+        XR(xrDestroyActionSet(trackers));
+        XrSpaceLocation loc = {XR_TYPE_SPACE_LOCATION};
+        XR(xrLocateSpace(foot, here, 1000000000, &loc));
+        CHECK(!loc.locationFlags, "a pose space whose action is gone has no pose");
+    }
+
+    /* Unity starts OpenXR anew for a scene and makes the same sets again (DFX 583). The first ones went with their
+     * instance, so whatever address the new one gets, the names are free. */
+    for (int i = 0; i < 8; i++) {
+        xr_close();
+        xr_open(0);
+        XrActionSetCreateInfo ci = {XR_TYPE_ACTION_SET_CREATE_INFO};
+        strcpy(ci.actionSetName, "unity");
+        strcpy(ci.localizedActionSetName, "unity");
+        XrActionSet once_more;
+        r = xrCreateActionSet(xi, &ci, &once_more);
+        CHECK(r == XR_SUCCESS, "the same set name on instance %d -> %d", i + 2, r);
+    }
+    xr_close();
+
+    /* A Quest game's 90 Hz (the tile's PW_PS5XR_REFRESH=90, 616): the session has it from the start, which is when
+     * Venture reads it for the game. Asked for after xrBeginSession it comes too late: the headset runs. */
+    PFN_xrGetDisplayRefreshRateFB rate_of;
+    PFN_xrRequestDisplayRefreshRateFB ask;
+    float hz = 0;
+    setenv("PW_PS5XR_REFRESH", "90", 1);
+    xr_open(0);
+    XR(xrGetInstanceProcAddr(xi, "xrGetDisplayRefreshRateFB", (PFN_xrVoidFunction *)&rate_of));
+    XR(xrGetInstanceProcAddr(xi, "xrRequestDisplayRefreshRateFB", (PFN_xrVoidFunction *)&ask));
+    XR(rate_of(ss, &hz));
+    CHECK(hz == 90.0f, "a tile's PW_PS5XR_REFRESH=90 -> %.0f Hz", (double)hz);
+    XrSessionBeginInfo bi = {XR_TYPE_SESSION_BEGIN_INFO};
+    bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    XR(xrBeginSession(ss, &bi));
+    XR(ask(ss, 120.0f));
+    XR(rate_of(ss, &hz));
+    CHECK(hz == 90.0f, "120 Hz asked for once the headset runs -> %.0f Hz", (double)hz);
+    xr_close();
+    unsetenv("PW_PS5XR_REFRESH");
 
     printf(failures ? "reattach: %d failure(s)\n" : "reattach: ok (one attach without the extension; with it the new "
                                                     "sets take over, a destroyed set leaves no trace)\n",

@@ -81,11 +81,31 @@ static XrResult XRAPI_CALL x_CreateActionSet(XrInstance instance, const XrAction
     return XR_SUCCESS;
 }
 
+static void set_free(ps5xr_actionset *set);
+
 static XrResult XRAPI_CALL x_DestroyActionSet(XrActionSet h)
 {
     ps5xr_actionset *set = set_get(h);
     if (!set)
         return XR_ERROR_HANDLE_INVALID;
+    set_free(set);
+    return XR_SUCCESS;
+}
+
+/* The instance takes its action sets with it. Left behind, they answered for the next instance when it got the same
+ * address: Unity starts OpenXR anew for a scene and heard XR_ERROR_NAME_DUPLICATED, so the game had no controllers
+ * from then on (DFX 583). */
+void input_instance_gone(ps5xr_instance *inst)
+{
+    for (ps5xr_actionset *set = g_sets, *n; set; set = n) {
+        n = set->next;
+        if (set->inst == inst)
+            set_free(set);
+    }
+}
+
+static void set_free(ps5xr_actionset *set)
+{
     /* An attached set an app destroys while its session lives (OpenComposite does on a second manifest) leaves the
      * session's list: sync and the bindings read it */
     ps5xr_session *sess = set->inst ? set->inst->session : NULL;
@@ -103,12 +123,12 @@ static XrResult XRAPI_CALL x_DestroyActionSet(XrActionSet h)
         }
     for (ps5xr_action *a = set->actions, *n; a; a = n) {
         n = a->next;
+        sess_action_gone(a);
         a->magic = 0;
         free(a);
     }
     set->magic = 0;
     free(set);
-    return XR_SUCCESS;
 }
 
 static XrResult XRAPI_CALL x_CreateAction(XrActionSet h, const XrActionCreateInfo *info, XrAction *out)
@@ -157,6 +177,7 @@ static XrResult XRAPI_CALL x_DestroyAction(XrAction h)
             *p = a->next;
             break;
         }
+    sess_action_gone(a);
     a->magic = 0;
     free(a);
     return XR_SUCCESS;
@@ -295,6 +316,24 @@ XrPath input_choose_profile(ps5xr_instance *inst, ps5xr_actionset *const *sets, 
     return path;
 }
 
+/* Quest, Rift and Pico controllers have one menu button an app can read, on the left hand. Of the PS VR2 pair the left's is
+ * Create, and players press the right's Options, which carries the same three lines: it did nothing in 30 of the 40 PC and
+ * Quest games of the open reports (The Thrill of the Fight 2, 616: "meta start button dont work"; held, it recentred). So
+ * it presses the left's too, unless the game has a menu button of its own for the right hand. */
+static bool one_menu_button(const ps5xr_session *s)
+{
+    bool left = false;
+    for (uint32_t k = 0; k < s->attached_count; k++)
+        for (const ps5xr_action *a = s->attached_sets[k]->actions; a; a = a->next)
+            for (uint32_t i = 0; i < a->bind_count; i++) {
+                const char *p = path_str(s->inst, a->binds[i]);
+                if (!strncmp(p, "/user/hand/right/input/menu", 27))
+                    return false;
+                left |= !strncmp(p, "/user/hand/left/input/menu", 26);
+            }
+    return left;
+}
+
 void input_on_attach(ps5xr_session *s)
 {
     ps5xr_instance *inst = s->inst;
@@ -316,6 +355,9 @@ void input_on_attach(ps5xr_session *s)
             }
         }
     XRLOG("input: controllers shown as %s", profile ? path_str(inst, profile) : "(none)");
+    s->options_menu = one_menu_button(s);
+    if (s->options_menu)
+        XRLOG("input: Options presses the game's menu button too (it has one on the left hand only)");
     /* What each set can hear in that profile: a game whose buttons do nothing (Synth Riders, report
      * 107; Google Earth's tilt and rotate, 111) shows here whether its actions got any binding. */
     for (uint32_t k = 0; k < s->attached_count; k++) {
@@ -553,7 +595,9 @@ static src_val eval_source(const ps5xr_session *s, XrPath binding)
         if (!strcmp(comp, "touch")) BOOLV((b & face) != 0 || (c->touches & face));
     }
     if (!strcmp(id, "menu") || !strcmp(id, "system")) {
-        if (!strcmp(comp, "click")) BOOLV((b & PSVR2_BTN_MENU) != 0);
+        const bool options = !strcmp(id, "menu") && !v.hand && s->options_menu && s->ctl[1].connected &&
+                             (s->ctl[1].buttons & PSVR2_BTN_MENU);
+        if (!strcmp(comp, "click")) BOOLV((b & PSVR2_BTN_MENU) != 0 || options);
     }
     if (!strcmp(id, "select") && !strcmp(comp, "click"))
         BOOLV((b & PSVR2_BTN_TRIGGER) != 0);
@@ -944,6 +988,11 @@ static XrResult haptic(XrSession session, const XrHapticActionInfo *info, float 
  * -frequency is 1MABCD in decimal: M libScePad's effect mode (0 off,
  * 1 feedback, 2 weapon, ...), A-D its first four bytes; 100000 is off.
  * ps5xr.ini trigger_effects = off leaves the triggers alone. */
+static bool is_trigger(float frequency)
+{
+    return frequency <= -100000.0f && frequency > -200000.0f;
+}
+
 static XrResult trigger(XrSession session, const XrHapticActionInfo *info, float frequency)
 {
     ps5xr_session *s = sess_get(session);
@@ -955,8 +1004,6 @@ static XrResult trigger(XrSession session, const XrHapticActionInfo *info, float
     if (a->type != XR_ACTION_TYPE_VIBRATION_OUTPUT)
         return XR_ERROR_ACTION_TYPE_MISMATCH;
     const long code = (long)(-frequency + 0.5f);
-    if (code < 100000 || code > 199999)
-        return XR_ERROR_VALIDATION_FAILURE;
     static int enabled = -1;
     if (enabled < 0) {
         const char *t = cfg_str("trigger_effects", "on");
@@ -982,10 +1029,12 @@ static XrResult XRAPI_CALL x_ApplyHapticFeedback(XrSession session, const XrHapt
     if (!h || h->type != XR_TYPE_HAPTIC_VIBRATION)
         return XR_ERROR_VALIDATION_FAILURE;
     const XrHapticVibration *v = (const XrHapticVibration *)h;
-    if (v->frequency < 0)
+    /* Any other frequency below 0 is a game's own odd number, and only the length and strength are used here: refusing it
+     * lost the vibration, and ended a game that takes every error for the end (Fruit Ninja VR 2 through SteamVR, 655). */
+    if (is_trigger(v->frequency))
         return trigger(session, info, v->frequency);
-    float secs = v->duration == XR_MIN_HAPTIC_DURATION ? 0.02f : v->duration / 1e9f;
-    if (secs > 3.0f || secs < 0)
+    float secs = v->duration <= 0 ? 0.02f : v->duration / 1e9f;
+    if (secs > 3.0f)
         secs = 3.0f;
     return haptic(session, info, v->amplitude, secs);
 }

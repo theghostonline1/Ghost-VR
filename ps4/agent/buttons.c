@@ -74,6 +74,33 @@ static u8 axis(float was, float now, u8 raw, float way) {
   return (u8)(i < 0 ? 0 : i > 255 ? 255 : i);
 }
 
+/* A button already down when the game first reads its controller isn't a press of the player's: it counts from its first
+ * let-go on. Blood & Truth takes the controller pressed first for the whole game ("You've selected a wireless
+ * controller"), and in report 652 a DualSense lay on its R2 for the game's first 17 s: every Cross and Options on the
+ * Sense controllers then went past it, on the headset's calibration screen for 6 minutes. A trigger's pull goes with it. */
+void buttons_held_first(u8 *d) {
+  static u32 began, held;
+  u32 b = *(u32 *)d;
+  if (!d[0x4c] || (b & 0x80000000u))
+    return; /* no controller yet, or the system has its buttons */
+  if (!began++) {
+    held = b;
+    if (held)
+      LOG("pad: buttons 0x%x are down at the game's first read of the controller: not presses until they are let go", held);
+  }
+  if (!held)
+    return;
+  u32 still = held & b;
+  if (still != held)
+    LOG("pad: buttons 0x%x let go after %u reads: they count from now on", held & ~b, began);
+  held = still;
+  *(u32 *)d = b & ~held;
+  if (held & 0x100)
+    d[8] = 0;
+  if (held & 0x200)
+    d[9] = 0;
+}
+
 /* One sample of the player's controller (0x78 bytes, ScePadData), after the menu. */
 void buttons_pad(u8 *d) {
   float v[VRSET_N];

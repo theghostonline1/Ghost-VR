@@ -18,3 +18,9 @@ Quest game went back to Home.
 
 What it can't show: speed, the PS5's own driver, the prospero-win Wine (kit012) and Meta's servers.
 A first start turns the app's Java into classes, which takes minutes here when several run together; a second is quick.
+
+On a Mac with Wine 11 (Rosetta, MoltenVK) the same package runs too: `run_mac.sh`, with the mock headset built by
+Homebrew's mingw-w64 from Venture's `tests/mock_openxr_runtime` (its DLL links runtime, d3d11, input_timeline, hands,
+xr_native, capture and environment). `EXTERNAL=<folder>` shows folders to the app the way the app does for a player's
+(`data/queststorage.js`); the probe's `storage` lines say what Java and ARM code found there (12-19: nothing without it,
+everything with it, report 647). `BUILD_TOOLS=35.0.0 PLATFORM=android-34 bash build.sh ...` builds with newer tools.

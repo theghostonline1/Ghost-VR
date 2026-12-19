@@ -1,0 +1,517 @@
+diff --git a/DrvOpenXR/XrBackend.cpp b/DrvOpenXR/XrBackend.cpp
+index d39269d..a7918a6 100644
+--- a/DrvOpenXR/XrBackend.cpp
++++ b/DrvOpenXR/XrBackend.cpp
+@@ -653,7 +653,8 @@ IBackend::openvr_enum_t XrBackend::SetSkyboxOverride(const vr::Texture_t* pTextu
+ 		info.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+ 		info.displayTime = xr_gbl->nextPredictedFrameTime;
+ 		info.layers = layers;
+-		info.layerCount = 1;
++		// A picture the compositor couldn't take has no swapchain: the frame still has to end, without it
++		info.layerCount = layerQuad.subImage.swapchain != XR_NULL_HANDLE ? 1 : 0;
+ 
+ 		OOVR_FAILED_XR_SOFT_ABORT(xrEndFrame(xr_session.get(), &info));
+ 
+diff --git a/OpenOVR/Compositor/dx11compositor.cpp b/OpenOVR/Compositor/dx11compositor.cpp
+index a0b3bc8..f71ddb0 100644
+--- a/OpenOVR/Compositor/dx11compositor.cpp
++++ b/OpenOVR/Compositor/dx11compositor.cpp
+@@ -37,6 +37,39 @@ float4 ps_fs(psIn inputPS) : SV_TARGET
+ 	return textureColor;
+ })_";
+ 
++// A picture drawn into the swapchain (DrawToImage): vs_fs turns it upside down, this puts it right again and takes the part
++// the bounds name. The swapchain is sRGB, so it wants linear colour: decode is 1 when the texture holds gamma that its view
++// doesn't turn into linear.
++constexpr char drawn_shader_code[] = R"_(
++Texture2D shaderTexture : register(t0);
++SamplerState SampleType : register(s0);
++
++cbuffer Drawn : register(b0)
++{
++	float4 part;
++	float4 decode;
++};
++
++struct psIn {
++	float4 pos : SV_POSITION;
++	float2 tex : TEXCOORD0;
++};
++
++float4 ps_drawn(psIn inputPS) : SV_TARGET
++{
++	float2 at = part.xy + float2(inputPS.tex.x, 1.0f - inputPS.tex.y) * part.zw;
++	float4 colour = shaderTexture.Sample(SampleType, at);
++	float3 low = colour.rgb / 12.92f;
++	float3 high = pow(abs((colour.rgb + 0.055f) / 1.055f), 2.4f);
++	float3 lin = lerp(high, low, step(colour.rgb, 0.04045f));
++	return float4(lerp(colour.rgb, lin, decode.x), colour.a);
++})_";
++
++struct DrawnConstants {
++	float part[4];
++	float decode[4];
++};
++
+ static void XTrace(LPCSTR lpszFormat, ...)
+ {
+ 	va_list args;
+@@ -101,11 +134,8 @@ ID3D11RenderTargetView* d3d_make_rtv(ID3D11Device* d3d_device, XrBaseInStructure
+ 	return result;
+ }
+ 
+-DX11Compositor::DX11Compositor(ID3D11Texture2D* initial)
++void DX11Compositor::ProtectContext(ID3D11Device* device)
+ {
+-	initial->GetDevice(&device);
+-	device->GetImmediateContext(&context);
+-
+ 	// The game's immediate context gets used from more than its own render thread: overlays are copied here on
+ 	// whatever thread calls SetOverlayTexture (Unity: the main thread, while its render thread submits), and the
+ 	// runtime may flush the device in xrDestroySwapchain on the caller's thread (wineopenxr: DXVK's
+@@ -122,6 +152,14 @@ DX11Compositor::DX11Compositor(ID3D11Texture2D* initial)
+ 	} else {
+ 		OOVR_LOG("D3D11: the app's device has no ID3D10Multithread, its context stays unlocked");
+ 	}
++}
++
++DX11Compositor::DX11Compositor(ID3D11Texture2D* initial)
++{
++	initial->GetDevice(&device);
++	device->GetImmediateContext(&context);
++
++	ProtectContext(device);
+ 
+ 	// Shaders for inverting copy
+ 	ID3DBlob* fs_vert_shader_blob = d3d_compile_shader(fs_shader_code, "vs_fs", "vs_5_0");
+@@ -165,7 +203,227 @@ DX11Compositor::~DX11Compositor()
+ 	device->Release();
+ }
+ 
+-void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr::VRTextureBounds_t* bounds, bool cube)
++bool DX11Compositor::RuntimeOffers(DXGI_FORMAT format)
++{
++	if (!runtimeFormats) {
++		uint32_t count = 0;
++		std::vector<int64_t> offered;
++		if (XR_SUCCEEDED(xrEnumerateSwapchainFormats(xr_session.get(), 0, &count, nullptr)) && count) {
++			offered.resize(count);
++			if (!XR_SUCCEEDED(xrEnumerateSwapchainFormats(xr_session.get(), count, &count, offered.data())))
++				count = 0;
++			offered.resize(count);
++		}
++		runtimeFormats = offered;
++	}
++	// A runtime that doesn't say: as before, the swapchain is asked for
++	return runtimeFormats->empty() || std::find(runtimeFormats->begin(), runtimeFormats->end(), (int64_t)format) != runtimeFormats->end();
++}
++
++DXGI_FORMAT DX11Compositor::GetDirectFormat(DXGI_FORMAT format, vr::EColorSpace colourSpace)
++{
++	DxgiFormatInfo info = {};
++	if (!GetFormatInfo(format, info))
++		return DXGI_FORMAT_UNKNOWN;
++
++	bool useLinearFormat;
++	switch (colourSpace) {
++	case vr::ColorSpace_Gamma:
++		useLinearFormat = false;
++		break;
++	case vr::ColorSpace_Linear:
++		useLinearFormat = true;
++		break;
++	default:
++		// As per the docs for the auto mode, at eight bits per channel or less it assumes gamma
++		// (using such small channels for linear colour would result in significant banding)
++		useLinearFormat = info.bpc > 8;
++		break;
++	}
++
++	const DXGI_FORMAT type = useLinearFormat ? info.linear : info.srgb;
++	return type != DXGI_FORMAT_UNKNOWN && RuntimeOffers(type) ? type : DXGI_FORMAT_UNKNOWN;
++}
++
++DX11Compositor::DrawnFormat DX11Compositor::GetDrawnFormat(DXGI_FORMAT format)
++{
++	switch (format) {
++	case DXGI_FORMAT_BC1_UNORM_SRGB:
++	case DXGI_FORMAT_BC2_UNORM_SRGB:
++	case DXGI_FORMAT_BC3_UNORM_SRGB:
++	case DXGI_FORMAT_BC7_UNORM_SRGB:
++	case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
++	case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
++	case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
++		return { format, true, false };
++
++	case DXGI_FORMAT_BC1_TYPELESS:
++		return { DXGI_FORMAT_BC1_UNORM, false, false };
++	case DXGI_FORMAT_BC2_TYPELESS:
++		return { DXGI_FORMAT_BC2_UNORM, false, false };
++	case DXGI_FORMAT_BC3_TYPELESS:
++		return { DXGI_FORMAT_BC3_UNORM, false, false };
++	case DXGI_FORMAT_BC4_TYPELESS:
++		return { DXGI_FORMAT_BC4_UNORM, false, false };
++	case DXGI_FORMAT_BC5_TYPELESS:
++		return { DXGI_FORMAT_BC5_UNORM, false, false };
++	case DXGI_FORMAT_BC7_TYPELESS:
++		return { DXGI_FORMAT_BC7_UNORM, false, false };
++	case DXGI_FORMAT_R8G8B8A8_TYPELESS:
++		return { DXGI_FORMAT_R8G8B8A8_UNORM, false, false };
++	case DXGI_FORMAT_B8G8R8A8_TYPELESS:
++		return { DXGI_FORMAT_B8G8R8A8_UNORM, false, false };
++	case DXGI_FORMAT_B8G8R8X8_TYPELESS:
++		return { DXGI_FORMAT_B8G8R8X8_UNORM, false, false };
++	case DXGI_FORMAT_R8G8_TYPELESS:
++		return { DXGI_FORMAT_R8G8_UNORM, false, false };
++	case DXGI_FORMAT_R8_TYPELESS:
++		return { DXGI_FORMAT_R8_UNORM, false, false };
++
++	case DXGI_FORMAT_BC6H_TYPELESS:
++		return { DXGI_FORMAT_BC6H_UF16, false, true };
++	case DXGI_FORMAT_R16G16B16A16_TYPELESS:
++		return { DXGI_FORMAT_R16G16B16A16_FLOAT, false, true };
++	case DXGI_FORMAT_R32G32B32A32_TYPELESS:
++		return { DXGI_FORMAT_R32G32B32A32_FLOAT, false, true };
++	case DXGI_FORMAT_R32G32B32_TYPELESS:
++		return { DXGI_FORMAT_R32G32B32_FLOAT, false, true };
++	case DXGI_FORMAT_R10G10B10A2_TYPELESS:
++		return { DXGI_FORMAT_R10G10B10A2_UNORM, false, true };
++	case DXGI_FORMAT_BC6H_UF16:
++	case DXGI_FORMAT_BC6H_SF16:
++	case DXGI_FORMAT_R16G16B16A16_FLOAT:
++	case DXGI_FORMAT_R16G16B16A16_UNORM:
++	case DXGI_FORMAT_R32G32B32A32_FLOAT:
++	case DXGI_FORMAT_R32G32B32_FLOAT:
++	case DXGI_FORMAT_R10G10B10A2_UNORM:
++	case DXGI_FORMAT_R11G11B10_FLOAT:
++	case DXGI_FORMAT_R9G9B9E5_SHAREDEXP:
++		return { format, false, true };
++
++	default:
++		return { format, false, false };
++	}
++}
++
++bool DX11Compositor::PrepareDrawing()
++{
++	if (drawingReady)
++		return drawingReady > 0;
++	drawingReady = -1;
++
++	// Its own context: the draw is recorded here and put on the app's context in one call that keeps the app's state, whichever
++	// thread the picture comes from (an overlay's comes from Unity's main thread while its render thread draws)
++	HRESULT hr = device->CreateDeferredContext(0, &drawnContext);
++	if (FAILED(hr)) {
++		OOVR_LOGF("No deferred context on the app's device (0x%08x): pictures the runtime has no format for are left out", hr);
++		return false;
++	}
++
++	ComPtr<ID3DBlob> code, errors;
++	hr = D3DCompile(drawn_shader_code, strlen(drawn_shader_code), nullptr, nullptr, nullptr, "ps_drawn", "ps_5_0",
++	    D3DCOMPILE_PACK_MATRIX_COLUMN_MAJOR | D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
++	if (FAILED(hr) || !code) {
++		OOVR_LOGF("The drawing shader didn't compile (0x%08x): %s", hr, errors ? (const char*)errors->GetBufferPointer() : "no reason given");
++		return false;
++	}
++	hr = device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &drawnShader);
++
++	D3D11_BUFFER_DESC constants = {};
++	constants.ByteWidth = sizeof(DrawnConstants);
++	constants.Usage = D3D11_USAGE_DEFAULT;
++	constants.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
++	if (SUCCEEDED(hr))
++		hr = device->CreateBuffer(&constants, nullptr, &drawnConstants);
++	if (FAILED(hr)) {
++		OOVR_LOGF("The drawing shader can't be used (0x%08x)", hr);
++		return false;
++	}
++
++	drawingReady = 1;
++	return true;
++}
++
++bool DX11Compositor::DrawToImage(ID3D11Texture2D* src, const D3D11_TEXTURE2D_DESC& srcDesc, const vr::VRTextureBounds_t* bounds,
++    vr::EColorSpace colourSpace, int arrayIndex, uint32_t image)
++{
++	const DrawnFormat format = GetDrawnFormat(srcDesc.Format);
++
++	// A texture no shader may read, one of an array, or one with several samples: through one of our own
++	ID3D11Texture2D* from = src;
++	if (!(srcDesc.BindFlags & D3D11_BIND_SHADER_RESOURCE) || srcDesc.ArraySize > 1 || srcDesc.SampleDesc.Count > 1) {
++		D3D11_TEXTURE2D_DESC have = {};
++		if (drawnSource)
++			drawnSource->GetDesc(&have);
++		if (have.Width != srcDesc.Width || have.Height != srcDesc.Height || have.Format != format.view) {
++			D3D11_TEXTURE2D_DESC own = {};
++			own.Width = srcDesc.Width;
++			own.Height = srcDesc.Height;
++			own.MipLevels = own.ArraySize = 1;
++			own.Format = format.view;
++			own.SampleDesc.Count = 1;
++			own.Usage = D3D11_USAGE_DEFAULT;
++			own.BindFlags = D3D11_BIND_SHADER_RESOURCE;
++			drawnSource.Reset();
++			const HRESULT hr = device->CreateTexture2D(&own, nullptr, &drawnSource);
++			if (FAILED(hr)) {
++				OOVR_LOG_ONCEF("No texture to draw a picture in format %d from (0x%08x)", srcDesc.Format, hr);
++				return false;
++			}
++		}
++		const UINT sub = D3D11CalcSubresource(0, arrayIndex, srcDesc.MipLevels);
++		if (srcDesc.SampleDesc.Count > 1)
++			context->ResolveSubresource(drawnSource.Get(), 0, src, sub, format.view);
++		else
++			context->CopySubresourceRegion(drawnSource.Get(), 0, 0, 0, 0, src, sub, nullptr);
++		from = drawnSource.Get();
++	}
++
++	D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc = {};
++	viewDesc.Format = format.view;
++	viewDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
++	viewDesc.Texture2D.MipLevels = 1;
++	ComPtr<ID3D11ShaderResourceView> view;
++	HRESULT hr = device->CreateShaderResourceView(from, &viewDesc, &view);
++	if (FAILED(hr)) {
++		OOVR_LOG_ONCEF("A picture in format %d can't be read (0x%08x)", srcDesc.Format, hr);
++		return false;
++	}
++
++	const bool gamma = colourSpace == vr::ColorSpace_Gamma || (colourSpace != vr::ColorSpace_Linear && !format.deep);
++	DrawnConstants constants = { { 0, 0, 1, 1 }, { gamma && !format.srgb ? 1.f : 0.f, 0, 0, 0 } };
++	if (bounds) {
++		constants.part[0] = bounds->uMin, constants.part[1] = bounds->vMin;
++		constants.part[2] = bounds->uMax - bounds->uMin, constants.part[3] = bounds->vMax - bounds->vMin;
++	}
++
++	ID3D11DeviceContext* draw = drawnContext.Get();
++	const D3D11_VIEWPORT viewport = { 0.0f, 0.0f, (float)createInfo.width, (float)createInfo.height, 0.0f, 1.0f };
++	const float nothing[4] = { 0.f, 0.f, 0.f, 0.f };
++	draw->ClearState();
++	draw->UpdateSubresource(drawnConstants.Get(), 0, nullptr, &constants, 0, 0);
++	draw->ClearRenderTargetView(swapchain_rtvs[image], nothing);
++	draw->OMSetRenderTargets(1, &swapchain_rtvs[image], nullptr);
++	draw->RSSetViewports(1, &viewport);
++	draw->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
++	draw->VSSetShader(fs_vshader, nullptr, 0);
++	draw->PSSetShader(drawnShader.Get(), nullptr, 0);
++	draw->PSSetConstantBuffers(0, 1, drawnConstants.GetAddressOf());
++	draw->PSSetShaderResources(0, 1, view.GetAddressOf());
++	draw->PSSetSamplers(0, 1, &quad_sampleState);
++	draw->Draw(4, 0);
++
++	ComPtr<ID3D11CommandList> list;
++	hr = draw->FinishCommandList(FALSE, &list);
++	if (FAILED(hr)) {
++		OOVR_LOG_ONCEF("Drawing a picture in format %d failed (0x%08x)", srcDesc.Format, hr);
++		return false;
++	}
++	context->ExecuteCommandList(list.Get(), TRUE);
++	return true;
++}
++
++bool DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr::VRTextureBounds_t* bounds, bool cube, bool mustShow)
+ {
+ 	XrSwapchainCreateInfo& desc = createInfo;
+ 
+@@ -187,7 +445,15 @@ void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr
+ 		srcDesc.Height = srcDesc.Width = std::min(srcDesc.Height, srcDesc.Width);
+ 	}
+ 
+-	bool usable = chain == XR_NULL_HANDLE ? false : CheckChainCompatible(srcDesc, texture->eColorSpace);
++	const DXGI_FORMAT direct = GetDirectFormat(srcDesc.Format, texture->eColorSpace);
++	const bool draw = direct == DXGI_FORMAT_UNKNOWN;
++	if (draw)
++		srcDesc.MipLevels = 1;
++
++	if (!mustShow && !chain && refused.Format == srcDesc.Format && refused.Width == srcDesc.Width && refused.Height == srcDesc.Height)
++		return false;
++
++	bool usable = chain == XR_NULL_HANDLE ? false : draw == drawn && CheckChainCompatible(srcDesc, texture->eColorSpace);
+ 
+ 	if (!usable) {
+ 		OOVR_LOG("Generating new swap chain");
+@@ -217,30 +483,23 @@ void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr
+ 
+ 		resolvedMSAATextures.clear();
+ 
+-		// Figure out what format we need to use
+-		DxgiFormatInfo info = {};
+-		if (!GetFormatInfo(srcDesc.Format, info)) {
+-			OOVR_ABORTF("Unknown (by OC) DXGI texture format %d", srcDesc.Format);
+-		}
+-		bool useLinearFormat;
+-		switch (texture->eColorSpace) {
+-		case vr::ColorSpace_Gamma:
+-			useLinearFormat = false;
+-			break;
+-		case vr::ColorSpace_Linear:
+-			useLinearFormat = true;
+-			break;
+-		default:
+-			// As per the docs for the auto mode, at eight bits per channel or less it assumes gamma
+-			// (using such small channels for linear colour would result in significant banding)
+-			useLinearFormat = info.bpc > 8;
+-			break;
+-		}
+-
+-		DXGI_FORMAT type = useLinearFormat ? info.linear : info.srgb;
+-
+-		if (type == DXGI_FORMAT_UNKNOWN) {
+-			OOVR_ABORTF("Invalid DXGI target format found: useLinear=%d type=DXGI_FORMAT_UNKNOWN fmt=%d", useLinearFormat, srcDesc.Format);
++		DXGI_FORMAT type = direct;
++		drawn = draw;
++		if (draw) {
++			type = RuntimeOffers(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
++
++			UINT support = 0;
++			const DXGI_FORMAT view = GetDrawnFormat(srcDesc.Format).view;
++			const bool readable = SUCCEEDED(device->CheckFormatSupport(view, &support)) && (support & D3D11_FORMAT_SUPPORT_SHADER_SAMPLE);
++			if (cube || !readable || !PrepareDrawing()) {
++				if (mustShow)
++					OOVR_ABORTF("No way to show a texture in DXGI format %d (colour space %d)", srcDesc.Format, texture->eColorSpace);
++				OOVR_LOG_ONCEF("A picture in DXGI format %d can't be shown: left out", srcDesc.Format);
++				refused = srcDesc;
++				return false;
++			}
++			OOVR_LOGF("The runtime has no swapchain for DXGI format %d (colour space %d): drawn into format %d", srcDesc.Format,
++			    texture->eColorSpace, type);
+ 		}
+ 
+ 		// Set aside the old format for checking later
+@@ -259,8 +518,17 @@ void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr
+ 		desc.usageFlags = XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
+ 
+ 		XrResult result = xrCreateSwapchain(xr_session.get(), &desc, &chain);
+-		if (!XR_SUCCEEDED(result))
+-			OOVR_ABORTF("Cannot create DX texture swap chain: err %d", result);
++		if (!XR_SUCCEEDED(result)) {
++			if (mustShow)
++				OOVR_ABORTF("Cannot create DX texture swap chain: err %d", result);
++			// A skybox or an overlay the runtime can't take is no reason to end the app
++			OOVR_LOG_ONCEF("Cannot create DX texture swap chain: err %d (format %lld, %ux%u): the picture is left out", result,
++			    (long long)desc.format, desc.width, desc.height);
++			chain = XR_NULL_HANDLE;
++			if (result == XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED)
++				refused = srcDesc;
++			return false;
++		}
+ 
+ 		// Go through the images and retrieve them - this will be used later in Invoke, since OpenXR doesn't
+ 		// have a convenient way to request one specific image.
+@@ -279,7 +547,7 @@ void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr
+ 			swapchain_rtvs[i] = d3d_make_rtv(device, (XrBaseInStructure&)imagesHandles[i], type);
+ 		}
+ 
+-		if (srcDesc.SampleDesc.Count > 1) {
++		if (srcDesc.SampleDesc.Count > 1 && !draw) {
+ 			OOVR_LOGF("Creating resolver textures for MSAA source with sample count x%d", srcDesc.SampleDesc.Count);
+ 			D3D11_TEXTURE2D_DESC resDesc = srcDesc;
+ 			resDesc.SampleDesc.Count = 1;
+@@ -293,24 +561,18 @@ void DX11Compositor::CheckCreateSwapChain(const vr::Texture_t* texture, const vr
+ 
+ 		// TODO do we need to release the images at some point, or does the swapchain do that for us?
+ 	}
++	return true;
+ }
+ 
+ void DX11Compositor::CopyToSwapchain(const vr::Texture_t* texture, const vr::VRTextureBounds_t* bounds, std::optional<XruEye> eye, vr::EVRSubmitFlags submitFlags)
+ {
+ 	auto* src = (ID3D11Texture2D*)texture->handle;
+ 
+-	// OpenXR swap chain doesn't support weird formats like DXGI_FORMAT_BC1_TYPELESS
+ 	D3D11_TEXTURE2D_DESC srcDesc;
+ 	src->GetDesc(&srcDesc);
+-	if (srcDesc.Format == DXGI_FORMAT_BC1_TYPELESS) {
+-		if (chain) {
+-			OOVR_FAILED_XR_ABORT(xrDestroySwapchain(chain));
+-			chain = XR_NULL_HANDLE;
+-		}
+-		return;
+-	}
+ 
+-	CheckCreateSwapChain(texture, bounds, false);
++	if (!CheckCreateSwapChain(texture, bounds, false, eye.has_value()))
++		return;
+ 
+ 	// First reserve an image from the swapchain
+ 	XrSwapchainImageAcquireInfo acquireInfo{ XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
+@@ -343,8 +605,9 @@ void DX11Compositor::CopyToSwapchain(const vr::Texture_t* texture, const vr::VRT
+ 	sourceRegion.front = 0;
+ 	sourceRegion.back = 1;
+ 
+-	// Bounds describe an inverted image so copy texture using pixel shader inverting on copy
+-	if (bounds && bounds->vMin > bounds->vMax && oovr_global_configuration.InvertUsingShaders() && !swapchain_rtvs.empty()) {
++	if (drawn) {
++		DrawToImage(src, srcDesc, bounds, texture->eColorSpace, (srcDesc.ArraySize > 1 && eye.has_value()) ? static_cast<int>(*eye) : 0, currentIndex);
++	} else if (bounds && bounds->vMin > bounds->vMax && oovr_global_configuration.InvertUsingShaders() && !swapchain_rtvs.empty()) {
+ 		auto* src = (ID3D11Texture2D*)texture->handle;
+ 
+ 		OOVR_FAILED_DX_ABORT(device->CreateShaderResourceView(src, nullptr, &quad_texture_view));
+@@ -424,7 +687,8 @@ void DX11Compositor::CopyToSwapchain(const vr::Texture_t* texture, const vr::VRT
+ 
+ void DX11Compositor::InvokeCubemap(const vr::Texture_t* textures)
+ {
+-	CheckCreateSwapChain(&textures[0], nullptr, true);
++	if (!CheckCreateSwapChain(&textures[0], nullptr, true, false))
++		return;
+ 
+ #ifdef OC_XR_PORT
+ 	ID3D11Texture2D* tex = nullptr;
+@@ -534,7 +798,6 @@ bool DX11Compositor::GetFormatInfo(DXGI_FORMAT format, DX11Compositor::DxgiForma
+ 		DEF_FMT_UNORM(DXGI_FORMAT_B5G5R5A1_UNORM, 16, 5, 4)
+ 		DEF_FMT_UNORM(DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM, 32, 10, 4)
+ 		DEF_FMT_UNORM(DXGI_FORMAT_B4G4R4A4_UNORM, 16, 4, 4)
+-		DEF_FMT(DXGI_FORMAT_BC1, 64, 16, 4)
+ 
+ 	default:
+ 		// Unknown type
+diff --git a/OpenOVR/Compositor/dx11compositor.h b/OpenOVR/Compositor/dx11compositor.h
+index 1f8fa64..6e1bb94 100644
+--- a/OpenOVR/Compositor/dx11compositor.h
++++ b/OpenOVR/Compositor/dx11compositor.h
+@@ -16,8 +16,13 @@ public:
+ 
+ 	ID3D11Device* GetDevice() { return device; }
+ 
++	/// Turns on the multithread protection of the app's device: its immediate context is used from other threads here
++	static void ProtectContext(ID3D11Device* device);
++
+ protected:
+-	void CheckCreateSwapChain(const vr::Texture_t* texture, const vr::VRTextureBounds_t* bounds, bool cube);
++	/// False when there is no swapchain for this texture (then chain is null and the picture is left out). Only an eye's
++	/// picture may end the app (mustShow).
++	bool CheckCreateSwapChain(const vr::Texture_t* texture, const vr::VRTextureBounds_t* bounds, bool cube, bool mustShow);
+ 
+ 	void ThrowIfFailed(HRESULT test);
+ 
+@@ -31,6 +36,30 @@ protected:
+ 	ID3D11VertexShader* fs_vshader;
+ 	ID3D11PixelShader* fs_pshader;
+ 
++	// Pictures in a format the runtime has no swapchain for (compressed ones, 16-bit and float ones): drawn into an RGBA8
++	// swapchain instead of copied.
++	struct DrawnFormat {
++		DXGI_FORMAT view; ///< The format it is read in
++		bool srgb; ///< The view turns it into linear colour itself
++		bool deep; ///< More than 8 bits a channel: linear colour unless the app says otherwise
++	};
++	static DrawnFormat GetDrawnFormat(DXGI_FORMAT format);
++	bool RuntimeOffers(DXGI_FORMAT format);
++	/// The swapchain format to copy this texture into, DXGI_FORMAT_UNKNOWN if it has to be drawn
++	DXGI_FORMAT GetDirectFormat(DXGI_FORMAT format, vr::EColorSpace colourSpace);
++	bool PrepareDrawing();
++	bool DrawToImage(ID3D11Texture2D* src, const D3D11_TEXTURE2D_DESC& srcDesc, const vr::VRTextureBounds_t* bounds, vr::EColorSpace colourSpace,
++	    int arrayIndex, uint32_t image);
++
++	bool drawn = false; ///< The current swapchain is drawn into
++	int drawingReady = 0; ///< 1: the objects below are there, -1: they can't be made
++	std::optional<std::vector<int64_t>> runtimeFormats;
++	D3D11_TEXTURE2D_DESC refused{}; ///< The last picture there was no swapchain for: not tried again for the next one like it
++	ComPtr<ID3D11DeviceContext> drawnContext;
++	ComPtr<ID3D11PixelShader> drawnShader;
++	ComPtr<ID3D11Buffer> drawnConstants;
++	ComPtr<ID3D11Texture2D> drawnSource;
++
+ 	std::vector<XrSwapchainImageD3D11KHR> imagesHandles;
+ 	std::vector<ID3D11RenderTargetView*> swapchain_rtvs;
+ 	std::vector<ID3D11Texture2D*> resolvedMSAATextures;

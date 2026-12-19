@@ -1219,6 +1219,7 @@ static void pad_trace(s32 handle, const char *what, s32 rc, const u8 *d) {
 /* one sample of the player's controller: the settings menu in the headset sees it first (menu.c), then the player's button
  * map (buttons.c), then the turning stick (comfort.c) */
 static void player_pad(u8 *d) {
+  buttons_held_first(d);
   menu_pad(d);
   buttons_pad(d);
   comfort_pad(d);

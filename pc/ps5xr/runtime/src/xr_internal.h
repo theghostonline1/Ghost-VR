@@ -55,7 +55,9 @@ bool host_shutdown_on_destroy(void);
 int host_release_display(void);
 #define MAX_PATHS 4096
 #define MAX_EVENTS 64
-#define MAX_SUBACTIONS 8
+/* Unity's Vive tracker profile names 13 to 17 roles on one action. Refused at 8, Unity attached no input at all and the
+ * game had no controllers (VR HOT 592, 609). */
+#define MAX_SUBACTIONS 32
 #define MAX_BINDINGS 32
 #define MAX_PROFILES 24   /* suggested profiles kept; one each of kProfiles (xr_input.c) fits */
 #define MAX_SWAPCHAIN_IMAGES 3
@@ -444,6 +446,7 @@ typedef struct ps5xr_session {
     ps5xr_actionset *attached_sets[16];
     uint32_t attached_count;
     XrPath profile[2];         /* current interaction profile per hand */
+    bool options_menu;         /* Options is the left hand's menu button too (xr_input.c one_menu_button) */
     psvr2_controller ctl[2];   /* synced at xrSyncActions */
     XrTime ctl_time;
     /* controller pose tuning (degrees / metres, from /app0/ps5xr.ini) */
@@ -492,6 +495,8 @@ void sess_recenter_checks(ps5xr_session *s, uint64_t now);
 
 /* input */
 void input_on_attach(ps5xr_session *s);
+void input_instance_gone(ps5xr_instance *inst);
+void sess_action_gone(const ps5xr_action *a); /* its pose spaces have nothing behind them any more */
 /* The profile the controllers are shown as for these sets (xr_input.c: Unreal's one set, its most complete map). */
 XrPath input_choose_profile(ps5xr_instance *inst, ps5xr_actionset *const *sets, uint32_t count);
 bool input_pose_binding(ps5xr_session *s, ps5xr_action *a, XrPath sub, int *hand, int *kind);

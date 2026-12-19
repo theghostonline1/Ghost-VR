@@ -323,6 +323,22 @@ int compose_init(const float hmd2_fov[4], struct compose_target *t, u32 n) {
   return 0;
 }
 
+/* One more pair like compose_init's, where the game has no use for the memory; -1: there is none */
+int compose_another(struct compose_target *t) {
+  const u32 w = g_c.w, h = g_c.h, pitch = (w + 63) & ~63u;
+  const size_t eye = (size_t)pitch * h * 4;
+  u8 *mem = w ? vr2_spare_take(eye * 2) : 0;
+  LOG("compose: a third pair (%lu MB) above the game's memory: %s", (unsigned long)(eye * 2 >> 20), mem ? "yes" : "no room");
+  if (!mem)
+    return -1;
+  t->mem = mem, t->w = w, t->h = h, t->pitch = pitch;
+  for (int e = 0; e < 2; e++) {
+    make_tsharp_fmt(t->tsharp[e], (u64)mem + eye * (u64)e, w, h, pitch, 9, 0);
+    gen1_note_game_tsharp(t->tsharp[e]);
+  }
+  return 0;
+}
+
 const struct warp_axis *compose_axes(void) { return &g_c.axis[0][0]; }
 
 /* Hmd2's tables for the registered layers: 1 and their T#s (eye, across/down), 0 without the warp */

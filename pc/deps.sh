@@ -138,6 +138,30 @@ fi
 if [ ! -f refs/OpenComposite/OpenOVR/Misc/gv_hologram.h ]; then
     git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0015-hologram.patch"
 fi
+# 0016: a picture in a format the runtime has no swapchain for (BC1 skyboxes, 16-bit, float) is drawn into an RGBA8 one,
+# and a skybox or overlay that can't be shown is left out: both ended the game (The Thrill of the Fight 629)
+if ! grep -q DrawToImage refs/OpenComposite/OpenOVR/Compositor/dx11compositor.h; then
+    git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0016-any-picture-format.patch"
+fi
+# 0017: a render model's texture loaded into no texture, or one that can't take it, gets OpenVR's error (it crashed: 617)
+if ! grep -q ProtectContext refs/OpenComposite/OpenOVR/Reimpl/BaseRenderModels.cpp; then
+    git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0017-render-model-textures.patch"
+fi
+# 0018: a second openvr_api.dll in the same game (a player's own beside ours) answers from the running one: the game asked
+# the copy that never started, and its hands stayed on the floor (618)
+if ! grep -q OPENCOMPOSITE_RUNNING_COPY refs/OpenComposite/OCOVR/openvr_api.cpp; then
+    git -C refs/OpenComposite apply "$PWD/opencomposite/patches/0018-one-running-copy.patch"
+fi
+# 0019: a binding's held, single, long, toggle_button and scalar_constant inputs (cyubeVR's buttons are all held: 11 of its
+# 69 actions were bound, 650 658), and a double press that one press read twice doesn't set off
+if ! grep -q counted_press refs/OpenComposite/OpenOVR/Reimpl/BaseInput.h; then
+    git -C refs/OpenComposite apply --whitespace=nowarn "$PWD/opencomposite/patches/0019-button-inputs.patch"
+fi
+# 0020: a vibration with numbers OpenXR doesn't take (a negative frequency, a strength above 1) is played, and one the
+# runtime can't play ends nothing: Fruit Ninja VR 2 closed on its menu (655)
+if ! grep -q trigger_code refs/OpenComposite/OpenOVR/Reimpl/BaseInput.cpp; then
+    git -C refs/OpenComposite apply --whitespace=nowarn "$PWD/opencomposite/patches/0020-any-vibration.patch"
+fi
 
 # The Wine runtime of Playden's kit 0.12 (prospero-win f729534, github.com/leolobato/prospero-win):
 # v0.2.0's plus the memory fixes a game this size needs (patches 0603 and 0982). Its lib/ and share/ only.

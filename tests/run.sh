@@ -320,7 +320,15 @@ cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -Icore -o
 # pictures whose answer is known; and a game and a headset round the frames' way out (made_out.h, made_plan.h)
 cc -std=gnu11 -O2 -D_FORTIFY_SOURCE=0 -Wall -Werror -Wno-unused-function -I$a -Icore -o "$out/test_made_ps4" tests/ps4/test_made.c -lm -lpthread && {
     "$out/test_made_ps4" plays >"$out/made_ps4.txt" || { grep FAIL "$out/made_ps4.txt" | head; fail=1; }; tail -1 "$out/made_ps4.txt"
+    "$out/test_made_ps4" paced >"$out/made_ps4.txt" || { grep FAIL "$out/made_ps4.txt" | head; fail=1; }; tail -1 "$out/made_ps4.txt"
     "$out/test_made_ps4" scenes >"$out/made_ps4.txt" || { grep FAIL "$out/made_ps4.txt" | head; fail=1; }; tail -1 "$out/made_ps4.txt"; } || fail=1
+# The TV mirror (mirror.c) and a TV port that takes 30 flips a second (Blood & Truth 644, 652 and its showcase clip): 1.4.0's
+# drew into buffers still queued or on the TV (reproduced as OLD)
+git show dbe9a23:ps4/agent/mirror.c > "$out/mirror_old.inc"
+for m in OLD NEW; do
+  cc -arch x86_64 -std=gnu11 -O1 -g -w -D_FORTIFY_SOURCE=0 -D$m -I$a -I"$out" -Icore -o "$out/test_mirror_$m" tests/ps4/test_mirror.c && \
+      "$out/test_mirror_$m" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+done
 # The settings menu in the headset for PS4 games: the agent's menu.c and compose.c with the GPU code they set up, the
 # payload writing what the player kept (functions cut out of main.c)
 { grep -E '^(#define SETTINGS_PROVEN_MS|static uint64_t g_set_since_ms|static uint32_t g_set_serial)' ps4/payload/main.c
@@ -677,6 +685,8 @@ bash tests/engine/test_nexus_sso.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fai
 bash tests/engine/test_api_xr.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_refw.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_quest.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# a Quest game's own data folders beside its APK, through kit012's link code (Port0r's Virtua Cop 647)
+node --no-warnings tests/app/test_quest_storage.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_custom.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 tests/app/test_tool_copy.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 tests/app/test_tool_api.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1

@@ -1,0 +1,35 @@
+diff --git a/OpenOVR/Reimpl/BaseInput.cpp b/OpenOVR/Reimpl/BaseInput.cpp
+index a098bc3..f0f1de8 100644
+--- a/OpenOVR/Reimpl/BaseInput.cpp
++++ b/OpenOVR/Reimpl/BaseInput.cpp
+@@ -2485,12 +2485,17 @@ EVRInputError BaseInput::TriggerHapticVibrationAction(VRActionHandle_t action, f
+ 
+ 	// TODO implement fStartSecondsFromNow - just assume most games leave it at or very close to zero
+ 
++	// SteamVR takes any numbers here and OpenXR doesn't: a negative frequency or a strength above 1 is refused, and that ended
++	// the game (Fruit Ninja VR 2's menu, /gvr 655). The length was cut to 32 bits too: more than 2.1 s came out negative.
++	// Not a number counts as 0. PS5XR's own code for an adaptive trigger (-1MABCD, six digits) goes through as it is.
++	const bool trigger_code = fFrequency <= -100000.0f && fFrequency > -200000.0f;
+ 	XrHapticVibration vibration = { XR_TYPE_HAPTIC_VIBRATION };
+-	vibration.frequency = fFrequency == 0.0f ? XR_FREQUENCY_UNSPECIFIED : fFrequency;
+-	vibration.duration = (int)(fDurationSeconds * 1000000000.0f);
+-	vibration.amplitude = fAmplitude;
++	vibration.frequency = trigger_code || (fFrequency > 0.0f && std::isfinite(fFrequency)) ? fFrequency : XR_FREQUENCY_UNSPECIFIED;
++	vibration.duration = fDurationSeconds > 0.0f ? (XrDuration)(std::min(fDurationSeconds, 60.0f) * 1e9) : XR_MIN_HAPTIC_DURATION;
++	vibration.amplitude = fAmplitude > 0.0f ? std::min(fAmplitude, 1.0f) : 0.0f;
+ 
+-	OOVR_FAILED_XR_ABORT(xrApplyHapticFeedback(xr_session.get(), &info, (XrHapticBaseHeader*)&vibration));
++	// a vibration that can't be played is no reason to stop
++	OOVR_FAILED_XR_SOFT_ABORT(xrApplyHapticFeedback(xr_session.get(), &info, (XrHapticBaseHeader*)&vibration));
+ 
+ 	return VRInputError_None;
+ }
+@@ -2972,7 +2977,7 @@ void BaseInput::TriggerLegacyHapticPulse(vr::TrackedDeviceIndex_t controllerDevi
+ 	vibration.duration = durationNanos;
+ 	vibration.amplitude = 1;
+ 
+-	OOVR_FAILED_XR_ABORT(xrApplyHapticFeedback(xr_session.get(), &info, (XrHapticBaseHeader*)&vibration));
++	OOVR_FAILED_XR_SOFT_ABORT(xrApplyHapticFeedback(xr_session.get(), &info, (XrHapticBaseHeader*)&vibration));
+ }
+ 
+ int BaseInput::DeviceIndexToHandId(vr::TrackedDeviceIndex_t idx)

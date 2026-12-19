@@ -5,6 +5,8 @@
  *                      marks as PS5XR's passes get in tests/pc/test_made.c; a cut is seen
  *   test_made plays    a game and a headset round the way out of the frames: every refresh shows the next picture, none is
  *                      drawn into while the headset shows it
+ *   test_made paced    the same for a game as fast as the headset with no made pictures (Blood & Truth, report 644), on
+ *                      1.3.0's two pairs, 1.4.0's and today's
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include <math.h>
 #include <pthread.h>
@@ -378,7 +380,7 @@ static int fake_make(const struct made_shot *o, const struct made_shot *n, const
 /* hz: the headset's, fps: the game's; wobble: how unevenly its frames come, us; back: the part of refreshes that showed
  * nothing new */
 static void plays(const char *name, u32 hz, double fps, int wobble, int ahead, int cut_at, u64 made_us, double most_again) {
-  memset(&g_made, 0, sizeof g_made), memset(&g_copy, 0, sizeof g_copy), memset(g_queue, 0, sizeof g_queue), memset(&g_show, 0, sizeof g_show);
+  memset(&g_turn, 0, sizeof g_turn), memset(&g_made, 0, sizeof g_made), memset(&g_copy, 0, sizeof g_copy), memset(g_queue, 0, sizeof g_queue), memset(&g_show, 0, sizeof g_show);
   g_frame = 0, g_nseen = g_torn = 0, g_lag_sum = 0, g_lag_n = 0, memset(&g_take, 0, sizeof g_take);
   g_copy.n = NCOPY, g_cut_at = cut_at, g_made_us = made_us;
   g_vr.refresh_hz = hz;
@@ -464,11 +466,108 @@ static void sweep(void) {
   g_quiet = 0, g_phase = 7;
 }
 
+/* ---------------------------------------------------------------- a game as fast as the headset, no made pictures
+ * Blood & Truth (report 644, 1.3.0): 90 frames a second at 90 Hz, each composed in 8-9 ms (the worst of 10 s: 10-13) of
+ * the 11.1 ms a refresh lasts. 900 frames handed over in 900 refreshes, and up to 165 of those showed a frame again and
+ * as many frames were never shown: two came in one refresh, none in the next. Which, depends on when in a refresh the
+ * game's frames come, so every such moment is played here. */
+enum { WAY_130, WAY_140, WAY_NOW }; /* two pairs in turn, whatever the headset shows; two, the shown one left alone; as it is */
+static double unit(void) { return (rand() % 10000 + 0.5) / 10000; }
+struct paced { double again, never, lag; int torn, back; };
+static struct paced paces(int way, u32 hz, double every, u64 phase, int wobble, u64 cost, int tail, int seconds) {
+  memset(&g_turn, 0, sizeof g_turn), memset(&g_made, 0, sizeof g_made), memset(&g_copy, 0, sizeof g_copy), memset(g_queue, 0, sizeof g_queue), memset(&g_show, 0, sizeof g_show);
+  g_frame = 0, g_nseen = g_torn = 0, g_lag_sum = 0, g_lag_n = 0, memset(&g_take, 0, sizeof g_take);
+  g_vr.refresh_hz = hz;
+  g_copy.n = way == WAY_NOW ? NCOPY : 2;
+  for (int i = 0; i < NCOPY; i++)
+    g_copy.t[i] = (struct compose_target){.w = 64, .h = 64};
+  g_period = 1001000 / hz;
+  g_clock = 10000, g_next_pass = g_clock + g_period;
+  const u64 start = g_clock;
+  srand(11);
+  int frames = 0, turn = 0, handed = 0;
+  u64 came = start + g_period + phase;
+  struct eye_window win[2] = {{0}};
+  while (g_clock - start < (u64)seconds * 1000000) {
+    made_send(0);
+    int newest = frames; /* the game's frames come a fixed time after a refresh, give or take */
+    u64 at = 0;
+    while (g_clock >= came) {
+      newest++, at = came;
+      came = start + g_period + phase + (u64)((double)newest * every * (double)g_period) + (u64)(wobble ? rand() % wobble : 0);
+    }
+    if (newest == frames) {
+      usleep_stub(1000);
+      continue;
+    }
+    frames = newest;
+    g_came[frames & 2047] = (double)at;
+    struct vr_frame f;
+    memset(&f, 0, sizeof f);
+    f.render_pose.rot[3] = 1, f.layer[0].kind = LAYER_EYES;
+    const double more = -log(unit()) * tail;
+    const u64 us = cost + (u64)(more > 4500 ? 4500 : more);
+    if (way == WAY_130) {
+      draw_into(turn, frames, us);
+      g_queue[0].frame = ++g_frame, g_queue[0].b = turn;
+      turn ^= 1;
+    } else {
+      const int p = next_pair();
+      draw_into(p, frames, us);
+      made_frame(COPY_FIRST + p, &f, win);
+    }
+    handed++;
+  }
+  struct paced r = {.torn = g_torn};
+  int again = 0, shown = 0;
+  for (int i = 90; i < g_nseen; i++) {
+    again += g_seen[i] == g_seen[i - 1], shown += g_seen[i] != g_seen[i - 1];
+    r.back += g_seen[i] < g_seen[i - 1];
+  }
+  r.again = 100.0 * again / (g_nseen - 90), r.never = 100.0 * (handed - 90 - shown) / (g_nseen - 90);
+  r.lag = g_lag_n ? g_lag_sum / g_lag_n / 1000 : 0;
+  return r;
+}
+static void paced(void) {
+  static const struct { const char *name; u32 hz; double every; u64 cost; int tail, wobble; double most; } c[] = {
+      {"Blood & Truth: 90 of 90, 8.6 ms", 90, 1, 8000, 600, 900, 1.0},
+      {"90 of 90, 7.2 ms", 90, 1, 6800, 400, 900, 1.0},
+      {"90 of 90, 4 ms", 90, 1, 3700, 300, 900, 1.0},
+      {"120 of 120, 6.2 ms", 120, 1, 5800, 400, 700, 1.0},
+      {"120 of 120, 4 ms", 120, 1, 3700, 300, 700, 1.0},
+  };
+  g_nap = 1000;
+  for (u32 i = 0; i < sizeof c / sizeof *c; i++) {
+    double worst[3] = {0}, lag[3] = {0}, never[3] = {0};
+    int torn[3] = {0};
+    for (int way = 0; way < 3; way++) {
+      for (int k = 0; k < 20; k++) {
+        const struct paced r = paces(way, c[i].hz, c[i].every, (u64)k * (1001000 / c[i].hz) / 20, c[i].wobble, c[i].cost, c[i].tail, 20);
+        worst[way] = r.again > worst[way] ? r.again : worst[way], never[way] = r.never > never[way] ? r.never : never[way];
+        lag[way] += r.lag / 20, torn[way] += r.torn;
+        if (g_verbose)
+          printf("    %s way %d, frames %d us after a refresh: %.1f%% again, %.1f%% never, %d torn, %d back, %.1f ms\n", c[i].name, way, k * (1001000 / (int)c[i].hz) / 20, r.again, r.never, r.torn, r.back, r.lag);
+        if (way == WAY_NOW) {
+          CHECK(!r.torn, "%s: %d drawn into while on show", c[i].name, r.torn);
+          CHECK(!r.back, "%s: %d times back in time", c[i].name, r.back);
+          CHECK(r.again <= c[i].most, "%s, %d of 20 of a refresh on: %.1f%% again", c[i].name, k, r.again);
+        }
+      }
+      printf("  %-32s %s: at worst %.1f%% of the refreshes again, %.1f%% of the frames never shown, %d drawn into while on show, shown %.1f ms after they came\n",
+             c[i].name, way == WAY_130 ? "1.3.0" : way == WAY_140 ? "1.4.0" : "now  ", worst[way], never[way], torn[way], lag[way]);
+    }
+    if (i == 0)
+      CHECK(worst[WAY_130] > 10 && torn[WAY_130] > 0, "1.3.0's code doesn't show report 644's repeats (%.1f%%)", worst[WAY_130]);
+  }
+}
+
 int main(int argc, char **argv) {
   g_verbose = argc > 2;
   const char *what = argc > 1 ? argv[1] : "plays";
   if (!strcmp(what, "scenes")) {
     scenes();
+  } else if (!strcmp(what, "paced")) {
+    paced();
   } else {
     CHECK(made_refreshes(120, 60) == 2 && made_refreshes(120, 59) == 2 && made_refreshes(120, 62) == 2 && made_refreshes(120, 30) == 4 &&
               made_refreshes(120, 40) == 3 && made_refreshes(90, 45) == 2 && made_refreshes(120, 90) == 0 && made_refreshes(90, 90) == 0 &&

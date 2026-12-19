@@ -35,6 +35,7 @@ IMP(int, sceVideoOutOpen, (int user_id, int bus_type, int index, const void *par
 IMP(void, sceVideoOutSetBufferAttribute2, (void *attr, u64 format, u32 tiling, u32 width, u32 height, u64 option, u32 r0, u64 r1))
 IMP(int, sceVideoOutRegisterBuffers2, (int handle, int set_index, int start_index, void *buffers, int num, const void *attr, int category, const void *option))
 IMP(int, sceVideoOutSubmitFlip, (int handle, int index, int flip_mode, s64 flip_arg))
+IMP(int, sceVideoOutGetFlipStatus, (int handle, u64 *status))
 IMP(int, sceVideoOutDeleteVblankEvent, (void *eq, int handle))
 IMP(int, sceVideoOutEnhancedAttribute, (int handle))
 IMP(int, scePadOpen, (s32 user, s32 type, s32 index, const void *param))

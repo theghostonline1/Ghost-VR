@@ -29,6 +29,15 @@ static struct {
   int held, off;            /* hand-overs in a row that Hmd2 took a refresh later or more; off: it always does */
 } g_made;
 static u64 g_frame; /* the last one handed to Hmd2 */
+/* A finished frame that had to wait for the one before to reach the headset (in_turn) */
+static struct {
+  u64 ready;       /* when it was done; 0: none waits */
+  u64 least;       /* the shortest wait of the frames in a row that waited, us */
+  u32 run, want;   /* how many that is; how many it takes to go without */
+  u32 again;       /* frames left out for it: each one needs twice as many */
+} g_turn;
+#define TURN_WANT 270   /* 3 s at 90 Hz */
+#define TURN_SPARE 3000 /* us */
 
 /* a composed picture to the headset */
 static void put(int b, const struct vr_frame *f, const struct eye_window win[2], u32 at) {
@@ -66,6 +75,11 @@ static void made_send(int all) {
     struct made_wait *w = &g_made.q[0];
     if (all && (s32)(t.count + 1 - w->at) < 0)
       g_made.lost++;
+    if (g_turn.ready) {
+      const u64 waited = now_us() - g_turn.ready;
+      g_turn.least = !g_turn.run++ || waited < g_turn.least ? waited : g_turn.least;
+      g_turn.ready = 0;
+    }
     put(w->b, &w->f, w->win, w->at);
     if (--g_made.waiting)
       g_made.q[0] = g_made.q[1];
@@ -124,6 +138,36 @@ static int next_pair(void) {
   return p;
 }
 
+/* A frame as it comes, in its turn. Hmd2 shows the newest picture it has at each refresh: one handed over before the
+ * last one was taken replaces it, and a refresh without a new one shows the old one again. A game as fast as the headset
+ * whose frames are done near the moment Hmd2 takes one had both, over and over (Blood & Truth, report 644: up to 165 of
+ * 900 refreshes). So a frame waits until the one before is taken: from then on each is ready nearly a whole refresh
+ * early, and a slow one is still in time. That shows it a refresh later, which is only worth it near that moment: when
+ * every frame in a row had time to spare, one is left out and they go as they come again. */
+static void in_turn(int b, const struct vr_frame *f, const struct eye_window win[2]) {
+  const struct gen1_take t = gen1_taken();
+  made_send(0); /* one whose turn it is now */
+  if (g_made.waiting)
+    made_send(1); /* two frames ahead of the headset: it stopped */
+  if (g_copy.n < 3 || !g_frame || t.frame == g_frame || !t.count) { /* two pairs: free_pair has waited for that already */
+    g_turn.run = 0;
+    put(b, f, win, 0);
+    return;
+  }
+  if (!g_turn.want)
+    g_turn.want = TURN_WANT;
+  if (g_turn.run >= g_turn.want && g_turn.least >= TURN_SPARE) {
+    g_turn.run = 0, g_turn.again++;
+    g_turn.want = g_turn.want < TURN_WANT * 32 ? g_turn.want * 2 : g_turn.want;
+    put(b, f, win, 0);
+    return;
+  }
+  if (g_turn.run >= g_turn.want)
+    g_turn.run = 0; /* not enough to spare: looked at again */
+  g_turn.ready = now_us();
+  made_wait(b, f, win, t.count + 2);
+}
+
 /* The frame in pair b, composed: to the headset, with the made picture before it or after it. */
 static void made_frame(int b, const struct vr_frame *f, const struct eye_window win[2]) {
   struct made_shot now = {.t = &g_copy.t[b - COPY_FIRST], .id = ++g_made.id ? g_made.id : ++g_made.id};
@@ -131,10 +175,11 @@ static void made_frame(int b, const struct vr_frame *f, const struct eye_window 
   memcpy(now.win, win, sizeof now.win);
   const u32 n = g_made.n;
   const int ahead = setting(VRSET_MADEWAY) != 0, flat = f->layer[0].kind == LAYER_SCREEN;
-  if (!n || flat) { /* as it comes */
-    made_send(1);
+  if (!n || flat) {
+    if (g_made.plan.on) /* what was still to come with the made pictures */
+      made_send(1);
     g_made.plan.on = 0;
-    put(b, f, win, 0);
+    in_turn(b, f, win);
   } else {
     const float period = 1000.0f / (float)(g_vr.refresh_hz ? g_vr.refresh_hz : 120);
     const struct gen1_take t = gen1_taken();

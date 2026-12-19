@@ -43,6 +43,23 @@ public final class Probe extends NativeActivity {
         }
     }
 
+    /** The files a port asks the player for (Port0r's Virtua Cop, report 647): from Java, then from its ARM code. */
+    private void storage() {
+        java.io.File folder = new java.io.File(android.os.Environment.getExternalStorageDirectory(), "Download");
+        String[] names = folder.list();
+        Log.i(TAG, "probe: storage java " + folder + " lists " + (names == null ? "nothing" : String.join(" ", names)));
+        for (String path : new String[] {"/sdcard/Download/vcop.zip", "/storage/emulated/0/Download/vcop.zip", "/sdcard/Port/base/a.pk3"}) {
+            String read;
+            try (java.io.BufferedReader in = new java.io.BufferedReader(new java.io.FileReader(path))) { read = in.readLine(); }
+            catch (java.io.IOException e) { read = "no (" + e.getMessage() + ")"; }
+            Log.i(TAG, "probe: storage java " + path + " = " + read);
+        }
+        System.loadLibrary("probe");
+        for (String line : nativeStorage().split("\n")) Log.i(TAG, "probe: storage native " + line);
+    }
+
+    private static native String nativeStorage();
+
     @Override protected void onCreate(Bundle state) {
         Log.i(TAG, "probe: onCreate");
         if (!getIntent().getBooleanExtra("skipCamera", false)) {
@@ -76,6 +93,7 @@ public final class Probe extends NativeActivity {
         });
         step("carrier config", () -> ((CarrierConfigManager) getSystemService(Context.CARRIER_CONFIG_SERVICE)).getConfig());
         step("vpn", () -> VpnService.prepare(this));
+        step("storage", this::storage);
         step("guarded by version", () -> {
             if (android.os.Build.VERSION.SDK_INT >= 33) Newer.use(this);
         });

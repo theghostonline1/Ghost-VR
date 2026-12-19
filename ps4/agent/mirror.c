@@ -169,6 +169,29 @@ static int setup(void) {
 }
 
 /* ---------------------------------------------------------------- the loop */
+/* The flips the port still has to show (SceVideoOutFlipStatus: flipPendingNum), -1 when it doesn't say. The port takes
+ * as many a second as the game set it to, and Blood & Truth has its at 30 for its 2D menus: the mirror's 38 filled the
+ * queue (0x80290012) and it went on to the next buffer all the same, which was still queued or on the TV. So the TV
+ * showed newer pictures, then older ones again, and pictures cut across (report 644, its showcase clip; 652). */
+static int flips_pending(void) {
+  u64 st[8] = {0};
+  if (!sceVideoOutGetFlipStatus || sceVideoOutGetFlipStatus(g_m.port, st) != 0)
+    return -1;
+  return (int)(st[6] >> 32);
+}
+
+/* The game's GPU may still be drawing the frame it handed over: its label turns nonzero when it is done (vr2.c's
+ * wait_label does the same for the headset). Games that never write it aren't waited for after a second of that. */
+static void wait_drawn(const struct vr_frame *f) {
+  static u32 never;
+  if (!f->label || f->label_at_start || never >= 60)
+    return;
+  const u64 t0 = now_us();
+  while (!*f->label && now_us() - t0 < 12000)
+    sceKernelUsleep(500);
+  never = *f->label ? 0 : never + 1;
+}
+
 static void *mirror_thread(void *arg) {
   (void)arg;
   /* the game's main port, and Hmd2's GPU queue (which the dispatch goes on) */
@@ -192,7 +215,8 @@ static void *mirror_thread(void *arg) {
   struct consts *k = (struct consts *)(mem + 0x1000);
   u32 *cb = (u32 *)(mem + 0x2000);
   volatile u32 *label = (volatile u32 *)(mem + 0x3000);
-  u32 last = g_vr.frame_w, seq = 0, cur = 0, errors = 0;
+  u32 last = g_vr.frame_w, seq = 0, cur = 0, errors = 0, shown = 0, refused = 0, stale = 0;
+  u64 not_before = 0;
   int nv12 = 0;
   LOG("mirror: headset -> TV");
   while (g_shared.cmd != CMD_QUIT) {
@@ -209,6 +233,9 @@ static void *mirror_thread(void *arg) {
     /* the TV shows 60 a second: a faster game's frames in between are skipped (a flip queued
      * for each one fills the port's queue, 0x80290012) */
     if (now_us() - g_vr.mirror_flip_us < 15000)
+      continue;
+    /* one buffer on the TV, at most one queued: the third is free to draw into */
+    if (flips_pending() > 1 || now_us() < not_before)
       continue;
     if (now_us() - g_vr.game_tv_flip_us < 300000) {
       static u32 nown;
@@ -244,6 +271,7 @@ static void *mirror_thread(void *arg) {
     memcpy(k->sampler, ly->sampler, 16);
     k->u0 = ly->uv[0].offset_x + sx * (-tx + 0.5f * dtx), k->du = sx * dtx;
     k->v0 = ly->uv[0].offset_y + sy * (-ty + 0.5f * dty), k->dv = sy * dty;
+    wait_drawn(&f);
   dispatch:;
     u64 out = (u64)g_m.buf[cur];
     k->vsharp[0] = (u32)out, k->vsharp[1] = (u32)(out >> 32) & 0xffff;
@@ -271,13 +299,27 @@ static void *mirror_thread(void *arg) {
       }
       continue;
     }
+    /* The queue was busy so long that the game has handed over a newer frame: it may be drawing into this one's
+     * texture again. The next one, then (but not for ever: a slow GPU still gets a picture on the TV). */
+    if (g_vr.frame_w != w && stale < 3) {
+      stale++;
+      continue;
+    }
+    stale = 0;
     /* flip_arg as PS VR's reprojection gave it: the game's frame */
     rc = sceVideoOutSubmitFlip(g_m.port, g_first + (s32)cur, 1, f.flip_arg);
     g_vr.mirror_flip_us = now_us();
-    if (rc != 0 && errors++ < 8)
-      LOG("mirror: flip -> 0x%x", rc);
-    if (seq == 1 || seq % 7200 == 0)
-      LOG("mirror: frame %u on the TV (u %f+%f v %f+%f)", seq, k->u0, k->du, k->v0, k->dv);
+    if (rc != 0) {
+      /* not taken: this buffer is drawn into again, two refreshes of a 60 Hz TV from now */
+      not_before = now_us() + 33000;
+      if (refused++ < 8)
+        LOG("mirror: flip -> 0x%x (%d pending)", rc, flips_pending());
+      continue;
+    }
+    shown++;
+    if (shown == 1 || shown % 7200 == 0)
+      LOG("mirror: frame %u on the TV (u %f+%f v %f+%f), %u drawn, %u flips refused", shown, k->u0, k->du, k->v0, k->dv,
+          seq, refused);
     cur = (cur + 1) % NBUF;
   }
   return 0;

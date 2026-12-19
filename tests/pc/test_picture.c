@@ -1445,6 +1445,16 @@ static void check_buttons(void)
     g_null.trigger[0] = g_null.trigger[1] = 9;
     shake(1, 0, -121000);
     CHECK(g_null.trigger[0] == 2 && g_null.trigger[1] == 9, "and its trigger effect is on the left trigger (%u, %u)", g_null.trigger[0], g_null.trigger[1]);
+    /* A frequency below 0 that is no trigger code is a game's own odd number: a plain vibration (Fruit Ninja VR 2 655,
+     * which closed on the refusal), and the triggers stay as they were. */
+    const uint32_t trigger_was = g_null.trigger[0];
+    static const float odd_hz[] = {-1.0f, -0.5f, -99999.0f, -200000.0f, -1e9f};
+    for (unsigned i = 0; i < sizeof odd_hz / sizeof *odd_hz; i++) {
+        g_null.buzz[0] = 0;
+        shake(1, 0.6f, odd_hz[i]);
+        CHECK(g_null.buzz[0] > 0.1f && g_null.trigger[0] == trigger_was, "a vibration at %g Hz: %.2f, trigger %u", odd_hz[i],
+              g_null.buzz[0], g_null.trigger[0]);
+    }
     ini("hands = 2\n"), frame_of(), game_reads();
     CHECK(got.on == ON(G_A) && got.stick[0][0] == 0.5f && got.stick[1][0] == -0.25f, "swapped, the sticks where they are");
     /* a DualSense standing in for both hands: its places stay, its shoulders change over */

@@ -286,5 +286,14 @@ if [ -f "$dll32" ] && [ -f "$dxvk32/d3d11.dll" ] && { [ -z "${OC_TEST_ONLY:-}" ]
 else
     echo "32-bit: skipped (no $dll32 or no DXVK x32 at $dxvk32)"
 fi
+# Pictures in formats the runtime has no swapchain for, a render model without its texture, two copies of the DLL
+# (The Thrill of the Fight 617, 618, 629)
+if [ -z "${OC_TEST_ONLY:-}" ]; then
+    OC_PICTURES_OUT="$out/pictures" "$here/run_pictures.sh" "$dll" "$dll32" || fail=1
+fi
+# What a SteamVR binding asks of a button besides a click (cyubeVR 650, 658)
+if [ -z "${OC_TEST_ONLY:-}" ] || [ "$OC_TEST_ONLY" = inputs ]; then
+    OC_INPUTS_OUT="$out/inputs" "$here/run_inputs.sh" "$dll" || fail=1
+fi
 [ $fail = 0 ] && echo "OC TEST PASS (OpenVR 2.15.6, 2.5.1, 1.0.10, 0.9.11, Unity legacy input, 32-bit)" || echo "OC TEST FAIL (files in $out)"
 exit $fail

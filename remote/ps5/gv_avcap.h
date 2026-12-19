@@ -540,9 +540,20 @@ static int avc_refused_record(const avc_t *a, int r) {
          (r == AVC_ERR_RESOURCE || r == AVC_ERR_INVALID || r == (int)0x80c70010);
 }
 
-/* Steps down from cfg->res while OpenVideo refuses the size (see below). */
+/* Steps down from cfg->res while OpenVideo refuses the size (see below), and to 1080p when the
+ * console won't give out the 4K recorder at all: IsExecutable says 0 for it for as long as
+ * something else on the console holds it (reports 594/595, 13.60: refused on every try for 45 s,
+ * and the headset sat on its connected screen while the TV showed the game). The recorder for
+ * 1080p and below is another resource, so it may still be free. */
 static int avc_open_down(avc_t *a, const avc_cfg_t *cfg, avc_cfg_t *c, int retries) {
   int r = avc_open_at(a, c, retries);
+  if (r && a->failed_step && !strcmp(a->failed_step, "resource") && c->res > AVC_RES_1080P) {
+    const int was = c->res;
+    c->res = AVC_RES_1080P;
+    c->kbps = gv_avcap_kbps_below(c->res, cfg->kbps);
+    AVC_LOG("avcap: the recorder for res %d isn't free (%#x): trying res %d at %u kbps", was, (unsigned)r, c->res, c->kbps);
+    r = avc_open_at(a, c, retries);
+  }
   while (r == AVC_ERR_RESOURCE && a->failed_step && !strcmp(a->failed_step, "OpenVideo") && c->res > AVC_RES_720P) {
     const int was = c->res;
     c->res--;

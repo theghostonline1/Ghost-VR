@@ -36,6 +36,7 @@ libSceVideoOut.sprx      sceVideoOutOpen
 libSceVideoOut.sprx      sceVideoOutSetBufferAttribute2
 libSceVideoOut.sprx      sceVideoOutRegisterBuffers2
 libSceVideoOut.sprx      sceVideoOutSubmitFlip
+libSceVideoOut.sprx      sceVideoOutGetFlipStatus
 libSceVideoOut.sprx      sceVideoOutDeleteVblankEvent
 libSceVideoOut.sprx      sceVideoOutEnhancedAttribute=Wu+K43K3ToE
 libScePad.sprx           scePadOpen

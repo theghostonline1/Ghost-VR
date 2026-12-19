@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# The pictures and calls that ended The Thrill of the Fight in OpenComposite (/gvr 617, 618, 629): pictures_client.cpp
+# under Wine, 64- and 32-bit, each mode in its own process. Same parts as run.sh, which calls this.
+#
+#   tests/oc/run_pictures.sh [openvr_api.dll [openvr_api32.dll]]
+#   OC_PICTURES="skybox model"   only these modes
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+pc=$(cd -- "$here/../../pc" && pwd)
+dll=${1:-$pc/opencomposite/out/openvr_api.dll}
+dll32=${2:-$pc/opencomposite/out/openvr_api32.dll}
+src=${OC_SRC:-$pc/refs/OpenComposite}
+[ -f "$src/OpenVRHeaders/openvr-1.0.10.h" ] || src=$HOME/Developer/NuvioPS5/ghostvr/pc/refs/OpenComposite
+wine=${GVR_WINE:-$HOME/.local/opt/wine-11.0_1/Wine Stable.app/Contents/Resources/wine}/bin
+dxvk=${GVR_DXVK:-$HOME/.local/opt/dxvk-macOS-1.10.3/dxvk-macOS-async-v1.10.3-20230507-repack/x64}
+export WINEPREFIX=${WINEPREFIX:-$HOME/.local/opt/wine-11.0_1/prefix} WINEDEBUG=${WINEDEBUG:--all}
+out=${OC_PICTURES_OUT:-${TMPDIR:-/tmp}/gvr-oc-pictures}
+rm -rf "$out"; mkdir -p "$out/inc"
+cp "$src/OpenVRHeaders/openvr-1.0.10.h" "$out/inc/openvr.h"
+win() { echo "Z:$(echo "$1" | tr / '\\')"; }
+
+build() { # arch dll dxvk folder, registry key
+    local arch=$1 d=$2 dx=$3 key=$4 at=$out/$1 kill=
+    [ "$arch" = i686 ] && kill=-Wl,--kill-at
+    mkdir -p "$at/second"
+    cp "$d" "$at/openvr_api.dll"; cp "$d" "$at/second/openvr_api.dll"; cp "$dx/d3d11.dll" "$dx/d3d10core.dll" "$at/"
+    { echo "LIBRARY openvr_api.dll"; echo EXPORTS
+      $arch-w64-mingw32-objdump -p "$at/openvr_api.dll" \
+          | awk '/\[Ordinal\/Name Pointer\] Table/{t=1;next} t==1&&/\[/{print $NF} t==1&&/^$/{t=2}'; } > "$at/openvr_api.def"
+    $arch-w64-mingw32-dlltool -d "$at/openvr_api.def" -l "$at/libopenvr_api.dll.a"
+    $arch-w64-mingw32-g++ -O2 -std=c++17 -shared -static $kill -Wall -Wno-unused-function -o "$at/gvr_stub_openxr.dll" "$here/stub_openxr.cpp" \
+        -I"$src/libs/openxr-sdk/include" -I"$src/libs/openxr-sdk/src/common" -ld3d11 -ldxgi
+    $arch-w64-mingw32-g++ -O1 -std=c++17 -static -Wall -o "$at/pictures.exe" "$here/pictures_client.cpp" -I"$out/inc" "$at/libopenvr_api.dll.a" -ld3d11
+    printf '{ "file_format_version": "1.0.0", "runtime": { "name": "Ghost VR stub", "library_path": "gvr_stub_openxr.dll" } }\n' > "$at/runtime.json"
+    "$wine/wine" reg add "$key" /v ActiveRuntime /d "$(win "$at/runtime.json")" /f > /dev/null 2>&1
+}
+one() { # arch mode: the client with its own log folder, then what the runtime saw
+    local at=$out/$1 mode=$2 run=$out/$1/$2 rc=0
+    mkdir -p "$run"
+    (cd "$at" && GVR_STUB_QUADS=1 GVR_STUB_LOG=$(win "$run/stub.log") WINEDLLOVERRIDES="d3d11,d3d10core=n,b" \
+        timeout 120 "$wine/wine" cmd /c "set LOCALAPPDATA=$(win "$run")&& pictures.exe $mode" > "$run/client.txt" 2> "$run/wine.txt") || rc=$?
+    { echo "== $mode, $1 (exit $rc)"
+      grep -E "^CHECK|^CLIENT|^texture" "$run/client.txt" || { echo "no client output"; tail -5 "$run/wine.txt"; }
+      grep -ahE "Hit DX|Abort!|oovr_abort|\[once\]|drawn into|Cannot create|copy of this DLL" "$run/OpenComposite/logs/opencomposite.log" 2>/dev/null | cut -c1-220 | sed 's/^/  oc: /' | head -12
+      python3 -I "$here/pictures_check.py" "$mode" "$run/client.txt" "$run/stub.log" || rc=1
+      grep -q "^CLIENT PASS" "$run/client.txt" && [ $rc = 0 ] && echo "RESULT pass" || echo "RESULT fail"
+    } > "$run/result.txt" 2>&1
+}
+export GVR_STUB_REATTACH=${GVR_STUB_REATTACH:-1} # PS5XR takes a second attach: no session restart for the inputs
+modes=${OC_PICTURES:-skybox formats eyes model copies state}
+archs=x86_64
+build x86_64 "$dll" "$dxvk" 'HKLM\Software\Khronos\OpenXR\1'
+if [ -f "$dll32" ] && [ -f "$(dirname "$dxvk")/x32/d3d11.dll" ]; then
+    build i686 "$dll32" "$(dirname "$dxvk")/x32" 'HKLM\Software\Wow6432Node\Khronos\OpenXR\1'; archs="x86_64 i686"
+else
+    echo "32-bit: skipped (no $dll32 or no DXVK x32)"
+fi
+export -f one win; export out here wine
+for a in $archs; do for m in $modes; do echo "$a $m"; done; done | xargs -P 3 -L 1 bash -c 'one "$0" "$1"'
+"$wine/wineserver" -k 2> /dev/null || true
+for a in $archs; do for m in $modes; do cat "$out/$a/$m/result.txt"; done; done
+if [ -n "$(grep -L "^RESULT pass" "$out"/*/*/result.txt)" ]; then echo "PICTURES FAIL (files in $out)"; exit 1; fi
+echo "PICTURES PASS ($archs: $modes)"

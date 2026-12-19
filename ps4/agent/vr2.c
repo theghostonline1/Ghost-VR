@@ -332,6 +332,27 @@ static void *reserve_take(size_t size, size_t align) {
   return g_res.va + at;
 }
 
+/* Memory we could do without, from the spare above the game's range: only while SPARE_LEAVE of it stays free for what the
+ * game can't fit (31 reports: 192 MB spare in each as VR started). 0: not enough, and nothing else is tried. */
+#define SPARE_LEAVE 0x6000000ul
+void *vr2_spare_take(size_t size) {
+  s64 fs = 0, off = 0;
+  size_t free_sz = 0;
+  void *va = 0;
+  size = (size + 0xffff) & ~(size_t)0xffff;
+  if (!g_res.hidden || g_res.spare_end - g_res.spare < (s64)(size + SPARE_LEAVE) ||
+      sceKernelAvailableDirectMemorySize(g_res.spare, g_res.spare_end, 0x10000, &fs, &free_sz) != 0 || free_sz < size + SPARE_LEAVE)
+    return 0;
+  if (sceKernelAllocateDirectMemory(g_res.spare_end - (s64)size, g_res.spare_end, size, 0x10000, 0, &off) != 0)
+    return 0;
+  if (sceKernelMapDirectMemory(&va, size, 0x33, 0, off, 0x10000) != 0) {
+    sceKernelReleaseDirectMemory(off, size);
+    return 0;
+  }
+  memset(va, 0, size);
+  return va;
+}
+
 /* hands the next RESERVE_STEP of the reserve's unused bottom back; 1 when there was some */
 static int reserve_give_step(void) {
   size_t unused = (g_res.size - g_res.used) & ~(size_t)0x1fffff, k = RESERVE_STEP;
@@ -1282,18 +1303,23 @@ static int copy_ready(const struct vr_frame *f) {
     return -1;
   /* sized for PS VR2's panel and field of view (compose.c), not the game's pictures */
   u32 tl[NCOPY][8], tr[NCOPY][8], tables[2][2][8];
-  g_copy.n = setting(VRSET_DOUBLE) != 0 ? NCOPY : 2;
+  int pictures = setting(VRSET_DOUBLE) != 0;
+  g_copy.n = pictures ? NCOPY : 2;
   int made = compose_init(g_hmd2_fov, g_copy.t, g_copy.n);
   if (made == -2) {
     LOG("made pictures: the game leaves too little memory: off");
-    g_copy.n = 2, made = compose_init(g_hmd2_fov, g_copy.t, 2);
+    pictures = 0, g_copy.n = 2, made = compose_init(g_hmd2_fov, g_copy.t, 2);
   }
   if (made != 0) {
     g_copy.failed = 1; /* no memory: don't try on every frame */
     return -1;
   }
   u32 w = g_copy.t[0].w, h = g_copy.t[0].h;
-  g_made.on = g_copy.n == NCOPY && made_init(w, h) == 0;
+  g_made.on = pictures && made_init(w, h) == 0;
+  /* One on show, one waiting for its refresh, one to draw into: with two, a frame can't be composed before the one before
+   * is taken, and a game as fast as the headset (Blood & Truth, 644) has no time left for that (in_turn, made_out.h). */
+  if (g_copy.n == 2 && compose_another(&g_copy.t[2]) == 0)
+    g_copy.n = NCOPY;
   for (u32 i = 0; i < g_copy.n; i++) {
     memcpy(tl[i], g_copy.t[i].tsharp[0], 32);
     memcpy(tr[i], g_copy.t[i].tsharp[1], 32);

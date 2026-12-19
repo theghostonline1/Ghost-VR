@@ -55,6 +55,11 @@ int gv_avcap_open(const gv_avcap_config *c, gv_avcap_log_fn log)
     return 0;
 }
 
+int gv_avcap_taken(void)
+{
+    return !open_ok && cap.failed_step && !strcmp(cap.failed_step, "resource");
+}
+
 int gv_avcap_opened(uint32_t *width, uint32_t *height)
 {
     if (!open_ok)

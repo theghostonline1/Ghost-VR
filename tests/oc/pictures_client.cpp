@@ -1,0 +1,346 @@
+// What three reports of The Thrill of the Fight did to OpenComposite, one mode each (run.sh):
+//   skybox    629: a skybox and an overlay in BC1, a format the runtime has no swapchain for (err -26, the game ended)
+//   formats   the same for every other kind of texture a game may hand over, and the app's own drawing state after it
+//   eyes      eye pictures in 16-bit float, with several samples, that no shader may read
+//   model     617: LoadIntoTextureD3D11_Async with the null pointer Unity gives for a texture not made yet
+//   copies    618: two copies of openvr_api.dll, VR started in one and asked for in the other
+// Prints CHECK lines and CLIENT PASS / CLIENT FAIL (n). The overlays' pixels are read by the stub runtime (GVR_STUB_QUADS).
+#include <windows.h>
+#include <d3d11.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <string>
+#include <vector>
+#include "openvr.h"
+
+static int g_fail;
+static void check(bool ok, const char* what, const char* detail = "")
+{
+	printf("CHECK %s %s%s%s\n", ok ? "ok  " : "FAIL", what, *detail ? ": " : "", detail);
+	if (!ok)
+		g_fail++;
+}
+static int done()
+{
+	printf(g_fail ? "CLIENT FAIL (%d)\n" : "CLIENT PASS\n", g_fail);
+	fflush(stdout);
+	return g_fail ? 1 : 0;
+}
+static DWORD WINAPI watchdog(LPVOID p)
+{
+	Sleep((DWORD)(uintptr_t)p);
+	printf("CHECK FAIL watchdog: the client hung (an abort's message box waits)\nCLIENT FAIL (hang)\n");
+	fflush(stdout);
+	TerminateProcess(GetCurrentProcess(), 3);
+	return 0;
+}
+
+static ID3D11Device* dev;
+static ID3D11DeviceContext* ctx;
+static const UINT N = 64;
+
+// 64x64: top left red, top right green, bottom left blue, bottom right grey
+static std::vector<uint8_t> picture(DXGI_FORMAT format, UINT& pitch)
+{
+	std::vector<uint8_t> out;
+	const auto quarter = [](UINT x, UINT y, UINT n) { return (x >= n / 2 ? 1 : 0) + (y >= n / 2 ? 2 : 0); };
+	static const uint16_t c565[4] = { 0xf800, 0x07e0, 0x001f, 16 << 11 | 32 << 5 | 16 };
+	static const float cf[4][4] = { { 1, 0, 0, 1 }, { 0, 1, 0, 1 }, { 0, 0, 1, 1 }, { .5f, .5f, .5f, 1 } };
+	const auto put = [&](const void* p, size_t n) { out.insert(out.end(), (const uint8_t*)p, (const uint8_t*)p + n); };
+	const auto half = [](float f) -> uint16_t { return f == 1 ? 0x3c00 : f == .5f ? 0x3800 : 0; };
+	switch (format) {
+	case DXGI_FORMAT_BC1_TYPELESS:
+	case DXGI_FORMAT_BC1_UNORM:
+	case DXGI_FORMAT_BC1_UNORM_SRGB:
+	case DXGI_FORMAT_BC2_UNORM:
+	case DXGI_FORMAT_BC3_UNORM_SRGB: {
+		const bool bc1 = format == DXGI_FORMAT_BC1_TYPELESS || format == DXGI_FORMAT_BC1_UNORM || format == DXGI_FORMAT_BC1_UNORM_SRGB;
+		pitch = N / 4 * (bc1 ? 8 : 16);
+		for (UINT y = 0; y < N / 4; y++)
+			for (UINT x = 0; x < N / 4; x++) {
+				static const uint8_t opaque2[8] = { 255, 255, 255, 255, 255, 255, 255, 255 }, opaque3[8] = { 255, 255 };
+				if (!bc1)
+					put(format == DXGI_FORMAT_BC2_UNORM ? opaque2 : opaque3, 8);
+				const uint16_t c = c565[quarter(x, y, N / 4)], ends[2] = { c, c };
+				const uint32_t first = 0;
+				put(ends, 4), put(&first, 4);
+			}
+		break;
+	}
+	default:
+		for (UINT y = 0; y < N; y++)
+			for (UINT x = 0; x < N; x++) {
+				const int q = quarter(x, y, N);
+				const float* c = cf[q];
+				if (format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+					const uint16_t h[4] = { half(c[0]), half(c[1]), half(c[2]), half(c[3]) };
+					put(h, 8);
+				} else if (format == DXGI_FORMAT_R16G16B16A16_UNORM) {
+					const uint16_t h[4] = { (uint16_t)(c[0] * 65535), (uint16_t)(c[1] * 65535), (uint16_t)(c[2] * 65535), 65535 };
+					put(h, 8);
+				} else if (format == DXGI_FORMAT_B5G6R5_UNORM) {
+					put(&c565[q], 2);
+				} else {
+					const uint8_t h[4] = { (uint8_t)(c[0] * 255), (uint8_t)(c[1] * 255), (uint8_t)(c[2] * 255), 255 };
+					put(h, 4);
+				}
+			}
+		pitch = (UINT)(out.size() / N);
+	}
+	return out;
+}
+
+static ID3D11Texture2D* texture(DXGI_FORMAT format, UINT bind = D3D11_BIND_SHADER_RESOURCE)
+{
+	UINT pitch = 0;
+	std::vector<uint8_t> data = picture(format, pitch);
+	D3D11_TEXTURE2D_DESC d{};
+	d.Width = d.Height = N;
+	d.MipLevels = d.ArraySize = 1;
+	d.Format = format;
+	d.SampleDesc.Count = 1;
+	d.BindFlags = bind;
+	D3D11_SUBRESOURCE_DATA init = { data.data(), pitch, 0 };
+	ID3D11Texture2D* t = nullptr;
+	HRESULT hr = dev->CreateTexture2D(&d, &init, &t);
+	if (FAILED(hr))
+		printf("texture in format %d: 0x%08lx\n", format, (unsigned long)hr);
+	return t;
+}
+
+static ID3D11Texture2D* eye[2];
+static ID3D11RenderTargetView* rtv[2];
+static void frames(int n, const float colours[2][4])
+{
+	for (int f = 0; f < n; f++) {
+		vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount];
+		vr::VRCompositor()->WaitGetPoses(poses, vr::k_unMaxTrackedDeviceCount, nullptr, 0);
+		for (int i = 0; i < 2; i++) {
+			ctx->ClearRenderTargetView(rtv[i], colours[i]);
+			vr::Texture_t tex = { eye[i], vr::TextureType_DirectX, vr::ColorSpace_Auto };
+			vr::VRCompositor()->Submit(i == 0 ? vr::Eye_Left : vr::Eye_Right, &tex);
+		}
+		vr::VRCompositor()->PostPresentHandoff();
+	}
+}
+static const float kEyes[2][4] = { { 1, 0, 0, 1 }, { 0, 1, 0, 1 } };
+
+static vr::VROverlayHandle_t show(const char* key, ID3D11Texture2D* t)
+{
+	vr::VROverlayHandle_t h = vr::k_ulOverlayHandleInvalid;
+	vr::IVROverlay* ov = vr::VROverlay();
+	ov->CreateOverlay(key, key, &h);
+	ov->SetOverlayWidthInMeters(h, 1);
+	vr::Texture_t tex = { t, vr::TextureType_DirectX, vr::ColorSpace_Auto };
+	check(ov->SetOverlayTexture(h, &tex) == vr::VROverlayError_None, "SetOverlayTexture", key);
+	ov->ShowOverlay(h);
+	return h;
+}
+
+static int skybox()
+{
+	frames(5, kEyes);
+	ID3D11Texture2D* t = texture(DXGI_FORMAT_BC1_UNORM_SRGB);
+	vr::Texture_t six[6];
+	for (auto& face : six)
+		face = { t, vr::TextureType_DirectX, vr::ColorSpace_Auto };
+	const vr::EVRCompositorError err = vr::VRCompositor()->SetSkyboxOverride(six, 6);
+	check(err == vr::VRCompositorError_None, "SetSkyboxOverride with six BC1 pictures (629)");
+	vr::VRCompositor()->ClearSkyboxOverride();
+	frames(5, kEyes);
+	show("bc1", t);
+	frames(90, kEyes);
+	check(true, "frames go on after it");
+	return 0;
+}
+
+static int formats()
+{
+	frames(5, kEyes);
+	// the app's own state, as its renderer left it: still there after a picture was drawn for the runtime
+	ID3D11Texture2D* own = texture(DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
+	ID3D11ShaderResourceView* srv = nullptr;
+	dev->CreateShaderResourceView(own, nullptr, &srv);
+	const D3D11_VIEWPORT vp = { 3, 5, 77, 99, 0, 1 };
+
+	static const struct { DXGI_FORMAT f; const char* name; } kinds[] = { { DXGI_FORMAT_BC1_UNORM_SRGB, "bc1-srgb" }, { DXGI_FORMAT_BC1_UNORM, "bc1" },
+		{ DXGI_FORMAT_BC1_TYPELESS, "bc1-typeless" }, { DXGI_FORMAT_BC2_UNORM, "bc2" }, { DXGI_FORMAT_BC3_UNORM_SRGB, "bc3-srgb" },
+		{ DXGI_FORMAT_B5G6R5_UNORM, "b5g6r5" }, { DXGI_FORMAT_R16G16B16A16_FLOAT, "rgba16f" }, { DXGI_FORMAT_R16G16B16A16_UNORM, "rgba16" },
+		{ DXGI_FORMAT_R8G8B8A8_UNORM, "rgba8" }, { DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, "rgba8-srgb" } };
+	for (const auto& k : kinds) {
+		ID3D11Texture2D* t = texture(k.f);
+		if (!t) {
+			check(false, "texture", k.name);
+			continue;
+		}
+		ctx->OMSetRenderTargets(1, &rtv[0], nullptr);
+		ctx->RSSetViewports(1, &vp);
+		ctx->PSSetShaderResources(0, 1, &srv);
+		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
+		const vr::VROverlayHandle_t h = show(k.name, t);
+		ID3D11RenderTargetView* rt = nullptr;
+		ID3D11ShaderResourceView* sr = nullptr;
+		D3D11_VIEWPORT now{};
+		UINT one = 1;
+		D3D11_PRIMITIVE_TOPOLOGY topo;
+		ctx->OMGetRenderTargets(1, &rt, nullptr);
+		ctx->RSGetViewports(&one, &now);
+		ctx->PSGetShaderResources(0, 1, &sr);
+		ctx->IAGetPrimitiveTopology(&topo);
+		check(rt == rtv[0] && sr == srv && !memcmp(&now, &vp, sizeof(vp)) && topo == D3D11_PRIMITIVE_TOPOLOGY_LINELIST,
+		    "the app's drawing state is as it was", k.name);
+		printf("SHOWN %s\n", k.name);
+		frames(4, kEyes);
+		vr::VROverlay()->DestroyOverlay(h);
+		frames(1, kEyes);
+	}
+	return 0;
+}
+
+static int model()
+{
+	vr::IVRRenderModels* rm = vr::VRRenderModels();
+	const int none = rm->LoadIntoTextureD3D11_Async(0, nullptr);
+	char buf[64];
+	snprintf(buf, sizeof(buf), "answered %d", none);
+	check(none == vr::VRRenderModelError_InvalidArg, "LoadIntoTextureD3D11_Async with no texture (617)", buf);
+	for (DXGI_FORMAT f : { DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_BC1_UNORM }) {
+		D3D11_TEXTURE2D_DESC d{};
+		d.Width = d.Height = N;
+		d.MipLevels = f == DXGI_FORMAT_BC1_UNORM ? 1 : 7;
+		d.ArraySize = 1;
+		d.Format = f;
+		d.SampleDesc.Count = 1;
+		d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		ID3D11Texture2D *t = nullptr, *st = nullptr;
+		dev->CreateTexture2D(&d, nullptr, &t);
+		const int err = rm->LoadIntoTextureD3D11_Async(0, t);
+		if (f == DXGI_FORMAT_BC1_UNORM) {
+			check(err == vr::VRRenderModelError_InvalidTexture, "a compressed texture is refused");
+			continue;
+		}
+		D3D11_TEXTURE2D_DESC s = d;
+		s.Usage = D3D11_USAGE_STAGING, s.BindFlags = 0, s.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		dev->CreateTexture2D(&s, nullptr, &st);
+		ctx->CopyResource(st, t);
+		bool same = true;
+		uint32_t first = 0;
+		for (UINT mip = 0; mip < 7; mip++) {
+			D3D11_MAPPED_SUBRESOURCE m{};
+			if (FAILED(ctx->Map(st, mip, D3D11_MAP_READ, 0, &m))) {
+				same = false;
+				break;
+			}
+			if (!mip)
+				first = *(uint32_t*)m.pData;
+			for (UINT y = 0; y < (N >> mip); y++)
+				for (UINT x = 0; x < (N >> mip); x++)
+					same &= ((uint32_t*)((char*)m.pData + y * m.RowPitch))[x] == first;
+			ctx->Unmap(st, mip);
+		}
+		snprintf(buf, sizeof(buf), "format %d, answered %d, pixel %08x", f, err, first);
+		check(err == vr::VRRenderModelError_None && same && first >> 24 == 0xff, "the model's colour is on every pixel and mip", buf);
+	}
+	frames(5, kEyes);
+	return 0;
+}
+
+static int copies()
+{
+	typedef void*(__cdecl * Get)(const char*, vr::EVRInitError*);
+	typedef uint32_t(__cdecl * Init)(vr::EVRInitError*, vr::EVRApplicationType, const char*);
+	typedef bool(__cdecl * Present)();
+	typedef void(__cdecl * Shut)();
+	char path[MAX_PATH];
+	GetModuleFileNameA(nullptr, path, sizeof(path));
+	strcpy(strrchr(path, '\\'), "\\second\\openvr_api.dll");
+	HMODULE here = GetModuleHandleA("openvr_api.dll"), second = LoadLibraryA(path);
+	check(second && second != here, "a second copy of the DLL is loaded");
+	if (!second)
+		return 1;
+	auto get = (Get)(void*)GetProcAddress(second, "VR_GetGenericInterface");
+	auto init = (Init)(void*)GetProcAddress(second, "VR_InitInternal2");
+	auto present = (Present)(void*)GetProcAddress(second, "VR_IsHmdPresent");
+	auto shut = (Shut)(void*)GetProcAddress(second, "VR_ShutdownInternal");
+
+	frames(5, kEyes);
+	vr::EVRInitError err = vr::VRInitError_Unknown;
+	auto* sys = (vr::IVRSystem*)get(vr::IVRSystem_Version, &err);
+	check(sys && err == vr::VRInitError_None, "the copy that didn't start VR hands out IVRSystem (618)");
+	if (sys) {
+		uint32_t w = 0, h = 0;
+		sys->GetRecommendedRenderTargetSize(&w, &h);
+		vr::VRControllerState_t st{};
+		sys->GetControllerState(1, &st, sizeof(st));
+		check(w && h && sys == vr::VRSystem(), "it is the running copy's, controllers and all");
+	}
+	if (!sys)
+		return 1; // the released DLL: a second start would only end it
+	check(present(), "VR_IsHmdPresent from the second copy");
+	check(init(&err, vr::VRApplication_Scene, nullptr) != 0 && err == vr::VRInitError_None, "VR_Init from the second copy");
+	check(get(vr::IVRCompositor_Version, &err) == (void*)vr::VRCompositor(), "its compositor is the running copy's");
+	shut();
+	frames(30, kEyes);
+	check(get(vr::IVRSystem_Version, &err) != nullptr, "VR goes on after the second copy's VR_Shutdown");
+	vr::VR_Shutdown();
+	check(!get(vr::IVRSystem_Version, &err) && err == vr::VRInitError_Init_NotInitialized, "after the first one's, the second has nothing to hand out");
+	return 0;
+}
+
+// The same controller read as copies does, from the one copy: a game with one thread whose first read comes after five frames
+static int state()
+{
+	frames(5, kEyes);
+	vr::VRControllerState_t st{};
+	vr::VRSystem()->GetControllerState(1, &st, sizeof(st));
+	frames(5, kEyes);
+	check(true, "frames go on after the first controller read");
+	return 0;
+}
+
+int main(int argc, char** argv)
+{
+	setvbuf(stdout, nullptr, _IONBF, 0);
+	CreateThread(nullptr, 0, watchdog, (LPVOID)(uintptr_t)30000, 0, nullptr);
+	const std::string mode = argc > 1 ? argv[1] : "skybox";
+
+	vr::EVRInitError err = vr::VRInitError_None;
+	vr::IVRSystem* sys = vr::VR_Init(&err, vr::VRApplication_Scene);
+	check(sys && err == vr::VRInitError_None, "VR_Init");
+	if (!sys)
+		return done();
+	D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx);
+	check(dev != nullptr, "D3D11CreateDevice");
+	if (!dev)
+		return done();
+	for (int i = 0; i < 2; i++) {
+		D3D11_TEXTURE2D_DESC d{};
+		d.Width = d.Height = 512;
+		d.MipLevels = d.ArraySize = 1;
+		d.Format = mode == "eyes" ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
+		d.SampleDesc.Count = mode == "eyes" ? 4 : 1;
+		d.BindFlags = D3D11_BIND_RENDER_TARGET | (mode == "eyes" ? 0 : D3D11_BIND_SHADER_RESOURCE);
+		dev->CreateTexture2D(&d, nullptr, &eye[i]);
+		dev->CreateRenderTargetView(eye[i], nullptr, &rtv[i]);
+	}
+	if (mode == "skybox")
+		skybox();
+	else if (mode == "formats")
+		formats();
+	else if (mode == "model")
+		model();
+	else if (mode == "copies")
+		copies();
+	else if (mode == "state")
+		state();
+	else {
+		// half of full in linear light: 188 of 255 as the headset's picture stores it
+		static const float half[2][4] = { { .5f, 0, 0, 1 }, { 0, .5f, 0, 1 } };
+		frames(130, half);
+		check(true, "130 frames of 16-bit float eye pictures with 4 samples");
+	}
+	if (mode != "copies")
+		vr::VR_Shutdown();
+	return done();
+}

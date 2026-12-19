@@ -1802,10 +1802,20 @@ static bool eye_job(ps5xr_session *s, int e, int type, xpose layer, xpose eye, c
     return true;
 }
 
-/* The layer pass jobs for one layer: one per eye it shows in. */
-static XrResult layer_jobs(ps5xr_session *s, const XrFrameEndInfo *info, const XrCompositionLayerBaseHeader *l,
+/* The layer pass jobs for one layer: one per eye it shows in. base: the game's own picture, with nothing under it. Its
+ * alpha says nothing then, whatever its flags ask, as SteamVR takes a game's picture and as the plain copy of it
+ * (copy_base) always did. Beat Saber asks to be blended by it and keeps its glow there: over black only the glow was
+ * left, "only sound and stars" (627). */
+static XrResult layer_jobs(ps5xr_session *s, const XrFrameEndInfo *info, const XrCompositionLayerBaseHeader *l, bool base,
                            const xpose eye[2], float *const tan[2], pass_job *jobs, uint32_t *count)
 {
+    XrCompositionLayerFlags flags = l->layerFlags;
+    if (base) {
+        flags &= ~(XrCompositionLayerFlags)(XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT |
+                                            XR_COMPOSITION_LAYER_INVERTED_ALPHA_BIT_EXT);
+        if (is_identity(scale_bias_of(l))) /* a colour scale may fade it by alpha */
+            flags &= ~(XrCompositionLayerFlags)XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
+    }
     static bool said[3], said_other;
     const XrSwapchainSubImage *si[2] = {NULL, NULL};
     xpose layer[2];
@@ -1879,7 +1889,7 @@ static XrResult layer_jobs(ps5xr_session *s, const XrFrameEndInfo *info, const X
             return r;
         if (*count >= MAX_LAYER_PASSES)
             return XR_ERROR_LAYER_LIMIT_EXCEEDED;
-        if (!eye_job(s, e, type, layer[e], eye[e], shape[e], tan[e], si[e], sc, l->layerFlags, cb, &jobs[*count]))
+        if (!eye_job(s, e, type, layer[e], eye[e], shape[e], tan[e], si[e], sc, flags, cb, &jobs[*count]))
             continue;
         (*count)++;
         if (!said[type]) {
@@ -2502,7 +2512,7 @@ XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, 
         for (uint32_t i = proj ? first : 0; i < info->layerCount; i++) {
             const bool base = proj && i == first;
             uint32_t before = njobs;
-            XrResult r = base && copy_base ? XR_SUCCESS : layer_jobs(s, info, info->layers[i], eye, tan, jobs, &njobs);
+            XrResult r = base && copy_base ? XR_SUCCESS : layer_jobs(s, info, info->layers[i], base, eye, tan, jobs, &njobs);
             if (XR_FAILED(r))
                 return r;
             if (!base)

@@ -168,6 +168,19 @@ int main(int argc, char **argv) {
   g_s.vr_polls = 1; /* no early poller */
   h_sceMoveInit(), h_sceMoveOpen(1, 0, 0), h_sceMoveOpen(1, 0, 1);
 
+  /* a DualSense that lies on its R2 from before the game's first read (Blood & Truth 652): nothing to the game until it is
+   * let go, its other buttons count at once, and R2 counts from its next press on */
+  rest_pad(), g_d[0x4c] = 0, pad(0x8); /* not connected yet: says nothing about the buttons */
+  rest_pad(), g_d[9] = 255;
+  EXPECT("held since before the first read: no press, no pull", pad(0x200) == 0 && g_d[9] == 0);
+  g_d[9] = 255;
+  EXPECT("a button pressed beside it counts", pad(0x200 | CRO) == CRO && g_d[9] == 0);
+  g_d[9] = 0;
+  EXPECT("let go", pad(0) == 0);
+  g_d[9] = 200;
+  EXPECT("the next press counts", pad(0x200) == 0x200 && g_d[9] == 200);
+  rest_pad(), pad(0);
+
   /* nothing chosen, also with a payload that never wrote a map */
   EXPECT("a payload without a map: as they come", press(1, CRO) == MOVE_BTN_CROSS && press(0, SQU) == MOVE_BTN_SQUARE && !press(0, 0) && !press(1, 0));
   map(NULL);

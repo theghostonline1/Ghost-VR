@@ -14,7 +14,7 @@ import {coverOf, loadHero} from '../art.js';
 import {typeOf} from '../theme.js';
 import {DATA_DIR, note, prefs} from './state.js';
 import {makeEntry, entryIni, paramJson, withSteamOnline, gameData, programHome, addonFor, addonLines, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,
-  DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV} from './entry.js';
+  DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV, QUEST_RATE} from './entry.js';
 import {tool} from './engine.js';
 import {extendedGame, scanFolder} from './detect.js';
 import {gameBySteam, gameByKey} from '../catalog/index.js';
@@ -32,6 +32,8 @@ import RELEASE from './runtimes.json';
 import {isOnline, sweepOnline} from './steamonline.js';
 import {lastRunEnd} from './reports.js';
 import {cleanArgs} from './launchfile.js';
+import {refreshQuestStorage} from './queststorage.js';
+import {subscribeMeta} from './meta.js';
 
 const ON_CONSOLE = Platform.OS === 'ps5';
 export const HOMEBREW = ON_CONSOLE ? '/data/homebrew' : `${DATA_DIR}/homebrew`;
@@ -221,7 +223,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '1.4.0-1';
+const FIX = '1.4.1-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 // The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
 // a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
@@ -657,6 +659,21 @@ export function refreshSound(titles = gameTitles(), on = !!prefs.tvSound) {
     done.push(title);
   }
   if (done.length) note(`sound on the TV ${on ? 'on' : 'off'}: ${done.join(', ')}`);
+  return done;
+}
+
+/** Quest tiles made before QUEST_RATE get it, unless theirs names a rate of its own. */
+export function refreshQuestRate(titles = gameTitles()) {
+  const done = [];
+  for (const title of titles) {
+    const path = `${GAMES}/${title}/entry.ini`;
+    const text = textOf(path);
+    if (!/^method[ \t]*=[ \t]*quest[ \t]*$/m.test(text) || /^PW_PS5XR_REFRESH=/m.test(text)) continue;
+    const next = /^\[env\][ \t]*$/m.test(text) ? text.replace(/^\[env\][ \t]*$/m, `[env]\n${QUEST_RATE}`) : `${text.replace(/\n*$/, '\n')}\n[env]\n${QUEST_RATE}\n`;
+    FileSystem.writeFile(path, next, {sync: true});
+    done.push(title);
+  }
+  if (done.length) note(`quest rate 90 Hz: ${done.join(', ')}`);
   return done;
 }
 
@@ -1193,6 +1210,17 @@ export function retiredVentures(titles = gameTitles()) {
   return names(RUNTIMES).filter(name => /^venture-[^.]+$/.test(name) && !used.has(name));
 }
 
+// The player's data folders beside a Quest game's APK (queststorage.js). A Meta sign-in gives its games another storage.
+const questStorage = () => refreshQuestStorage(gameTitles(), PREFIXES);
+let followsMeta = false;
+function followMeta() {
+  if (followsMeta) return;
+  followsMeta = true;
+  subscribeMeta(() => {
+    try { questStorage(); } catch (error) { note(`quest storage: ${error?.message || error}`); }
+  });
+}
+
 async function moveVenture() {
   if (gameTitles().some(ventureOf)) await ensureRuntime(VENTURE, () => {}, VENTURE_EXE);
   switchVenture();
@@ -1278,6 +1306,7 @@ async function applyShellFix() {
 
 export async function applyRuntimeFix() {
   if (!ON_CONSOLE) return;
+  followMeta();
   try {
     openRuntimes();   // first: the tiles' own Wine only goes once their runtime's loads
   } catch (error) {
@@ -1315,8 +1344,8 @@ export async function applyRuntimeFix() {
     note(`backgrounds: ${error?.message || error}`);
   }
   for (const [what, step] of [['profiles.lst', () => listTilesInIndex()], ['winedebug', () => refreshWinedebug()], ['dxvk', () => refreshDxvk()], ['textures', () => refreshTextures(gameTitles())],
-    ['overrides', () => refreshOverrides()], ['sound', () => refreshSound()], ['launch', () => refreshLaunchArgs()], ['settings', () => refreshSettings()], ['program home', () => refreshProgramHome()], ['script extenders', () => refreshExtended()], ['add-on', () => refreshAddon()], ['eyes', () => gameTitles().forEach(syncEyes)], ['graphics', () => gameTitles().forEach(syncGraphics)],
-    ['steam online', () => sweepOnline(gameTitles())]]) {
+    ['overrides', () => refreshOverrides()], ['sound', () => refreshSound()], ['quest rate', () => refreshQuestRate()], ['launch', () => refreshLaunchArgs()], ['settings', () => refreshSettings()], ['program home', () => refreshProgramHome()], ['script extenders', () => refreshExtended()], ['add-on', () => refreshAddon()], ['eyes', () => gameTitles().forEach(syncEyes)], ['graphics', () => gameTitles().forEach(syncGraphics)],
+    ['steam online', () => sweepOnline(gameTitles())], ['quest storage', questStorage]]) {
     try {
       step();
     } catch (error) {

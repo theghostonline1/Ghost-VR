@@ -71,7 +71,12 @@ static int f_params(void *v, void *nal) {
 static int f_reserve(const void *a, void *b, void *c) { (void)a; (void)b; (void)c; return 0; }
 static int f_free(void *a, void *b) { (void)a; (void)b; return 0; }
 static int f_ra_cb(int res, void (*cb)(int, int, void *), void *ud) { (void)res; (void)ud; ra_cb = cb; return 0; }
-static int f_ra_exec(int res, const char *st) { (void)res; (void)st; return 1; }
+/* the recorder something else on the console holds: 1 = 4K's, 2 = both (reports 594/595, 13.60) */
+static int ra_busy;
+static int f_ra_exec(int res, const char *st) {
+  (void)st;
+  return ra_busy >= 2 || (ra_busy == 1 && res == AVC_RA_LARGE) ? 0 : 1;
+}
 static int f_ra_state(int res, const char *st, void *p, int pid) {
   (void)p; (void)pid;
   if (!strcmp(st, "RUNNING")) ra_running[res == AVC_RA_LARGE]++;
@@ -194,6 +199,17 @@ int main(void) {
   console(0x10010000u, 0x12090001u, -0x18, AVC_ERR_RESOURCE);
   open_case("10.01, no size opens", 2, 0x10, 0, 6, 100000, 0, 0, 0, 8);
   avc_no_ui = 0;
+
+  /* Reports 594/595 (13.60 says 13.59, 4K TV): the console never gives out the 4K recorder. 1080p has its own. */
+  console(0x13600000u, 0x13590001u, 8, (int)0x80c70010);
+  ra_busy = 1;
+  open_case("13.60, 4K recorder taken, 4K asked", 6, 0x13c, 0, 6, 100000, 4, AVC_RA_SMALL, 50000, 1);
+  open_case("  ...4K HEVC asked", 6, 0x13c, 1, 6, 80000, 4, AVC_RA_SMALL, 50000, 1);
+  open_case("  ...on a 720p TV", 3, 0x10, 0, 6, 100000, 3, AVC_RA_SMALL, 50000, 2);
+  ra_busy = 2;
+  open_case("13.60, both recorders taken", 6, 0x13c, 0, 6, 100000, 0, 0, 0, 0);
+  ra_busy = 0;
+  open_case("13.60, recorders free again", 6, 0x13c, 0, 6, 100000, 6, AVC_RA_LARGE, 100000, 1);
 
   printf(fails ? "\n%d FAILED\n" : "\nall passed\n", fails);
   return fails != 0;

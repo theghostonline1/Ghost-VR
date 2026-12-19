@@ -547,6 +547,7 @@ static XrResult XRAPI_CALL x_DestroyInstance(XrInstance instance)
     ps5xr_instance *inst = inst_get(instance);
     if (!inst)
         return XR_ERROR_HANDLE_INVALID;
+    input_instance_gone(inst);
     for (uint32_t i = 0; i < inst->path_count; i++)
         free(inst->paths[i]);
     inst->magic = 0;

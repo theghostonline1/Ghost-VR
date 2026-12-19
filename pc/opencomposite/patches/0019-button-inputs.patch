@@ -1,0 +1,249 @@
+diff --git a/OpenOVR/Reimpl/BaseInput.cpp b/OpenOVR/Reimpl/BaseInput.cpp
+index 967191d..a098bc3 100644
+--- a/OpenOVR/Reimpl/BaseInput.cpp
++++ b/OpenOVR/Reimpl/BaseInput.cpp
+@@ -878,11 +878,52 @@ void BaseInput::LoadBindingsSet(const InteractionProfile& profile, const std::st
+ 					continue;
+ 				}
+ 
+-				if (srcJson["mode"].asString() == "button") {
++				// The component of the OpenXR path: SteamVR's own name for the input, unless it has no such component
++				std::string component = inputName;
++
++				const std::string mode = srcJson["mode"].asString();
++				if (mode == "scalar_constant" && inputName == "value" && importBasePath.find("trigger") == std::string::npos) {
++					// A button that sets an analog action to 1 while it is down (Blade & Sorcery's alternate use and
++					// repel on A and X): OpenXR reads a button into a float action the same way.
++					if (action->type != ActionType::Vector1 && action->type != ActionType::Boolean) {
++						OOVR_LOGF("WARNING: Action %s is no single value, cannot set it from a button, skipping", actionName.c_str());
++						continue;
++					}
++					component = "click";
++				}
++
++				if (mode == "toggle_button" && inputName == "click") {
++					DClickBindingInfo toggle;
++					toggle.kind = DClickBindingInfo::Kind::Toggle;
++					LoadDClickAction(profile, importBasePath, toggle, action, bindings);
++					continue;
++				}
++
++				if (mode == "button" || mode == "complex_button") {
+ 					if (inputName == "double") {
+-						LoadDClickAction(profile, importBasePath, action, bindings);
++						LoadDClickAction(profile, importBasePath, {}, action, bindings);
+ 						continue;
+ 					}
++					if (inputName == "long") {
++						DClickBindingInfo press;
++						press.kind = DClickBindingInfo::Kind::Long;
++						const Json::Value& params = srcJson["parameters"];
++						if (params.isMember("long_press_delay"))
++							press.long_delay = (XrDuration)(std::stof(params["long_press_delay"].asString()) * 1e9);
++						if (params.isMember("long_press_expiry"))
++							press.long_expiry = (XrDuration)(std::stof(params["long_press_expiry"].asString()) * 1e9);
++						LoadDClickAction(profile, importBasePath, press, action, bindings);
++						continue;
++					}
++					// "held" is true from the press to the release and "single" is the press itself: both are the
++					// button's click. SteamVR's own bindings use held for the system button as a chord's modifier,
++					// which needs it on at once. cyubeVR binds every button that places, grabs and opens its
++					// inventory as held, and had none of them (/gvr 650, 658).
++					if (inputName == "held" || inputName == "single")
++						component = "click";
++				}
++
++				if (mode == "button") {
+ 
+ 					// special case: in the default bindings for HL:A, the "walk" action is bound with the "click" input and has an extra
+ 					// "force_input" parameter, here we just treat this binding as always returning true to allow thumbsticks to work (not sure if this is correct)
+@@ -967,14 +1008,14 @@ void BaseInput::LoadBindingsSet(const InteractionProfile& profile, const std::st
+ 				// See the OpenXR spec section 11.4 ("Suggested Bindings")
+ 				if (inputName == "position") {
+ 					pathStr = profile.TranslateAction(importBasePath);
+-				} else if (inputName == "click" && importBasePath.find("trigger") != std::string::npos) {
++				} else if (component == "click" && importBasePath.find("trigger") != std::string::npos) {
+ 					// vive wands only need this for the trigger to do thr thresholds
+ 					pathStr = profile.TranslateAction(importBasePath + "/" + "value");
+ 					OOVR_LOGF("Using input value instead of click");
+ 				} else if (knucklesGripMainInput) {
+ 					pathStr = profile.TranslateAction(importBasePath + "/value");
+ 				} else {
+-					pathStr = profile.TranslateAction(importBasePath + "/" + inputName);
++					pathStr = profile.TranslateAction(importBasePath + "/" + component);
+ 				}
+ 
+ 				if (!profile.IsInputPathValid(pathStr)) {
+@@ -1198,19 +1239,25 @@ void BaseInput::LoadDpadAction(const InteractionProfile& profile, const std::str
+ 	action->perProfileData[&profile].dpadBindings.push_back({ parentName, dpad_info });
+ }
+ 
+-void BaseInput::LoadDClickAction(const InteractionProfile& profile, const std::string& importBasePath, Action* action, std::vector<XrActionSuggestedBinding>& bindings)
++void BaseInput::LoadDClickAction(const InteractionProfile& profile, const std::string& importBasePath, DClickBindingInfo dclickInfo, Action* action, std::vector<XrActionSuggestedBinding>& bindings)
+ {
+-	std::string clickPath = profile.TranslateAction(importBasePath + "/click");
++	static const char* const kinds[] = { "double", "long", "toggle" };
++	const char* kind = kinds[(int)dclickInfo.kind];
++
++	// a trigger has no click on every controller, its pull read as a button does the same
++	const bool trigger = importBasePath.find("trigger") != std::string::npos;
++	std::string clickPath = profile.TranslateAction(importBasePath + (trigger ? "/value" : "/click"));
+ 
+ 	if (!profile.IsInputPathValid(clickPath)) {
+-		OOVR_LOGF("WARNING: No such input path %s for profile %s, cannot bind double input, skipping", clickPath.c_str(), profile.GetPath().c_str());
+-		return;
++		std::string same = SameFaceButtonOnThisHand(clickPath);
++		if (same.empty() || !profile.IsInputPathValid(same)) {
++			OOVR_LOGF("WARNING: No such input path %s for profile %s, cannot bind %s input, skipping", clickPath.c_str(), profile.GetPath().c_str(), kind);
++			return;
++		}
++		OOVR_LOGF("Input path %s: the same button on this hand is %s", clickPath.c_str(), same.c_str());
++		clickPath = same;
+ 	}
+ 
+-	DClickBindingInfo dclickInfo;
+-	dclickInfo.first_click_time = 0;
+-	dclickInfo.last_state = false;
+-
+ 	// create the source click action
+ 	XrActionCreateInfo info{ XR_TYPE_ACTION_CREATE_INFO };
+ 	info.subactionPaths = allSubactionPaths.data();
+@@ -1220,7 +1267,9 @@ void BaseInput::LoadDClickAction(const InteractionProfile& profile, const std::s
+ 	std::string to_delete[] = { "/user/hand/", "/input/" };
+ 	auto& path = profile.GetPath();
+ 	std::string end = path.substr(path.rfind("/") + 1);
+-	std::string clickName = importBasePath + "-" + end + "-double-click";
++	// numbered: two actions on the same button, or the same one in two profiles of one name, each have their own
++	static uint32_t clickSerial = 0;
++	std::string clickName = importBasePath + "-" + end + "-" + kind + "-" + std::to_string(clickSerial++);
+ 	for (const auto& str : to_delete) {
+ 		clickName.replace(clickName.find(str), str.size(), "");
+ 	}
+@@ -1445,6 +1494,8 @@ XrResult BaseInput::getBooleanOrDpadData(const InteractionProfile* profile, Acti
+ 		return XR_SUCCESS;
+ 	}
+ 
++	bool plainLastState = false;
++
+ 	// If an action is bound to a dpad or dclick action in every profile, action.xr will be XR_NULL_HANDLE
+ 	if (action.xr != XR_NULL_HANDLE) {
+ 		// XrResult ret = xrGetActionStateBoolean(xr_session.get(), getInfo, state);
+@@ -1483,6 +1534,7 @@ XrResult BaseInput::getBooleanOrDpadData(const InteractionProfile* profile, Acti
+ 		}
+ 		state->currentState = subaction_state;
+ 		state->changedSinceLastSync = oldstate != subaction_state;
++		plainLastState = oldstate;
+ 		state->isActive = fstate.isActive;
+ 		state->lastChangeTime = fstate.lastChangeTime;
+ 		state->next = nullptr;
+@@ -1492,9 +1544,11 @@ XrResult BaseInput::getBooleanOrDpadData(const InteractionProfile* profile, Acti
+ 			return ret;
+ 	}
+ 
+-	bool compoundLastState = false;
++	// what this action was before, from its plain button and from every input worked out below: without the plain
++	// button's part, its release was never told as a change
++	bool compoundLastState = plainLastState;
+ 
+-	// double clicks: check time between clicks and emulate openvr 'double' inputs
++	// double clicks: check time between clicks and emulate openvr 'double' inputs; long presses and toggles too
+ 	if (!perProfileData.dclickBindings.empty())
+ 		for (auto& dclick_info : action.perProfileData[profile].dclickBindings) {
+ 			XrActionStateBoolean click_state = { XR_TYPE_ACTION_STATE_BOOLEAN };
+@@ -1510,6 +1564,34 @@ XrResult BaseInput::getBooleanOrDpadData(const InteractionProfile* profile, Acti
+ 				continue;
+ 			state->isActive = XR_TRUE;
+ 
++			if (dclick_info.kind == DClickBindingInfo::Kind::Long) {
++				const XrDuration down = xr_gbl->GetBestTime() - click_state.lastChangeTime;
++				const bool on = click_state.currentState && down >= dclick_info.long_delay
++				    && (dclick_info.long_expiry <= 0 || down < dclick_info.long_expiry);
++				if (on) {
++					state->currentState = XR_TRUE;
++					state->lastChangeTime = click_state.lastChangeTime + dclick_info.long_delay;
++				}
++				dclick_info.last_state = on;
++				continue;
++			}
++
++			// a press already counted is still "changed" until the next sync
++			const bool new_press = click_state.changedSinceLastSync && click_state.currentState
++			    && click_state.lastChangeTime != dclick_info.counted_press;
++			if (new_press)
++				dclick_info.counted_press = click_state.lastChangeTime;
++
++			if (dclick_info.kind == DClickBindingInfo::Kind::Toggle) {
++				if (new_press)
++					dclick_info.last_state = !dclick_info.last_state;
++				if (dclick_info.last_state) {
++					state->currentState = XR_TRUE;
++					state->lastChangeTime = dclick_info.counted_press;
++				}
++				continue;
++			}
++
+ 			// if the double click has been triggered, hold it triggered until depressed
+ 			if (dclick_info.last_state) {
+ 				if (click_state.currentState) {
+@@ -1523,7 +1605,7 @@ XrResult BaseInput::getBooleanOrDpadData(const InteractionProfile* profile, Acti
+ 			}
+ 
+ 			// check if there has been a *new* button down press
+-			if (!click_state.changedSinceLastSync || !click_state.currentState)
++			if (!new_press)
+ 				continue;
+ 
+ 			if (!dclick_info.first_click_time) {
+diff --git a/OpenOVR/Reimpl/BaseInput.h b/OpenOVR/Reimpl/BaseInput.h
+index cd08a10..4ce7b4c 100644
+--- a/OpenOVR/Reimpl/BaseInput.h
++++ b/OpenOVR/Reimpl/BaseInput.h
+@@ -561,19 +561,35 @@ private:
+ 		bool triggerHapticOnClick = false;
+ 	};
+ 
++	// An input of SteamVR's that depends on when the button went down, worked out here from a click of our own:
++	// "double", "long" (down for long_press_delay) and a toggle_button's "click" (one press on, one press off).
+ 	struct DClickBindingInfo {
++		enum class Kind {
++			Double,
++			Long,
++			Toggle,
++		};
++		Kind kind = Kind::Double;
++
++		// Long: how long the button must be down first, and how long after the press it goes off again (0: at release)
++		XrDuration long_delay = 1'000'000'000; /* SteamVR's default, 1 s */
++		XrDuration long_expiry = 0;
++
+ 		// the maximum allowed time between the first click and the second click for the double binding to trigger
+ 		static constexpr XrDuration max_dclick_pause = 500 * 1'000'000; /* 500ms */
+ 
+ 		// the source click action this double click bindings is listening on
+-		XrAction click_action;
++		XrAction click_action = XR_NULL_HANDLE;
++
++		// the last press already counted, so a game that asks twice between two syncs isn't taken for two presses
++		XrTime counted_press = 0;
+ 
+ 		// when a click is received, it's timestamp is saved to be compared with the following click
+ 		// when a second click is received (in the max_dclick_pause time window) it's reset back to 0
+-		XrTime first_click_time;
++		XrTime first_click_time = 0;
+ 
+-		// the previous state of the double click binding
+-		bool last_state;
++		// the previous state of the double click binding, or where a toggle button stands
++		bool last_state = false;
+ 	};
+ 
+ 	enum class PoseBindingPoint {
+@@ -834,7 +850,7 @@ private:
+ 	void LoadBindingsSet(const InteractionProfile& profile, const std::string& bindingsPath);
+ 
+ 	void LoadDpadAction(const InteractionProfile& profile, const std::string& importBasePath, const std::string& inputName, const std::string& subMode, Action* action, std::vector<XrActionSuggestedBinding>& bindings, bool isKnuckles, float deadzone);
+-	void LoadDClickAction(const InteractionProfile& profile, const std::string& importBasePath, Action* action, std::vector<XrActionSuggestedBinding>& bindings);
++	void LoadDClickAction(const InteractionProfile& profile, const std::string& importBasePath, DClickBindingInfo dclickInfo, Action* action, std::vector<XrActionSuggestedBinding>& bindings);
+ 
+ 	void CreateLegacyActions();
+ 

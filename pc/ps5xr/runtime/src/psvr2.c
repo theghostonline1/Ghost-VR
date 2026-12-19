@@ -600,7 +600,7 @@ static int menu_hold(int i, int down, uint64_t now)
         } else if (!P.menu_held_fired[i] && now - P.menu_down_us[i] >= MENU_HOLD_US) {
             P.menu_held_fired[i] = 1;
             P.recenter_req = 1;
-            XRLOG("psvr2: menu button held: recentre");
+            XRLOG("psvr2: menu button held: recentre (%s)", i == 0 ? "Create" : i == 1 ? "Options" : "the DualSense's");
         }
         return 0;
     }

@@ -25,6 +25,8 @@ typedef void (*gv_avcap_log_fn)(const char *line);
 int gv_avcap_open(const gv_avcap_config *c, gv_avcap_log_fn log);
 /* The capture that opened: its res (0: none open) and picture size. */
 int gv_avcap_opened(uint32_t *width, uint32_t *height);
+/* 1 when the last open failed because the console wouldn't give out its recorder: something else holds it. */
+int gv_avcap_taken(void);
 
 /* The picture size of a capture preset. */
 static inline void gv_avcap_res_size(int res, uint32_t *w, uint32_t *h)

@@ -32,6 +32,27 @@ static bool live_has(XrSpace h)
     return found;
 }
 
+void sess_action_gone(const ps5xr_action *a)
+{
+    pthread_mutex_lock(&space_mu);
+    for (size_t i = 0; i < live_n; i++)
+        if (live_spaces[i]->kind == SPACE_ACTION && live_spaces[i]->action == a)
+            live_spaces[i]->action = NULL;
+    pthread_mutex_unlock(&space_mu);
+}
+
+/* The last reference spaces destroyed. Unity makes a new floor space at every recentre and destroys the one before
+ * while its render thread still holds a frame that names it: xrEndFrame came 2.9 to 6.4 ms after xrDestroySpace
+ * (reports 217, 583, 624, 627). Refused, Unity's plugin throws and that frame is lost. So a destroyed reference space still says where it was for as long as its session lives and 64 more aren't
+ * destroyed after it. */
+#define SPACE_GONE 64
+static struct {
+    XrSpace h;
+    uint64_t us;
+    ps5xr_space was;
+} space_gone[SPACE_GONE];
+static unsigned space_gone_n;
+
 static void live_del_locked(ps5xr_space *sp)
 {
     for (size_t i = 0; i < live_n; i++)
@@ -344,7 +365,7 @@ bool sess_space_pose(ps5xr_session *s, ps5xr_space *sp, XrTime time, xpose *out,
         return true;
     }
     int hand = -1, kind = 0;
-    if (!input_pose_binding(s, sp->action, sp->subaction, &hand, &kind))
+    if (!sp->action || !input_pose_binding(s, sp->action, sp->subaction, &hand, &kind))
         return false;
     if (kind == 2) {
         /* Eye gaze: a pose in headset space, turned into tracker space with the
@@ -498,6 +519,9 @@ static XrResult XRAPI_CALL x_DestroySession(XrSession session)
         free(sp);
     }
     s->spaces = NULL;
+    for (int i = 0; i < SPACE_GONE; i++) /* the next session may get this one's address */
+        if (space_gone[i].was.session == s)
+            space_gone[i].h = XR_NULL_HANDLE;
     pthread_mutex_unlock(&space_mu);
     s->magic = 0;
     s->inst->session = NULL;
@@ -637,22 +661,39 @@ static ps5xr_space *space_get(XrSpace h)
     return sp->magic == MAGIC_SPACE ? sp : NULL;
 }
 
-/* The last spaces destroyed, for the log when a frame names one (report 217, Beat Saber: xrEndFrame
- * -> XR_ERROR_HANDLE_INVALID right after it made a LOCAL_FLOOR space, and nothing said which handle). */
-static struct {
-    XrSpace h;
-    uint64_t us;
-    int kind, ref;
-} space_gone[16];
-static unsigned space_gone_n;
-
 static void space_gone_note(const ps5xr_space *sp)
 {
-    unsigned i = space_gone_n++ % 16;
+    unsigned i = space_gone_n++ % SPACE_GONE;
     space_gone[i].h = (XrSpace)sp;
     space_gone[i].us = psvr2_now_us();
-    space_gone[i].kind = sp->kind;
-    space_gone[i].ref = sp->kind == SPACE_REFERENCE ? (int)sp->ref : 0;
+    space_gone[i].was = *sp;
+}
+
+/* The space a handle names: a living one, or a copy in *was of a reference space destroyed a moment ago. */
+static ps5xr_space *space_or_gone(ps5xr_session *s, XrSpace h, ps5xr_space *was)
+{
+    ps5xr_space *sp = space_get(h);
+    if (sp)
+        return sp;
+    if (!h)
+        return NULL;
+    int at = -1;
+    uint64_t us = 0;
+    pthread_mutex_lock(&space_mu);
+    for (int i = 0; i < SPACE_GONE; i++)
+        if (space_gone[i].h == h && space_gone[i].was.session == s && space_gone[i].was.kind == SPACE_REFERENCE &&
+            (at < 0 || space_gone[i].us > us))
+            at = i, us = space_gone[i].us;
+    if (at >= 0)
+        *was = space_gone[at].was;
+    pthread_mutex_unlock(&space_mu);
+    if (at < 0)
+        return NULL;
+    static unsigned said;
+    if (said++ < 8)
+        XRLOG("space %p was destroyed %.1f ms before (reference type %d): still placed where it was", (void *)h,
+              (psvr2_now_us() - us) / 1000.0, (int)was->ref);
+    return was;
 }
 
 static XrResult XRAPI_CALL x_CreateReferenceSpace(XrSession session, const XrReferenceSpaceCreateInfo *info,
@@ -759,7 +800,8 @@ static XrResult XRAPI_CALL x_DestroySpace(XrSpace space)
 
 static XrResult XRAPI_CALL x_LocateSpace(XrSpace space, XrSpace base, XrTime time, XrSpaceLocation *loc)
 {
-    ps5xr_space *sp = space_get(space), *bs = space_get(base);
+    ps5xr_space *sp = space_get(space), was;
+    ps5xr_space *bs = sp ? space_or_gone(sp->session, base, &was) : NULL;
     if (!sp || !bs)
         return XR_ERROR_HANDLE_INVALID;
     if (time <= 0)
@@ -825,27 +867,12 @@ static void eye_fov(int eye, XrFovf *fov)
 
 bool sess_locate_handle(ps5xr_session *s, XrSpace space, XrTime time, xpose *out)
 {
-    ps5xr_space *sp = space_get(space); /* the live list first: a destroyed space isn't read */
+    ps5xr_space was;
+    ps5xr_space *sp = space_or_gone(s, space, &was); /* the live list first: a destroyed space isn't read */
     if (!sp || sp->session != s) {
         static unsigned said;
-        if (said++ < 8) {
-            const uint64_t now = psvr2_now_us();
-            int gone = -1, kind = 0, ref = 0;
-            uint64_t us = 0;
-            pthread_mutex_lock(&space_mu);
-            for (unsigned i = 0; i < 16; i++)
-                if (space_gone[i].h == space && space_gone[i].h &&
-                    (gone < 0 || space_gone[i].us > space_gone[gone].us))
-                    gone = (int)i;
-            if (gone >= 0)
-                us = space_gone[gone].us, kind = space_gone[gone].kind, ref = space_gone[gone].ref;
-            pthread_mutex_unlock(&space_mu);
-            if (gone >= 0)
-                XRLOG("frame layer: space %p was destroyed %.1f ms before (kind %d, reference type %d)", (void *)space,
-                      (now - us) / 1000.0, kind, ref);
-            else
-                XRLOG("frame layer: space %p is not one of this session's spaces", (void *)space);
-        }
+        if (said++ < 8)
+            XRLOG("frame layer: space %p is not one of this session's spaces", (void *)space);
         return false;
     }
     bool tracked = false;
@@ -978,7 +1005,8 @@ static XrResult XRAPI_CALL x_LocateViews(XrSession session, const XrViewLocateIn
         return XR_SUCCESS;
     if (cap < n)
         return XR_ERROR_SIZE_INSUFFICIENT;
-    ps5xr_space *sp = space_get(info->space);
+    ps5xr_space was;
+    ps5xr_space *sp = space_or_gone(s, info->space, &was);
     if (!sp)
         return XR_ERROR_HANDLE_INVALID;
     const head_sample *h = sess_head(s, info->displayTime);
@@ -1382,7 +1410,8 @@ static XrResult end_frame(ps5xr_session *s, const XrFrameEndInfo *info)
     /* If the app's views are not the ones located for that time, take the
      * device pose from its left view instead (one eye at a time: from the eye it drew last). */
     const int v = s->turns_now ? s->turns.last : 0;
-    ps5xr_space *sp = space_get(view_space);
+    ps5xr_space was;
+    ps5xr_space *sp = space_or_gone(s, view_space, &was);
     if (sp) {
         xpose base;
         bool tracked;

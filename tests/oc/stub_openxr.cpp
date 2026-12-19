@@ -635,6 +635,47 @@ static void read_centre(Session* s, Swapchain* sc, const XrRect2Di& rect, const 
 	st->Release();
 }
 
+// A quad's picture as it is seen: the middle of each quarter (top left, top right, bottom left, bottom right), through the
+// layer's rectangle, whose height is negative for a picture shown upside down
+static void read_quad(Session* s, Swapchain* sc, const XrRect2Di& rect, const char* what)
+{
+	if (sc->lastReleased < 0)
+		return logf("%s: no image released yet", what);
+	ID3D11Texture2D* src = sc->images[sc->lastReleased];
+	D3D11_TEXTURE2D_DESC d;
+	src->GetDesc(&d);
+	const bool bgra = d.Format == DXGI_FORMAT_B8G8R8A8_UNORM || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+	D3D11_TEXTURE2D_DESC sd = d;
+	sd.Usage = D3D11_USAGE_STAGING;
+	sd.BindFlags = 0;
+	sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	sd.MiscFlags = 0;
+	sd.MipLevels = sd.ArraySize = 1;
+	ID3D11Texture2D* st = nullptr;
+	if (FAILED(s->dev->CreateTexture2D(&sd, nullptr, &st)) || !st)
+		return logf("%s: staging texture failed", what);
+	ID3D11DeviceContext* ctx = nullptr;
+	s->dev->GetImmediateContext(&ctx);
+	ctx->CopySubresourceRegion(st, 0, 0, 0, 0, src, 0, nullptr);
+	D3D11_MAPPED_SUBRESOURCE m;
+	if (SUCCEEDED(ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
+		std::string seen;
+		for (int q = 0; q < 4; q++) {
+			const int x = rect.offset.x + rect.extent.width * (q & 1 ? 3 : 1) / 4, y = rect.offset.y + rect.extent.height * (q & 2 ? 3 : 1) / 4;
+			char px[16] = " outside";
+			if (x >= 0 && y >= 0 && x < (int)d.Width && y < (int)d.Height) {
+				const uint8_t* p = (const uint8_t*)m.pData + y * m.RowPitch + x * 4;
+				snprintf(px, sizeof(px), " %02x%02x%02x", p[bgra ? 2 : 0], p[1], p[bgra ? 0 : 2]);
+			}
+			seen += px;
+		}
+		logf("%s: quarters%s (format %d, %ux%u)", what, seen.c_str(), (int)d.Format, d.Width, d.Height);
+		ctx->Unmap(st, 0);
+	}
+	ctx->Release();
+	st->Release();
+}
+
 static XRAPI_ATTR XrResult XRAPI_CALL s_xrEndFrame(XrSession sess, const XrFrameEndInfo* info)
 {
 	// A runtime reads the layers some time into xrEndFrame (PS5XR records its layer jobs, then waits for the GPU):
@@ -671,6 +712,17 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrEndFrame(XrSession sess, const XrFrame
 	s->frames++;
 	if (info->layerCount)
 		s->framesWithLayers++;
+	// The first frames a quad's swapchain is in (GVR_STUB_QUADS: the formats client)
+	static const bool tell_quads = getenv("GVR_STUB_QUADS") != nullptr;
+	for (uint32_t i = 0; tell_quads && i < info->layerCount; i++) {
+		static std::map<XrSwapchain, int> told;
+		const auto* quad = (const XrCompositionLayerQuad*)info->layers[i];
+		if (quad->type != XR_TYPE_COMPOSITION_LAYER_QUAD || told[quad->subImage.swapchain]++ >= 2)
+			continue;
+		char what[64];
+		snprintf(what, sizeof(what), "quad %u of %u, swapchain %p", i, info->layerCount, (void*)quad->subImage.swapchain);
+		read_quad(s, (Swapchain*)quad->subImage.swapchain, quad->subImage.imageRect, what);
+	}
 	const XrCompositionLayerProjection* proj = nullptr;
 	for (uint32_t i = 0; i < info->layerCount; i++)
 		if (info->layers[i]->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION)
@@ -694,10 +746,16 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrEndFrame(XrSession sess, const XrFrame
 
 // ---- swapchains -----------------------------------------------------------------------------------------------
 
+// What wineopenxr offers a D3D11 game on the console (pc/wineopenxr/pe/formats.h over PS5XR's xr_formats.h). Any other
+// format is refused: The Thrill of the Fight 629 ended at `Cannot create DX texture swap chain: err -26`.
+static const int64_t kFormats[] = { DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_B8G8R8X8_UNORM_SRGB,
+	DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8X8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM,
+	DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+	DXGI_FORMAT_D16_UNORM };
+
 static XRAPI_ATTR XrResult XRAPI_CALL s_xrEnumerateSwapchainFormats(XrSession, uint32_t cap, uint32_t* count, int64_t* f)
 {
-	static const int64_t fmts[] = { DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM,
-		DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_D24_UNORM_S8_UINT };
+	const auto& fmts = kFormats;
 	*count = sizeof(fmts) / sizeof(fmts[0]);
 	if (cap == 0)
 		return XR_SUCCESS;
@@ -711,6 +769,13 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrCreateSwapchain(XrSession sess, const 
 {
 	std::lock_guard<std::recursive_mutex> l(g_lock);
 	auto* s = (Session*)sess;
+	bool offered = false;
+	for (int64_t f : kFormats)
+		offered |= f == info->format;
+	if (!offered) {
+		logf("xrCreateSwapchain %ux%u format %lld: not offered, XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED", info->width, info->height, (long long)info->format);
+		return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
+	}
 	auto* sc = new Swapchain;
 	sc->sess = s;
 	sc->info = *info;
@@ -879,8 +944,103 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrDestroyAction(XrAction h)
 	return XR_SUCCESS;
 }
 
+// GVR_STUB_PRESS="/user/hand/right/input/a/click@500-900,..." presses buttons, in milliseconds from the first
+// xrSyncActions with a set (inputs_client.cpp): what each action is bound to in the Touch profile decides what it reads,
+// as on PS5XR. A float action reads 1 from a pressed button, as OpenXR has it.
+struct Press {
+	std::string path;
+	int64_t from_ms, to_ms;
+};
+struct Source {
+	bool down = false, changed = false;
+	XrTime changed_at = 0;
+};
+static std::map<XrAction, std::vector<std::string>> g_touch_bindings;
+static std::map<std::string, Source> g_sources;
+static XrTime g_first_sync;
+
+static const std::vector<Press>& stub_presses()
+{
+	static const std::vector<Press> presses = [] {
+		std::vector<Press> out;
+		const char* e = getenv("GVR_STUB_PRESS");
+		std::string all = e ? e : "";
+		for (size_t at = 0; at < all.size();) {
+			size_t end = all.find(',', at);
+			if (end == std::string::npos)
+				end = all.size();
+			std::string one = all.substr(at, end - at);
+			at = end + 1;
+			size_t sign = one.find('@');
+			long long from, to;
+			if (sign != std::string::npos && sscanf(one.c_str() + sign + 1, "%lld-%lld", &from, &to) == 2)
+				out.push_back({ one.substr(0, sign), from, to });
+		}
+		return out;
+	}();
+	return presses;
+}
+
+static void sync_sources()
+{
+	if (stub_presses().empty())
+		return;
+	const XrTime now = now_ns();
+	if (!g_first_sync) {
+		g_first_sync = now;
+		logf("presses: the clock starts");
+	}
+	const int64_t ms = (now - g_first_sync) / 1000000;
+	std::map<std::string, bool> down;
+	for (const auto& p : stub_presses())
+		down[p.path] |= ms >= p.from_ms && ms < p.to_ms;
+	for (const auto& [path, on] : down) {
+		Source& s = g_sources[path];
+		s.changed = s.down != on;
+		if (s.changed) {
+			s.changed_at = now;
+			logf("press %s %s at %lld ms", path.c_str(), on ? "down" : "up", (long long)ms);
+		}
+		s.down = on;
+	}
+}
+
+// What an action reads: any of its bindings on the asked hand
+static Source action_source(const XrActionStateGetInfo* info, bool* bound)
+{
+	std::lock_guard<std::recursive_mutex> l(g_lock);
+	Source out;
+	*bound = false;
+	auto it = g_touch_bindings.find(info->action);
+	if (it == g_touch_bindings.end())
+		return out;
+	const std::string hand = info->subactionPath && info->subactionPath < g_paths.size() ? g_paths[info->subactionPath] : "";
+	for (const auto& path : it->second) {
+		if (path.compare(0, hand.size(), hand) != 0)
+			continue;
+		*bound = true;
+		auto s = g_sources.find(path);
+		if (s == g_sources.end())
+			continue;
+		if (s->second.down || !out.down) {
+			const bool changed = out.changed;
+			out = s->second;
+			out.changed |= changed;
+		}
+	}
+	return out;
+}
+
 static XRAPI_ATTR XrResult XRAPI_CALL s_xrSuggestInteractionProfileBindings(XrInstance, const XrInteractionProfileSuggestedBinding* b)
 {
+	std::lock_guard<std::recursive_mutex> l(g_lock);
+	if (b->interactionProfile >= g_paths.size() || g_paths[b->interactionProfile] != "/interaction_profiles/oculus/touch_controller")
+		return XR_SUCCESS;
+	g_touch_bindings.clear();
+	for (uint32_t i = 0; i < b->countSuggestedBindings; i++)
+		g_touch_bindings[b->suggestedBindings[i].action].push_back(g_paths[b->suggestedBindings[i].binding]);
+	if (!stub_presses().empty())
+		logf("touch bindings: %u", b->countSuggestedBindings);
 	return XR_SUCCESS;
 }
 
@@ -921,6 +1081,8 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrSyncActions(XrSession sess, const XrAc
 {
 	std::lock_guard<std::recursive_mutex> l(g_lock);
 	auto* s = (Session*)sess;
+	if (s->attached && s->profileSent)
+		sync_sources();
 	if (stub_profile() && s->attached && !s->profileSent) {
 		s->profileSent = true;
 		XrEventDataBuffer buf{ XR_TYPE_EVENT_DATA_BUFFER };
@@ -934,21 +1096,25 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrSyncActions(XrSession sess, const XrAc
 	return XR_SUCCESS;
 }
 
-static XRAPI_ATTR XrResult XRAPI_CALL s_xrGetActionStateBoolean(XrSession, const XrActionStateGetInfo*, XrActionStateBoolean* st)
+static XRAPI_ATTR XrResult XRAPI_CALL s_xrGetActionStateBoolean(XrSession, const XrActionStateGetInfo* info, XrActionStateBoolean* st)
 {
-	st->currentState = XR_FALSE;
-	st->changedSinceLastSync = XR_FALSE;
-	st->lastChangeTime = 0;
-	st->isActive = XR_FALSE;
+	bool bound;
+	const Source s = action_source(info, &bound);
+	st->currentState = s.down;
+	st->changedSinceLastSync = s.changed;
+	st->lastChangeTime = s.changed_at;
+	st->isActive = bound;
 	return XR_SUCCESS;
 }
 
-static XRAPI_ATTR XrResult XRAPI_CALL s_xrGetActionStateFloat(XrSession, const XrActionStateGetInfo*, XrActionStateFloat* st)
+static XRAPI_ATTR XrResult XRAPI_CALL s_xrGetActionStateFloat(XrSession, const XrActionStateGetInfo* info, XrActionStateFloat* st)
 {
-	st->currentState = 0;
-	st->changedSinceLastSync = XR_FALSE;
-	st->lastChangeTime = 0;
-	st->isActive = XR_FALSE;
+	bool bound;
+	const Source s = action_source(info, &bound);
+	st->currentState = s.down ? 1.0f : 0.0f;
+	st->changedSinceLastSync = s.changed;
+	st->lastChangeTime = s.changed_at;
+	st->isActive = bound;
 	return XR_SUCCESS;
 }
 
@@ -981,9 +1147,15 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrGetInputSourceLocalizedName(XrSession,
 	return XR_SUCCESS;
 }
 
-static XRAPI_ATTR XrResult XRAPI_CALL s_xrApplyHapticFeedback(XrSession, const XrHapticActionInfo*, const XrHapticBaseHeader*)
+static XRAPI_ATTR XrResult XRAPI_CALL s_xrApplyHapticFeedback(XrSession, const XrHapticActionInfo*, const XrHapticBaseHeader* h)
 {
-	return XR_SUCCESS;
+	// what PS5XR and the OpenXR spec refuse
+	const auto* v = (const XrHapticVibration*)h;
+	const bool trigger_code = v->frequency <= -100000.0f && v->frequency > -200000.0f;
+	const bool ok = (v->frequency >= 0 || trigger_code) && v->amplitude >= 0 && v->amplitude <= 1
+	    && (v->duration > 0 || v->duration == XR_MIN_HAPTIC_DURATION);
+	logf("vibration %s: %.2f s, frequency %.0f, strength %.2f", ok ? "taken" : "refused", v->duration / 1e9, v->frequency, v->amplitude);
+	return ok ? XR_SUCCESS : XR_ERROR_VALIDATION_FAILURE;
 }
 
 static XRAPI_ATTR XrResult XRAPI_CALL s_xrStopHapticFeedback(XrSession, const XrHapticActionInfo*)
