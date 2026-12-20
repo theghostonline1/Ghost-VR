@@ -48,6 +48,7 @@
 #include "../../core/engine_scan.h"
 #include "../../core/engine_rate.h"
 #include "../../core/unity_learn.h"
+#include "../../core/unity_calls.h"
 #include "../../core/dmem_learn.h"
 #include "../../core/rumble.h"
 
@@ -413,6 +414,8 @@ static struct {
 } g_text[32];
 static int g_ntext;
 
+static uint64_t g_il2cpp_base; /* a Unity game's own scripts, compiled (unity_calls_tick) */
+
 static int is_game_module(uint64_t handle, const char *path) {
   return handle == 0 || strstr(path, "app0") != NULL;
 }
@@ -470,6 +473,8 @@ static int read_game_imports(pid_t pid) {
     return -1;
   g_nslots = 0;
   g_ntext = 0;
+  if (g_logged_proc != (uint64_t)proc)
+    g_il2cpp_base = 0; /* another game */
   int found_eboot = 0, modules = 0;
   for (int i = 0; obj && i < 400; i++) {
     uint8_t o[0x180];
@@ -482,6 +487,8 @@ static int read_game_imports(pid_t pid) {
     if (pathp)
       kernel_copyout(pathp, path, sizeof path - 1);
     if (is_game_module(handle, path)) {
+      if (strstr(path, "Il2CppUserAssemblies"))
+        g_il2cpp_base = mapbase;
       if (add_module_imports(handle, mapbase, dynsec) == 0) {
         modules++;
         if (handle == 0)
@@ -2174,6 +2181,56 @@ static void engine_note(int engine) {
   }
 }
 
+/* ---- what a Unity game's scripts have asked about VR (core/unity_calls.h) ---- */
+static struct uc_call g_uc[UC_MAX];
+static int g_uc_n;
+
+static void unity_calls_find(const struct es_mem *m) {
+  g_uc_n = uc_find(m, g_uc, UC_MAX);
+  if (g_uc_n)
+    say("unity: %d of the engine's VR, controller and system functions known by name", g_uc_n);
+}
+
+/* Every 10 s in the first 3 minutes, until VR frames run: a check that stops a game is over long before, and a game
+ * that plays isn't slowed by it (the reads take up to a third of a second by the engine search's times, "looked through
+ * 32 MB in 190 ms"). The script module's data is read in parts from outside, the game runs on. */
+static void unity_calls_tick(pid_t pid, int ticks) {
+  if (!g_uc_n || !g_il2cpp_base || g_vr_start_ms || ticks % 500 != 499 || ticks > 9000)
+    return;
+  int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_VMMAP, pid};
+  size_t size = 0;
+  if (sysctl(mib, 4, NULL, &size, NULL, 0) != 0 || !size)
+    return;
+  size = size * 4 / 3;
+  uint8_t *buf = malloc(size);
+  static uint64_t part[8192];
+  if (buf && sysctl(mib, 4, buf, &size, NULL, 0) == 0) {
+    uint64_t next = g_il2cpp_base, left = 64ull << 20; /* the module's segments follow each other from its base... */
+    for (uint8_t *p = buf; p < buf + size;) {
+      const struct kinfo_vmentry *e = (const struct kinfo_vmentry *)p;
+      if (e->kve_structsize <= 0)
+        break;
+      p += e->kve_structsize;
+      if (e->kve_start < next || e->kve_start - next > (2u << 20)) /* ...with at most a small gap */
+        continue;
+      next = e->kve_end;
+      if (!(e->kve_protection & 2))
+        continue;
+      for (uint64_t at = e->kve_start; at < e->kve_end && left; at += sizeof part) {
+        const uint64_t n = e->kve_end - at < sizeof part ? e->kve_end - at : sizeof part;
+        if (kernel_proc_copyout(pid, at, part, n) != 0)
+          break;
+        uc_scan(g_uc, g_uc_n, part, n / 8);
+        left -= left < n ? left : n;
+      }
+    }
+    char line[400];
+    while (uc_say(g_uc, g_uc_n, line, sizeof line))
+      say("unity: the game's scripts have used: %s", line);
+  }
+  free(buf);
+}
+
 /* ---- the engines' frame rate and settings (core/engine_rate.h) ----
  * What the agent needs of the game's engine while it runs, and the one thing that has to change before it starts: the
  * frame sequence of Unreal's PS VR plugin, for a game whose page asks for 90 or 120 frames a second. */
@@ -2192,6 +2249,9 @@ static void engine_find(pid_t pid, const struct es_mem *m) {
   if (in->unity_change)
     say("engine: Unity, its PlayStationVR.ChangeOutputModeHMD at 0x%lx", (unsigned long)in->unity_change);
   const int unity = in->con.manager ? 0 : er_unity_graphics(m, in);
+  g_uc_n = 0;
+  if (!in->con.manager)
+    unity_calls_find(m);
   if (unity)
     say("engine: Unity's graphics settings: %d of %d%s", unity, GX_UNITY_N, in->unity_limits ? "" : ", its filtering as it is");
   const int engine = gx_engine(in);
@@ -3011,6 +3071,8 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
       peek(pid);
       step("the maps near the agent");
       log_maps_near(pid);
+      step("what the game's scripts have used");
+      unity_calls_tick(pid, ticks);
       step("the VR2 record");
       if (!g_avrec_done && g_av_patched && ticks < 25 * 20)
         av_mark_vr2_record(pid);

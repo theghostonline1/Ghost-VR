@@ -1,0 +1,452 @@
+diff --git a/DrvOpenXR/XrBackend.cpp b/DrvOpenXR/XrBackend.cpp
+index 4a0caa4..18f9e3c 100644
+--- a/DrvOpenXR/XrBackend.cpp
++++ b/DrvOpenXR/XrBackend.cpp
+@@ -9,6 +9,7 @@
+ #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
+ #include <d3d11.h>
+ #include "../OpenOVR/Misc/gv_hologram_d3d11.h"
++#include "../OpenOVR/Misc/gv_window_view.h"
+ #endif
+ #include "XrGenericTracker.h"
+ #include "generated/interfaces/vrtypes.h"
+@@ -407,6 +408,7 @@ void XrBackend::CheckOrInitCompositors(const vr::Texture_t* tex)
+ void XrBackend::WaitForTrackingData()
+ {
+ 	std::lock_guard<std::recursive_mutex> frame(loading_frame_lock);
++	game_last_call = std::chrono::steady_clock::now();
+ 	// Make sure the OpenXR session is active before doing anything else, and if not then skip
+ 	if (!sessionActive) {
+ 		renderingFrame = false;
+@@ -580,7 +582,14 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
+ 	loading_holo_drawn = false;
+ 
+ 	OOVR_FAILED_XR_SOFT_ABORT(xrEndFrame(xr_session.get(), &info));
+-	loading_last_end = std::chrono::steady_clock::now();
++	loading_last_end = game_last_call = std::chrono::steady_clock::now();
++#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
++	if (loading_device && !window_pump_alive) {
++		window_pump_alive = true;
++		window_pump_stop = false;
++		std::thread(&XrBackend::WindowPump, this).detach();
++	}
++#endif
+ 	if (overlayFrame.owns_lock())
+ 		overlayFrame.unlock();
+ 
+@@ -835,8 +844,8 @@ void XrBackend::LoadingPump()
+ 	uint64_t frames = 0;
+ 	for (;;) {
+ 		std::this_thread::sleep_for(std::chrono::milliseconds(2));
+-		std::lock_guard<std::recursive_mutex> frame(loading_frame_lock);
+-		if (loading_pump_stop || !loading_shown)
++		const auto frame = LockFramesUnless(loading_pump_stop);
++		if (!frame || !loading_shown)
+ 			break;
+ 		if (!sessionActive || !usingApplicationGraphicsAPI)
+ 			continue;
+@@ -881,11 +890,123 @@ void XrBackend::LoadingPump()
+ 
+ void XrBackend::StopLoadingPump()
+ {
+-	loading_pump_stop = true;
+-	for (int i = 0; i < 500 && loading_pump_alive; i++)
++	loading_pump_stop = window_pump_stop = true;
++	for (int i = 0; i < 500 && (loading_pump_alive || window_pump_alive); i++)
+ 		std::this_thread::sleep_for(std::chrono::milliseconds(2));
+ }
+ 
++void XrBackend::PlaceInFront(XrPosef& pose, float distance)
++{
++	XrVector3f head = { 0.f, 1.6f, 0.f };
++	float yaw = 0.f;
++	XrSpaceLocation at = { XR_TYPE_SPACE_LOCATION };
++	const XrSpaceLocationFlags need = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
++	const XrSpace space = xr_space_from_ref_space_type(GetUnsafeBaseSystem()->currentSpace);
++	if (XR_SUCCEEDED(xrLocateSpace(xr_gbl->viewSpace, space, xr_gbl->nextPredictedFrameTime, &at)) && (at.locationFlags & need) == need) {
++		const XrQuaternionf& q = at.pose.orientation;
++		const float fx = -2.f * (q.x * q.z + q.w * q.y), fz = -(1.f - 2.f * (q.x * q.x + q.y * q.y)); // where -Z points
++		if (fx * fx + fz * fz > 1e-6f)
++			yaw = std::atan2(-fx, -fz);
++		head = at.pose.position;
++	}
++	pose.orientation = { 0.f, std::sin(yaw / 2.f), 0.f, std::cos(yaw / 2.f) };
++	pose.position = { head.x - std::sin(yaw) * distance, head.y, head.z - std::cos(yaw) * distance };
++}
++
++void XrBackend::WindowPump()
++{
++#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
++	using Clock = std::chrono::steady_clock;
++	constexpr auto kSilent = std::chrono::milliseconds(1500); // no frame call of the game's for this long
++	constexpr uint64_t kDrawn = 10; // and this many pictures in its window since: not a load that draws nothing
++	constexpr float kAway = 2.2f, kWide = 2.8f; // metres
++	std::unique_ptr<Compositor>& comp = window_comp; // freed with the session (PrepareForSessionShutdown)
++	XrCompositionLayerQuad quad = { XR_TYPE_COMPOSITION_LAYER_QUAD };
++	uint64_t first = 0, had = 0, frames = 0;
++	bool watching = false, shown = false;
++	while (!window_pump_stop) {
++		std::this_thread::sleep_for(std::chrono::milliseconds(shown ? 2 : 50));
++		bool attach = false;
++		{
++			const auto frame = LockFramesUnless(window_pump_stop);
++			if (!frame)
++				break;
++			if (!sessionActive || !usingApplicationGraphicsAPI || loading_shown || Clock::now() - game_last_call < kSilent) {
++				if (shown)
++					OOVR_LOGF("The game sends frames again: its window goes, after %llu frames", (unsigned long long)frames);
++				if (watching)
++					gv_window::Want(false);
++				watching = shown = false;
++				continue;
++			}
++			attach = !watching;
++		}
++		if (attach) {
++			// Without our lock: it makes a window and a swap chain of its own, once
++			if (!gv_window::Attach((ID3D11Device*)loading_device)) {
++				OOVR_LOG("The game stopped sending frames, and its window can't be seen: no swap chain to look at");
++				break;
++			}
++			first = gv_window::Serial();
++			gv_window::Want(true);
++			watching = true;
++			continue;
++		}
++
++		const auto frame = LockFramesUnless(window_pump_stop);
++		if (!frame)
++			break;
++		gv_window::Picture picture;
++		if (!sessionActive || Clock::now() - game_last_call < kSilent || !gv_window::Take(picture) || (!shown && picture.serial - first < kDrawn))
++			continue;
++		if (!shown) {
++			PlaceInFront(quad.pose, kAway);
++			frames = 0;
++			OOVR_LOGF("The game sends no frames and draws in its window (%ux%u): shown in the headset", picture.width, picture.height);
++		}
++		shown = true;
++		// A frame the game began is dropped (xrBeginFrame discards it), and its Submit ends none
++		renderingFrame = false;
++		XrFrameWaitInfo waitInfo{ XR_TYPE_FRAME_WAIT_INFO };
++		XrFrameState state{ XR_TYPE_FRAME_STATE };
++		{
++			auto lock = xr_session.lock_shared();
++			if (XR_FAILED(xrWaitFrame(xr_session.get(), &waitInfo, &state)))
++				break;
++			xr_gbl->nextPredictedFrameTime = state.predictedDisplayTime;
++			xr_gbl->predictedDisplayPeriod = state.predictedDisplayPeriod;
++			xr_gbl->frameWaitReturned = Clock::now();
++			XrFrameBeginInfo beginInfo{ XR_TYPE_FRAME_BEGIN_INFO };
++			if (XR_FAILED(xrBeginFrame(xr_session.get(), &beginInfo)))
++				break;
++		}
++		if (picture.serial != had || !comp) {
++			const vr::VRTextureBounds_t whole = { 0.f, 0.f, 1.f, 1.f };
++			vr::Texture_t texture = { picture.texture, vr::TextureType_DirectX, vr::ColorSpace_Auto };
++			if (!comp)
++				comp = BaseCompositor::CreateCompositorAPI(&texture);
++			if (comp)
++				comp->Invoke(&texture, &whole, quad.subImage);
++			had = picture.serial;
++		}
++		quad.space = xr_space_from_ref_space_type(GetUnsafeBaseSystem()->currentSpace);
++		quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
++		quad.size = { kWide, kWide * (float)picture.height / (float)picture.width };
++		const auto* layer = (const XrCompositionLayerBaseHeader*)&quad;
++		XrFrameEndInfo info{ XR_TYPE_FRAME_END_INFO };
++		info.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
++		info.displayTime = state.predictedDisplayTime;
++		info.layers = &layer;
++		info.layerCount = quad.subImage.swapchain != XR_NULL_HANDLE ? 1 : 0;
++		OOVR_FAILED_XR_SOFT_ABORT(xrEndFrame(xr_session.get(), &info));
++		loading_last_end = Clock::now();
++		frames++; // no PumpEvents here: it may restart the session, which waits for this thread
++	}
++	gv_window::Want(false);
++#endif
++	window_pump_alive = false;
++}
++
+ bool XrBackend::AddLoadingScreen(std::vector<const XrCompositionLayerBaseHeader*>& layers, const XrCompositionLayerBaseHeader* appLayer)
+ {
+ 	uint64_t serial = 0;
+@@ -1214,6 +1335,16 @@ std::unique_lock<std::recursive_mutex> XrBackend::LockFrames()
+ 	return std::unique_lock(loading_frame_lock);
+ }
+ 
++std::unique_lock<std::recursive_mutex> XrBackend::LockFramesUnless(const std::atomic<bool>& stop)
++{
++	std::unique_lock<std::recursive_mutex> frames(loading_frame_lock, std::defer_lock);
++	while (!stop && !frames.try_lock())
++		std::this_thread::sleep_for(std::chrono::milliseconds(1));
++	if (stop && frames.owns_lock())
++		frames.unlock();
++	return frames;
++}
++
+ void XrBackend::PrepareForSessionShutdown()
+ {
+ 	StopLoadingPump();
+@@ -1222,6 +1353,10 @@ void XrBackend::PrepareForSessionShutdown()
+ 	}
+ 	skybox_compositor.reset();
+ 	overlay_compositors.clear();
++	window_comp.reset();
++	for (HoloQuad& quad : loading_holo_quads)
++		for (std::unique_ptr<Compositor>& c : quad.comp)
++			c.reset(); // made again for the next session's first hologram
+ 	if (infoSet != XR_NULL_HANDLE) {
+ 		OOVR_FAILED_XR_ABORT(xrDestroyActionSet(infoSet));
+ 		infoSet = XR_NULL_HANDLE;
+@@ -1474,6 +1609,13 @@ void XrBackend::CreateGenericTrackers()
+ 
+ void XrBackend::MaybeRestartForInputs()
+ {
++	// A restart takes the frames, and the game's render thread comes here with them held (SubmitFrames fires the button
++	// events, which read the controllers): the frames first, or each waits for what the other has
++	std::unique_lock<std::recursive_mutex> frames;
++	auto* backend = oc_xr_reattach_action_sets ? nullptr : (XrBackend*)BackendManager::Instance().GetBackendInstance();
++	if (backend)
++		frames = backend->LockFrames();
++
+ 	// if we haven't attached any actions to the session (infoSet or game actions), no need to restart
+ 	const std::lock_guard<std::mutex> lock(inputRestartMutex);
+ 	BaseInput* input = GetUnsafeBaseInput();
+diff --git a/DrvOpenXR/XrBackend.h b/DrvOpenXR/XrBackend.h
+index a8b9b08..bd665c6 100644
+--- a/DrvOpenXR/XrBackend.h
++++ b/DrvOpenXR/XrBackend.h
+@@ -56,7 +56,7 @@ public:
+ 	 * both orders in use, one thread held the frames and waited for the session while another did the opposite.
+ 	 */
+ 	[[nodiscard]] std::unique_lock<std::recursive_mutex> LockFrames();
+-	void StopLoadingPump(); // waits up to a second for the loading screen's thread to end; not while holding the frames
++	void StopLoadingPump(); // waits up to a second for the loading screen's and the window's threads to end
+ 
+ 	const void* GetCurrentGraphicsBinding();
+ 
+@@ -122,6 +122,15 @@ private:
+ 	std::atomic<bool> loading_pump_alive{ false }, loading_pump_stop{ false };
+ 	std::chrono::steady_clock::time_point loading_last_end{}; // the last xrEndFrame, the game's or ours
+ 	void LoadingPump();
++	// The game's window on a screen in front of the player while the game draws there and sends the headset nothing, such
++	// as a movie Unreal plays while the game waits (OpenOVR/Misc/gv_window_view.h)
++	std::atomic<bool> window_pump_alive{ false }, window_pump_stop{ false };
++	std::chrono::steady_clock::time_point game_last_call{}; // the game's last frame call, under loading_frame_lock
++	void WindowPump();
++	std::unique_ptr<Compositor> window_comp; // the window's picture, under loading_frame_lock
++	// The frames for one of our own threads, or none when it was told to end: who waits for that may hold them
++	std::unique_lock<std::recursive_mutex> LockFramesUnless(const std::atomic<bool>& stop);
++	void PlaceInFront(XrPosef& pose, float distance); // level, where the player looks now
+ 	void LoadingCaptureDevice(const vr::Texture_t* texture); // the game's D3D11 device, from any of its textures
+ 	std::vector<std::shared_ptr<Compositor>> overlay_compositors;
+ 
+diff --git a/OpenOVR/Misc/gv_window_view.h b/OpenOVR/Misc/gv_window_view.h
+new file mode 100644
+index 0000000..ba51437
+--- /dev/null
++++ b/OpenOVR/Misc/gv_window_view.h
+@@ -0,0 +1,202 @@
++#pragma once
++
++// Ghost VR: what the game draws in its own window while it sends the headset nothing (XrBackend::WindowPump shows it).
++// Gal*Gun 2 (/gvr 593) plays its opening through Unreal's movie player, which blocks the game and draws in the window
++// only: on a PC that's on the monitor, on the PS5 the window is on no screen, and the headset stayed black for 75 s.
++//
++// The window's frames are seen where the game hands them over, IDXGISwapChain::Present: every swap chain of DXVK's has
++// the same function table, found through a small one of our own. Nothing of this is there before a game first stops.
++
++#include <atomic>
++#include <chrono>
++#include <cstdint>
++#include <mutex>
++
++#include <d3d11.h>
++#include <dxgi1_2.h>
++
++namespace gv_window {
++
++struct Picture {
++	ID3D11Texture2D* texture = nullptr; // stays as it is until the next Take
++	uint32_t width = 0, height = 0;
++	uint64_t serial = 0; // goes up with every new picture
++};
++
++namespace detail {
++	using Clock = std::chrono::steady_clock;
++	struct Slot {
++		ID3D11Texture2D* texture = nullptr;
++		D3D11_TEXTURE2D_DESC desc{};
++	};
++	inline Slot slots[3]; // one shown, one newest, one being drawn into
++	inline int newest = -1, reading = -1;
++	inline uint64_t serial = 0;
++	inline std::mutex indexes; // the two indexes and the serial; never held over a D3D call
++	inline std::atomic<bool> wanted{ false }, busy{ false };
++	inline ID3D11Device* device = nullptr; // the game's, kept for the process
++	inline IDXGISwapChain* from = nullptr; // the window shown: the largest that draws (only compared, never used)
++	inline uint64_t from_area = 0;
++	inline Clock::time_point from_last{};
++
++	using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
++	using Present1Fn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain1*, UINT, UINT, const DXGI_PRESENT_PARAMETERS*);
++	inline PresentFn real_present = nullptr;
++	inline Present1Fn real_present1 = nullptr;
++
++	inline void Capture(IDXGISwapChain* chain)
++	{
++		if (busy.exchange(true))
++			return; // another window at the same moment
++		ID3D11Device* owner = nullptr;
++		ID3D11Texture2D* back = nullptr;
++		if (SUCCEEDED(chain->GetDevice(__uuidof(ID3D11Device), (void**)&owner)) && owner == device
++		    && SUCCEEDED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back))) {
++			D3D11_TEXTURE2D_DESC desc;
++			back->GetDesc(&desc);
++			const uint64_t area = (uint64_t)desc.Width * desc.Height;
++			const auto now = Clock::now();
++			if (desc.Width >= 64 && desc.Height >= 64 && (chain == from || area > from_area || now - from_last > std::chrono::seconds(1))) {
++				from = chain;
++				from_area = area;
++				from_last = now;
++				int at = 0;
++				{
++					std::lock_guard<std::mutex> lock(indexes);
++					while (at == newest || at == reading)
++						at++;
++				}
++				Slot& slot = slots[at];
++				if (!slot.texture || slot.desc.Width != desc.Width || slot.desc.Height != desc.Height || slot.desc.Format != desc.Format) {
++					if (slot.texture)
++						slot.texture->Release();
++					slot.texture = nullptr;
++					slot.desc = desc;
++					slot.desc.MipLevels = slot.desc.ArraySize = 1;
++					slot.desc.SampleDesc = { 1, 0 };
++					slot.desc.Usage = D3D11_USAGE_DEFAULT;
++					slot.desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
++					slot.desc.CPUAccessFlags = slot.desc.MiscFlags = 0;
++					if (FAILED(device->CreateTexture2D(&slot.desc, nullptr, &slot.texture)))
++						slot.texture = nullptr;
++				}
++				if (slot.texture) {
++					ID3D11DeviceContext* context = nullptr;
++					device->GetImmediateContext(&context);
++					if (desc.SampleDesc.Count > 1)
++						context->ResolveSubresource(slot.texture, 0, back, 0, desc.Format);
++					else
++						context->CopySubresourceRegion(slot.texture, 0, 0, 0, 0, back, 0, nullptr);
++					context->Release();
++					std::lock_guard<std::mutex> lock(indexes);
++					newest = at;
++					serial++;
++				}
++			}
++		}
++		if (back)
++			back->Release();
++		if (owner)
++			owner->Release();
++		busy = false;
++	}
++
++	inline HRESULT STDMETHODCALLTYPE Present(IDXGISwapChain* chain, UINT interval, UINT flags)
++	{
++		if (wanted && !(flags & DXGI_PRESENT_TEST))
++			Capture(chain);
++		return real_present(chain, interval, flags);
++	}
++
++	inline HRESULT STDMETHODCALLTYPE Present1(IDXGISwapChain1* chain, UINT interval, UINT flags, const DXGI_PRESENT_PARAMETERS* params)
++	{
++		if (wanted && !(flags & DXGI_PRESENT_TEST))
++			Capture(chain);
++		return real_present1(chain, interval, flags, params);
++	}
++
++	inline bool Put(void** entry, void* ours, void** was)
++	{
++		if (*entry == ours)
++			return true;
++		DWORD before = 0, dummy = 0;
++		if (!VirtualProtect(entry, sizeof(void*), PAGE_READWRITE, &before))
++			return false;
++		*was = *entry;
++		InterlockedExchangePointer(entry, ours);
++		VirtualProtect(entry, sizeof(void*), before, &dummy);
++		return true;
++	}
++} // namespace detail
++
++/** Has the windows of the game's device watched from now on; true when they are. Not from a thread that holds a lock the
++ * game may wait for: it makes a window and a swap chain. */
++inline bool Attach(ID3D11Device* device)
++{
++	static bool done = false, good = false;
++	if (done)
++		return good;
++	done = true;
++	IDXGIDevice* dxgi = nullptr;
++	IDXGIAdapter* adapter = nullptr;
++	IDXGIFactory* factory = nullptr;
++	IDXGISwapChain* chain = nullptr;
++	IDXGISwapChain1* chain1 = nullptr;
++	HWND window = CreateWindowExA(0, "STATIC", "", WS_POPUP, 0, 0, 64, 64, nullptr, nullptr, GetModuleHandleA(nullptr), nullptr);
++	if (window && SUCCEEDED(device->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter))
++	    && SUCCEEDED(adapter->GetParent(__uuidof(IDXGIFactory), (void**)&factory))) {
++		DXGI_SWAP_CHAIN_DESC desc{};
++		desc.BufferDesc.Width = desc.BufferDesc.Height = 64;
++		desc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
++		desc.SampleDesc.Count = 1;
++		desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
++		desc.BufferCount = 1;
++		desc.OutputWindow = window;
++		desc.Windowed = TRUE;
++		if (SUCCEEDED(factory->CreateSwapChain(device, &desc, &chain))) {
++			// The table now points into this DLL, so it has to stay loaded
++			HMODULE self;
++			GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCSTR)&detail::Present, &self);
++			device->AddRef();
++			detail::device = device;
++			good = detail::Put(&(*(void***)chain)[8], (void*)&detail::Present, (void**)&detail::real_present);
++			if (good && SUCCEEDED(chain->QueryInterface(__uuidof(IDXGISwapChain1), (void**)&chain1))) {
++				detail::Put(&(*(void***)chain1)[22], (void*)&detail::Present1, (void**)&detail::real_present1);
++				chain1->Release();
++			}
++			chain->Release();
++		}
++	}
++	if (factory)
++		factory->Release();
++	if (adapter)
++		adapter->Release();
++	if (dxgi)
++		dxgi->Release();
++	if (window)
++		DestroyWindow(window);
++	return good;
++}
++
++/** Whether the window's pictures are kept. Off, a window's frame costs nothing. */
++inline void Want(bool on) { detail::wanted = on; }
++
++inline uint64_t Serial()
++{
++	std::lock_guard<std::mutex> lock(detail::indexes);
++	return detail::serial;
++}
++
++/** The window's newest picture; false when there is none yet. */
++inline bool Take(Picture& out)
++{
++	std::lock_guard<std::mutex> lock(detail::indexes);
++	if (detail::newest < 0)
++		return false;
++	detail::reading = detail::newest;
++	const detail::Slot& slot = detail::slots[detail::reading];
++	out = { slot.texture, slot.desc.Width, slot.desc.Height, detail::serial };
++	return true;
++}
++
++} // namespace gv_window

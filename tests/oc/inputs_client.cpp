@@ -50,6 +50,9 @@ static const char kManifest[] = R"({
   { "name": "/actions/main/in/Long", "type": "boolean" },
   { "name": "/actions/main/in/Recenter", "type": "boolean" },
   { "name": "/actions/main/in/Both", "type": "boolean" },
+  { "name": "/actions/main/in/Clicked", "type": "vector1" },
+  { "name": "/actions/main/in/Pulled", "type": "vector1" },
+  { "name": "/actions/main/in/ClickedAndPulled", "type": "vector1" },
   { "name": "/actions/main/out/Buzz", "type": "vibration" }
  ],
  "action_sets": [ { "name": "/actions/main", "usage": "leftright" } ],
@@ -76,7 +79,9 @@ static const char kTouch[] = R"({
   { "mode": "button", "path": "/user/hand/left/input/grip", "parameters": { "long_press_delay": 0.5, "long_press_expiry": 1.2 },
     "inputs": { "long": { "output": "/actions/main/in/Recenter" } } },
   { "mode": "button", "path": "/user/hand/right/input/b", "inputs": { "click": { "output": "/actions/main/in/Both" } } },
-  { "mode": "button", "path": "/user/hand/left/input/x", "inputs": { "long": { "output": "/actions/main/in/Both" } } }
+  { "mode": "button", "path": "/user/hand/left/input/x", "inputs": { "long": { "output": "/actions/main/in/Both" } } },
+  { "mode": "trigger", "path": "/user/hand/left/input/trigger", "inputs": { "click": { "output": "/actions/main/in/clicked" }, "pull": { "output": "/actions/main/in/Pulled" } } },
+  { "mode": "trigger", "path": "/user/hand/left/input/trigger", "inputs": { "click": { "output": "/actions/main/in/ClickedAndPulled" }, "pull": { "output": "/actions/main/in/ClickedAndPulled" } } }
  ] } }
 })";
 
@@ -92,6 +97,7 @@ struct Want {
 	bool last = false;
 	int changes = 0, active = 0;
 	bool one_hand = false, both_hands = false;
+	float number = 0; // an analog action: on while it reads this
 };
 
 static bool write_file(const char* name, const char* text)
@@ -127,7 +133,7 @@ int main()
 		{ "Grab", "a second action held on the same trigger", { { 500, 1500 } } },
 		{ "GrabGrip", "a grip's held", { { 1700, 1900 } } },
 		{ "Bucket", "a button's held", { { 2000, 2800 } } },
-		{ "Use", "a button that sets an analog action to 1", { { 2000, 2800 } } },
+		{ "Use", "a button that sets an analog action to 1", { { 2000, 2800 } }, 0, {}, false, 0, 0, false, false, 1 },
 		{ "ShortLong", "long, after the 0.5 s its binding asks for", { { 2500, 2800 } } },
 		{ "Single", "single is every press", { { 3000, 3100 }, { 3250, 3400 }, { 8000, 8100 } } },
 		{ "Menu", "double, at the second press, and not for one press read twice", { { 3250, 3400 } } },
@@ -136,6 +142,10 @@ int main()
 		{ "Long", "long, after SteamVR's own 1 s", { { 6000, 6700 } } },
 		{ "Recenter", "long with an expiry goes off again", { { 5500, 6200 } } },
 		{ "Both", "a click beside a long press on another button", { { 7000, 7300 } } },
+		// I Expect You To Die 2 (/gvr 578): its trigger and grip are numbers bound to a click, and a trigger 0.8 in did nothing
+		{ "Clicked", "a click bound to a number is 1 from the click on, and nothing before it", { { 8800, 9100 } }, 0, {}, false, 0, 0, false, false, 1 },
+		{ "Pulled", "a pull is the trigger's own value", { { 8800, 9100 } }, 0, {}, false, 0, 0, false, false, 0.8f },
+		{ "ClickedAndPulled", "with both, the trigger's own value", { { 8800, 9100 } }, 0, {}, false, 0, 0, false, false, 0.8f },
 	};
 	vr::VRInputValueHandle_t hands[2] = {};
 	in->GetInputSourceHandle("/user/hand/left", &hands[0]);
@@ -171,7 +181,7 @@ int main()
 	double zero = 0, now = 0;
 	const double start = wall();
 	vr::EVRInputError worst = vr::VRInputError_None;
-	while ((!zero && wall() - start < 20000) || (zero && now < 8600)) {
+	while ((!zero && wall() - start < 20000) || (zero && now < 9800)) {
 		vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount];
 		vr::VRCompositor()->WaitGetPoses(poses, vr::k_unMaxTrackedDeviceCount, nullptr, 0);
 		vr::Texture_t tex = { eye, vr::TextureType_DirectX, vr::ColorSpace_Gamma };
@@ -187,10 +197,10 @@ int main()
 			for (int hand = 0; hand < 3; hand++) {
 				vr::EVRInputError e;
 				const vr::VRInputValueHandle_t from = hand ? hands[hand - 1] : vr::k_ulInvalidInputValueHandle;
-				if (!strcmp(w.name, "Use")) {
+				if (w.number) {
 					vr::InputAnalogActionData_t a{};
 					e = in->GetAnalogActionData(w.handle, &a, sizeof a, from);
-					on = hand ? on : a.x > 0.99f;
+					on = hand ? on : fabsf(a.x - w.number) < 0.01f;
 					w.active += a.bActive;
 				} else {
 					vr::InputDigitalActionData_t a{};
@@ -244,7 +254,7 @@ int main()
 		const std::string line = std::string(w.name) + " on" + (seen.empty() ? " never" : seen) + " ms, should be" + expected
 		    + (w.active ? "" : ", not bound at all");
 		check(ok, w.what, line.c_str());
-		if (ok && strcmp(w.name, "Use") && (!w.one_hand || w.both_hands))
+		if (ok && !w.number && (!w.one_hand || w.both_hands))
 			check(false, "the hand that pressed has it, the other one doesn't", w.name);
 		if (ok && !strcmp(w.name, "Both")) {
 			snprintf(b, sizeof b, "%d of 2", w.changes);

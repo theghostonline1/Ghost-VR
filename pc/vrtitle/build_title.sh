@@ -55,6 +55,16 @@ else
     git -C "$root" apply "$here/patches/0013-message-boxes.patch"
     # Meta's OVRPlugin 1.103 runs a command through cmd.exe, which no PS5 title can start: its runtime ended the game (Paradiddle 625)
     git -C "$root" apply "$here/patches/0014-ovrplugin-cmd.patch"
+    # the driver crashed on its saved shaders: the next start makes them new (Resident Evil 3 648)
+    git -C "$root" apply "$here/patches/0015-shader-cache.patch"
+    # Unreal's own movies decode on the processor: their hardware path needs shared D3D11 textures (EXD 660, The Midnight Walk 576)
+    git -C "$root" apply "$here/patches/0016-unreal-movies.patch"
+    # a patch that is in the folder and not above would be missing from the release without a word
+    for p in "$here"/patches/*.patch; do
+        n=$(basename "$p")
+        [[ $n == 0002-lapy-keep-level.patch ]] || grep -q "^ .*git -C \"\$root\" apply \"\$here/patches/$n\"" "$here/build_title.sh" ||
+            { echo "build_title.sh doesn't apply $n" >&2; exit 2; }
+    done
 fi
 foundation=$pcvr/refs/boilerplate-9c0b994
 export PS5_PAYLOAD_SDK=$pcvr/refs/sdk/ps5-payload-sdk

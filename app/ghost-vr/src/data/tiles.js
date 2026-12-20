@@ -26,6 +26,7 @@ import {handOffset, withHandOffset} from './handangle.js';
 import {refreshTextures, withPlayersTextures} from './textures.js';
 import {upscalingOf} from './upscalerstate.js';
 import {eyesInTurns} from './vrset.js';
+import {devicesIn} from './unityvr.js';
 import {syncEyes} from './eyes.js';
 import {syncGraphics, unrealLinesOf} from './graphics.js';
 import RELEASE from './runtimes.json';
@@ -223,7 +224,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '1.4.2-1';
+const FIX = '1.4.3-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 // The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
 // a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
@@ -417,18 +418,21 @@ export function peFixFor(stage, folder, arch, name) {
   return FileSystem.exists(`${from}/${name}`) ? from : null;
 }
 
-/** Patches a runtime's own kernelbase.dll, whichever kit's it is, so a program can read its own memory through a handle
- * it opened on itself (engine/gv_ownmem.h): the server asks ptrace, which a PS5 program may not use on itself, and
- * GizmoVR 537 stayed black because it couldn't ask for its own name. Answers the ones patched now; one that can't be
- * is left as it was, with a note. */
-export async function ownMemory(folder) {
+/** Patches a runtime's own Windows DLLs in place, whichever kit's they are. kernelbase.dll: a program can read its own
+ * memory through a handle it opened on itself (engine/gv_ownmem.h): the server asks ptrace, which a PS5 program may
+ * not use on itself, and GizmoVR 537 stayed black because it couldn't ask for its own name. ntdll.dll: UEVR's and
+ * REFramework's code scans no longer walk into the PS5's own modules, which ends the game (engine/gv_unixcall.h,
+ * RESIDENT EVIL 7 533). Answers the ones patched now; one that can't be is left as it was, with a note. */
+const DLL_PATCHES = [['ownmem', 'x86_64-windows', 'kernelbase.dll'], ['ownmem', 'i386-windows', 'kernelbase.dll'],
+  ['unixcall', 'x86_64-windows', 'ntdll.dll']];
+export async function patchDlls(folder) {
   const done = [];
-  for (const arch of ['x86_64-windows', 'i386-windows']) {
-    const path = `${folder}/${PE_DIR}/${arch}/kernelbase.dll`;
+  for (const [verb, arch, name] of DLL_PATCHES) {
+    const path = `${folder}/${PE_DIR}/${arch}/${name}`;
     if (!FileSystem.exists(path)) continue;
     try {
-      const {patched, code, reason} = await tool('ownmem', {path});
-      if (patched) done.push([arch, 'kernelbase.dll']);
+      const {patched, code, reason} = await tool(verb, {path});
+      if (patched) done.push([arch, name]);
       else if (code !== 1) note(`runtime: ${path}: ${reason}`);
     } catch (error) {
       note(`runtime: ${path}: ${error?.message || error}`);
@@ -887,8 +891,15 @@ export function unityVrArg(dir, exe, method, args = '') {
   if (source || /(^|\s)-vrmode(\s|$)/i.test(args)) return source;
   const data = `${dir}/${exe.replace(/\.exe$/i, '')}_Data`;
   const boot = textOf(`${data}/boot.config`);
-  if (!boot) return '';
   if (!['Plugins/openvr_api.dll', 'Plugins/x86_64/openvr_api.dll'].some(file => FileSystem.exists(`${data}/${file}`))) return '';
+  // Unity 5 has no boot.config. It stops at "None" in its list, and goes past Meta's device, whose plugin it refuses
+  // here ("Security error. This plugin is invalid!", VR Benchmark Kanojo 34), to the next one. BeacHouSeX (611, 5.5.0f3)
+  // refused that plugin and never came to openvr_api.dll.
+  if (!boot) {
+    const devices = devicesIn(textOf(`${data}/globalgamemanagers`));
+    const none = devices.indexOf('None');
+    return none >= 0 && devices.indexOf('OpenVR') > none ? '-vrmode OpenVR' : '';
+  }
   const on = /^vr-enabled=1\s*$/m.test(boot);
   const first = /^vr-device-list=([^,\r\n]*)/m.exec(boot)?.[1]?.trim().toLowerCase();
   return on && first === 'openvr' ? '' : '-vrmode OpenVR';
@@ -1485,10 +1496,10 @@ async function bringUpToFix() {
         if (FileSystem.exists(`${stage}/pcvr`) && FileSystem.exists(`${folder}/pcvr`)) await tool('copy', {from: `${stage}/pcvr`, to: `${folder}/pcvr`});
         for (const [, from] of modules) await tool('copy', {from, to: `${folder}/${NTDLL}`});
         for (const [arch, , from] of pe) await tool('copy', {from, to: `${folder}/${PE_DIR}/${arch}`});
-        const own = await ownMemory(folder);
+        const own = await patchDlls(folder);
         FileSystem.writeFile(`${folder}/win/${FIX_MARK}`, FIX, {sync: true});
         return [nameOf(folder), ...modules.map(([name]) => name),
-          ...[...pe, ...own].map(([arch, name]) => `${arch === 'i386-windows' ? '32-bit ' : ''}${name}`)].join(' ');
+          ...new Set([...pe, ...own].map(([arch, name]) => `${arch === 'i386-windows' ? '32-bit ' : ''}${name}`))].join(' ');
       });
     }
     if (games.length) {

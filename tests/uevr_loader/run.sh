@@ -51,4 +51,18 @@ nocheck 'a game with VR of its own: no backend' 'LoadLibrary'
 (cd "$out/game" && GVR_OWN_VR=0 "$wine_dir/bin/wine" game.exe 0 >/dev/null 2>&1) || true
 "$wine_dir/bin/wineserver" -w || true
 check 'OpenXR there, no session: UEVR goes in' 'LoadLibrary\(.*UEVRBackend.dll\) -> [0-9A-F]*[1-9A-F][0-9A-F]* \(error 0\)'
+# UEVR's setters ask before they read (State of Decay 2 645, 646), on a copy of Wine whose kernel32 is patched as the
+# PS5's is. GVR_UEVR_SETTERS="<UEVRBackend.dll> <int set rva> <float set rva>" asks the same of UEVR's own code.
+cp -Rc "$wine_dir" "$out/wine" 2>/dev/null || cp -R "$wine_dir" "$out/wine"
+python3 pc/vrtitle/patch_kernel32.py "$out/wine/lib/wine/x86_64-windows/kernel32.dll" >/dev/null
+$cc -O1 -mconsole -o "$out/setters.exe" tests/uevr_loader/setters.c
+"$out/wine/bin/wine" "$out/setters.exe" >"$out/setters.txt" 2>/dev/null || true
+tr -d '\r' <"$out/setters.txt" | grep -v ' failed$' || true
+grep -q '^0 failed' "$out/setters.txt" || { echo "FAIL setters"; fail=1; }
+if [ -n "${GVR_UEVR_SETTERS:-}" ]; then
+    "$out/wine/bin/wine" "$out/setters.exe" $GVR_UEVR_SETTERS >"$out/real.txt" 2>/dev/null || true
+    tr -d '\r' <"$out/real.txt" | grep -v ' failed$' || true
+    grep -q '^0 failed' "$out/real.txt" || { echo "FAIL UEVR's own setters"; fail=1; }
+fi
+"$out/wine/bin/wineserver" -k 2>/dev/null || true
 [ $fail = 0 ] && echo "uevr_loader: watch names who replaced UEVR's window hook; off = no watch" || exit 1

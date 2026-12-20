@@ -1,0 +1,65 @@
+diff --git a/OpenOVR/Reimpl/BaseSystem.cpp b/OpenOVR/Reimpl/BaseSystem.cpp
+index bb68eb7..1319d87 100644
+--- a/OpenOVR/Reimpl/BaseSystem.cpp
++++ b/OpenOVR/Reimpl/BaseSystem.cpp
+@@ -1,5 +1,6 @@
+ #include "logging.h"
+ #include "stdafx.h"
++#include <atomic>
+ #define BASE_IMPL
+ #include "BaseCompositor.h"
+ #include "BaseInput.h"
+@@ -586,7 +587,7 @@ float BaseSystem::SGetIpd()
+ void BaseSystem::CheckControllerEvents(TrackedDeviceIndex_t hand, VRControllerState_t& last)
+ {
+ 	VRControllerState_t state;
+-	GetControllerState(hand, &state, sizeof(state));
++	ReadControllerState(hand, &state, sizeof(state));
+ 
+ 	if (state.ulButtonPressed == last.ulButtonPressed && state.ulButtonTouched == last.ulButtonTouched) {
+ 		// Nothing has changed
+@@ -678,6 +679,32 @@ HiddenAreaMesh_t BaseSystem::GetHiddenAreaMesh(EVREye eEye, EHiddenAreaMeshType
+ }
+ 
+ bool BaseSystem::GetControllerState(vr::TrackedDeviceIndex_t controllerDeviceIndex, vr::VRControllerState_t* controllerState, uint32_t controllerStateSize)
++{
++	const bool valid = ReadControllerState(controllerDeviceIndex, controllerState, controllerStateSize);
++
++	// What the game itself was told, for its first presses: buttons that do nothing are either never asked for, or asked
++	// for and not used (Synth Riders, /gvr 577)
++	if (controllerDeviceIndex < k_unMaxTrackedDeviceCount) {
++		struct Told {
++			std::atomic<uint64_t> pressed{ 0 };
++			std::atomic<uint32_t> reads{ 0 };
++		};
++		static Told told[k_unMaxTrackedDeviceCount];
++		static std::atomic<int> lines{ 0 };
++		Told& mine = told[controllerDeviceIndex];
++		const uint32_t reads = ++mine.reads;
++		const uint64_t was = mine.pressed.exchange(controllerState->ulButtonPressed);
++		if ((reads == 1 || was != controllerState->ulButtonPressed) && lines < 60) {
++			lines++;
++			OOVR_LOGF("The game reads device %u (read %u, %s): buttons 0x%llx, trigger %.2f, stick %.2f %.2f", controllerDeviceIndex, reads,
++			    valid ? "valid" : "not valid", (unsigned long long)controllerState->ulButtonPressed, controllerState->rAxis[1].x,
++			    controllerState->rAxis[0].x, controllerState->rAxis[0].y);
++		}
++	}
++	return valid;
++}
++
++bool BaseSystem::ReadControllerState(vr::TrackedDeviceIndex_t controllerDeviceIndex, vr::VRControllerState_t* controllerState, uint32_t controllerStateSize)
+ {
+ 	if (sizeof(VRControllerState_t) != controllerStateSize)
+ 		OOVR_ABORT("Bad controller state size - was the host compiled with an older version of OpenVR?");
+diff --git a/OpenOVR/Reimpl/BaseSystem.h b/OpenOVR/Reimpl/BaseSystem.h
+index 419ae04..04ec777 100644
+--- a/OpenOVR/Reimpl/BaseSystem.h
++++ b/OpenOVR/Reimpl/BaseSystem.h
+@@ -48,6 +48,7 @@ public:
+ 
+ private:
+ 	void CheckControllerEvents(vr::TrackedDeviceIndex_t hand, vr::VRControllerState_t& last);
++	bool ReadControllerState(vr::TrackedDeviceIndex_t hand, vr::VRControllerState_t* state, uint32_t size); // GetControllerState, for our own reads too
+ 
+ public:
+ 	static const vr::TrackedDeviceIndex_t leftHandIndex = 1;

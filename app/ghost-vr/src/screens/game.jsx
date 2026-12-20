@@ -40,7 +40,7 @@ import {metaState, subscribeMeta} from '../data/meta.js';
 import {sendWorks, sentWorks} from '../data/works.js';
 import {answered} from '../data/confirm.js';
 import {drives, preferredDrive} from '../data/drives.js';
-import {ALWAYS_SENT, INSTALL_PROBLEM, LOG_ABOUT, PROBLEMS, REPORTS_PAGE, collectLogs, deleteReport, ebootInfo, ebootSendingNow, lastRun, sendReport} from '../data/reports.js';
+import {ALWAYS_SENT, INSTALL_PROBLEM, LOG_ABOUT, PROBLEMS, REPORTS_PAGE, collectLogs, deleteReport, ebootInfo, ebootSendingNow, lastRun, sendReport, vrText} from '../data/reports.js';
 import {firmwareOf, payloadMod} from '../data/payloadmods.js';
 import {byOf, hasUpdate, inPlay, modById, modsFor, titleOf} from '../data/community.js';
 import {logReader, playedWith} from '../data/modlogs.js';
@@ -184,7 +184,15 @@ function ReportDialog({game, failed, color, onClose}) {
   const nav = useNav();
   // The mods it's played with; one whose install just failed isn't in place, so it's named by its job.
   const played = useMemo(() => playedWith(game, failed ? modById(failed.detail.mod) : null), [game, failed]);
-  const {logs, missing, install} = useMemo(() => collectLogs(game, failed, played), [game, failed, played]);
+  const {logs: collected, missing, install} = useMemo(() => collectLogs(game, failed, played), [game, failed, played]);
+  const [said, setSaid] = useState({});   // what the game's own code says about SteamVR (read by gv-tool, a moment later)
+  const logs = useMemo(() => collected && {...collected, ...said}, [collected, said]);
+  useEffect(() => {
+    if (install || missing) return undefined;
+    let live = true;
+    vrText(game).then(text => { if (live) setSaid(text); });
+    return () => { live = false; };
+  }, [game, install, missing]);
   const [toMaker, setToMaker] = useState(null);   // whose mod's log it is, while the player is asked about it
   const [problem, setProblem] = useState(install ? INSTALL_PROBLEM : null);
   const [sending, setSending] = useState(false);
@@ -729,11 +737,11 @@ export function GameScreen({params, hide, covered}) {
     const set = settingTick >= 0 ? vrCount(vrValues(vrAt)) : 0;
     row(picture, 'vrset', {icon: 'picture', label: 'Picture settings', value: set ? `${set} set` : 'as it is', set: Boolean(set), opens: true, onPress: () => setVrOpen('picture')});
   }
-  // The size a PC game renders at: Ghost VR's pick, or fixed for a heavy game (data/picture.js).
-  if (tiled && game.t !== 'quest') {
+  // The size a PC or Quest game renders at: Ghost VR's pick, or fixed for a heavy game (data/picture.js).
+  if (tiled) {
     const scale = streamTick >= 0 ? pictureScale(info.tile) : null;
     row(picture, 'picture', {icon: 'eye', label: 'Picture size', value: pictureWords(scale), set: Boolean(scale),
-      onStep: by => change(() => nextPictureSize(info.tile, by), next => (next ? `${pictureSize(next)} per eye from the next start` : 'From the next start'))});
+      onStep: by => change(() => nextPictureSize(info.tile, by), next => (next ? `${pictureSize(next, game.t === 'quest')} per eye from the next start` : 'From the next start'))});
   }
   // Texture filtering: a PC or Quest game's slanted surfaces kept sharp (data/textures.js).
   if (tiled) {

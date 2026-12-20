@@ -21,6 +21,7 @@
 //   shots   titles, out, list, [root]           the titles' screenshots with small JPEGs, as JSON in list (reports)
 //   shot    path, titles, out, [root]           one of them as a JPEG to send, base64 text in out (reports)
 //   modinfo, modput, modout                     PS5 game file mods (gv_mod.h)
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -49,6 +50,7 @@
 #include "dds.h"      // home screen backgrounds as BC7 DDS (pic0.dds / pic1.dds)
 #include "JXRGlue.h"   // jxrlib (third_party/jxrlib, BSD-2-Clause): the PS5's clip thumbnails are JPEG XR
 #include "gv_ownmem.h" // a program may read its own memory through a handle on itself (kernelbase.dll)
+#include "gv_unixcall.h" // code scanners stay out of the PS5's own modules (ntdll.dll)
 #include "gv_unbind.h" // SteamStub (Steam DRM) unwrap for a player's own copy (gv_unbind.h + gv_aes256.h)
 
 #define MAX_KEYS 16
@@ -506,18 +508,17 @@ static int do_api(void) {
   return 0;
 }
 
-// Let Windows programs read their own memory through a handle they opened on themselves (gv_ownmem.h): patches a Wine
-// runtime's kernelbase.dll, whichever build it is. Written beside it and moved into place; one already done is left.
-// ownmem {"path": "<kernelbase.dll>"}  ->  ok {"patched":true|false,"reason":"..."}
-static int do_ownmem(void) {
+// Patches one of a Wine runtime's own DLLs, whichever build it is. Written beside it and moved into place; one already
+// done is left.  <verb> {"path": "<the DLL>"}  ->  ok {"patched":true|false,"code":N,"reason":"..."}
+static int patch_dll(const char *verb, int (*patch)(uint8_t *, size_t), const char *(*why)(int)) {
   const char *path = arg("path");
-  if (!path[0]) return fail("ownmem: path is needed");
+  if (!path[0]) return fail("%s: path is needed", verb);
   const int file = open(path, O_RDONLY);
-  if (file < 0) return fail("ownmem: %s: %s", path, strerror(errno));
+  if (file < 0) return fail("%s: %s: %s", verb, path, strerror(errno));
   struct stat info;
   if (fstat(file, &info) != 0 || info.st_size <= 0 || info.st_size > 64 * 1024 * 1024) {
     close(file);
-    return fail("ownmem: %s isn't a readable DLL", path);
+    return fail("%s: %s isn't a readable DLL", verb, path);
   }
   const size_t size = (size_t)info.st_size;
   uint8_t *image = malloc(size);
@@ -525,27 +526,31 @@ static int do_ownmem(void) {
   ssize_t n = 0;
   while (image && got < size && (n = pread(file, image + got, size - got, (off_t)got)) > 0) got += (size_t)n;
   close(file);
-  if (got != size) { free(image); return fail("ownmem: %s couldn't be read whole", path); }
-  const int code = gv_ownmem(image, size);
+  if (got != size) { free(image); return fail("%s: %s couldn't be read whole", verb, path); }
+  const int code = patch(image, size);
   if (code != GV_OWNMEM_OK) {
     free(image);
-    say("ok {\"patched\":false,\"code\":%d,\"reason\":\"%s\"}", code, gv_ownmem_why(code));
+    say("ok {\"patched\":false,\"code\":%d,\"reason\":\"%s\"}", code, why(code));
     return 0;
   }
   char tmp[PATH_MAX];
-  if (snprintf(tmp, sizeof tmp, "%s.ghostvr-new", path) >= (int)sizeof tmp) { free(image); return fail("ownmem: path too long"); }
+  if (snprintf(tmp, sizeof tmp, "%s.ghostvr-new", path) >= (int)sizeof tmp) { free(image); return fail("%s: path too long", verb); }
   const int out = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, info.st_mode & 0777);
-  if (out < 0) { free(image); return fail("ownmem: writing %s: %s", tmp, strerror(errno)); }
+  if (out < 0) { free(image); return fail("%s: writing %s: %s", verb, tmp, strerror(errno)); }
   size_t wrote = 0;
   while (wrote < size && (n = write(out, image + wrote, size - wrote)) > 0) wrote += (size_t)n;
   const int synced = fsync(out) == 0;
   close(out);
   free(image);
-  if (wrote != size || !synced) { unlink(tmp); return fail("ownmem: %s couldn't be written whole", tmp); }
-  if (rename(tmp, path) != 0) { const int e = errno; unlink(tmp); return fail("ownmem: %s: %s", path, strerror(e)); }
-  say("ok {\"patched\":true,\"code\":0,\"reason\":\"%s\"}", gv_ownmem_why(code));
+  if (wrote != size || !synced) { unlink(tmp); return fail("%s: %s couldn't be written whole", verb, tmp); }
+  if (rename(tmp, path) != 0) { const int e = errno; unlink(tmp); return fail("%s: %s: %s", verb, path, strerror(e)); }
+  say("ok {\"patched\":true,\"code\":0,\"reason\":\"%s\"}", why(code));
   return 0;
 }
+// ownmem: kernelbase.dll lets a program read its own memory through a handle it opened on itself (gv_ownmem.h)
+static int do_ownmem(void) { return patch_dll("ownmem", gv_ownmem, gv_ownmem_why); }
+// unixcall: ntdll.dll doesn't lead code scanners into the PS5's own modules (gv_unixcall.h)
+static int do_unixcall(void) { return patch_dll("unixcall", gv_unixcall, gv_unixcall_why); }
 
 // Unwrap a player's own SteamStub-wrapped copy: a .bind section means Steam's DRM wrapper, which
 // closes the program at once without the Steam client. We reverse the wrapper (Steamless's
@@ -2029,6 +2034,65 @@ static int do_words(void) {
   return 0;
 }
 
+// --- near: the text around some words in a file ---------------------------------------------------------
+/* What a game says about SteamVR or OpenXR is in its own text (Unity's global-metadata.dat holds every sentence of the
+ * code): VR Kanojo's message stayed after everything it was thought to look at said SteamVR (389, 440, 539, 636).
+ * path=<file> words=<a|b> out=<text file> -> ok {"hits":n}; 60 bytes before and 180 after each hit (upper and lower case
+ * the same), hits that overlap in one piece, anything that isn't text as a dot, 24 KB at most. A .dll's UTF-16 text only. */
+static int do_near(void) {
+  const char *path = arg("path"), *to = arg("out");
+  FILE *f = fopen(path, "rb");
+  if (!f) return fail("near: %s: %s", path, strerror(errno));
+  struct stat st;
+  if (fstat(fileno(f), &st) || st.st_size <= 0 || st.st_size > (96 << 20)) { fclose(f); say("ok {\"hits\":0}"); return 0; }
+  size_t size = (size_t)st.st_size;
+  unsigned char *bytes = malloc(size);
+  const size_t got = bytes ? fread(bytes, 1, size, f) : 0;
+  fclose(f);
+  if (got != size) { free(bytes); return fail("near: %s can't be read", path); }
+  // A .NET library (Unity's Mono games) keeps its sentences as UTF-16 and its names as plain text: only the sentences
+  const char *dot = strrchr(path, '.');
+  if (dot && !strcasecmp(dot, ".dll")) {
+    size_t text = 0;
+    for (size_t i = 0; i + 1 < size;) {
+      if (bytes[i] >= 0x20 && bytes[i] < 0x7f && !bytes[i + 1]) { const unsigned char c = bytes[i]; i += 2; bytes[text++] = c; }
+      else { i++; if (text && bytes[text - 1] != '\n') bytes[text++] = '\n'; }
+    }
+    size = text;
+  }
+  char list[256], *word[8];
+  size_t len[8], words = 0, written = 0;
+  snprintf(list, sizeof list, "%s", arg("words"));
+  for (char *rest = NULL, *w = strtok_r(list, "|", &rest); w && words < 8; w = strtok_r(NULL, "|", &rest))
+    if (strlen(w) > 2) { for (char *c = w; *c; c++) *c = (char)tolower((unsigned char)*c); word[words] = w; len[words++] = strlen(w); }
+  FILE *o = fopen(to, "wb");
+  if (!o) { free(bytes); return fail("near: %s: %s", to, strerror(errno)); }
+  unsigned hits = 0;
+  size_t until = 0;   // the piece being written ends here
+  for (size_t at = 0; at < size && written < (24 << 10); at++) {
+    const int c = tolower(bytes[at]);
+    for (size_t w = 0; w < words; w++) {
+      if (c != word[w][0] || at + len[w] > size) continue;
+      size_t n = 1;
+      while (n < len[w] && tolower(bytes[at + n]) == word[w][n]) n++;
+      if (n < len[w]) continue;
+      hits++;
+      const size_t from = at > 60 ? at - 60 : 0, to_ = at + len[w] + 180 < size ? at + len[w] + 180 : size;
+      size_t i = from > until ? from : until;
+      if (hits > 1 && from > until) { fputc('\n', o); written++; }
+      for (; i < to_; i++, written++) fputc(bytes[i] >= 0x20 && bytes[i] != 0x7f ? bytes[i] : '.', o);
+      until = to_;
+      break;
+    }
+  }
+  fputc('\n', o);
+  const int bad = ferror(o) | fclose(o);
+  free(bytes);
+  if (bad) return fail("near: %s can't be written", to);
+  say("ok {\"hits\":%u}", hits);
+  return 0;
+}
+
 // --- shortcuts ----------------------------------------------------------------------------------
 // A Windows shortcut (.lnk, [MS-SHLLINK]) in a game's folder, made on a PC to start the game with arguments (-vr,
 // -force-d3d11): read, never run. Players asked to pick one in Add from a folder (Discord suggestion
@@ -2128,7 +2192,7 @@ int main(void) {
   static const struct { const char *name; int (*run)(void); } verbs[] = {
     {"art", do_art}, {"copy", do_copy}, {"allow", do_allow}, {"remove", do_remove}, {"rmtree", do_rmtree}, {"launch", do_launch},
     {"api", do_api}, {"exports", do_exports}, {"clips", do_clips}, {"shots", do_shots}, {"shot", do_shot}, {"crashes", do_crashes}, {"titles", do_titles},
-    {"apk", do_apk}, {"meta", do_meta}, {"nxm", do_meta}, {"words", do_words}, {"unbind", do_unbind}, {"ownmem", do_ownmem}, {"lnk", do_lnk},
+    {"apk", do_apk}, {"meta", do_meta}, {"nxm", do_meta}, {"words", do_words}, {"near", do_near}, {"unbind", do_unbind}, {"ownmem", do_ownmem}, {"unixcall", do_unixcall}, {"lnk", do_lnk},
     {"modinfo", do_modinfo}, {"modput", do_modput}, {"modout", do_modout},
   };
   for (size_t i = 0; i < sizeof verbs / sizeof verbs[0]; i++)

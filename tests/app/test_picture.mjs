@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
-// Picture size per PC game (app/ghost-vr/src/data/picture.js): the game page's button steps through the
+// Picture size per PC and Quest game (app/ghost-vr/src/data/picture.js): the game page's button steps through the
 // sizes, each written to the tile's entry.ini as PS5XR's render_scale (PW_PS5XR_RENDER_SCALE in [env]),
 // and "auto" takes the line out so PS5XR's size learner decides again.
 import {readFileSync, writeFileSync, mkdtempSync} from 'node:fs';
@@ -19,7 +19,7 @@ writeFileSync(join(temp, 'picture.mjs'), readFileSync(join(source, 'picture.js')
   .replace("import {FileSystem} from '@ps5-react/core';", 'const {FileSystem} = globalThis.__gv;')
   .replace("import {DATA_DIR, note} from './state.js';", "const DATA_DIR = '/data/ghostvr', note = t => globalThis.__gv.notes.push(t);")
   .replace("import {envWith} from './remote.js';", envWith));
-const {nextPictureSize, pictureScale, pictureSize, pictureWords, PICTURE_SIZES} = await import(join(temp, 'picture.mjs'));
+const {nextPictureSize, pictureScale, pictureSize, pictureWords, PICTURE_SIZES, QUEST_SIZES, withPictureScale} = await import(join(temp, 'picture.mjs'));
 
 let failed = 0;
 const expect = (what, ok) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed += 1; };
@@ -37,6 +37,18 @@ expect('85 %: one line in [env]', text.split('\n').filter(l => l.startsWith('PW_
 expect('the other [env] lines stay', text.includes('MESA_VK_WSI_HEADLESS_SWAPCHAIN=true'));
 expect('85 % is 2890x2948 per eye, as PS5XR works it out', pictureSize(0.85) === '2890x2948');
 expect('59 % is the panel, 2000x2040', pictureSize(0.5882) === '2000x2040');
+// a Quest game: Venture's own size (VENTURE_RESOLUTION), a share of the Quest 3's 2064x2208 (Eleven Table Tennis 623)
+const quest = '/data/ghostvr/games/FAKE79013/entry.ini';
+files.set(quest, '[game]\nid = FAKE79013\nmethod = quest\nruntime = kit012\n\n[env]\nPW_VR_AUDIO=tv\n');
+expect('a new Quest tile: auto', pictureScale('FAKE79013') === null);
+const steps = [];
+for (let i = 0; i < QUEST_SIZES.length; i++) steps.push([nextPictureSize('FAKE79013'), /^VENTURE_RESOLUTION=(.*)$/m.exec(files.get(quest))?.[1] || '', pictureScale('FAKE79013')]);
+expect('Quest: 125, 85, 72, 60, 50 %, then auto, each read back', steps.map(s => s[0]).join() === '1.25,0.85,0.72,0.6,0.5,' && steps.every(s => s[0] === s[2]));
+expect('Quest: sizes of 8 pixels, of the Quest 3\'s eye', steps.map(s => s[1]).join() === '2584x2760,1752x1880,1488x1592,1240x1328,1032x1104,');
+expect('Quest: PS5XR\'s own size is never set', !files.get(quest).includes('RENDER_SCALE') && files.get(quest).includes('PW_VR_AUDIO=tv'));
+expect('Quest: one step back from auto is the smallest', nextPictureSize('FAKE79013', -1) === 0.5 && files.get(quest).split('VENTURE_RESOLUTION=').length === 2);
+expect('Quest: a tile made again keeps it', withPictureScale('[game]\nmethod = quest\n\n[env]\nA=1\n', pictureScale('FAKE79013')).includes('VENTURE_RESOLUTION=1032x1104'));
+expect('a PC tile is as before', !text.includes('VENTURE_'));
 let threw = false;
 try { nextPictureSize('FAKE79099'); } catch { threw = true; }
 expect('no tile yet: says so', threw);

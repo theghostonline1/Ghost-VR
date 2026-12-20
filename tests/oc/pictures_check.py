@@ -26,6 +26,10 @@ def check(ok, what, detail):
     bad += not ok
 
 
+def n_ok(told, first, last):
+    return last >= first and first < len(told)
+
+
 quads = []  # one entry a swapchain, in the order they were first shown
 for chain, seen in re.findall(r"quad \d+ of \d+, swapchain (\S+): quarters(.*?) \(", stub):
     if chain not in [c for c, _ in quads]:
@@ -46,4 +50,24 @@ elif mode == "eyes":
         seen = re.findall(r"view %s .*centre pixel rgba (\w\w) (\w\w) (\w\w)" % view, stub)
         got = "".join(seen[-1]) if seen else "nothing"
         check(same(got, want), "eye %s" % view, got)
+elif mode in ("window", "still"):
+    told = [(int(ms), what) for ms, what in re.findall(r"at (\d+) ms: (\w+)", stub)]
+    kinds = [what for _, what in told]
+    first = kinds.index("window") if "window" in kinds else len(kinds)
+    last = len(kinds) - 1 - kinds[::-1].index("window") if "window" in kinds else -1
+    if mode == "still":
+        check("window" not in kinds, "nothing is shown for a window that draws nothing", "%d frames" % kinds.count("window"))
+    else:
+        n, ms = last - first + 1, told[last][0] - told[first][0] if n_ok(told, first, last) else 0
+        check(n >= 100, "the window is in the headset while the game is silent", "%d frames in %d ms" % (max(n, 0), ms))
+        check(n > 0 and first and told[first][0] - told[first - 1][0] < 2500, "it comes within 2.5 s",
+              "%d ms after the game's last frame" % (told[first][0] - told[first - 1][0] if n > 0 and first else -1))
+        check(set(kinds[first:last + 1]) == {"window"} if n > 0 else False, "no frame of the game's in between", "")
+        check(n > 0 and len(kinds) - 1 - last >= 115, "the game's own frames come back", "%d" % (len(kinds) - 1 - last))
+        seen = [q.split()[0] for q in re.findall(r"window: quarters(.*?) \(", stub)]
+        order = [c for i, c in enumerate(seen) if i == 0 or c != seen[i - 1]]
+        check(order[-4:] == ["00ff00", "0000ff", "ffff00", "ff00ff"][-len(order[-4:]):] and len(order) >= 4, "the movie's colours, in order", " ".join(order) or "none")
+        place = re.findall(r"window ([\d.]+) x ([\d.]+) m at (\S+) (\S+) (\S+), flags (\d+)", stub)
+        ok = bool(place) and len(set(place)) == 1 and abs(float(place[0][0]) / float(place[0][1]) - 640 / 360) < .02 and place[0][5] == "0"
+        check(ok, "one place, the window's own shape, not see-through", " ".join(place[0]) if place else "none")
 sys.exit(1 if bad else 0)

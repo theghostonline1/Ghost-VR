@@ -4,6 +4,8 @@
 //   eyes      eye pictures in 16-bit float, with several samples, that no shader may read
 //   model     617: LoadIntoTextureD3D11_Async with the null pointer Unity gives for a texture not made yet
 //   none      Cooking Simulator VR 582: textures with no picture behind them, for overlays and eyes, and an eye sent twice
+//   window    Gal*Gun 2 593: no VR frames for five seconds while the game's window shows a movie, then VR again
+//   still     the same silence with a window that draws nothing: the headset is left alone
 //   copies    618: two copies of openvr_api.dll, VR started in one and asked for in the other
 // Prints CHECK lines and CLIENT PASS / CLIENT FAIL (n). The overlays' pixels are read by the stub runtime (GVR_STUB_QUADS).
 #include <windows.h>
@@ -344,6 +346,62 @@ static int state()
 	return 0;
 }
 
+// A movie played the way Unreal's blocking movie player does: VR frames stop and the window goes on by itself. Each second
+// has its own colour. Afterwards VR frames come again.
+static int window(bool draws)
+{
+	HWND hwnd = CreateWindowExA(0, "STATIC", "game", WS_POPUP, 0, 0, 640, 360, nullptr, nullptr, GetModuleHandleA(nullptr), nullptr);
+	IDXGIDevice* dxgi = nullptr;
+	IDXGIAdapter* adapter = nullptr;
+	IDXGIFactory* factory = nullptr;
+	IDXGISwapChain* chain = nullptr;
+	DXGI_SWAP_CHAIN_DESC desc{};
+	desc.BufferDesc.Width = 640, desc.BufferDesc.Height = 360;
+	desc.BufferDesc.Format = DXGI_FORMAT_R10G10B10A2_UNORM; // Unreal's own choice
+	desc.SampleDesc.Count = 1;
+	desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+	desc.BufferCount = 1;
+	desc.OutputWindow = hwnd;
+	desc.Windowed = TRUE;
+	dev->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgi);
+	dxgi->GetAdapter(&adapter);
+	adapter->GetParent(__uuidof(IDXGIFactory), (void**)&factory);
+	const HRESULT made = factory->CreateSwapChain(dev, &desc, &chain);
+	check(SUCCEEDED(made), "the game's window has a swap chain");
+	if (FAILED(made))
+		return 1;
+	ID3D11Texture2D* back = nullptr;
+	ID3D11RenderTargetView* view = nullptr;
+	chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back);
+	dev->CreateRenderTargetView(back, nullptr, &view);
+	const auto present = [&](const float colour[4]) {
+		ctx->ClearRenderTargetView(view, colour);
+		return chain->Present(0, 0);
+	};
+	static const float black[4] = { 0, 0, 0, 1 };
+	for (int f = 0; f < 60; f++)
+		frames(1, kEyes), present(black); // the game's monitor picture while VR runs: never shown in the headset
+	printf("SILENT\n");
+	static const float seconds[5][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 }, { 1, 1, 0, 0 }, { 1, 0, 1, 0 } }; // see-through, as a window's alpha may be
+	const ULONGLONG start = GetTickCount64();
+	int shown = 0;
+	HRESULT last = S_OK;
+	for (ULONGLONG at; (at = GetTickCount64() - start) < 5000; Sleep(16))
+		if (draws)
+			last = present(seconds[at / 1000]), shown++;
+	printf("WINDOW %d frames\n", shown);
+	check(SUCCEEDED(last), "the window draws on");
+	const ULONGLONG again = GetTickCount64();
+	frames(60, kEyes);
+	printf("AGAIN 60 frames in %llu ms\n", (unsigned long long)(GetTickCount64() - again));
+	for (int f = 0; f < 60; f++)
+		frames(1, kEyes), present(black);
+	check(true, "VR frames go on after the movie");
+	view->Release(), back->Release(), chain->Release(), factory->Release(), adapter->Release(), dxgi->Release();
+	DestroyWindow(hwnd);
+	return 0;
+}
+
 int main(int argc, char** argv)
 {
 	setvbuf(stdout, nullptr, _IONBF, 0);
@@ -381,6 +439,8 @@ int main(int argc, char** argv)
 		copies();
 	else if (mode == "state")
 		state();
+	else if (mode == "window" || mode == "still")
+		window(mode == "window");
 	else {
 		// half of full in linear light: 188 of 255 as the headset's picture stores it
 		static const float half[2][4] = { { .5f, 0, 0, 1 }, { 0, .5f, 0, 1 } };

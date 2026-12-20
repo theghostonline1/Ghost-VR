@@ -13,6 +13,7 @@
 #include "engine_scan.h"
 #include "engine_rate.h"
 #include "unity_learn.h"
+#include "unity_calls.h"
 #define EBOOT_TEXT
 #include "eboot_map.h"
 
@@ -127,6 +128,10 @@ int main(int argc, char **argv) {
       g_seen++;
       EXPECT(!strcmp(text_in("engine.txt"), k[i].engine) && gx_engine(&g_engine.in) == k[i].gx && !g_engine.ue4_pct && !g_set.trial,
              "%s: %.*s for the app, nothing on trial", k[i].what, (int)strlen(k[i].engine) - 1, k[i].engine);
+      int tracker = 0; /* core/unity_calls.h on a real game: Unity's VR functions by name, none in another engine */
+      for (int c = 0; c < g_uc_n; c++)
+        tracker |= !strcmp(g_uc[c].name, "Tracker.RegisterTrackedDevice");
+      EXPECT(k[i].gx == GX_UNITY ? g_uc_n > 50 && g_uc_n < UC_MAX && tracker : !g_uc_n, "%s: %d of Unity's VR functions by name", k[i].what, g_uc_n);
     }
   /* before anything is patched: where one of Beat Saber's calls is */
   char path[512];

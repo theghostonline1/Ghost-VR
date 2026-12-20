@@ -339,6 +339,60 @@ static void watch(DWORD seconds)
     log_line("watch ends after %lu s", (unsigned long)seconds);
 }
 
+/* ---- a guard for UEVR's setting of console variables ------------------------------ */
+/* UEVR's TConsoleVariableData<T>::set reads what the variable's data starts with, with nothing but a catch-all around
+ * it. Where UEVR took another field for that data, the "address" is some number: on Windows the read faults, the
+ * catch-all takes it and the setting is skipped. Here Wine's own modules sit from 0x80000000 up, and their code can be
+ * run but not read; the PS5 ends the game for trying (State of Decay 2 645 and 646: t.MaxFPS "at" 0x8000025d). So the
+ * address is asked about first, and one that can't be read raises what Windows would have. The bytes are the same in
+ * the int and the float setter:
+ *   mov $8,%edx; mov (%rdi),%rcx; call *IsBadReadPtr(%rip); cmp $1,%eax */
+static const BYTE setter[] = {0xba, 8, 0, 0, 0, 0x48, 0x8b, 0x0f, 0xff, 0x15, 0, 0, 0, 0, 0x83, 0xf8, 0x01};
+enum { SETTER_PATCHED = 14 };   /* up to the cmp */
+
+static BOOL __attribute__((used)) WINAPI data_is_bad(const void *const *data)
+{
+    if (IsBadReadPtr(data, sizeof *data)) {
+        const ULONG_PTR what[2] = {0, (ULONG_PTR)data};   /* a read, of this address */
+        RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 2, what);
+    }
+    return IsBadReadPtr(*data, sizeof *data);
+}
+
+/* Called in place of those bytes: the data's address is in rdi, which the setter keeps. */
+static void __attribute__((naked)) ask_first(void)
+{
+    __asm__ volatile("movq %rdi, %rcx\n\tjmp data_is_bad");
+}
+
+int guard_setters(HMODULE backend)
+{
+    const BYTE *base = (const BYTE *)backend;
+    const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(base + ((const IMAGE_DOS_HEADER *)base)->e_lfanew);
+    const IMAGE_SECTION_HEADER *s = IMAGE_FIRST_SECTION(nt);
+    int done = 0;
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; i++, s++) {
+        if (!(s->Characteristics & IMAGE_SCN_MEM_EXECUTE) || s->Misc.VirtualSize < sizeof setter)
+            continue;
+        BYTE *code = (BYTE *)base + s->VirtualAddress, *last = code + s->Misc.VirtualSize - sizeof setter;
+        for (BYTE *p = code; p <= last; p++) {
+            if (p[0] != setter[0] || memcmp(p, setter, 10) || memcmp(p + SETTER_PATCHED, setter + SETTER_PATCHED, 3))
+                continue;
+            BYTE call[SETTER_PATCHED] = {0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xd0, 0x66, 0x90};   /* mov $,%rax; call *%rax */
+            void (*const to)(void) = ask_first;
+            DWORD old;
+            memcpy(call + 2, &to, sizeof to);
+            if (!VirtualProtect(p, sizeof call, PAGE_EXECUTE_READWRITE, &old))
+                continue;
+            memcpy(p, call, sizeof call);
+            VirtualProtect(p, sizeof call, old, &old);
+            FlushInstructionCache(GetCurrentProcess(), p, sizeof call);
+            done++;
+        }
+    }
+    return done;
+}
+
 /* ---- loading the backend ----------------------------------------------------- */
 /* A game added for UEVR can have VR of its own (EXD 579, 607, 660: an OpenXR session at 60 fps with its own hand controls
  * until UEVR went in; then both stood still). Our OpenXR DLL (pc/wineopenxr) says whether a session is there. */
@@ -385,6 +439,8 @@ static DWORD WINAPI loader_thread(void *arg)
     }
     HMODULE h = LoadLibraryW(path);
     log_line("LoadLibrary(%ls) -> %p (error %lu)", path, (void *)h, h ? 0ul : (unsigned long)GetLastError());
+    if (h)
+        log_line("%d places where UEVR sets a console variable ask before they read", guard_setters(h));
     if (h && watch_s)
         watch(watch_s);
     return 0;

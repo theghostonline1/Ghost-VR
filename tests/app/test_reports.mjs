@@ -26,7 +26,7 @@ const stubs = join(temp, 'stubs');
 mkdirSync(stubs);
 writeFileSync(join(stubs, 'core.mjs'), 'export const FileSystem = globalThis.__gvFs, Http = {}, DeviceInfo = {get: () => ({firmware: "13.60", model: "CFI-1216A"})};');
 writeFileSync(join(stubs, 'console.mjs'), 'export const ON_CONSOLE = false, installInfo = game => globalThis.__gvInstalled[game.k] || null;');
-writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = async () => ({});');
+writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = async (verb, args) => globalThis.__gvTool ? globalThis.__gvTool(verb, args) : {};');
 writeFileSync(join(stubs, 'state.mjs'), "export const note = text => (globalThis.__gvNotes ||= []).push(text), rotateAppLog = () => {}; export const DATA_DIR = '/data/ghostvr';");
 writeFileSync(join(stubs, 'works.mjs'), "export const consoleId = () => '0'.repeat(32);");
 const url = name => pathToFileURL(join(stubs, name)).href;
@@ -37,9 +37,11 @@ const code = readFileSync(join(source, 'reports.js'), 'utf8')
   .replace("'./console.js'", `'${url('console.mjs')}'`)
   .replace("'./works.js'", `'${url('works.mjs')}'`)
   .replace("'./engine.js'", `'${url('engine.mjs')}'`)
-  .replace("'./state.js'", `'${url('state.mjs')}'`);
+  .replace("'./state.js'", `'${url('state.mjs')}'`)
+  .replace("'./unityvr.js'", `'${url('unityvr.mjs')}'`);
+writeFileSync(join(stubs, 'unityvr.mjs'), readFileSync(join(source, 'unityvr.js'), 'utf8'));
 writeFileSync(join(stubs, 'reports.mjs'), code.replace("import {tgovrLine} from './tgovr.js';", "const tgovrLine = () => 'tgovr: build dfd53f3d, this app\\'s dfd53f3d';"));
-const {collectLogs, withoutMetaAccount, ebootInfo, explainRun, reportBody, BODY_MAX, lastRunEnd, steamVrBindings, LOG_ABOUT} = await import(url('reports.mjs'));
+const {collectLogs, withoutMetaAccount, ebootInfo, explainRun, explainQuestRun, lastRun, reportBody, BODY_MAX, lastRunEnd, steamVrBindings, LOG_ABOUT, vrText} = await import(url('reports.mjs'));
 
 const line = (seq, t, text) => `REC seq=${seq} t=${t} ${text}`;
 // session-3: The Lab's run at t=200 over the start of an older ELDEN RING run at t=100.
@@ -165,6 +167,25 @@ put('data/homebrew/Synth Riders/SynthRiders_Data/resources.assets', 'big');
 const synthData = collectLogs({k: 'steam:885000', t: 'openvr'}).logs?.['unity.txt'] || '';
 expect('PC: unity.txt names the data files and the Unity version globalgamemanagers was built with',
   synthData.includes('data: globalgamemanagers') && synthData.includes('(Unity 2021.3.16f1)') && /data: resources\.assets 3$/m.test(synthData));
+expect('PC: no list of VR devices in it: said so', synthData.includes('VR devices: no list found'));
+// BeacHouSeX 611 (Unity 5.5, no boot.config): which VR devices it tries, and in which order
+put('data/homebrew/Synth Riders/SynthRiders_Data/globalgamemanagers', `\u0000\u0000\u0000\u0011 5.5.0f3\u0000\u0000\u0003\u0000\u0000\u0000\u0006\u0000\u0000\u0000Oculus\u0000\u0000\u0004\u0000\u0000\u0000None\u0006\u0000\u0000\u0000OpenVR\u0000\u0000\u0001`);
+const oldUnity = collectLogs({k: 'steam:885000', t: 'openvr'}).logs?.['unity.txt'] || '';
+expect('PC: Unity 5: its version and the VR devices it tries', oldUnity.includes('(Unity 5.5.0f3)') && oldUnity.includes('VR devices: Oculus, None, OpenVR'));
+put('data/homebrew/Synth Riders/SynthRiders_Data/globalgamemanagers', `\u0000\u0000\u0000\u0016\u0000\u0000\u0000\u0000 2021.3.16f1\u0000 rest`);
+// VR Kanojo 636: what the game's own code says about SteamVR goes with the report, read by gv-tool
+put('data/ghostvr/games/FAKE79006/entry.ini', '[entry]\nmethod = openxr\ndir = /data/homebrew/Kanojo\nexe = VRK.exe\n');
+globalThis.__gvInstalled['steam:6'] = {tile: 'FAKE79006'};
+put('data/homebrew/Kanojo/VRK_Data/il2cpp_data/Metadata/global-metadata.dat', 'x');
+let nearArgs = null;
+globalThis.__gvTool = (verb, args) => { nearArgs = {verb, ...args}; put('data/ghostvr/vr-text.txt', 'OpenXR runtime must be set to SteamVR'); return {hits: 2}; };
+const kanojo = await vrText({k: 'steam:6', t: 'openxr'});
+expect('PC: vr-text.txt has what the game says about SteamVR', kanojo['vr-text.txt'] === 'global-metadata.dat: 2 places\nOpenXR runtime must be set to SteamVR'
+  && nearArgs.verb === 'near' && nearArgs.path === '/data/homebrew/Kanojo/VRK_Data/il2cpp_data/Metadata/global-metadata.dat');
+globalThis.__gvTool = () => { throw new Error('gone'); };
+expect('PC: the report goes without it when it can\'t be read', Object.keys(await vrText({k: 'steam:6', t: 'openxr'})).length === 0);
+expect('not for a PS4 game', Object.keys(await vrText({k: 'steam:6', t: 'psvr'})).length === 0);
+globalThis.__gvTool = null;
 // VR Kanojo 389 sent no Player.log: app.info named a folder with none. The scan finds this game's log anyway.
 put('data/homebrew/Synth Riders/SynthRiders_Data/app.info', 'Kluge Interactive\nSynth Riders VR');
 const synthMoved = collectLogs({k: 'steam:885000', t: 'openvr'}).logs?.['Player.log'] || '';
@@ -345,7 +366,42 @@ expect('a program in Steam\'s DRM wrapper that closes by itself says so', /^It c
     'REC seq=4 t=880.0 PW_WINE64 vr shutdown why=wine-exit loaded=1'].join('\n'));
   expect('a stub that ended the game is the reason, not a missing part before it (Fallout 4 VR 587)', /doesn’t have yet \(msvcr110\.dll\.\?_NewCollection/.test(stubbed?.text || ''));
 }
+expect('a driver crash on saved shaders is named (Resident Evil 3 648)', /crashed on its saved shaders/.test(explainRun(['REC seq=1 t=28630.3 PW_WINE64 start',
+  'REC seq=601 t=28635.0 WINE 0058:err:vulkan:vkCreateComputePipelines Exception 0xc0000005 in Unix call.', 'REC seq=604 t=28635.0 PW_WINE64 tile exit reason=wine-exit'].join('\n'))?.text || ''));
 expect('a run still going says nothing', explainRun('REC seq=1 t=5.0 PW_WINE64 alive tick=60') === null);
+
+// Why a Quest game went back to Home, from Venture's log (lines as The Thrill of the Fight 2 673 wrote them).
+{
+  const start = at => `  ${at.toFixed(3)}    36 I [launch] Process started at 2026-12-20T03:55:50Z`;
+  const ask = (at, end) => `  ${at.toFixed(3)}    76 W [ovrplatform] ovr_Entitlement_GetIsViewerEntitled request=2 type=0x186b58b1${end}`;
+  const frames = (at, n) => `  ${at.toFixed(3)}   432 I [xr] Frames submitted=${n} xrEndFrame_errors=0 submission_fps=0.00`;
+  const exit = at => `  ${at.toFixed(3)}   204 I [thread] guest requested process exit 0`;
+  const says = (...lines) => explainQuestRun(lines.join('\n'))?.text || '';
+  const refused = [start(222.6), ask(245.7, ''), `  246.336    76 I [ovrplatform] Entitlement from the app's store listing: not owned`, ask(246.3, ' error=-20002'),
+    frames(246.9, 1), '       248.640   252 E [Unity] ServicesInitializationException: Singleton is not initialized.', '  at TOTF2.Platform.Provider.OnDestroy () [0x00000]', exit(249.6)];
+  expect('Quest: closed on Meta\'s "not owned" says so (The Thrill of the Fight 2 673)', /^Meta says the signed-in account doesn’t own it/.test(says(...refused)));
+  expect('Quest: a game that plays on after "not owned" has nothing to say', says(...refused.slice(0, -1), frames(320, 5000), exit(400)) === '');
+  expect('Quest: a later check that passed counts', says(start(1), ask(2, ' error=-20002'), ask(3, ' completed'), exit(9)) === '');
+  expect('Quest: only the newest run counts', says(...refused, start(300), frames(310, 900), exit(320)) === '');
+  expect('Quest: nobody signed in', /^It needs your Meta account/.test(says(start(1), ask(5, ' error=-20001'), exit(6))));
+  expect('Quest: proof of a real headset', /proof that it runs on a real Quest/.test(says(start(1),
+    '  5.000    76 W [ovrplatform] ovr_DeviceApplicationIntegrity_GetIntegrityToken request=7 type=0x1 error=-1', exit(8))));
+  expect('Quest: the game\'s own message', says(start(1), '  5.000    36 W [dialog] Shown without presentation: Warning: Your device does not match the hardware requirements', exit(8))
+    === 'It closed after this message: Warning: Your device does not match the hardware requirements');
+  const patch = at => `  ${at}    280 W [vfs] Missing expansion file: the game looked for patch.7.com.example.iron.obb, which this install does not have`;
+  expect('Quest: an optional patch file nobody misses says nothing', says(start(1), patch('2.000'), frames(9, 3), exit(9)) === '');
+  expect('Quest: a missing big file', says(start(1), patch('2.000'), `  3.000   280 E [Unity] Unable to load GUID for '/obb/patch.7.com.example.iron.obb'`, exit(9)) === 'It needs patch.7.com.example.iron.obb next to its APK');
+  // and on the game's page: the tile's own log, once the run has ended
+  globalThis.__gvInstalled['quest:3'] = {tile: 'FAKE79011', method: 'quest'};
+  put('data/ghostvr/games/FAKE79011/entry.ini', '[game]\nprofile = fake79011\ndir = /data/ghostvr/runtime/venture-0251\nexe = venture-runtime.exe\nmethod = quest\n' +
+    'args = --runtime-worker --game "Z:\\data\\Fight 2\\com.example.two" --log "Z:\\data\\Fight 2\\com.example.two\\venture.log"\n');
+  put('data/Fight 2/com.example.two/venture.log', refused.join('\r\n'));
+  const entry = 'PW_WINE64 tile entry: /data/ghostvr/games/FAKE79011/entry.ini profile=fake79011 dir=/data/ghostvr/runtime/venture-0251 exe=venture-runtime.exe launcher=';
+  put('data/prospero-win/logs/session-6.log', line(5, 90, entry));
+  expect('Quest: a game that still runs says nothing on its page', lastRun({k: 'quest:3', t: 'quest'}) === null);
+  put('data/prospero-win/logs/session-6.log', `${line(5, 90, entry)}\n${line(6, 119, 'PW_WINE64 tile exit reason=wine-exit')}`);
+  expect('Quest: its page says why it closed', /doesn’t own it/.test(lastRun({k: 'quest:3', t: 'quest'})?.text || ''));
+}
 
 // Discord 11-07 ("Maxbytes", Iron Man): PS5 React refuses a request body over 1 MiB.
 const longRun = Array.from({length: 30000}, (_, i) => `12:00:${String(i % 60).padStart(2, '0')}.000 vr: frame ${i} "quoted" \\ é`).join('\n');

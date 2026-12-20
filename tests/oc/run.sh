@@ -295,7 +295,8 @@ if [ -z "${OC_TEST_ONLY:-}" ]; then
     OC_PICTURES_OUT="$out/pictures" "$here/run_pictures.sh" "$dll" "$dll32" || fail=1
 fi
 # What a SteamVR binding asks of a button besides a click (cyubeVR 650, 658)
-if [ -z "${OC_TEST_ONLY:-}" ] || [ "$OC_TEST_ONLY" = inputs ]; then
+# (timed: nothing else may run beside it. OC_TEST_SKIP=inputs leaves it for a run of its own, OC_TEST_ONLY=inputs)
+if { [ -z "${OC_TEST_ONLY:-}" ] && [ "${OC_TEST_SKIP:-}" != inputs ]; } || [ "${OC_TEST_ONLY:-}" = inputs ]; then
     OC_INPUTS_OUT="$out/inputs" "$here/run_inputs.sh" "$dll" || fail=1
 fi
 [ $fail = 0 ] && echo "OC TEST PASS (OpenVR 2.15.6, 2.5.1, 1.0.10, 0.9.11, Unity legacy input, 32-bit)" || echo "OC TEST FAIL (files in $out)"

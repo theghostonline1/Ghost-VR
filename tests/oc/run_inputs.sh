@@ -28,7 +28,7 @@ printf '{ "file_format_version": "1.0.0", "runtime": { "name": "Ghost VR stub", 
 "$wine/wine" reg add 'HKLM\Software\Khronos\OpenXR\1' /v ActiveRuntime /d "$(win "$out/runtime.json")" /f > /dev/null 2>&1
 r=/user/hand/right/input l=/user/hand/left/input
 export GVR_STUB_PROFILE=1 GVR_STUB_REATTACH=1 GVR_STUB_LOG=$(win "$out/stub.log")
-export GVR_STUB_PRESS="$r/trigger/value@500-1500,$r/squeeze/value@1700-1900,$r/a/click@2000-2800,$l/y/click@3000-3100,$l/y/click@3250-3400,$l/thumbstick/click@4000-4100,$l/thumbstick/click@4400-4500,$l/squeeze/value@5000-6700,$r/b/click@7000-7300,$l/y/click@8000-8100"
+export GVR_STUB_PRESS="$r/trigger/value@500-1500,$r/squeeze/value@1700-1900,$r/a/click@2000-2800,$l/y/click@3000-3100,$l/y/click@3250-3400,$l/thumbstick/click@4000-4100,$l/thumbstick/click@4400-4500,$l/squeeze/value@5000-6700,$r/b/click@7000-7300,$l/y/click@8000-8100,$l/trigger/value=0.8@8800-9100,$l/trigger/value=0.6@9300-9600"
 rc=0
 (cd "$out" && WINEDLLOVERRIDES="d3d11,d3d10core=n,b" timeout 120 "$wine/wine" cmd /c "set LOCALAPPDATA=$(win "$out")&& inputs.exe" \
     > client.txt 2> wine.txt) || rc=$?

@@ -11,6 +11,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 kit=app/ghost-vr/data/kit
 mkdir -p "$kit"
+# everything that is packed has to be built before the old kit goes (1.4.3: pc/nullmedia/out was missing in a worktree,
+# and the kit was already emptied; its files came back out of the last release's app)
+for need in pc/out/shell/eboot.bin pc/opencomposite/out/openvr_api.dll pc/opencomposite/out/openvr_api32.dll \
+  pc/uevr_loader/out/version.dll quest/jitmap/ghostvr_jitmap.dll pc/nullmedia/out/MFReadWrite.dll pc/winefix/out/wininet.dll \
+  pc/wineopenxr/out-unix/wineopenxr.prx pc/wineopenxr/out-pe/wineopenxr.dll pc/wineopenxr/out-pe32/wineopenxr.dll \
+  remote/build/ps5/gv-capture.elf engine/out/gv-tool.elf "${GVR_PE_FIX:-pc/wine-kit/out/pe}/x86_64-windows/winedmo.dll"; do
+  [[ -e $need ]] || { echo "build_kit.sh: $need isn't there, nothing was changed" >&2; exit 1; }
+done
 rm -f "${kit:?}"/*.zip
 ( cd pc/out/shell && zip -qr9X "$OLDPWD/$kit/shell.zip" . -x '.*' )
 zip -qj9X "$kit/opencomposite.zip" pc/opencomposite/out/openvr_api.dll

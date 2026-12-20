@@ -22,6 +22,7 @@ import {ON_CONSOLE, installInfo} from './console.js';
 import {tool} from './engine.js';
 import {DATA_DIR, note, rotateAppLog} from './state.js';
 import {tgovrLine} from './tgovr.js';
+import {devicesIn} from './unityvr.js';
 
 // The desktop preview can send to a local server with a file holding its address (as data/showcase.js).
 const SERVER = ON_CONSOLE ? 'https://theghostonline.dev/gvr/v1'
@@ -185,6 +186,10 @@ export function explainRun(text, info = null) {
   if (missing) return {exit, text: `It needs ${missing}, which isn’t beside the program`};
   if (wine.some(line => /Wine Mono is not installed/.test(line))) return {exit, text: 'The program is a .NET one (Wine has no .NET): pick the game’s own .exe'};
   if (memory) return {exit, text: 'It ran out of graphics memory: lower its texture or quality settings'};
+  // The driver crashed while it made a pipeline, most often on an entry of its shader cache a closed game left half
+  // written (Resident Evil 3 648); the tile removes the cache at its next start (pc/vrtitle 0015)
+  if (wine.some(line => /^err:vulkan:vkCreate\w*Pipelines Exception 0x/.test(line)))
+    return {exit, text: 'The graphics driver crashed on its saved shaders. They’re made new the next time you start it'};
   const times = lines.map(line => Number(/ t=([\d.]+)/.exec(line)?.[1] || 0)).filter(Boolean);
   const secs = times.length ? times[times.length - 1] - times[0] : 0;
   if (exit === 'wine-exit' && secs > 0 && secs < 15 && info?.steamstub)
@@ -194,10 +199,63 @@ export function explainRun(text, info = null) {
   return null;
 }
 
-/** The newest run's ending for a PC game, or null. */
+/** Why a Quest game closed itself, from Venture's log of its newest run, or null: Wine sees such a game end like any
+ * other, so nothing said why. The same cases Venture's own launcher (library.cpp) tells from a log:
+ *  - Meta answered its ownership check with "not owned" (-20002) and it closed within a minute (The Thrill of the
+ *    Fight 2 673: back to Home with no word, three times);
+ *  - it asked Meta who is signed in and nobody was (-20001);
+ *  - it asked for proof of a real headset (an integrity token) and closed within a minute;
+ *  - it showed a message Venture can't show, or a big file beside the APK is missing, before its first real frames. */
+export function explainQuestRun(text) {
+  if (!text) return null;
+  const start = text.lastIndexOf('[launch] Process started at ');
+  const lines = (start < 0 ? text : text.slice(text.lastIndexOf('\n', start) + 1)).split('\n');
+  let last = 0, frames = 0, refused = -1, unproven = -1, signedOut = false, initFailed = false;
+  let dialog = null, missing = null, missed = false;
+  for (const line of lines) {
+    const time = /^\s*(\d+\.\d+)\s/.exec(line);
+    if (!time) continue;   // the rest of a longer message
+    last = Number(time[1]);
+    frames = Number(/\[xr\] Frames submitted=(\d+)/.exec(line)?.[1] || frames);
+    const answer = /\[ovrplatform\] (\S+) request=.*?(?: error=(-?\d+)| completed)/.exec(line);
+    if (answer) {
+      const [, what, error] = answer;
+      if (what === 'ovr_Entitlement_GetIsViewerEntitled') refused = error === '-20002' ? last : -1;
+      if (error === '-20001' && /^ovr_(?:Entitlement_GetIsViewerEntitled|User_GetLoggedInUser)$/.test(what)) signedOut = true;
+      if (error === '-20001' && what === 'ovr_PlatformInitializeAndroidAsynchronous') initFailed = true;
+      if (error && what === 'ovr_DeviceApplicationIntegrity_GetIntegrityToken') unproven = last;
+    }
+    if (line.includes('[ovrplatform] initialization failed error=-20001')) initFailed = true;
+    const shown = / \[dialog\] Shown without presentation: (.+?)\s*$/.exec(line);
+    if (shown) dialog = {text: shown[1], at: last, frames};
+    missing = missing || /\[vfs\] Missing expansion file: the game looked for ([^,]+),/.exec(line)?.[1] || null;
+    if (missing && / E \[/.test(line) && line.includes(missing)) missed = true;
+  }
+  const soon = at => at >= 0 && last - at < 60;
+  if (signedOut || (initFailed && frames < 10))
+    return {exit: 'quest', text: 'It needs your Meta account. Sign in under Settings > Quest games'};
+  if (soon(refused)) return {exit: 'quest', text: 'Meta says the signed-in account doesn\u2019t own it. Sign in with the one that bought it'};
+  if (soon(unproven)) return {exit: 'quest', text: 'It asks for proof that it runs on a real Quest, which the PS5 can\u2019t give'};
+  if (dialog && soon(dialog.at) && frames - dialog.frames < 10)
+    return {exit: 'quest', text: `It closed after this message: ${dialog.text.length > 140 ? `${dialog.text.slice(0, 140)}\u2026` : dialog.text}`};
+  if (missing && missed && frames < 10) return {exit: 'quest', text: `It needs ${missing} next to its APK`};
+  return null;
+}
+
+/** Where Venture logs a Quest tile's runs (entry.js questArgs), or null. */
+const ventureLog = entry => /--log "([^"]+)"/.exec(iniValue(entry, 'args') || '')?.[1]?.replace(/^Z:/i, '').replace(/\\/g, '/') || null;
+
+/** The newest run's ending for a PC or Quest game, or null. */
 export function lastRun(game) {
   const info = installInfo(game);
-  return info?.tile ? explainRun(sessionRun(info.tile), info) : null;
+  if (!info?.tile) return null;
+  const run = sessionRun(info.tile);
+  if (info.method === 'quest' && endOf(run)) {
+    const log = ventureLog(tail(`/data/ghostvr/games/${info.tile}/entry.ini`, 64 * 1024));
+    const why = explainQuestRun(log && tail(log, 1024 * 1024));
+    if (why) return why;
+  }
+  return explainRun(run, info);
 }
 
 /** Unity's own log for the tile's Wine profile, when the game wrote one. */
@@ -340,7 +398,7 @@ function unityVersionIn(path, size) {
   if (!(size > 0) || size > 16 * 1024 * 1024) return '';
   let head = '';
   try { head = String(FileSystem.readFile(path) || '').slice(0, 512); } catch { return ''; }
-  return /(\d{4}\.\d+\.\d+[abfpx]\d+)/.exec(head)?.[1] || '';
+  return /((?:\d{4}|[45])\.\d+\.\d+[abfpx]\d+)/.exec(head)?.[1] || '';
 }
 
 /** Names and sizes of the files in a folder and one level below, so a missing or extra DLL shows. */
@@ -488,7 +546,7 @@ function questLogs(entry) {
   const unix = path => path.replace(/^Z:/i, '').replace(/\\/g, '/');
   const args = iniValue(entry, 'args');
   const home = unix(/--game "([^"]+)"/.exec(args)?.[1] || '');
-  const log = unix(/--log "([^"]+)"/.exec(args)?.[1] || '');
+  const log = ventureLog(entry);
   const venture = iniValue(entry, 'dir');
   const profile = iniValue(entry, 'profile');
   add('venture.log', log && headAndTail(log, 512 * 1024));
@@ -594,6 +652,11 @@ function pcLogs(entry) {
       // How the game starts Unity's own VR (vr-enabled, vr-device-list): Paper Beast 332 never turned it on.
       const boot = headAndTail(`${data}/boot.config`, 4096);
       if (boot) unity.push('--- boot.config', boot);
+      else {
+        const main = list(data).find(file => file.name === 'globalgamemanagers');
+        const devices = main && main.size <= 16 * 1024 * 1024 ? devicesIn(String(FileSystem.readFile(`${data}/globalgamemanagers`) || '')) : [];
+        unity.push(`VR devices: ${devices.join(', ') || 'no list found'}`);
+      }
       if (unity.length) logs['unity.txt'] = unity.join('\n');
     }
   }
@@ -789,11 +852,35 @@ export const LOG_ABOUT = {
   'mod.log': 'The mod’s own log of its last run.',
   'mod-setup.log': 'The mod’s own log of its one-time step.',
   'ue4ss.log': 'UE4SS’s log (Unreal games with a mod it loads).',
+  'vr-text.txt': 'What a Unity game’s own code says about SteamVR and OpenXR, such as a message it shows.',
   'unity.txt': 'A Unity game’s plugin files, the VR systems it lists and its data files’ Unity versions (Unity games).',
   'unreal.log': 'The game’s own Unreal log.',
   'unreal-crash.txt': 'Unreal’s record of the game’s last crash: the error and where it happened.',
 };
 export const ALWAYS_SENT = 'context.txt';
+
+/** What a Unity game itself says about SteamVR and OpenXR ({'vr-text.txt': text}, or {}), for a report. VR Kanojo
+ * (389, 440, 488, 539, 636) shows "OpenXR runtime must be set to SteamVR" over a running session, and neither its log
+ * nor ours says what it looked at. gv-tool reads the game's text (il2cpp's metadata, or Mono's Assembly-CSharp.dll). */
+export async function vrText(game) {
+  const tile = game.t !== 'psvr' && game.t !== 'ps5vr' && installInfo(game)?.tile;
+  const entry = tile && tail(`/data/ghostvr/games/${tile}/entry.ini`, 64 * 1024);
+  const exe = entry && iniValue(entry, 'exe'), method = entry && iniValue(entry, 'method');
+  if (!exe || (method !== 'openxr' && method !== 'openvr')) return {};
+  const path = `${iniValue(entry, 'dir')}/${exe}`, data = `${parentOf(path)}/${stemOf(path)}_Data`;
+  const file = [['il2cpp_data/Metadata', 'global-metadata.dat'], ['Managed', 'Assembly-CSharp.dll']]
+    .find(([folder, name]) => list(`${data}/${folder}`).some(found => found.name === name));
+  if (!file) return {};
+  const out = `${DATA_DIR}/vr-text.txt`;
+  try {
+    const {hits} = await tool('near', {path: `${data}/${file.join('/')}`, words: 'steamvr|openxr', out});
+    const text = hits > 0 && tail(out, 32 * 1024);
+    return text ? {'vr-text.txt': `${file[1]}: ${hits} places\n${text}`} : {};
+  } catch (error) {
+    note(`report: ${file[1]}: ${error.message}`);
+    return {};
+  }
+}
 
 // PS5 React's Http.request takes a request body of at most 1 MiB and throws "invalid method/body/maxBytes"
 // past it (native/shared/network_api.cpp): a long session's 1 MB agent.log alone went over (Iron Man,

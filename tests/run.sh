@@ -133,7 +133,8 @@ cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -fno-sanitize=
 cc -arch x86_64 -std=gnu11 -O1 -g -w -I$a -I"$out" -Icore -Itests/ps4 -o "$out/test_graphics_real" tests/ps4/test_graphics_real.c && \
     "$out/test_graphics_real" "$dumps" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 { sed -n '/^\/\* what engine_patch found in this game/,/^} g_engine;/p' ps4/payload/main.c
-  for f in engine_note engine_find engine_patch; do awk "/^static void $f\\(/,/^}/" ps4/payload/main.c; done; } > "$out/graphics_start_src.inc"
+  grep -E '^static (struct uc_call g_uc|int g_uc_n)' ps4/payload/main.c
+  for f in engine_note unity_calls_find engine_find engine_patch; do awk "/^static void $f\\(/,/^}/" ps4/payload/main.c; done; } > "$out/graphics_start_src.inc"
 mkdir -p "$out/graphics_dir"
 cc -arch x86_64 -std=gnu11 -O1 -g -w -I"$out" -Icore -Itests/ps4 -o "$out/test_graphics_start" tests/ps4/test_graphics_start.c && \
     "$out/test_graphics_start" "$dumps" "$out/graphics_dir" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
@@ -181,6 +182,9 @@ cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -Icore -o "$ou
 # a Unity game that crashed right after its first VR frame with its scale raised keeps its own next time
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_unity_learn" \
     tests/ps4/test_unity_learn.c && "$out/test_unity_learn" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# which of Unity's VR functions a game's scripts have used, read from outside (DickWilde 2 490)
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_unity_calls" \
+    tests/ps4/test_unity_calls.c && "$out/test_unity_calls" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # One runtime, two headsets (PS VR2, Stream to headset): what the release build makes from psvr2.h compiles, and each of
 # its functions is in both backends (the PS5 link only warns about a missing one)
 mkdir -p "$out/dispatch"
@@ -213,8 +217,8 @@ sed -n '/^static float sense_trigger(/,/^}/p' pc/ps5xr/runtime/src/psvr2.c > "$o
 cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_sense_trigger" \
     tests/pc/test_sense_trigger.c && "$out/test_sense_trigger" || fail=1
 # the OpenXR runtime's name a game reads: SteamVR's (VR Kanojo 389/440), PS5XR's for Ghost VR's own layers
-{ grep '^#define STEAMVR_RUNTIME_NAME' pc/ps5xr/runtime/src/xr_instance.c
-  awk '/^static const char \*runtime_name_for\(/,/^}/' pc/ps5xr/runtime/src/xr_instance.c; } > "$out/runtime_name_src.inc"
+{ grep '^#define STEAMVR_RUNTIME_NAME\|^#define VALVE' pc/ps5xr/runtime/src/xr_instance.c
+  awk '/^static const char \*(runtime|system)_name_for\(/,/^}/' pc/ps5xr/runtime/src/xr_instance.c; } > "$out/runtime_name_src.inc"
 cc -std=gnu11 -O1 -g -Wall -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_runtime_name" tests/pc/test_runtime_name.c && \
     "$out/test_runtime_name" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # PS5XR's PS VR2 start-up (psvr2.c, built for the Mac) on a simulated console failing at each step: the
@@ -450,6 +454,13 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out"
 awk '/^\+\+\+ b\/native\/pw_ovrplugin.h/{p=1;next} /^diff /{p=0} p&&/^\+/{print substr($0,2)}' pc/vrtitle/patches/0014-ovrplugin-cmd.patch > "$out/pw_ovrplugin.h"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_ovrplugin" tests/pc/test_ovrplugin.c &&
     "$out/test_ovrplugin" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# Saved shaders that crashed the driver are made new at the next start (pc/vrtitle/patches/0015, Resident Evil 3 648)
+awk '/^\+\+\+ b\/native\/pw_shader_cache.h/{p=1;next} /^diff /{p=0} p&&/^\+/{print substr($0,2)}' pc/vrtitle/patches/0015-shader-cache.patch > "$out/pw_shader_cache.h"
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_shader_cache" tests/pc/test_shader_cache.c &&
+    "$out/test_shader_cache" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+awk '/^\+\+\+ b\/native\/pw_unreal_movies.h/{p=1;next} /^diff /{p=0} p&&/^\+/{print substr($0,2)}' pc/vrtitle/patches/0016-unreal-movies.patch > "$out/pw_unreal_movies.h"
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_unreal_movies" tests/pc/test_unreal_movies.c &&
+    "$out/test_unreal_movies" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # The tile shell's swap of every steam_api64.dll in a game's folder (pc/vrtitle/patches/0006, RoboCop 483)
 sed -n '/^+static int tile_steam_api_copies(/,/^+}/p' pc/vrtitle/patches/0006-steam-api-every-copy.patch | grep '^+' | sed 's/^+//' > "$out/steam_copies.inc"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_steam_copies" tests/pc/test_steam_copies.c &&
@@ -757,6 +768,8 @@ tests/app/test_tool_api.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 tests/app/test_tool_unbind.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # a program reads its own memory through a handle on itself (kernelbase.dll, GizmoVR 537), under the Mac's Wine 11
 tests/app/test_tool_ownmem.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# ntdll.dll's calls into Wine's Unix half go through a stub code scans don't follow (engine/gv_unixcall.h, RESIDENT EVIL 7 533)
+tests/app/test_tool_unixcall.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # a picked shortcut or .bat: its program and launch arguments (Discord suggestion 1572174627155873842)
 tests/app/test_tool_lnk.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_launchfile.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1

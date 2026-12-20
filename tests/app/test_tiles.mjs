@@ -46,6 +46,7 @@ const linesAt = entrySrc.indexOf('export function addonLines');
 const addonSrc = "const clean = value => String(value ?? '').replace(/[\\r\\n]+/g, ' ').trim();\n"
   + entrySrc.slice(legacyAt, entrySrc.indexOf('\n', entrySrc.indexOf('export const addonFor')) + 1).replaceAll('export const', 'const')
   + entrySrc.slice(linesAt, entrySrc.indexOf('\n}\n', linesAt) + 3).replace('export function', 'function') + '\n';
+writeFileSync(join(temp, 'unityvr.mjs'), readFileSync(join(source, 'unityvr.js'), 'utf8'));
 writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'utf8')
   .replace("import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';",
     "const {FileSystem, Http, Archives} = globalThis.__gv, Downloads = {}, Platform = {OS: 'ps5'};")
@@ -67,11 +68,12 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {pictureScale, withPictureScale} from './picture.js';", 'const pictureScale = () => null, withPictureScale = x => x;')
   .replace("import {handOffset, withHandOffset} from './handangle.js';", 'const handOffset = () => null, withHandOffset = x => x;')
   .replace("import {refreshTextures, withPlayersTextures} from './textures.js';", 'const refreshTextures = () => [], withPlayersTextures = x => x;')
+  .replace("'./unityvr.js'", "'./unityvr.mjs'")
   .replace("import {upscalingOf} from './upscalerstate.js';", 'const upscalingOf = () => ({on: false});')
   .replace("import {eyesInTurns} from './vrset.js';", 'const eyesInTurns = () => false;').replace("import {syncEyes} from './eyes.js';", 'const syncEyes = () => false;').replace("import {syncGraphics, unrealLinesOf} from './graphics.js';", 'const syncGraphics = () => false, unrealLinesOf = () => [];')
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {runtimes: {kit020: [], pw020: []}};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {SHADOWMOUNT_DOWN, UNIX_FIXES, ownMemory, registration, freeTitle, listTilesInIndex, refreshWinedebug, newUnrealCrash, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshExtended, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setPerfView, perfView, nextPerfView, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, PE_FIXES, peFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, openVr32Left, is32Bit, OPENVR_0911, markOpenVr0911, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, syncUevrProfile, layUevrScripts, withHeadDpad, UEVR_DPAD, staleStages, ventureMoves, switchVenture, freshenVenture, retiredVentures, refreshQuestRate, applyRuntimeFix, fixBeforeStart} = await import(join(temp, 'tiles.mjs'));
+const {SHADOWMOUNT_DOWN, UNIX_FIXES, patchDlls, registration, freeTitle, listTilesInIndex, refreshWinedebug, newUnrealCrash, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshExtended, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setPerfView, perfView, nextPerfView, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, PE_FIXES, peFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, openVr32Left, is32Bit, OPENVR_0911, markOpenVr0911, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, syncUevrProfile, layUevrScripts, withHeadDpad, UEVR_DPAD, staleStages, ventureMoves, switchVenture, freshenVenture, retiredVentures, refreshQuestRate, applyRuntimeFix, fixBeforeStart} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -230,6 +232,22 @@ expect('Unity VR switch: OpenVR first, no plugin, no boot.config, already there 
   ['FAKE79102', 'FAKE79103', 'FAKE79104'].every(t => files.get(`/data/ghostvr/games/${t}/entry.ini`).includes('args = -store steam\n')) &&
   files.get('/data/ghostvr/games/FAKE79105/entry.ini').includes('args = -vrmode openvr\n') &&
   files.get('/data/ghostvr/games/FAKE79106/entry.ini').includes('args = \n'));
+// Unity 5 (no boot.config): the list in globalgamemanagers, strings with their length in front. BeacHouSeX 611 (5.5.0f3).
+const listed = (...names) => [names.length, ...names.flatMap(n => [n])].map((v, i) => i ? `${String.fromCharCode(v.length)}\0\0\0${v}${'\0'.repeat((4 - v.length % 4) % 4)}` : `${String.fromCharCode(v)}\0\0\0`).join('');
+const unity5 = (title, names, args = '', plugin) => {
+  unityGame(title, null, plugin, args);
+  files.set(`/mnt/ext1/${title}/Game_Data/globalgamemanagers`, `\0\0\x05\x005.5.0f3\0\ufffd\ufffd\x04\0\0\0None\x09\0\0\0Something\0\0\0${names ? listed(...names) : ''}\x01\0\0\0\ufffd`);
+};
+unity5('FAKE79120', ['None', 'OpenVR']);
+unity5('FAKE79121', ['Oculus', 'None', 'OpenVR'], '-screen-width 1280');
+unity5('FAKE79122', ['Oculus', 'OpenVR']);
+unity5('FAKE79123', ['Oculus', 'None']);
+unity5('FAKE79124', ['OpenVR', 'Oculus', 'None']);
+unity5('FAKE79125', null);
+unity5('FAKE79126', ['None', 'OpenVR'], '', null);
+expect('Unity 5: "None" before OpenVR in the game\'s list: the switch; every other list: left alone',
+  refreshLaunchArgs(['FAKE79120', 'FAKE79121', 'FAKE79122', 'FAKE79123', 'FAKE79124', 'FAKE79125', 'FAKE79126'], () => null).join() ===
+  'FAKE79120 (-vrmode OpenVR),FAKE79121 (-screen-width 1280 -vrmode OpenVR)');
 expect('Unity VR switch: only once', refreshLaunchArgs(unityTitles, () => null).length === 0);
 // Portal 2 VR 622: the mod's bin/d3d9.dll ends the game when -insecure isn't on the line (its dllmain.cpp), and the tile had none
 const sourceGame = (title, args = '', has = ['bin/d3d9.dll', 'VR/SteamVRActionManifest/action_manifest.json'], method = 'openvr') => {
@@ -467,16 +485,22 @@ expect('no file there, nothing', peFixFor(stage, '/data/ghostvr/runtime/kit012',
 {
   const gv = globalThis.__gv, kit = '/data/ghostvr/runtime/pw020', lib = `${kit}/win/wine/lib/wine`;
   const said = {};
-  gv.onTool = (name, {path}) => { if (name !== 'ownmem') throw new Error(name); if (said[path] instanceof Error) throw said[path]; return said[path] || {patched: true, code: 0, reason: 'patched'}; };
+  gv.onTool = (name, {path}) => { if (name !== (path.endsWith('/ntdll.dll') ? 'unixcall' : 'ownmem')) throw new Error(name); if (said[path] instanceof Error) throw said[path]; return said[path] || {patched: true, code: 0, reason: 'patched'}; };
   gv.tools.length = 0; gv.notes.length = 0;
-  expect('own memory: a runtime without kernelbase.dll is left', (await ownMemory(kit)).length === 0 && !gv.tools.length);
+  const ntdll = files.get(`${lib}/x86_64-windows/ntdll.dll`); files.delete(`${lib}/x86_64-windows/ntdll.dll`);
+  expect('own memory: a runtime without the files is left', (await patchDlls(kit)).length === 0 && !gv.tools.length);
   files.set(`${lib}/x86_64-windows/kernelbase.dll`, 'a'); files.set(`${lib}/i386-windows/kernelbase.dll`, 'b');
-  expect('own memory: both kinds', (await ownMemory(kit)).join(' ') === 'x86_64-windows,kernelbase.dll i386-windows,kernelbase.dll' && !gv.notes.length);
+  expect('own memory: both kinds', (await patchDlls(kit)).join(' ') === 'x86_64-windows,kernelbase.dll i386-windows,kernelbase.dll' && !gv.notes.length);
   said[`${lib}/x86_64-windows/kernelbase.dll`] = {patched: false, code: 1, reason: 'already patched'};
   said[`${lib}/i386-windows/kernelbase.dll`] = {patched: false, code: 4, reason: 'its functions start another way'};
-  expect('own memory: done already says nothing, one it can\'t do is noted', (await ownMemory(kit)).length === 0 && gv.notes.length === 1 && gv.notes[0].includes('another way'));
+  expect('own memory: done already says nothing, one it can\'t do is noted', (await patchDlls(kit)).length === 0 && gv.notes.length === 1 && gv.notes[0].includes('another way'));
   said[`${lib}/x86_64-windows/kernelbase.dll`] = new Error('read-only');
-  expect('own memory: an error leaves the other one its turn', (await ownMemory(kit)).length === 0 && gv.notes.length === 3 && gv.notes[1].includes('read-only'));
+  expect('own memory: an error leaves the other one its turn', (await patchDlls(kit)).length === 0 && gv.notes.length === 3 && gv.notes[1].includes('read-only'));
+  // RESIDENT EVIL 7 533: the 64-bit ntdll.dll doesn't lead code scans into the PS5's own modules
+  gv.notes.length = 0; files.set(`${lib}/x86_64-windows/ntdll.dll`, 'n'); files.set(`${lib}/i386-windows/ntdll.dll`, 'n32'); said[`${lib}/x86_64-windows/kernelbase.dll`] = {patched: false, code: 1, reason: 'already patched'};
+  said[`${lib}/i386-windows/kernelbase.dll`] = said[`${lib}/x86_64-windows/kernelbase.dll`];
+  expect('code scans: the 64-bit ntdll.dll only', (await patchDlls(kit)).join(' ') === 'x86_64-windows,ntdll.dll' && !gv.notes.length);
+  files.delete(`${lib}/i386-windows/ntdll.dll`); if (ntdll === undefined) files.delete(`${lib}/x86_64-windows/ntdll.dll`); else files.set(`${lib}/x86_64-windows/ntdll.dll`, ntdll);
   delete gv.onTool; gv.notes.length = 0; gv.tools.length = 0;
   for (const arch of ['x86_64', 'i386']) files.delete(`${lib}/${arch}-windows/kernelbase.dll`);
 }

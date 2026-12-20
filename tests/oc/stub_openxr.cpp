@@ -666,7 +666,11 @@ static void read_quad(Session* s, Swapchain* sc, const XrRect2Di& rect, const ch
 			char px[16] = " outside";
 			if (x >= 0 && y >= 0 && x < (int)d.Width && y < (int)d.Height) {
 				const uint8_t* p = (const uint8_t*)m.pData + y * m.RowPitch + x * 4;
-				snprintf(px, sizeof(px), " %02x%02x%02x", p[bgra ? 2 : 0], p[1], p[bgra ? 0 : 2]);
+				const uint32_t v = *(const uint32_t*)p;
+				if (d.Format == DXGI_FORMAT_R10G10B10A2_UNORM)
+					snprintf(px, sizeof(px), " %02x%02x%02x", v >> 2 & 255, v >> 12 & 255, v >> 22 & 255);
+				else
+					snprintf(px, sizeof(px), " %02x%02x%02x", p[bgra ? 2 : 0], p[1], p[bgra ? 0 : 2]);
 			}
 			seen += px;
 		}
@@ -723,6 +727,20 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrEndFrame(XrSession sess, const XrFrame
 		char what[64];
 		snprintf(what, sizeof(what), "quad %u of %u, swapchain %p", i, info->layerCount, (void*)quad->subImage.swapchain);
 		read_quad(s, (Swapchain*)quad->subImage.swapchain, quad->subImage.imageRect, what);
+	}
+	// Every frame in one line, with a lone quad's colour now and then (GVR_STUB_FRAMES: the window client)
+	static const bool tell_frames = getenv("GVR_STUB_FRAMES") != nullptr;
+	if (tell_frames) {
+		static ULONGLONG start = GetTickCount64();
+		const auto* quad = info->layerCount ? (const XrCompositionLayerQuad*)info->layers[0] : nullptr;
+		const bool lone = info->layerCount == 1 && quad->type == XR_TYPE_COMPOSITION_LAYER_QUAD;
+		logf("at %llu ms: %s", GetTickCount64() - start, !quad ? "nothing" : lone ? "window" : "game");
+		static int lones;
+		if (lone && lones++ % 20 == 0) {
+			const XrVector3f& p = quad->pose.position;
+			logf("window %.2f x %.2f m at %.2f %.2f %.2f, flags %llu", quad->size.width, quad->size.height, p.x, p.y, p.z, (unsigned long long)quad->layerFlags);
+			read_quad(s, (Swapchain*)quad->subImage.swapchain, quad->subImage.imageRect, "window");
+		}
 	}
 	const XrCompositionLayerProjection* proj = nullptr;
 	for (uint32_t i = 0; i < info->layerCount; i++)
@@ -947,13 +965,15 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrDestroyAction(XrAction h)
 
 // GVR_STUB_PRESS="/user/hand/right/input/a/click@500-900,..." presses buttons, in milliseconds from the first
 // xrSyncActions with a set (inputs_client.cpp): what each action is bound to in the Touch profile decides what it reads,
-// as on PS5XR. A float action reads 1 from a pressed button, as OpenXR has it.
+// as on PS5XR. A float action reads 1 from a pressed button, as OpenXR has it; "path=0.8@500-900" is a trigger that far in.
 struct Press {
 	std::string path;
 	int64_t from_ms, to_ms;
+	float value;
 };
 struct Source {
 	bool down = false, changed = false;
+	float value = 0;
 	XrTime changed_at = 0;
 };
 static std::map<XrAction, std::vector<std::string>> g_touch_bindings;
@@ -974,8 +994,11 @@ static const std::vector<Press>& stub_presses()
 			at = end + 1;
 			size_t sign = one.find('@');
 			long long from, to;
-			if (sign != std::string::npos && sscanf(one.c_str() + sign + 1, "%lld-%lld", &from, &to) == 2)
-				out.push_back({ one.substr(0, sign), from, to });
+			if (sign != std::string::npos && sscanf(one.c_str() + sign + 1, "%lld-%lld", &from, &to) == 2) {
+				const size_t is = one.find('=');
+				const bool part = is != std::string::npos && is < sign;
+				out.push_back({ one.substr(0, part ? is : sign), from, to, part ? (float)atof(one.c_str() + is + 1) : 1.0f });
+			}
 		}
 		return out;
 	}();
@@ -992,12 +1015,17 @@ static void sync_sources()
 		logf("presses: the clock starts");
 	}
 	const int64_t ms = (now - g_first_sync) / 1000000;
-	std::map<std::string, bool> down;
-	for (const auto& p : stub_presses())
-		down[p.path] |= ms >= p.from_ms && ms < p.to_ms;
-	for (const auto& [path, on] : down) {
+	std::map<std::string, float> down;
+	for (const auto& p : stub_presses()) {
+		float& value = down[p.path];
+		if (ms >= p.from_ms && ms < p.to_ms)
+			value = p.value;
+	}
+	for (const auto& [path, value] : down) {
 		Source& s = g_sources[path];
-		s.changed = s.down != on;
+		const bool on = value > 0;
+		s.changed = s.value != value;
+		s.value = value;
 		if (s.changed) {
 			s.changed_at = now;
 			logf("press %s %s at %lld ms", path.c_str(), on ? "down" : "up", (long long)ms);
@@ -1112,7 +1140,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrGetActionStateFloat(XrSession, const X
 {
 	bool bound;
 	const Source s = action_source(info, &bound);
-	st->currentState = s.down ? 1.0f : 0.0f;
+	st->currentState = s.value;
 	st->changedSinceLastSync = s.changed;
 	st->lastChangeTime = s.changed_at;
 	st->isActive = bound;

@@ -1,0 +1,71 @@
+diff --git a/DrvOpenXR/DrvOpenXR.cpp b/DrvOpenXR/DrvOpenXR.cpp
+index b5be444..70231b7 100644
+--- a/DrvOpenXR/DrvOpenXR.cpp
++++ b/DrvOpenXR/DrvOpenXR.cpp
+@@ -334,6 +334,12 @@ void DrvOpenXR::SetupSession()
+ {
+ 	// SetupSession is used to restart the session, and as such, we want to prevent other threads from attempting to use the session
+ 	// while we're rebuilding it (otherwise we get gross nondescript crashes), so we will put a lock on it here.
++	// The frames' lock goes first (XrBackend.h), since ShutdownSession's PumpEvents takes it too.
++	std::unique_lock<std::recursive_mutex> frames;
++	if (currentBackend) {
++		currentBackend->StopLoadingPump();
++		frames = currentBackend->LockFrames();
++	}
+ 	auto lock = xr_session.lock();
+ 	if (xr_gbl) {
+ 		ShutdownSession();
+diff --git a/DrvOpenXR/XrBackend.cpp b/DrvOpenXR/XrBackend.cpp
+index a7918a6..4a0caa4 100644
+--- a/DrvOpenXR/XrBackend.cpp
++++ b/DrvOpenXR/XrBackend.cpp
+@@ -1209,6 +1209,11 @@ void XrBackend::OnSessionCreated()
+ 	}
+ }
+ 
++std::unique_lock<std::recursive_mutex> XrBackend::LockFrames()
++{
++	return std::unique_lock(loading_frame_lock);
++}
++
+ void XrBackend::PrepareForSessionShutdown()
+ {
+ 	StopLoadingPump();
+diff --git a/DrvOpenXR/XrBackend.h b/DrvOpenXR/XrBackend.h
+index a66ba82..a8b9b08 100644
+--- a/DrvOpenXR/XrBackend.h
++++ b/DrvOpenXR/XrBackend.h
+@@ -51,6 +51,13 @@ public:
+ 
+ 	void PrepareForSessionShutdown();
+ 
++	/**
++	 * Keeps every other thread's frame calls out (the loading screen's too). Always taken before xr_session's lock: with
++	 * both orders in use, one thread held the frames and waited for the session while another did the opposite.
++	 */
++	[[nodiscard]] std::unique_lock<std::recursive_mutex> LockFrames();
++	void StopLoadingPump(); // waits up to a second for the loading screen's thread to end; not while holding the frames
++
+ 	const void* GetCurrentGraphicsBinding();
+ 
+ 	void RegisterOverlayCompositor(std::shared_ptr<Compositor> compositor);
+@@ -115,7 +122,6 @@ private:
+ 	std::atomic<bool> loading_pump_alive{ false }, loading_pump_stop{ false };
+ 	std::chrono::steady_clock::time_point loading_last_end{}; // the last xrEndFrame, the game's or ours
+ 	void LoadingPump();
+-	void StopLoadingPump(); // waits up to a second for the thread to end
+ 	void LoadingCaptureDevice(const vr::Texture_t* texture); // the game's D3D11 device, from any of its textures
+ 	std::vector<std::shared_ptr<Compositor>> overlay_compositors;
+ 
+diff --git a/OpenOVR/Reimpl/BaseCompositor.cpp b/OpenOVR/Reimpl/BaseCompositor.cpp
+index b142149..7d49b9f 100644
+--- a/OpenOVR/Reimpl/BaseCompositor.cpp
++++ b/OpenOVR/Reimpl/BaseCompositor.cpp
+@@ -393,6 +393,7 @@ ovr_enum_t BaseCompositor::Submit(EVREye eye, const Texture_t* texture, const VR
+ 	{
+ 		// Turns out games (Beat Saber in particular) really do not like the session being restarted
+ 		// while they're in the middle of submitting a frame.
++		auto frames = ((XrBackend*)BackendManager::Instance().GetBackendInstance())->LockFrames();
+ 		auto lock = xr_session.lock_shared();
+ 		if (!textureNull)
+ 			BackendManager::Instance().StoreEyeTexture(eye, texture, bounds, submitFlags, isFirstEye);

@@ -1,0 +1,142 @@
+diff --git a/native/pw_shader_cache.h b/native/pw_shader_cache.h
+new file mode 100644
+index 0000000..457de39
+--- /dev/null
++++ b/native/pw_shader_cache.h
+@@ -0,0 +1,93 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* Saved shaders that crash the driver are made new at the next start. RADV takes a compute pipeline from its cache
++ * without asking how many shaders the entry has (it asks for a graphics one), so an entry that lost its data, such as one
++ * a title closed in the middle of writing it, ends the game in vkCreateComputePipelines, and does so again at every
++ * start. Resident Evil 3 648: vkd3d-proton.cache cut short ("Sliced stream cache entry detected"), then the driver read a
++ * hash where the shader's address belongs. The game's run leaves a mark when Wine names that crash; the next one removes
++ * the driver's cache and the translation layers' beside the game. They only save time: the first minutes compile again. */
++#ifndef PW_SHADER_CACHE_H
++#define PW_SHADER_CACHE_H
++#include <dirent.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++/* Wine's line for a driver crash while a pipeline is made, e.g.
++ * "0058:err:vulkan:vkCreateComputePipelines Exception 0xc0000005 in Unix call." */
++static int pw_shader_cache_crashed(const char *line)
++{
++    const char *call = strstr(line, ":err:vulkan:vkCreate");
++    const char *what = call ? strstr(call, "Pipelines") : NULL;
++
++    return what && strstr(what, " Exception 0x") && strstr(what, " in Unix call");
++}
++
++static void pw_shader_cache_mark(const char *mark)
++{
++    const int fd = open(mark, O_WRONLY | O_CREAT | O_TRUNC, 0666);
++
++    if (fd >= 0) close(fd);
++}
++
++/* Everything under dir, not dir itself and nothing a link leads to. */
++static void pw_shader_cache_empty(const char *dir, int depth, unsigned *removed)
++{
++    char path[PATH_MAX];
++    struct dirent *e;
++    struct stat st;
++    DIR *d;
++
++    if (depth > 6 || lstat(dir, &st) != 0 || !S_ISDIR(st.st_mode) || !(d = opendir(dir))) return;
++    while ((e = readdir(d))) {
++        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
++        if (snprintf(path, sizeof(path), "%s/%s", dir, e->d_name) >= (int)sizeof(path) || lstat(path, &st) != 0) continue;
++        if (S_ISDIR(st.st_mode)) {
++            pw_shader_cache_empty(path, depth + 1, removed);
++            (void)rmdir(path);
++        } else if (unlink(path) == 0) {
++            (*removed)++;
++        }
++    }
++    closedir(d);
++}
++
++static void pw_shader_cache_beside(const char *game, unsigned *removed)
++{
++    char path[PATH_MAX];
++    struct dirent *e;
++    DIR *d = opendir(game);
++
++    if (!d) return;
++    while ((e = readdir(d))) {
++        const size_t length = strlen(e->d_name);
++
++        if (strcmp(e->d_name, "vkd3d-proton.cache") && strcmp(e->d_name, "vkd3d-proton.cache.write") &&
++            !(length > 11 && !strcmp(e->d_name + length - 11, ".dxvk-cache"))) continue;
++        if (snprintf(path, sizeof(path), "%s/%s", game, e->d_name) < (int)sizeof(path) && unlink(path) == 0) (*removed)++;
++    }
++    closedir(d);
++}
++
++/* With a mark: the driver's cache and the game's own go (in its folder and beside its program), then the mark. How many
++ * files, -1 without a mark. */
++static int pw_shader_cache_renew(const char *mark, const char *driver, const char *game, const char *program)
++{
++    char beside[PATH_MAX], *slash;
++    unsigned removed = 0;
++    struct stat st;
++
++    if (lstat(mark, &st) != 0) return -1;
++    pw_shader_cache_empty(driver, 0, &removed);
++    pw_shader_cache_beside(game, &removed);
++    if (snprintf(beside, sizeof(beside), "%s/%s", game, program) < (int)sizeof(beside) && (slash = strrchr(beside, '/')) &&
++        slash > beside + strlen(game)) {
++        *slash = 0;
++        pw_shader_cache_beside(beside, &removed);
++    }
++    (void)unlink(mark);
++    return (int)removed;
++}
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 0a8b398..5964e03 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -51,6 +51,7 @@
+ #include "pw_pad_ps5.h"
+ #include "pw_hid_ps5.h"
+ #include "pw_message_box.h"
++#include "pw_shader_cache.h"
+ #include "pw_ovrplugin.h"
+ #include "pw_osk_ps5.h"
+ #include "pw_videoout_ps5.h"
+@@ -717,6 +718,8 @@ static pthread_mutex_t sink_lock = PTHREAD_MUTEX_INITIALIZER;
+ static volatile unsigned long sink_calls;
+ /* The message box the game has open, as its trace tells it (native/pw_message_box.h); under sink_lock. */
+ static PwMessageBox message_box;
++/* Where a driver crash on saved shaders is noted for the next start (native/pw_shader_cache.h); "" outside a tile. */
++static char shader_cache_mark[PATH_MAX];
+ 
+ static void wine_output_sink(const char *str, size_t len)
+ {
+@@ -727,6 +730,7 @@ static void wine_output_sink(const char *str, size_t len)
+             sink_line[sink_used] = 0;
+             PS5LOG_LOG("WINE %s", sink_line);
+             (void)pw_message_box_line(&message_box, sink_line, now_ns() / 1000000u);
++            if (shader_cache_mark[0] && pw_shader_cache_crashed(sink_line)) pw_shader_cache_mark(shader_cache_mark);
+             sink_used = 0;
+             if (str[i] == '\n') continue;
+         }
+@@ -2726,6 +2730,13 @@ static void tile_setup(void)
+     }
+     snprintf(src, sizeof(src), "%s/pcvr/prefix-update", tile_kit);
+     if (stat(src, &st) == 0 && tile_copy_tree(src, dst, 0, &prefix_copied, NULL) != 0) status = -1;
++    /* The last run ended in the driver on its saved shaders: made new (native/pw_shader_cache.h). */
++    snprintf(shader_cache_mark, sizeof(shader_cache_mark), TILE_GAMES "/%s/shader-cache.bad", title_id);
++    const int renewed = pw_shader_cache_renew(shader_cache_mark, PW_WINE64_ROOT_DATA "/cache/radv", dir, entry.exe);
++    if (renewed >= 0) {
++        PS5LOG_LOG("PW_WINE64 tile shaders: the last run crashed in the driver on saved shaders, %d files removed", renewed);
++        tile_notify("The saved shaders were damaged and are made new. The first minutes can stutter.");
++    }
+     tile_registry(dst);
+     tile_media(dst);
+     if (tile_uevr_profile(dir, dst, &prefix_copied) != 0) status = -1;

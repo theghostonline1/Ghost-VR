@@ -37,17 +37,18 @@ build() { # arch dll dxvk folder, registry key
 one() { # arch mode: the client with its own log folder, then what the runtime saw
     local at=$out/$1 mode=$2 run=$out/$1/$2 rc=0
     mkdir -p "$run"
+    case $mode in window|still) export GVR_STUB_FRAMES=1 ;; esac
     (cd "$at" && GVR_STUB_QUADS=1 GVR_STUB_LOG=$(win "$run/stub.log") WINEDLLOVERRIDES="d3d11,d3d10core=n,b" \
         timeout 120 "$wine/wine" cmd /c "set LOCALAPPDATA=$(win "$run")&& pictures.exe $mode" > "$run/client.txt" 2> "$run/wine.txt") || rc=$?
     { echo "== $mode, $1 (exit $rc)"
       grep -E "^CHECK|^CLIENT|^texture" "$run/client.txt" || { echo "no client output"; tail -5 "$run/wine.txt"; }
-      grep -ahE "Hit DX|Abort!|oovr_abort|\[once\]|drawn into|Cannot create|copy of this DLL" "$run/OpenComposite/logs/opencomposite.log" 2>/dev/null | cut -c1-220 | sed 's/^/  oc: /' | head -12
+      grep -ahE "Hit DX|Abort!|oovr_abort|\[once\]|drawn into|window|Cannot create|copy of this DLL" "$run/OpenComposite/logs/opencomposite.log" 2>/dev/null | cut -c1-220 | sed 's/^/  oc: /' | head -12
       python3 -I "$here/pictures_check.py" "$mode" "$run/client.txt" "$run/stub.log" || rc=1
       grep -q "^CLIENT PASS" "$run/client.txt" && [ $rc = 0 ] && echo "RESULT pass" || echo "RESULT fail"
     } > "$run/result.txt" 2>&1
 }
 export GVR_STUB_REATTACH=${GVR_STUB_REATTACH:-1} # PS5XR takes a second attach: no session restart for the inputs
-modes=${OC_PICTURES:-skybox formats eyes model none copies state}
+modes=${OC_PICTURES:-skybox formats eyes model none copies state window still}
 archs=x86_64
 build x86_64 "$dll" "$dxvk" 'HKLM\Software\Khronos\OpenXR\1'
 if [ -f "$dll32" ] && [ -f "$(dirname "$dxvk")/x32/d3d11.dll" ]; then

@@ -89,4 +89,22 @@ check not.exe "isn't a Windows program"
 check ZiggyGame.exe '"boot_exe":"Ziggy/Binaries/Win64/ZiggyGame-Win64-Shipping.exe","boot_args":"Ziggy -some ?arg?"'
 check Plain.exe '"boot_exe":"","boot_args":""'
 check gl.exe '"boot_exe":""'
+# near: what a Unity game says about SteamVR (VR Kanojo 636), from its il2cpp text and from a Mono game's library
+python3 -I - "$work" <<'PY'
+import sys
+w = sys.argv[1]
+open(w + '/global-metadata.dat', 'wb').write(b'\xaf\x1b\xb1\xfa' + bytes(500) + b'HelloOpenXR runtime must be set to SteamVR.Press any button' + b'\x01' * 900 + b'plain words' + b'\x02' * 900 + b'get_SteamVR_Active\0')
+open(w + '/Assembly-CSharp.dll', 'wb').write(b'MZ' + bytes(400) + b'SteamVR_Behaviour\0' + b'\x25' + 'open SteamVR first'.encode('utf-16-le') + b'\0' + bytes(300))
+open(w + '/empty.dat', 'wb').write(b'nothing here' * 50)
+PY
+near() { printf 'GVT1\nnear\npath=%s\nwords=steamvr|openxr\nout=%s\n\n' "$work/$1" "$work/near.txt" | "$work/gv-tool"; }
+says() { if [[ $2 == *"$3"* ]]; then echo "ok   $1"; else echo "FAIL $1: $2"; exit 1; fi; }
+says "near: three hits" "$(near global-metadata.dat)" '"hits":3'
+says "near: the sentence" "$(cat "$work/near.txt")" 'HelloOpenXR runtime must be set to SteamVR.Press any button'
+says "near: the words far from both are left out" "$(grep -c 'plain words' "$work/near.txt" || true)" 0
+says "near: one line a piece" "$(wc -l < "$work/near.txt" | tr -d ' ')" 2
+says "near: a library's sentences, not its names" "$(near Assembly-CSharp.dll; cat "$work/near.txt")" '"hits":1'
+says "near: the library's sentence" "$(cat "$work/near.txt")" 'open SteamVR first'
+says "near: nothing there" "$(near empty.dat)" '"hits":0'
+says "near: no file" "$(near none.dat || true)" 'fail near:'
 echo "tool api: all passed"

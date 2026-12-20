@@ -133,6 +133,28 @@ expect('removal takes the parts and keeps the game', !existsSync(join(home, 'din
 ({path, record} = await install('re7', 're7.exe'));
 expect('program at the top: parts at the top', existsSync(join(path, 'MFReadWrite.dll')) && existsSync(join(path, 'dinput8.dll')));
 
+// Report 569: a PC setup from 2022 in the folder, an old REFramework (no revision file, stops while it reads today's
+// RE3), its openvr_api.dll and VR Performance Toolkit as dxgi.dll. It counted as "REFramework is there", because the
+// check came after the app had made the reframework folder itself.
+{
+  const dir = join(temp, 'games', 're3-pc');
+  put(dir, {'re3.exe': 'exe', 're_chunk_000.pak': 'pak', 'dinput8.dll': 'refw2022', 'openvr_api.dll': 'valve', 'dxgi.dll': 'perfkit', 'vrperfkit.yml': 'upscaling:\n'});
+  const {record: first} = await install('re3-pc', 're3.exe');
+  expect('an old REFramework without a revision file is replaced', text(join(dir, 'dinput8.dll')) === 'refw' && existsSync(join(dir, 'openxr_loader.dll')) && first.version);
+  expect('VR Performance Toolkit is set aside', !existsSync(join(dir, 'dxgi.dll')) && first.files.some(file => file.path === 'dxgi.dll' && file.original));
+  const {record: second} = await install('re3-pc', 're3.exe');
+  expect('a second install keeps ours and still knows the toolkit', !asked.some(u => u.includes('REFramework-nightly')) && text(join(dir, 'dinput8.dll')) === 'refw'
+    && !existsSync(join(dir, 'dxgi.dll')) && second.files.some(file => file.path === 'dxgi.dll' && file.original) && second.files.some(file => file.path === 'dinput8.dll' && file.original));
+  restoreFolder(dir);
+  expect('removal puts the player\'s files back', text(join(dir, 'dinput8.dll')) === 'refw2022' && text(join(dir, 'dxgi.dll')) === 'perfkit' && text(join(dir, 'openvr_api.dll')) === 'valve');
+  const own = join(temp, 'games', 're3-own');
+  put(own, {'re3.exe': 'exe', 're_chunk_000.pak': 'pak', 'dinput8.dll': 'nightly', 'reframework_revision.txt': 'abc', 'openxr_loader.dll': 'theirs', 'openvr_api.dll': 'valve', 'dxgi.dll': 'reshade'});
+  const {record: kept} = await install('re3-own', 're3.exe');
+  expect('the player\'s own nightly with OpenXR stays, without openvr_api.dll', text(join(own, 'dinput8.dll')) === 'nightly' && !asked.some(u => u.includes('REFramework-nightly'))
+    && !existsSync(join(own, 'openvr_api.dll')));
+  expect('a dxgi.dll that isn\'t the toolkit stays', text(join(own, 'dxgi.dll')) === 'reshade' && !kept.files.some(file => file.path === 'dxgi.dll'));
+}
+
 // SteamStub: only an active stub (gv-tool api steamstub) on a copy downloaded with the player's own Steam
 // account, whose stub names that same app, is unwrapped. RE2 as Steam ships it keeps .bind but starts at
 // its own entry point (bind_section, runs without Steam): never touched.

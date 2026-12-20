@@ -1,0 +1,55 @@
+diff --git a/OpenOVR/Reimpl/BaseInput.cpp b/OpenOVR/Reimpl/BaseInput.cpp
+index f0f1de8..eb9cc5a 100644
+--- a/OpenOVR/Reimpl/BaseInput.cpp
++++ b/OpenOVR/Reimpl/BaseInput.cpp
+@@ -1036,6 +1036,14 @@ void BaseInput::LoadBindingsSet(const InteractionProfile& profile, const std::st
+ 					}
+ 				}
+ 
++				if (action->type == ActionType::Vector1) {
++					auto& data = action->perProfileData[&profile];
++					for (size_t i = 0; i < allSubactionPathNames.size(); i++) {
++						if (importBasePath.starts_with(allSubactionPathNames[i]))
++							(component == "click" ? data.clickedSubactionPaths : data.pulledSubactionPaths).push_back(allSubactionPaths[i]);
++					}
++				}
++
+ 				XrPath path;
+ 				OOVR_FAILED_XR_ABORT(xrStringToPath(xr_instance, pathStr.c_str(), &path));
+ 				bindings.push_back(XrActionSuggestedBinding{ action->xr, path });
+@@ -1811,6 +1819,21 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
+ 			if (!state.isActive)
+ 				continue;
+ 
++			// A click bound to a number (I Expect You To Die 2's triggerPressed and gripPressed, /gvr 578): SteamVR gives
++			// the game 1 from the click on and 0 after it. The trigger's own value came through instead, and a pull
++			// that had clicked but wasn't all the way in did nothing.
++			const auto holds = [subactionPath](const std::vector<XrPath>& paths) {
++				return std::find(paths.begin(), paths.end(), subactionPath) != paths.end();
++			};
++			if (holds(action_per_profile_data.clickedSubactionPaths) && !holds(action_per_profile_data.pulledSubactionPaths)) {
++				XrBool32& down = act->analog_to_digital_last_state_subaction[subactionPath];
++				if (state.currentState >= action_per_profile_data.click_activate_threshold)
++					down = XR_TRUE;
++				if (state.currentState <= action_per_profile_data.click_deactivate_threshold)
++					down = XR_FALSE;
++				state.currentState = down ? 1.0f : 0.0f;
++			}
++
+ 			float length = fabs(state.currentState);
+ 			if (length < action_per_profile_data.deadzone)
+ 				continue;
+diff --git a/OpenOVR/Reimpl/BaseInput.h b/OpenOVR/Reimpl/BaseInput.h
+index 4ce7b4c..2cad31d 100644
+--- a/OpenOVR/Reimpl/BaseInput.h
++++ b/OpenOVR/Reimpl/BaseInput.h
+@@ -622,6 +622,9 @@ private:
+ 
+ 		// contains all subaction paths which are forced by bindings to always return true (for boolean queries)
+ 		std::vector<XrPath> forcedSubactionPaths;
++		// hands on which a vector1 action is bound to a click, and to a pull or another number. A click alone is worth
++		// 1 or 0 to the game, however far the trigger is in.
++		std::vector<XrPath> clickedSubactionPaths, pulledSubactionPaths;
+ 		// parameters to modify how some inputs behave. There's probably a cleaner way to do this, but whatever
+ 		float click_activate_threshold = 0.7;
+ 		float click_deactivate_threshold = 0.55;

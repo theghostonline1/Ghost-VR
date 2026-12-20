@@ -290,7 +290,14 @@ async function putReframework(job, root, home, update, report, placed, exe) {
   await unzip(job, `${KIT}/mfreadwrite.zip`, settings);
   place(root, `${settings}/MFReadWrite.dll`, at('MFReadWrite.dll'), placed);
   clear(settings);
-  if (!update && FileSystem.exists(`${own}/dinput8.dll`) && FileSystem.exists(`${own}/reframework`)) return null;
+  // A REFramework that is there stays unless an update was asked for: ours, or a build of the player's own that carries
+  // its revision and speaks OpenXR. A copy from an old PC setup has neither, and stops while it reads today's games
+  // (RE3 569, black: "RETypes initialization" and nothing after).
+  const there = name => FileSystem.exists(`${own}/${name}`);
+  if (!update && there('dinput8.dll') && there('reframework_revision.txt') && there('openxr_loader.dll')) {
+    if (there('openvr_api.dll')) FileSystem.rename(`${own}/openvr_api.dll`, `${own}/openvr_api.dll${ORIGINAL}`);
+    return null;
+  }
   const stage = `${root}/.ghostvr-stage`;
   // An older build of the game (RE7 before its ray-tracing update, RE2/RE3 from 2019-2020) has an older type
   // database than the nightly's universal build reads: report 341, RE7 with "TDB Version: 49", "Unable to find
@@ -786,8 +793,22 @@ async function putRealVr(job, game, root, found, update, placed) {
   return exe;
 }
 
+/** VR Performance Toolkit (github.com/fholger/vrperfkit), left in the folder by a PC setup: its dxgi.dll loads before
+ * DXVK's and hooks D3D11 and every LoadLibrary (RE3 569). Picture size does its job here, so it waits under
+ * ORIGINAL until Ghost VR leaves the folder. Its own settings file beside it tells it from other dxgi.dll files. */
+function setPerfKitAside(root, home, placed) {
+  const rel = join(home, 'dxgi.dll');
+  if (!FileSystem.exists(`${root}/${join(home, 'vrperfkit.yml')}`)) return;
+  if (FileSystem.exists(`${root}/${rel}`) && !FileSystem.exists(`${root}/${rel}${ORIGINAL}`)) {
+    FileSystem.rename(`${root}/${rel}`, `${root}/${rel}${ORIGINAL}`);
+    note(`install: VR Performance Toolkit's ${rel} set aside`);
+  }
+  if (FileSystem.exists(`${root}/${rel}${ORIGINAL}`)) placed.push({path: rel, original: true});
+}
+
 async function putVr(job, game, root, found, report) {
   const placed = [];
+  if (found.exe && found.method !== 'quest' && found.method !== 'realvr') setPerfKitAside(root, dirOf(found.exe), placed);
   const update = job.source === 'vr';
   let version = null;
   let exe = null;

@@ -581,6 +581,19 @@ static const char *runtime_name_for(const char *app)
     return strcmp(cfg_str("runtime_name", "steamvr"), "ps5xr") ? STEAMVR_RUNTIME_NAME : PS5XR_RUNTIME_NAME;
 }
 
+/* The headset's name and maker go with the runtime's: SteamVR calls a system "SteamVR/OpenXR : <its driver>", made by
+ * Valve ("SteamVR/OpenXR : lighthouse", 10462), so a game that reads the one name and then the other sees the same PC.
+ * VR Kanojo (539, 636) still showed its message with the runtime's name right. PS VR2's driver is playstation_vr2; a
+ * streamed headset comes to SteamVR through vrlink. `own` is the headset's own name, "" for PS VR2. */
+#define VALVE 0x28de
+static const char *system_name_for(const char *app, const char *own, uint32_t maker, uint32_t *vendor)
+{
+    const bool steam = !strcmp(runtime_name_for(app), STEAMVR_RUNTIME_NAME);
+    *vendor = steam ? VALVE : maker ? maker : 0x054c; /* Sony */
+    return !steam ? (own[0] ? own : "PlayStation VR2")
+           : own[0] ? STEAMVR_RUNTIME_NAME " : vrlink" : STEAMVR_RUNTIME_NAME " : playstation_vr2";
+}
+
 static XrResult XRAPI_CALL x_GetInstanceProperties(XrInstance instance, XrInstanceProperties *props)
 {
     ps5xr_instance *inst = inst_get(instance);
@@ -626,8 +639,8 @@ static XrResult XRAPI_CALL x_GetSystemProperties(XrInstance instance, XrSystemId
     psvr2_info hmd;
     psvr2_get_info(&hmd);
     props->systemId = id;
-    props->vendorId = hmd.vendor_id ? hmd.vendor_id : 0x054c; /* Sony */
-    snprintf(props->systemName, sizeof props->systemName, "%s", hmd.system_name[0] ? hmd.system_name : "PlayStation VR2");
+    snprintf(props->systemName, sizeof props->systemName, "%s",
+             system_name_for(inst_get(instance)->app_name, hmd.system_name, hmd.vendor_id, &props->vendorId));
     props->graphicsProperties.maxSwapchainImageWidth = PS5XR_MAX_SWAPCHAIN_SIZE;
     props->graphicsProperties.maxSwapchainImageHeight = PS5XR_MAX_SWAPCHAIN_SIZE;
     props->graphicsProperties.maxLayerCount = MAX_LAYERS;

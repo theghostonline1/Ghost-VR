@@ -1,0 +1,18 @@
+A hand with no controller has no state, from the start: the first GetControllerState(-1) said true, and Skyrim VR Tools crashed on it.
+
+diff --git a/OpenOVR/Reimpl/BaseSystem.cpp b/OpenOVR/Reimpl/BaseSystem.cpp
+index 1319d87..2c571d5 100644
+--- a/OpenOVR/Reimpl/BaseSystem.cpp
++++ b/OpenOVR/Reimpl/BaseSystem.cpp
+@@ -724,8 +724,10 @@ bool BaseSystem::ReadControllerState(vr::TrackedDeviceIndex_t controllerDeviceIn
+ 	//  be unnecessary.) and for games that load their manifest late (Jet Island does as of 29/05/2022).
+ 	// This won't work for games that need hand positions but don't use either legacy or new input, but
+ 	//  it seems unlikely any shipping game falls into that category.
++	// Only the two hands have a state, as in GetLegacyControllerState. This said true for any index before the first frame,
++	// also for the -1 a missing hand has: Skyrim VR Tools keeps the states in a table and crashed on reading it at -1.
+ 	if (!inputSystem) {
+-		return true;
++		return controllerDeviceIndex == leftHandIndex || controllerDeviceIndex == rightHandIndex;
+ 	}
+ 	if (frameNumber > 0)
+ 		inputSystem->LoadEmptyManifestIfRequired();

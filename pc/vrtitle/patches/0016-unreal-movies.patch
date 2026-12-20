@@ -1,0 +1,173 @@
+diff --git a/native/pw_unreal_movies.h b/native/pw_unreal_movies.h
+new file mode 100644
+index 0000000..3f0372f
+--- /dev/null
++++ b/native/pw_unreal_movies.h
+@@ -0,0 +1,144 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* Unreal's own movie player, told to decode on the processor. With its HardwareAcceleratedVideoDecoding a picture goes
++ * from the decoder's D3D11 device to the game's in a shared texture with a keyed mutex, which needs
++ * VK_KHR_external_memory_win32: the console's driver hasn't got it, the sound plays and the picture stays black (EXD 660:
++ * "D3D11DXGIKeyedMutex::AcquireSync: Not supported"). Off, the same player copies its pictures, as it does on a PC without
++ * a decoder in the graphics card. Unreal reads the setting (UWmfMediaSettings, Config=Engine) at its start from the
++ * player's Engine.ini, over the game's own. Written before Wine starts, so the first start has it too. */
++#ifndef PW_UNREAL_MOVIES_H
++#define PW_UNREAL_MOVIES_H
++#include <errno.h>
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#define PW_UNREAL_SECTION "[/Script/WmfMediaFactory.WmfMediaSettings]"
++#define PW_UNREAL_KEY "HardwareAcceleratedVideoDecoding"
++
++/* The project of an Unreal game: <dir>/.../<Project>/Binaries/Win64/<program> with Content/Paks beside Binaries. */
++static int pw_unreal_project(const char *dir, const char *exe, char *project, size_t size)
++{
++    static const char *const kinds[] = { "/Binaries/Win64/", "/Binaries/WinGDK/", "/Binaries/Win32/" };
++    char path[PATH_MAX], paks[PATH_MAX];
++    struct stat st;
++
++    if (snprintf(path, sizeof(path), "%s/%s", dir, exe) >= (int)sizeof(path)) return 0;
++    for (char *c = path; *c; c++) if (*c == '\\') *c = '/';
++    for (unsigned i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
++        char *at = strstr(path, kinds[i]), *name;
++
++        if (!at) continue;
++        *at = 0;
++        if (!(name = strrchr(path, '/')) || !name[1] || !strcmp(name + 1, "Engine") || strlen(name + 1) >= size) return 0;
++        if (snprintf(paks, sizeof(paks), "%s/Content/Paks", path) >= (int)sizeof(paks) || stat(paks, &st) != 0) return 0;
++        memcpy(project, name + 1, strlen(name + 1) + 1);
++        return 1;
++    }
++    return 0;
++}
++
++static int pw_unreal_mkdirs(char *path)
++{
++    for (char *c = path + 1; ; c++) {
++        const char was = *c;
++
++        if (was && was != '/') continue;
++        *c = 0;
++        const int failed = mkdir(path, 0777) != 0 && errno != EEXIST;
++        *c = was;
++        if (failed) return -1;
++        if (!was) return 0;
++    }
++}
++
++/* One Engine.ini with the setting off and everything else as it was: 1 written, 0 it was so already, -1 it can't be. */
++static int pw_unreal_movies_file(const char *path)
++{
++    static const char off[] = PW_UNREAL_KEY "=False";
++    char *text = NULL, *out, *at, temp[PATH_MAX];
++    size_t length = 0, used = 0;
++    int found = 0, changed = 0, ok;
++    FILE *f = fopen(path, "rb");
++
++    if (f) {
++        struct stat st;
++
++        if (fstat(fileno(f), &st) != 0 || st.st_size < 0 || st.st_size > 4 << 20 || !(text = malloc((size_t)st.st_size + 1))) {
++            fclose(f);
++            return -1;
++        }
++        length = fread(text, 1, (size_t)st.st_size, f);
++        fclose(f);
++        if (length != (size_t)st.st_size) { free(text); return -1; }
++        text[length] = 0;
++        if (strlen(text) != length) { free(text); return -1; } /* Unreal's two-byte kind: left alone */
++    } else if (errno != ENOENT || !(text = calloc(1, 1))) {
++        return -1;
++    }
++    if (!(out = malloc(length + 160))) { free(text); return -1; }
++    const char *const eol = strstr(text, "\r\n") ? "\r\n" : "\n";
++    for (at = text; *at; ) {
++        const size_t line = strcspn(at, "\r\n"), rest = strspn(at + line, "\r\n"), pad = strspn(at, " \t"), key = strlen(PW_UNREAL_KEY);
++
++        if (line >= pad + key && !strncasecmp(at + pad, PW_UNREAL_KEY, key) && strchr(" \t=", at[pad + key])) {
++            if (line != sizeof(off) - 1 || strncasecmp(at, off, line)) changed = 1;
++            if (!found) { memcpy(out + used, off, sizeof(off) - 1); used += sizeof(off) - 1; }
++            else changed = 1; /* a second line of it goes */
++            if (!found) { memcpy(out + used, at + line, rest); used += rest; }
++            found = 1;
++            /* a line may be followed by far fewer bytes than "=False" needs: room for one is in the 160 */
++        } else {
++            memcpy(out + used, at, line + rest);
++            used += line + rest;
++        }
++        at += line + rest;
++    }
++    if (!found) {
++        const char *const gap = !used ? "" : out[used - 1] == '\n' ? eol : eol[1] ? "\r\n\r\n" : "\n\n";
++
++        used += (size_t)snprintf(out + used, length + 160 - used, "%s" PW_UNREAL_SECTION "%s%s%s", gap, eol, off, eol);
++        changed = 1;
++    }
++    free(text);
++    if (!changed) { free(out); return 0; }
++    ok = snprintf(temp, sizeof(temp), "%s.ghostvr", path) < (int)sizeof(temp) && (f = fopen(temp, "wb"));
++    if (ok) {
++        ok = fwrite(out, 1, used, f) == used;
++        ok = fclose(f) == 0 && ok;
++        ok = ok && rename(temp, path) == 0;
++        if (!ok) (void)unlink(temp);
++    }
++    free(out);
++    return ok ? 1 : -1;
++}
++
++/* Every Engine.ini the game may read: Unreal 4's folder and Unreal 5's, both while there is none yet. How many were
++ * written, -1 when one can't be, -2 for a game that isn't Unreal's. */
++static int pw_unreal_movies(const char *prefix, const char *dir, const char *exe)
++{
++    static const char *const named[] = { "WindowsNoEditor", "Windows" };
++    char project[128], config[PATH_MAX], path[PATH_MAX];
++    struct stat st;
++    int here = 0, wrote = 0, failed = 0;
++
++    if (!pw_unreal_project(dir, exe, project, sizeof(project))) return -2;
++    if (snprintf(config, sizeof(config), "%s/drive_c/users/prospero/AppData/Local/%s/Saved/Config", prefix, project) >= (int)sizeof(config) - 32) return -1;
++    for (int i = 0; i < 2; i++) {
++        snprintf(path, sizeof(path), "%.*s/%s", PATH_MAX - 32, config, named[i]);
++        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) here |= 1 << i;
++    }
++    for (int i = 0; i < 2; i++) {
++        if (here && !(here & 1 << i)) continue;
++        snprintf(path, sizeof(path), "%.*s/%s", PATH_MAX - 32, config, named[i]);
++        if (pw_unreal_mkdirs(path) != 0) { failed = 1; continue; }
++        snprintf(path, sizeof(path), "%.*s/%s/Engine.ini", PATH_MAX - 48, config, named[i]);
++        const int done = pw_unreal_movies_file(path);
++        if (done < 0) failed = 1; else wrote += done;
++    }
++    return failed ? -1 : wrote;
++}
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 5964e03..de7a70c 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -52,6 +52,7 @@
+ #include "pw_hid_ps5.h"
+ #include "pw_message_box.h"
+ #include "pw_shader_cache.h"
++#include "pw_unreal_movies.h"
+ #include "pw_ovrplugin.h"
+ #include "pw_osk_ps5.h"
+ #include "pw_videoout_ps5.h"
+@@ -2739,6 +2740,10 @@ static void tile_setup(void)
+     }
+     tile_registry(dst);
+     tile_media(dst);
++    const int movies = pw_unreal_movies(dst, dir, entry.exe); /* native/pw_unreal_movies.h */
++    if (movies > 0 || movies == -1)
++        PS5LOG_LOG("PW_WINE64 tile movies: Unreal's own player decodes on the processor (%s)",
++                   movies > 0 ? "set in its Engine.ini" : "its Engine.ini can't be written");
+     if (tile_uevr_profile(dir, dst, &prefix_copied) != 0) status = -1;
+     snprintf(src, sizeof(src), "%s/pcvr/ps5xr.ini", tile_kit);
+     if (tile_copy_file(src, PW_WINE64_ROOT_DATA "/ps5xr.ini", 1) < 0) status = -1;
