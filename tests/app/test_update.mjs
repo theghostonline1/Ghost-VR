@@ -11,6 +11,7 @@ const temp = mkdtempSync(join(tmpdir(), 'gv-update-'));
 writeFileSync(join(temp, 'update.mjs'), readFileSync(join(here, '../../app/ghost-vr/src/data/update.js'), 'utf8')
   .replace("import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';", "const Platform = {OS: 'mac'};")
   .replace("import {DATA_DIR, note} from './state.js';", "const DATA_DIR = '/x', note = () => {};")
+  .replace("import {TGOVR_PAYLOADS} from './tgovr.js';", "const TGOVR_PAYLOADS = [];")
   .replace("import {showToast} from '../app/events.js';", 'const showToast = () => {};')
   .replace("import {needSpace} from './drives.js';", "const needSpace = () => {};")
   .replace("import {tool} from './engine.js';", "const tool = () => {};")

@@ -76,25 +76,42 @@ function slotsNewestFirst() {
   return Array.from({length: 8}, (_, k) => (next + 7 - k) % 8);
 }
 
-/* A run's line naming its tile is at the start of its slot, and a slot is read from its end: a run longer than the
- * first read (hours of play, Wine's traces) had no start to find, and the report said "No log to send yet" (xmeus
- * 12-08: deleting prospero-win/logs got past it). Such a slot is read again, up to the engine's 4 MB. */
+/* The title writes a run in chunks of 1 MB: session-N.log is the one it's on, session-N.previous.log the one before, and
+ * what came before that is gone (pw_diagnostics.c). Each chunk starts with "PW_REPORT/1 ... profile=fake79004 ... pid=",
+ * the line naming the tile's entry.ini is only in the first. So a run over 1 MB (hours of play, Wine's exception trace)
+ * looked like nobody's: the report said "No log to send yet" (xmeus 12-08), or an older run went (Boxing Underdog 680
+ * sent a crash from four runs before; The Thrill of the Fight 2 616 and 614 the run before). */
 const RUN_READS = [1024 * 1024, 4 * 1024 * 1024];
+const chunkOf = text => /^PW_REPORT\/1 .*\bprofile=(\S+).*?\bpid=(\d+) time=(\d+)/.exec(text || '');
 
-/** One slot's lines and the index of the tile's entry line in them (-1: none); `size` = what was read. */
-function slotRun(path, tile, game) {
+/** One slot's lines and the index of the line where the tile's run starts in them (-1: none); `size` = what was read. */
+function slotRun(slot, tile, game) {
+  const path = `${SESSION_LOGS}/session-${slot}`;
+  const entryIn = lines => lines.findIndex(line => {
+    if (!line.includes(`/games/${tile}/entry.ini`)) return false;
+    const ran = game && runGame(line);
+    return !ran || (ran.dir === game.dir && ran.exe === game.exe);
+  });
   let size = 0;
   for (const bytes of RUN_READS) {
-    const text = tail(path, bytes);
+    const text = tail(`${path}.log`, bytes);
     if (!text) return {entry: -1, size};
     const lines = text.split('\n');
     size = utf8Length(text);
-    const entry = lines.findIndex(line => {
-      if (!line.includes(`/games/${tile}/entry.ini`)) return false;
-      const ran = game && runGame(line);
-      return !ran || (ran.dir === game.dir && ran.exe === game.exe);
-    });
-    if (entry >= 0 || size < bytes * 0.99) return {lines, entry, size};
+    const entry = entryIn(lines);
+    if (entry >= 0) return {lines, entry, size};
+    if (size >= bytes * 0.99 && !chunkOf(text)) continue;
+    const chunk = chunkOf(text);
+    if (chunk?.[1].toLowerCase() !== tile.toLowerCase()) return {entry: -1, size};
+    const before = tail(`${path}.previous.log`, RUN_READS[1]) || '';
+    const its = chunkOf(before);
+    if (!its || its[2] !== chunk[2] || its[3] !== chunk[3]) return {entry: -1, size}; // a first chunk, of another game's run
+    size += utf8Length(before);
+    const all = [...before.replace(/\n$/, '').split('\n'), ...lines.slice(1)];
+    const start = entryIn(all);
+    // its start is gone, or names another game that had this tile
+    if (start < 0 && before.includes(`/games/${tile}/entry.ini`)) return {entry: -1, size};
+    return {lines: all, entry: Math.max(start, 0), size};
   }
   return {entry: -1, size, cut: true};
 }
@@ -106,14 +123,16 @@ function sessionRun(tile, entryText = tail(`/data/ghostvr/games/${tile}/entry.in
   const order = slotsNewestFirst();
   let best = null;
   for (const n of order || [0, 1, 2, 3, 4, 5, 6, 7]) {
-    const {lines, entry, size, cut} = slotRun(`${SESSION_LOGS}/session-${n}.log`, tile, game);
+    const {lines, entry, size, cut} = slotRun(n, tile, game);
     seen?.push(`${n}: ${size ? `${Math.round(size / 1024)} KB${cut ? ' (more than read, no start found)' : ''}` : 'none'}`);
-    if (entry < 0 || (best && at(lines[entry]) <= best.time)) continue;
+    if (entry < 0) continue;
+    const time = at(lines[entry]) || at(lines.slice(entry).find(at) || '');
+    if (best && time <= best.time) continue;
     let start = entry;
     while (start > 0 && sameRun(lines[start - 1], lines[start])) start--;
     let end = entry + 1;
     while (end < lines.length && sameRun(lines[end - 1], lines[end])) end++;
-    best = {time: at(lines[entry]), text: lines.slice(start, end).join('\n')};
+    best = {time, text: lines.slice(start, end).join('\n')};
     if (order) break;   // the newest slot with a run of this game
   }
   return best?.text || null;

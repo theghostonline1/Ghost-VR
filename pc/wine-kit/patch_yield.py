@@ -7,9 +7,11 @@ asked another for a part of its range calls Context::Yield until the part comes.
 core up, so once as many threads wait as there are cores, the ones with the work never run. Fallout 4 VR stopped like
 that after New Game (/gvr 674): 464 s of processor time in 37 s of clock, not even the shell's own heartbeat got a core.
 
-Now it is SwitchToThread, and once a thread has been yielding for SPIN units of 1024 processor cycles with no more than
-GAP between two calls (about 0.2 ms on a PS5: one wait that isn't short), a Sleep(1) each time: then threads of a lower
-priority get a core as well. Each thread has its own entry in a table of 32, by its id. Context::_SpinYield (a stub too)
+Now it is SwitchToThread, and once a thread has been yielding for SPIN_FOR units of 1024 processor cycles (0.2 ms on a PS5:
+one wait that isn't short), a Sleep(1) each time: then every other thread gets a core, of a lower priority too. A wait is
+over once GAP units have gone by between two calls, 1 ms: parallel_for only yields once in 4000 turns of its loop, which
+take 0.06 to 0.11 ms with every core busy. Ghost VR 1.4.4 had 0.064 ms here, took each of those for a new wait, never
+slept, and the game hung as before (/gvr 682). Each thread has its own entry in a table of 32, by its id. Context::_SpinYield (a stub too)
 is the same. patches/1903 is this in C, for the next full build of the DLLs (build.sh); this script makes it out of a DLL
 that is already built, in the room the two stubs had. tests/pc/wineyield runs both on a simulated console scheduler.
 
@@ -18,7 +20,7 @@ import struct, subprocess, sys, tempfile
 from pathlib import Path
 
 YIELD, SPIN = '?Yield@Context@Concurrency@@SAXXZ', '?_SpinYield@Context@Concurrency@@SAXXZ'
-GAP, SPIN_FOR, THREADS = 100, 300, 32
+GAP, SPIN_FOR, THREADS = 1600, 300, 32
 
 # `.org ROOM` is where _SpinYield starts: a jump back to the beginning, which the code steps over
 X64 = '''

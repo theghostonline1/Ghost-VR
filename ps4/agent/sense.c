@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "vr2.h"
 #include "rumble.h"
+#include "sense_seen.h"
 
 static struct {
   volatile s32 pad[2];
@@ -103,6 +104,22 @@ void sense_start_early(void) {
     LOG("sense: early poller -> 0x%x", rc);
 }
 
+/* How long PS VR2's cameras lost a controller, when they see it again. The game's threads read here too: one at a time. */
+static void sight_log(int side, s32 quality, const float pos[3]) {
+  static sense_sight sight[2];
+  static volatile u32 busy[2];
+  if (__atomic_exchange_n(&busy[side & 1], 1, __ATOMIC_ACQUIRE))
+    return;
+  sense_sight *s = &sight[side & 1];
+  uint64_t gone;
+  float off;
+  if (sense_sight_read(s, quality, pos, now_us(), &gone, &off) == 2 && s->times <= 40)
+    LOG("sense: %s controller was out of the cameras' sight for %d ms, held at %d %d %d cm; seen again %d cm from there",
+        side ? "right" : "left", (int)(gone / 1000), (int)(s->at[0] * 100), (int)(s->at[1] * 100), (int)(s->at[2] * 100),
+        (int)(off * 100));
+  __atomic_store_n(&busy[side & 1], 0, __ATOMIC_RELEASE);
+}
+
 static int sense_raw(int side, u64 time, struct sense_state *out) {
   memset(out, 0, sizeof *out);
   out->rot[3] = 1.0f;
@@ -140,12 +157,17 @@ static int sense_raw(int side, u64 time, struct sense_state *out) {
   u64 limit = now_us() + 24000; /* as CotM: no further ahead than now + 24 ms */
   *(u64 *)(gp + 0x10) = time > limit ? limit : time;
   /* on the agent's stack: the game's Move reads come on its own threads (vr2_tracker_result) */
+  /* +4 is "connected", not "tracked" (sense_seen.h): a controller not seen yet has no pose, and the game's Move says so */
   if (vr2_tracker_result(gp, res, sizeof res) == 0 && *(u32 *)(res + 4)) {
-    out->tracked = 1;
-    memcpy(out->pos, res + 0x60, 12);
-    memcpy(out->rot, res + 0x70, 16);
-    memcpy(out->vel, res + 0x80, 12);
-    memcpy(out->angvel, res + 0x90, 12);
+    const s32 quality = *(const s32 *)(res + 0x1c);
+    sight_log(side, quality, (const float *)(res + 0x60));
+    if (sense_has_place(quality, vr2_tracker_says(), (const float *)(res + 0x60), (const float *)(res + 0x70))) {
+      out->tracked = 1;
+      memcpy(out->pos, res + 0x60, 12);
+      memcpy(out->rot, res + 0x70, 16);
+      memcpy(out->vel, res + 0x80, 12);
+      memcpy(out->angvel, res + 0x90, 12);
+    }
   }
   return 1;
 }
@@ -165,6 +187,9 @@ int sense_read(int side, u64 time, struct sense_state *out) {
 }
 
 int sense_connected(int side) { return g_s.connected[side & 1]; }
+int sense_on_cameras(void) {
+  return (g_s.registered[0] && g_s.connected[0]) || (g_s.registered[1] && g_s.connected[1]);
+}
 
 /* amp 0..1 for ms (0: until changed) */
 void sense_vibrate(int side, float amp, u32 ms) {

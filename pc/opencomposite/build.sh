@@ -17,7 +17,7 @@ case $arch in
     i686) lib=Lib32; toolchain=mingw32.cmake; out=openvr_api32.dll; built=vrclient.dll ;;
     *) echo "OC_ARCH: x86_64 or i686" >&2; exit 2 ;;
 esac
-build=${OC_BUILD:-$here/out/build$([ "$arch" = i686 ] && echo 32)}
+build=${OC_BUILD:-$here/out/build$([ "$arch" != i686 ] || echo 32)}
 mkdir -p "$build" "$here/out"
 
 # OpenComposite's Windows build links Vulkan through the Vulkan SDK; mingw
@@ -53,8 +53,12 @@ if [ -f "$src/OpenVRHeaders/openvr-2.15.6.h" ] && [ -d "$build/generated" ] \
     mkdir -p "$build"
 fi
 
-[ -f "$build/build.ninja" ] || cmake -S "$src" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_TOOLCHAIN_FILE="$here/$toolchain" > "$build/configure.log"
+# The version its log starts with: the newest patch's number. Left alone, it asks git, which answers with whatever
+# repository the build folder is in.
+version="Ghost VR $(ls "$here/patches" | sed -n 's/^\([0-9]*\)-.*/\1/p' | tail -1)"
+[ -f "$build/build.ninja" ] && grep -qxF "OC_VERSION:UNINITIALIZED=$version" "$build/CMakeCache.txt" ||
+    cmake -S "$src" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release "-DOC_VERSION=$version" \
+        -DCMAKE_TOOLCHAIN_FILE="$here/$toolchain" > "$build/configure.log"
 ninja -C "$build" -j3 OCOVR
 $arch-w64-mingw32-strip -o "$here/out/$out" "$build/bin/$built"
 ls -la "$here/out/$out"

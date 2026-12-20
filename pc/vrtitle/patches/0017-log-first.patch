@@ -1,0 +1,198 @@
+diff --git a/native/pw_diagnostics.c b/native/pw_diagnostics.c
+index c8a202e..65d4343 100644
+--- a/native/pw_diagnostics.c
++++ b/native/pw_diagnostics.c
+@@ -5,10 +5,12 @@
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <pthread.h>
++#include <sched.h>
+ #include <stdarg.h>
+ #include <signal.h>
+ #include <stdio.h>
+ #include <string.h>
++#include <sys/resource.h>
+ #include <sys/stat.h>
+ #include <time.h>
+ #include <unistd.h>
+@@ -40,6 +42,12 @@ static char *pending = buffers[0], *draining = buffers[1];
+ static size_t used, bytes;
+ static uint64_t sequence, last_signal, dropped_records, dropped_bytes, dropped_total;
+ static int writing, writer_started, writer_refused;
++/* The title's loop calls pw_diagnostics_tick() about 60 times a second. When it stops, no thread of one priority may be
++ * getting a core any more: the writer, which goes ahead of them all, says so (Ghost VR; Fallout 4 VR, /gvr 619 674 682:
++ * the game's threads kept every core waiting for one another, and the log just stopped). */
++static uint64_t last_turn;             /* the loop's last call, 0 before the first */
++static uint64_t quiet_after_ns = 3000000000ull, quiet_next;
++static uint64_t turn_cpu_ms;           /* the process's CPU time as of it */
+ /* Set while the retry thread reconnects: records then skip the network (they
+  * are still saved) instead of waiting for the connect timeout. */
+ static int reconnecting; /* __atomic: written by the retry thread */
+@@ -162,19 +170,80 @@ static void pass(void)
+     pthread_cond_broadcast(&drained);
+ }
+ 
++static uint64_t clock_ns(void)
++{
++    struct timespec value;
++    return clock_gettime(CLOCK_MONOTONIC, &value) == 0 ? (uint64_t)value.tv_sec * 1000000000ull + (uint64_t)value.tv_nsec : 0;
++}
++
++static uint64_t process_cpu_ms(void)
++{
++    struct rusage use;
++    if (getrusage(RUSAGE_SELF, &use) != 0) return 0;
++    return (uint64_t)(use.ru_utime.tv_sec + use.ru_stime.tv_sec) * 1000u + (uint64_t)(use.ru_utime.tv_usec + use.ru_stime.tv_usec) / 1000u;
++}
++
++/* Lock held. A record of the writer's own. */
++static void say(const char *text)
++{
++    if (used + 256 < PW_DIAGNOSTICS_PENDING) used += format_record(pending + used, PW_DIAGNOSTICS_PENDING - used, text);
++}
++
++/* Writer thread, lock held: whether the title's loop still gets its turns. Says it after 3 s, 6 s, 12 s and so on. */
++static void watch_the_loop(void)
++{
++    const uint64_t now = clock_ns(), quiet = now > last_turn ? now - last_turn : 0;
++    char text[160];
++    if (!last_turn) return;
++    if (quiet < quiet_after_ns) {
++        if (quiet_next) say("PW_WINE64 the title's loop goes on");
++        quiet_next = 0;
++        if (quiet < PW_DIAGNOSTICS_CADENCE_NS * 2) turn_cpu_ms = process_cpu_ms();
++        return;
++    }
++    if (quiet < quiet_next) return;
++    quiet_next = quiet * 2;
++    const uint64_t spent = process_cpu_ms() - turn_cpu_ms, tenths = spent * 10000000ull / quiet;
++    snprintf(text, sizeof(text), "PW_WINE64 the title's loop had no turn for %llu ms, %llu.%llu cores busy meanwhile",
++             (unsigned long long)(quiet / 1000000u), (unsigned long long)(tenths / 10), (unsigned long long)(tenths % 10));
++    say(text);
++}
++
++/* Writer thread, lock held: ahead of the game's threads. They run SCHED_FIFO at one priority (700; lower numbers go
++ * first), where a thread keeps its core until it blocks, so a game that never blocks took the log with it. The writer
++ * only copies and writes for a moment, ten times a second. */
++static void go_first(void)
++{
++#ifdef __PROSPERO__
++    struct sched_param param;
++    char text[128];
++    int policy = 0, was = 0, status = pthread_getschedparam(pthread_self(), &policy, &param);
++    if (!status) {
++        was = param.sched_priority;
++        param.sched_priority = 690;
++        status = pthread_setschedparam(pthread_self(), policy, &param);
++    }
++    snprintf(text, sizeof(text), "PW_WINE64 log writer policy=%d priority=%d->690 status=%d", policy, was, status);
++    say(text);
++#endif
++}
++
+ /* Saves and sends records every 100 ms, when a pass is asked, or when the
+  * buffer is half full, whichever comes first. */
+ static void *write_records(void *unused)
+ {
+     (void)unused;
+     pthread_mutex_lock(&lock);
++    go_first();
+     for (;;) {
+-        while (!ready()) {
++        watch_the_loop();
++        if (!ready()) {
+             struct timespec until;
+             clock_gettime(CLOCK_REALTIME, &until);
+             until.tv_nsec += PW_DIAGNOSTICS_CADENCE_NS;
+             if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
+             (void)pthread_cond_timedwait(&wake, &lock, &until);
++            continue;
+         }
+         pass();
+     }
+@@ -314,6 +383,7 @@ void pw_diagnostics_log(const char *format, ...)
+ void pw_diagnostics_tick(uint64_t now)
+ {
+     pthread_mutex_lock(&lock);
++    last_turn = clock_ns();
+     if (now - last_signal >= PW_DIAGNOSTICS_CADENCE_NS) { pthread_cond_signal(&wake); last_signal = now; }
+     pthread_mutex_unlock(&lock);
+ }
+@@ -400,6 +470,7 @@ void pw_diagnostics_emergency(int signal, uintptr_t address, uint64_t pc,
+ }
+ 
+ #ifdef PW_DIAGNOSTICS_TESTING
++void pw_diagnostics_test_quiet(uint64_t ns) { pthread_mutex_lock(&lock); quiet_after_ns = ns; last_turn = 0; quiet_next = 0; pthread_mutex_unlock(&lock); }
+ void pw_diagnostics_test_retry_interval(uint64_t ns) { retry_interval_ns = ns; }
+ void pw_diagnostics_test_refuse_writer(int refuse) { writer_refused = refuse; }
+ void pw_diagnostics_test_settle(void)
+diff --git a/native/pw_diagnostics.h b/native/pw_diagnostics.h
+index 3b2cec7..8958cc2 100644
+--- a/native/pw_diagnostics.h
++++ b/native/pw_diagnostics.h
+@@ -19,7 +19,8 @@ int pw_diagnostics_open(const char *root, const char *build, const char *profile
+ /* Any thread: formats the record into the buffer and returns; a writer
+  * thread saves it and sends it. Never waits for the file or the network. */
+ void pw_diagnostics_log(const char *format, ...);
+-/* Asks the writer for a pass, at most every 100 ms; never waits for it. */
++/* The title's loop, on every pass: asks the writer for one, at most every 100 ms, and never waits for it. When the
++ * calls stop for 3 s the writer logs it, with how busy the process was. */
+ void pw_diagnostics_tick(uint64_t now_ns);
+ /* Saves every buffered record before returning. */
+ void pw_diagnostics_close(const char *reason);
+@@ -32,6 +33,8 @@ void pw_diagnostics_emergency(int signal, uintptr_t address, uint64_t pc,
+                               int segment, uint64_t segment_offset);
+ #ifdef PW_DIAGNOSTICS_TESTING
+ void pw_diagnostics_test_retry_interval(uint64_t ns);
++/* After how long without a pw_diagnostics_tick() the writer says so; forgets the ticks so far. */
++void pw_diagnostics_test_quiet(uint64_t ns);
+ /* Waits until the writer has saved and sent every buffered record. */
+ void pw_diagnostics_test_settle(void);
+ /* While set, a session starts no writer thread, as when its start fails. */
+diff --git a/tests/test_pw_diagnostics.c b/tests/test_pw_diagnostics.c
+index be0db61..303ffa5 100644
+--- a/tests/test_pw_diagnostics.c
++++ b/tests/test_pw_diagnostics.c
+@@ -38,6 +38,13 @@ static void *writer(void *arg)
+     return NULL;
+ }
+ 
++/* Keeps a core busy for 0.8 s. */
++static void *spinner(void *arg)
++{
++    for (uint64_t from = now_ms(); now_ms() - from < 800;) ;
++    return arg;
++}
++
+ static char data[1 << 16];
+ 
+ /* The session's chunk (part 0) or its previous chunk (part 1), as text. */
+@@ -136,6 +143,28 @@ int main(void)
+     /* Without a tick, the writer's own cadence saves a record within 100 ms. */
+     pw_diagnostics_log("cadence-check");
+     assert(wait_saved(root, "cadence-check", 1000) < 300);
++    /* The title's loop gets no turn while other threads keep the cores busy: the writer says so by itself, with how
++     * many, and again after twice the time; a loop that ticks is never spoken of, nor one that hasn't started. */
++    pw_diagnostics_test_quiet(250000000ull);
++    pause_ms(400);
++    assert(!session_has(root, "the title's loop"));
++    for (unsigned i = 0; i < 40; i++) { pw_diagnostics_tick(550000000000ull + i * 200000000ull); pause_ms(10); }
++    assert(!session_has(root, "the title's loop"));
++    { pthread_t spin[2]; for (int i = 0; i < 2; i++) assert(!pthread_create(&spin[i], NULL, spinner, NULL));
++      for (int i = 0; i < 2; i++) pthread_join(spin[i], NULL); }
++    pw_diagnostics_test_settle();
++    {
++        unsigned long long ms = 0, cores = 0, tenths = 0;
++        char *at = session_has(root, "the title's loop had no turn for ");
++        assert(at && sscanf(at, "the title's loop had no turn for %llu ms, %llu.%llu cores busy meanwhile", &ms, &cores, &tenths) == 3);
++        assert(ms >= 250 && ms < 700 && cores * 10 + tenths >= 8 && cores * 10 + tenths <= 25);
++        at = strstr(at + 1, "the title's loop had no turn for ");
++        assert(at && sscanf(at, "the title's loop had no turn for %llu ms", &ms) == 1 && ms >= 500);
++        assert(!strstr(data, "goes on"));
++    }
++    pw_diagnostics_tick(560000000000ull);
++    assert(wait_saved(root, "the title's loop goes on", 1000) < 400);
++    pw_diagnostics_test_quiet(3000000000ull);
+     /* A message longer than a record is cut, and says so. */
+     char longest[3000]; memset(longest, 'x', sizeof(longest) - 1); longest[sizeof(longest) - 1] = 0;
+     pw_diagnostics_log("%s", longest);

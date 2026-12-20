@@ -91,6 +91,24 @@ put('data/ghostvr/dxvk.conf', 'dxgi.maxDeviceMemory = 4096');
 put('data/prospero-win/profiles/fake79002.profile', '[debug]\nenv = PW_VR_AUDIO=tv');
 put('data/tgovr/agent.log', 'x\ntgovr: firmware 13.60\ntgovr: resident, agent 1 bytes\nPS VR game: ASTRO BOT (CUSA12392, version 01.00)\nframes\nPS VR game: Moss (CUSA09760, version 01.00)\nmore\n');
 
+// Runs over 1 MB go on in a new chunk (report 680): FAKE79011's newest run is in slot 1's two chunks, over an older crash
+// in slot 0; FAKE79012's lost its first chunk; FAKE79013's chunks belong to the game that had the tile before.
+const chunk = (profile, pid, ...lines) => [`PW_REPORT/1 build=d9c00be-vr profile=${profile} cycle=0 pid=${pid} time=1797785838`, ...lines, ''].join('\n');
+const entryLine = (tile, dir) => `PW_WINE64 tile entry: /data/ghostvr/games/${tile}/entry.ini profile=${tile.toLowerCase()} dir=${dir} exe=game.exe launcher=`;
+const entryFile = (tile, dir) => put(`data/ghostvr/games/${tile}/entry.ini`, `[game]\nprofile = ${tile.toLowerCase()}\ndir = ${dir}\nexe = game.exe\n`);
+const longRuns = () => {
+  entryFile('FAKE79011', '/data/pcvr/Long'); entryFile('FAKE79012', '/data/pcvr/Longer'); entryFile('FAKE79013', '/data/pcvr/New');
+  put('data/prospero-win/logs/session-0.log', chunk('fake79011', 141, line(5, 600, entryLine('FAKE79011', '/data/pcvr/Long')), line(6, 601, 'the older crash')));
+  put('data/prospero-win/logs/session-1.previous.log', chunk('fake79011', 244, line(5, 700, entryLine('FAKE79011', '/data/pcvr/Long')), line(6, 701, 'first chunk')));
+  put('data/prospero-win/logs/session-1.log', chunk('fake79011', 244, line(900, 760, 'second chunk'), line(901, 761, 'the end')));
+  put('data/prospero-win/logs/session-2.previous.log', chunk('fake79012', 250, line(5000, 900, 'third chunk')));
+  put('data/prospero-win/logs/session-2.log', chunk('fake79012', 250, line(9000, 950, 'fourth chunk')));
+  put('data/prospero-win/logs/session-3.previous.log', chunk('fake79013', 260, line(5, 960, entryLine('FAKE79013', '/data/pcvr/Old')), line(6, 961, 'the old game')));
+  put('data/prospero-win/logs/session-3.log', chunk('fake79013', 260, line(900, 990, 'the old game goes on')));
+  for (const slot of [4, 5, 6, 7]) put(`data/prospero-win/logs/session-${slot}.log`, '');
+  put('data/prospero-win/logs/next.txt', '4\n');
+};
+
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
 
@@ -500,6 +518,17 @@ put('data/pcvr/Five/opencomposite.log', 'ours');
   const lost = collectLogs({k: 'steam:10', t: 'openvr'});
   expect('a run over 4 MB: no start to find, app.log says what each slot held',
     lost.missing && globalThis.__gvNotes.some(text => /no run of FAKE79010 .*6: 40\d\d KB \(more than read, no start found\)/.test(text)));
+}
+
+// The title's own 1 MB chunks (680: Wine's exception trace filled one, and the report sent a crash from four runs before)
+{
+  longRuns();
+  const sent = n => { globalThis.__gvInstalled[`steam:${n}`] = {tile: `FAKE790${n}`}; return collectLogs({k: `steam:${n}`, t: 'openvr'}); };
+  const two = sent(11).logs?.['session.log'] || '';
+  expect('a run in two chunks: the newest, from its start to its end', two.includes('pid=244') && /tile entry[\s\S]*first chunk\n[\s\S]*second chunk[\s\S]*the end/.test(two) && !two.includes('older crash'));
+  const lost = sent(12).logs?.['session.log'] || '';
+  expect('a run whose start is gone: known by its profile', lost.includes('third chunk') && lost.includes('fourth chunk') && lost.includes('profile=fake79012'));
+  expect('the long run of a game that had the tile before: not this one\'s', Boolean(sent(13).missing));
 }
 
 rmSync(temp, {recursive: true, force: true});

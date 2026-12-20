@@ -485,17 +485,18 @@ expect('no file there, nothing', peFixFor(stage, '/data/ghostvr/runtime/kit012',
 {
   const gv = globalThis.__gv, kit = '/data/ghostvr/runtime/pw020', lib = `${kit}/win/wine/lib/wine`;
   const said = {};
-  gv.onTool = (name, {path}) => { if (name !== (path.endsWith('/ntdll.dll') ? 'unixcall' : 'ownmem')) throw new Error(name); if (said[path] instanceof Error) throw said[path]; return said[path] || {patched: true, code: 0, reason: 'patched'}; };
+  gv.onTool = (name, {path}) => { if (!(path.endsWith('/ntdll.dll') ? ['unixcall'] : ['ownmem', 'ownwrite']).includes(name)) throw new Error(name); if (said[path] instanceof Error) throw said[path]; return said[path] || {patched: true, code: 0, reason: 'patched'}; };
   gv.tools.length = 0; gv.notes.length = 0;
   const ntdll = files.get(`${lib}/x86_64-windows/ntdll.dll`); files.delete(`${lib}/x86_64-windows/ntdll.dll`);
   expect('own memory: a runtime without the files is left', (await patchDlls(kit)).length === 0 && !gv.tools.length);
   files.set(`${lib}/x86_64-windows/kernelbase.dll`, 'a'); files.set(`${lib}/i386-windows/kernelbase.dll`, 'b');
-  expect('own memory: both kinds', (await patchDlls(kit)).join(' ') === 'x86_64-windows,kernelbase.dll i386-windows,kernelbase.dll' && !gv.notes.length);
+  expect('own memory: both kinds', (await patchDlls(kit)).join(' ') === 'x86_64-windows,kernelbase.dll i386-windows,kernelbase.dll x86_64-windows,kernelbase.dll i386-windows,kernelbase.dll' && !gv.notes.length &&
+    gv.tools.map(t => t.name || t[0] || t).join(' ').includes('ownwrite'));
   said[`${lib}/x86_64-windows/kernelbase.dll`] = {patched: false, code: 1, reason: 'already patched'};
   said[`${lib}/i386-windows/kernelbase.dll`] = {patched: false, code: 4, reason: 'its functions start another way'};
-  expect('own memory: done already says nothing, one it can\'t do is noted', (await patchDlls(kit)).length === 0 && gv.notes.length === 1 && gv.notes[0].includes('another way'));
+  expect('own memory: done already says nothing, one it can\'t do is noted', (await patchDlls(kit)).length === 0 && gv.notes.length === 2 && gv.notes.every(text => text.includes('another way')));
   said[`${lib}/x86_64-windows/kernelbase.dll`] = new Error('read-only');
-  expect('own memory: an error leaves the other one its turn', (await patchDlls(kit)).length === 0 && gv.notes.length === 3 && gv.notes[1].includes('read-only'));
+  expect('own memory: an error leaves the other one its turn', (await patchDlls(kit)).length === 0 && gv.notes.length === 6 && gv.notes.filter(text => text.includes('read-only')).length === 2);
   // RESIDENT EVIL 7 533: the 64-bit ntdll.dll doesn't lead code scans into the PS5's own modules
   gv.notes.length = 0; files.set(`${lib}/x86_64-windows/ntdll.dll`, 'n'); files.set(`${lib}/i386-windows/ntdll.dll`, 'n32'); said[`${lib}/x86_64-windows/kernelbase.dll`] = {patched: false, code: 1, reason: 'already patched'};
   said[`${lib}/i386-windows/kernelbase.dll`] = said[`${lib}/x86_64-windows/kernelbase.dll`];

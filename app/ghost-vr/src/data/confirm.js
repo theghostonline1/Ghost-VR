@@ -57,7 +57,8 @@ export function playedSince(seen, installed, fs = FileSystem) {
   }
   if (!key && session && session !== seen.session) {
     const text = readTail(`${SESSION_LOGS}/session-${slot}.log`, 1024 * 1024, fs);
-    const tile = /\/games\/(FAKE\d+)\/entry\.ini/.exec(text)?.[1];
+    // a run over 1 MB goes on in a new file, which starts with its profile's name alone (reports.js slotRun)
+    const tile = /\/games\/(FAKE\d+)\/entry\.ini/.exec(text)?.[1] || /^PW_REPORT\/1 .*\bprofile=(fake\d+)/.exec(text)?.[1].toUpperCase();
     const game = tile && installed.find(g => g.tile === tile);
     if (game) key = game.key;
   }

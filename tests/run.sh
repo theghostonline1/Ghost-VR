@@ -28,6 +28,19 @@ cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o 
 # The player's button map, stay-on buttons, swapped hands, dead zone and crouching (core/buttons.h)
 cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_buttons" tests/core/test_buttons.c -lm &&
     "$out/test_buttons" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# what Sony's tracker says about a Sense controller: never seen is no hand on the floor, lost ones are logged (sense_seen.h)
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_sense_seen" tests/core/test_sense_seen.c -lm &&
+    "$out/test_sense_seen" || fail=1
+# the calibration's state in Blood & Truth, found by the instructions that read it (calib_watch.h); BT_EBOOT=<a real one> too
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_calib_watch" tests/core/test_calib_watch.c &&
+    "$out/test_calib_watch" || fail=1
+mkdir -p "$out/calib" && cp ps4/agent/calib.c "$out/calib/agent_calib.c" &&
+touch "$out/calib/vr2.h" "$out/calib/hooks_decl.h" &&
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out/calib" -Icore -o "$out/test_calib" tests/ps4/test_calib.c &&
+    "$out/test_calib" && "$out/test_calib" other || fail=1
+# who gets the headset's cameras, the controllers or bare hands (sense_use.h; PlayStation VR WORLDS on 11.40, 676)
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_sense_use" tests/core/test_sense_use.c &&
+    "$out/test_sense_use" || fail=1
 # the Sense pair as the gamepad of a game that only knows one (Devil May Cry 5 in REFramework, 571 589 628 643)
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_sense_pad" tests/core/test_sense_pad.c &&
     "$out/test_sense_pad" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
@@ -533,6 +546,15 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     ASAN_OPTIONS=detect_leaks=0 "$out/test_reattach" 2>"$out/test_reattach.log" || { tail -5 "$out/test_reattach.log"; fail=1; }
+    # a Sense controller's grip and aim poses as a Touch controller has them (test_hand_pose.c; Boxing Underdog 680)
+    rm -f "$out/test_hand_pose"
+    cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-unused-function -Werror \
+        -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
+        -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_hand_pose" \
+        tests/pc/test_hand_pose.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_input.c \
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        grep -v 'ld: warning' || true
+    ASAN_OPTIONS=detect_leaks=0 "$out/test_hand_pose" 2>"$out/test_hand_pose.log" || { tail -5 "$out/test_hand_pose.log"; fail=1; }
     # the render size when the console's direct memory runs out (test_mem_learn.c: below 2000x2040, counted at once)
     rm -f "$out/test_mem_learn"
     cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Werror \
@@ -688,6 +710,14 @@ if [ -x "$oc_wine/bin/wine" ] && command -v i686-w64-mingw32-gcc >/dev/null &&
         { grep -E '^FAIL|error' "$out/texfit.txt" | head -20; fail=1; }
 else
     echo "texfit: skipped (no Wine at $oc_wine, no i686 mingw or no DXVK)"
+fi
+# A game that starts VR, ends it and starts it again: the OpenXR loader frees wineopenxr.dll in between (Duck Season, /gvr 677)
+if [ -x "$oc_wine/bin/wine" ] && command -v i686-w64-mingw32-gcc >/dev/null &&
+    [ -f "${GVR_DXVK:-$HOME/.local/opt/dxvk-macOS-1.10.3/dxvk-macOS-async-v1.10.3-20230507-repack/x64}/d3d11.dll" ]; then
+    UNLOAD_TEST_OUT="$out/unload" pc/wineopenxr/test/run_unload.sh >"$out/unload.txt" 2>&1 && grep '^unload ' "$out/unload.txt" ||
+        { grep -E '^FAIL|error' "$out/unload.txt" | head -20; fail=1; }
+else
+    echo "unload: skipped (no Wine at $oc_wine, no i686 mingw or no DXVK)"
 fi
 # uevr_loader under Wine (tests/uevr_loader): the backend still loads after the window, and the watch names the module
 # that owns the game window's procedure, the modules loaded after UEVR and UEVR's log going quiet (Returnal 374).

@@ -50,6 +50,7 @@
 #include "dds.h"      // home screen backgrounds as BC7 DDS (pic0.dds / pic1.dds)
 #include "JXRGlue.h"   // jxrlib (third_party/jxrlib, BSD-2-Clause): the PS5's clip thumbnails are JPEG XR
 #include "gv_ownmem.h" // a program may read its own memory through a handle on itself (kernelbase.dll)
+#include "gv_ownwrite.h" // and write it (kernelbase.dll)
 #include "gv_unixcall.h" // code scanners stay out of the PS5's own modules (ntdll.dll)
 #include "gv_unbind.h" // SteamStub (Steam DRM) unwrap for a player's own copy (gv_unbind.h + gv_aes256.h)
 
@@ -549,6 +550,8 @@ static int patch_dll(const char *verb, int (*patch)(uint8_t *, size_t), const ch
 }
 // ownmem: kernelbase.dll lets a program read its own memory through a handle it opened on itself (gv_ownmem.h)
 static int do_ownmem(void) { return patch_dll("ownmem", gv_ownmem, gv_ownmem_why); }
+// ownwrite: kernelbase.dll's WriteProcessMemory writes the program's own memory in the program (gv_ownwrite.h)
+static int do_ownwrite(void) { return patch_dll("ownwrite", gv_ownwrite, gv_ownwrite_why); }
 // unixcall: ntdll.dll doesn't lead code scanners into the PS5's own modules (gv_unixcall.h)
 static int do_unixcall(void) { return patch_dll("unixcall", gv_unixcall, gv_unixcall_why); }
 
@@ -2192,7 +2195,7 @@ int main(void) {
   static const struct { const char *name; int (*run)(void); } verbs[] = {
     {"art", do_art}, {"copy", do_copy}, {"allow", do_allow}, {"remove", do_remove}, {"rmtree", do_rmtree}, {"launch", do_launch},
     {"api", do_api}, {"exports", do_exports}, {"clips", do_clips}, {"shots", do_shots}, {"shot", do_shot}, {"crashes", do_crashes}, {"titles", do_titles},
-    {"apk", do_apk}, {"meta", do_meta}, {"nxm", do_meta}, {"words", do_words}, {"near", do_near}, {"unbind", do_unbind}, {"ownmem", do_ownmem}, {"unixcall", do_unixcall}, {"lnk", do_lnk},
+    {"apk", do_apk}, {"meta", do_meta}, {"nxm", do_meta}, {"words", do_words}, {"near", do_near}, {"unbind", do_unbind}, {"ownmem", do_ownmem}, {"ownwrite", do_ownwrite}, {"unixcall", do_unixcall}, {"lnk", do_lnk},
     {"modinfo", do_modinfo}, {"modput", do_modput}, {"modout", do_modout},
   };
   for (size_t i = 0; i < sizeof verbs / sizeof verbs[0]; i++)

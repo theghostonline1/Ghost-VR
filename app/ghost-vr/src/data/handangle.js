@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
 // Hand angle per PC game, set by the player on the game's page. PS5XR turns the Sense controller's pose into the
-// grip and aim poses a PC game asks for by 32 degrees about the controller's own x (xr_session.c grip_pitch /
-// aim_pitch, measured in Half-Life: Alyx), and a game whose hands or laser sit at another angle had no way to change
+// grip pose a PC game asks for by 32 degrees about the controller's own x (xr_session.c grip_pitch, measured in
+// Half-Life: Alyx; aim_pitch does it for the pose a game points with, which lies 60 degrees below that one since
+// 1.4.5, as on a Touch controller: before, both were one pose and the laser 60 degrees too high), and a game whose hands or laser sit at another angle had no way to change
 // it: Ancient Dungeon's laser points too high (/gvr 453, 503), and neither log has an angle to measure from. Like the
 // PS4 games' Move hand angle (titlesettings.js HAND_ANGLE, Creed 477), the player sets it: the tile's [env] gets
 // PW_PS5XR_GRIP_PITCH and PW_PS5XR_AIM_PITCH (PS5XR reads PW_PS5XR_<KEY> before ps5xr.ini), read at every start.

@@ -44,7 +44,7 @@ const code = readFileSync(join(app, 'data/tgovr.js'), 'utf8')
   .replace("'./state.js'", `'${url('state.mjs')}'`)
   .replace("import TGOVR_BUILD from './tgovr_build.json';", "const TGOVR_BUILD = {agent: 'dfd53f3d'};");
 writeFileSync(join(stubs, 'tgovr.mjs'), code);
-const {settleSwapDefaults, SWAP_NOW_DEFAULT, runningBuild, tgovrStale, tgovrLine, PROFILES, flagsOf, tgovrProfiles, writeGameProfiles, writeTgovrProfiles, tgovrAutoload, setTgovrAutoload, applyAutoloadDefault, handsOn, setHands, TGOVR_HANDS, PLDMGR_AUTOLOAD, TGOVR_PAYLOAD} = await import(url('tgovr.mjs'));
+const {settleSwapDefaults, SWAP_NOW_DEFAULT, runningBuild, tgovrStale, tgovrLine, staleLine, PROFILES, flagsOf, tgovrProfiles, writeGameProfiles, writeTgovrProfiles, tgovrAutoload, setTgovrAutoload, applyAutoloadDefault, handsOn, setHands, TGOVR_HANDS, PLDMGR_AUTOLOAD, TGOVR_PAYLOAD} = await import(url('tgovr.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -144,6 +144,14 @@ rmSync(temp, {recursive: true, force: true});
   expect('this app\'s TGOVR, last started: fine', runningBuild(mine) === 'dfd53f3d' && !tgovrStale(mine).stale
     && !tgovrLine(mine).includes('restart'));
   expect('the newest start counts: another build after it is stale', tgovrStale(other).running === '0badc0de' && tgovrStale(other).stale);
+  // Everybody's Golf VR 675: app 1.4.4 with 1.4.1's TGOVR still running, and only one toast had said so
+  const pm = mkdtempSync(join(tmpdir(), 'gv-stale-'));
+  expect('a game\'s page says nothing when this app\'s TGOVR runs, or none ran', staleLine(mine, pm) === null && staleLine('', pm) === null);
+  expect('an older one, loaded by hand: load the new file', /load this version.s tgovr\.elf/.test(staleLine(other, pm)));
+  mkdirSync(join(pm, '/data/pldmgr/payloads/tgovr'), {recursive: true});
+  writeFileSync(join(pm, '/data/pldmgr/payloads/tgovr/tgovr.elf'), 'x');
+  expect('an older one, with the new file in Payload Manager: restart', /^Restart the console first/.test(staleLine(other, pm)));
+  rmSync(pm, {recursive: true, force: true});
 }
 // DEEMO -Reborn- 398 and Arashi 167 take Move 0 as the left hand: their data says so for every region
 expect('DEEMO and Arashi: Move 0 is the left hand in their data', real['CUSA13140'] === '8' && real['CUSA28024'] === '8');

@@ -15,6 +15,8 @@
 #include "psvr2.h"
 #include "xr_log.h"
 #include "rumble.h"   /* core/: the rumble strength the player chose */
+#include "sense_seen.h" /* core/: whether the cameras see a Sense controller */
+#include "sense_use.h"  /* core/: who gets the cameras, the controllers or bare hands */
 
 #include <errno.h>
 #include <fcntl.h>
@@ -908,6 +910,7 @@ void psvr2_poll(void)
     pthread_mutex_unlock(&pad_lock);
 }
 
+static volatile int tracker_says; /* its answers have a quality, the headset's too (sense_seen.h) */
 static int tracker_get(int handle, uint64_t time_us, uint8_t *res, size_t size)
 {
     uint8_t gp[0x20];
@@ -916,7 +919,12 @@ static int tracker_get(int handle, uint64_t time_us, uint8_t *res, size_t size)
     *(int32_t *)(gp + 0x04) = handle;
     *(uint64_t *)(gp + 0x10) = time_us;
     memset(res, 0, size);
-    return sceVrTracker2GetResult(gp, res);
+    const int rc = sceVrTracker2GetResult(gp, res);
+    int32_t quality;
+    memcpy(&quality, res + 0x1c, 4);
+    if (rc == 0 && sense_quality_says(quality))
+        tracker_says = 1;
+    return rc;
 }
 
 int psvr2_head(uint64_t time_us, psvr2_pose *device, psvr2_pose eyes[2], float lin_vel[3],
@@ -1072,22 +1080,36 @@ void psvr2_get_controller(int side, uint64_t time_us, psvr2_controller *c)
         c->stick[1] = P.sense_stick[side][1];
         if (P.registered[side] && H.loaded) {
             uint8_t res[0x400] __attribute__((aligned(16)));
+            static sense_sight sight[2];
+            int quality = -1;
+            /* +4 is "connected", not "tracked" (sense_seen.h): a controller not seen yet has no pose */
+            const uint64_t now = psvr2_now_us();
             if (tracker_get(P.sense[side], time_us, res, sizeof res) == 0 && *(uint32_t *)(res + 4)) {
-                memcpy(c->pose.pos, res + 0x60, 12);
-                memcpy(c->pose.quat, res + 0x70, 16);
-                qnorm(c->pose.quat);
-                c->tracked = 1;
-                pose_velocity(side, time_us, c);
+                float pos[3], quat[4], off;
+                uint64_t gone;
+                memcpy(pos, res + 0x60, 12);
+                memcpy(quat, res + 0x70, 16);
+                memcpy(&quality, res + 0x1c, 4);
+                if (sense_has_place(quality, tracker_says, pos, quat)) {
+                    memcpy(c->pose.pos, pos, 12);
+                    memcpy(c->pose.quat, quat, 16);
+                    qnorm(c->pose.quat);
+                    c->tracked = 1;
+                    pose_velocity(side, time_us, c);
+                }
+                if (sense_sight_read(&sight[side], quality, pos, now, &gone, &off) == 2 && sight[side].times <= 40)
+                    XRLOG("psvr2: sense %d was out of the cameras' sight for %.2f s, held at %.3f %.3f %.3f; seen again %.2f m from there",
+                          side, (double)gone / 1e6, (double)sight[side].at[0], (double)sight[side].at[1], (double)sight[side].at[2],
+                          (double)off);
             }
             static uint64_t next_log[2];
-            const uint64_t now = psvr2_now_us();
             if (now >= next_log[side]) {
                 next_log[side] = now + 5000000;
-                XRLOG("psvr2: sense %d tracked %d pos %.3f %.3f %.3f q %.3f %.3f %.3f %.3f btn %x trig %.2f",
+                XRLOG("psvr2: sense %d tracked %d pos %.3f %.3f %.3f q %.3f %.3f %.3f %.3f btn %x trig %.2f sight %d, lost %ux %.1f s",
                       side, c->tracked, (double)c->pose.pos[0], (double)c->pose.pos[1],
                       (double)c->pose.pos[2], (double)c->pose.quat[0], (double)c->pose.quat[1],
                       (double)c->pose.quat[2], (double)c->pose.quat[3], c->buttons,
-                      (double)c->trigger);
+                      (double)c->trigger, quality, sight[side].times, (double)sight[side].total_us / 1e6);
             }
         }
     } else if (P.ds >= 0 && P.ds_connected) {
@@ -1849,13 +1871,14 @@ static int gv_hand_model_read(int id, void *buf, size_t size, size_t *out)
  * model export (9R6W33Au4B4, read from the build's JMPREL) and the work memory its
  * sceVrHandInitialize asks for at least. The slot is only taken when it holds an address inside
  * VrTracker2's code, so it doesn't depend on which VrTracker2 build the firmware has (PS5VR's
- * first version compared it with one export offset per firmware: 13.60's and 12.40's only). */
-static const struct { int fw; uint32_t got, work; } kHandBuilds[] = {
-    {1360, 0xf4e68, 60u << 20},
-    {1240, 0xf4e68, 60u << 20},
-    {1100, 0x1e71e0, 60u << 20},
-    {1000, 0x24ef98, 60u << 20},
-    {900, 0x246dc0, 80u << 20},
+ * first version compared it with one export offset per firmware: 13.60's and 12.40's only). use: the slot of its
+ * question whether the Sense controllers are in use (IB0qcDVu8vU), for the builds before 12.00 (hand_sense_in_use). */
+static const struct { int fw; uint32_t got, work, use; } kHandBuilds[] = {
+    {1360, 0xf4e68, 60u << 20, 0},
+    {1240, 0xf4e68, 60u << 20, 0},
+    {1100, 0x1e71e0, 60u << 20, 0x1e6f40},
+    {1000, 0x24ef98, 60u << 20, 0x24ed40},
+    {900, 0x246dc0, 80u << 20, 0x246b90},
 };
 static size_t hand_build(void)
 {
@@ -1866,6 +1889,35 @@ static size_t hand_build(void)
 }
 static int g_models_patched;
 
+/* Below 12.00 VrTracker2 answers "in use" for good while no pair is registered, and VrHand never looks for a hand
+ * (Astro Bot on 10.01 and 10.20 in TGOVR; a PC game played with the hands alone asks the same): sense_use.h. */
+static sense_use_fn g_library_in_use;
+static int hand_sense_in_use(uint32_t *state)
+{
+    const int on = (P.registered[0] && P.sense_connected[0]) || (P.registered[1] && P.sense_connected[1]);
+    return sense_use(on, g_library_in_use, state);
+}
+
+/* One import of libSceVrHand, taken only when it leads into VrTracker2's code. 1: it's ours. */
+static int hand_slot(uint32_t got, void *fn, void **was, const char *what)
+{
+    uint64_t *slot = (uint64_t *)(g_hand_base + got);
+    if (!in_code(&g_tracker_mi, (uintptr_t)*slot)) {
+        XRLOG("psvr2: %s not as expected (%p, not in VrTracker2's code), left alone", what, (void *)*slot);
+        return 0;
+    }
+    void *page = (void *)((uintptr_t)slot & ~(uintptr_t)0x3fff);
+    if (mprotect(page, 0x4000, PROT_READ | PROT_WRITE) != 0) {
+        XRLOG("psvr2: %s: mprotect failed (0x%x)", what, errno);
+        return 0;
+    }
+    if (was)
+        *was = (void *)(uintptr_t)*slot;
+    *slot = (uint64_t)(uintptr_t)fn;
+    mprotect(page, 0x4000, PROT_READ);
+    return 1;
+}
+
 static void gv_hand_patch_models(void)
 {
     if (g_models_patched || !g_hand_base || !g_tracker_base)
@@ -1875,20 +1927,12 @@ static void gv_hand_patch_models(void)
         XRLOG("psvr2: hand model import: no offsets for this libSceVrHand build (table %d), left alone", g_hand_fw);
         return;
     }
-    uint64_t *slot = (uint64_t *)(g_hand_base + kHandBuilds[k].got);
-    if (!in_code(&g_tracker_mi, (uintptr_t)*slot)) {
-        XRLOG("psvr2: hand model import not as expected (%p, not in VrTracker2's code), left alone", (void *)*slot);
+    if (!hand_slot(kHandBuilds[k].got, (void *)gv_hand_model_read, NULL, "hand model import"))
         return;
-    }
-    void *page = (void *)((uintptr_t)slot & ~(uintptr_t)0x3fff);
-    if (mprotect(page, 0x4000, PROT_READ | PROT_WRITE) != 0) {
-        XRLOG("psvr2: hand model import: mprotect failed (0x%x)", errno);
-        return;
-    }
-    *slot = (uint64_t)(uintptr_t)gv_hand_model_read;
-    mprotect(page, 0x4000, PROT_READ);
     g_models_patched = 1;
     XRLOG("psvr2: hand models read from /system/priv/vr_hand_ro");
+    if (kHandBuilds[k].use && hand_slot(kHandBuilds[k].use, (void *)hand_sense_in_use, (void **)&g_library_in_use, "Sense question"))
+        XRLOG("psvr2: hands and Sense controllers share the cameras, also with no controller on");
 }
 
 /* Load libSceVrHand (sandbox path), resolve its five functions and record its

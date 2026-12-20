@@ -225,6 +225,7 @@ static void *vblank_thread(void *arg) {
         LOG("status: %u flip events of the TV mirror's kept from the game", g_mirror_flips_dropped);
       defaults_report();
     }
+    calib_tick(); /* Blood & Truth's calibration, for the log */
     /* once a refresh, as on PS VR; twice, or every second refresh, for a game at 90 or 120 frames (engine.c) */
     const u64 t0_events = now_us();
     const int rounds = rate_events(k, synced && g_vr.vr_active);

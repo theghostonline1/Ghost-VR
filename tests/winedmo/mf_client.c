@@ -5,7 +5,8 @@
  * 564 logged 796 "WindowsVideoMedia error 0xc00d36c8 ... DiscardSamples : IMFSample::GetSampleTime ... Timestamp
  * is not set for the sample". Exit 0 when every frame is width*height*4 bytes with rising times and every
  * sample has a time.
- *   mf_client.exe <movie> */
+ *   mf_client.exe <movie> [rate]      with a rate, the sound is asked for in 16 bits, two channels and that rate, as a
+ *                                    game's mixer wants it: Media Foundation puts its resampler in between */
 #define COBJMACROS
 #include <windows.h>
 #include <mfapi.h>
@@ -14,12 +15,21 @@
 #include <mferror.h>
 #include <stdio.h>
 
+static int rate;
 static HRESULT want(IMFSourceReader *r, DWORD stream, const GUID *major, const GUID *sub)
 {
     IMFMediaType *t = NULL;
     HRESULT hr = MFCreateMediaType(&t);
     if (SUCCEEDED(hr)) hr = IMFMediaType_SetGUID(t, &MF_MT_MAJOR_TYPE, major);
     if (SUCCEEDED(hr)) hr = IMFMediaType_SetGUID(t, &MF_MT_SUBTYPE, sub);
+    if (SUCCEEDED(hr) && rate && stream == (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM)
+    {
+        IMFMediaType_SetUINT32(t, &MF_MT_AUDIO_NUM_CHANNELS, 2);
+        IMFMediaType_SetUINT32(t, &MF_MT_AUDIO_SAMPLES_PER_SECOND, rate);
+        IMFMediaType_SetUINT32(t, &MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+        IMFMediaType_SetUINT32(t, &MF_MT_AUDIO_BLOCK_ALIGNMENT, 4);
+        IMFMediaType_SetUINT32(t, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * 4);
+    }
     if (SUCCEEDED(hr)) hr = IMFSourceReader_SetCurrentMediaType(r, stream, NULL, t);
     if (t) IMFMediaType_Release(t);
     return hr;
@@ -36,6 +46,7 @@ int wmain(int argc, wchar_t **argv)
     HRESULT hr;
 
     if (argc < 2) return 2;
+    if (argc > 2) rate = _wtoi(argv[2]);
     MFStartup(MF_VERSION, 0);
     hr = MFCreateSourceReaderFromURL(argv[1], NULL, &r);
     if (FAILED(hr)) { printf("mf_client: open failed 0x%08lx\n", hr); return 1; }

@@ -100,6 +100,8 @@ export function writeTgovrProfiles(root = ON_CONSOLE ? '' : null) {
 // puts it last there, after a short wait, or takes it out; off by default.
 export const PLDMGR_AUTOLOAD = '/data/pldmgr/autoload.txt';
 export const TGOVR_PAYLOAD = '/data/pldmgr/payloads/local/tgovr/tgovr.elf';
+// 0.6 puts uploads under local/, older versions in their own folder.
+export const TGOVR_PAYLOADS = [TGOVR_PAYLOAD, '/data/pldmgr/payloads/tgovr/tgovr.elf'];
 const ENTRY = 'local/tgovr';
 
 const lines = text => (text || '').split('\n').map(line => line.trim()).filter(Boolean);
@@ -183,6 +185,17 @@ export function tgovrLine(text = null) {
 
 export const TGOVR_STALE = 'The TGOVR that\'s running isn\'t the one that came with this Ghost VR, so PS4 games miss its fixes. '
   + 'Restart the console to load it.';
+
+/** A PS4 game's page says it for as long as it's so; the toast above comes once and is easily missed. Five of 34 reports
+ * of PS VR games came from a TGOVR older than the app, and the last (Everybody's Golf VR 675) crashed exactly as the
+ * version before 1.4.2 did (604). `payloads`: where Payload Manager keeps it, or the player loads it another way. */
+export function staleLine(text = null, root = ON_CONSOLE ? '' : null) {
+  if (text === null && root === null) return null;
+  if (!tgovrStale(text).stale) return null;
+  return TGOVR_PAYLOADS.some(path => FileSystem.exists(`${root || ''}${path}`))
+    ? 'Restart the console first: an older TGOVR is running.'
+    : 'An older TGOVR is running: load this version’s tgovr.elf.';
+}
 
 // Games whose data now takes Move 0 as the left hand (DEEMO -Reborn- 398 "swap hands", Arashi 167 "hands are
 // swapped": both read Move 0 as the left, TGOVR gave it the right). Swap hands turns the data's choice round, so a

@@ -11,6 +11,7 @@ import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';
 import {DATA_DIR, note} from './state.js';
 import {needSpace} from './drives.js';
 import {tool} from './engine.js';
+import {TGOVR_PAYLOADS} from './tgovr.js';
 import {showToast} from '../app/events.js';
 import {VERSION} from '../version.js';
 
@@ -21,8 +22,6 @@ const TGOVR_ASSET = 'tgovr.elf';
 const SUMS_ASSET = 'SHA256SUMS';
 const ON_CONSOLE = Platform.OS === 'ps5';
 const WORK = `${DATA_DIR}/app-update`;
-// Where Payload Manager keeps a payload: 0.6 puts uploads under local/, older versions in their own folder.
-const TGOVR_ELFS = ['/data/pldmgr/payloads/local/tgovr/tgovr.elf', '/data/pldmgr/payloads/tgovr/tgovr.elf'];
 
 const parts = version => String(version || '').replace(/^v/i, '').split(/[.-]/).map(part => parseInt(part, 10) || 0);
 
@@ -157,7 +156,7 @@ export async function updateInBackground() {
     openUp(staged);
     swapInto(staged, appFolder(), `${WORK}/previous-app`);
     const tgovr = assetOf(release, TGOVR_ASSET, sums);
-    const installed = TGOVR_ELFS.find(path => FileSystem.exists(path));
+    const installed = TGOVR_PAYLOADS.find(path => FileSystem.exists(path));
     if (tgovr && installed) {
       const elf = `${WORK}/${TGOVR_ASSET}`;
       await fetchFile(tgovr, elf);

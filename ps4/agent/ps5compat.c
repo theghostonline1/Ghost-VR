@@ -4,6 +4,7 @@
  * (core/fw/firmware.h).
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "vr2.h"
+#include "sense_use.h"
 #include "../../core/fw/firmware.h"
 
 extern struct agent_header tgovr_hdr; /* core.c */
@@ -276,11 +277,24 @@ static int appinfo_with_hands_unsized(int pid, u8 *info) {
 /* Before 12.00, libSceVrTracker2's IB0qcDVu8vU tells VrHand whether the Sense controllers are in use, from
  * the time since each was last touched. With none registered (a DualShock 4 game) those times stay 0 and it
  * answers 1 for good, so VrHand never starts the cameras: hand state 1, no GPU work (Astro Bot on 10.01 and
- * 10.20). 12.x and 13.x give another value there, and their hand tracking works with it as it is. */
-static int sense_not_in_use(u32 *state) {
+ * 10.20). With one on, the library's answer stands: "not in use" always (1.0.28 to 1.4.4) left the controllers
+ * of PlayStation VR WORLDS without the cameras all session (676). core/sense_use.h. */
+static int sense_in_use(u32 *state) {
+  const int on = sense_on_cameras();
+  u32 use = 0;
+  int rc = sense_use(on, (sense_use_fn)sceVrTracker2SenseInUse, &use);
+  static u32 last = ~0u, n;
+  const u32 now = use | (u32)on << 8;
+  if (now != last && n < 40) {
+    n++;
+    LOG("hand: %s", !on ? "no Sense controller is on: the cameras look for hands"
+                        : use ? "the Sense controllers are in use: the cameras follow them"
+                              : "the Sense controllers are put down: the cameras look for hands");
+  }
+  last = now;
   if (state)
-    *state = 0;
-  return 0;
+    *state = use;
+  return rc;
 }
 
 /* Its threads are PS5-side, its messages go to the log, it gets an SDK version and the foreground
@@ -303,8 +317,8 @@ void ps5compat_install_hand(int h) {
   vr2_override(h, NID_sceAgcToolkitB, (void *)hand_tk_b);
   const struct fw_profile *fw = fw_profile(tgovr_hdr.firmware);
   if (fw && fw->version < 0x1200)
-    LOG("hand: the Sense controllers count as not in use (%d slots)",
-        vr2_override(h, "IB0qcDVu8vU", (void *)sense_not_in_use));
+    LOG("hand: hands and Sense controllers share the cameras (%d slots)",
+        vr2_override(h, NID_sceVrTracker2SenseInUse, (void *)sense_in_use));
 }
 
 /* ---------------------------------------------------------------- libScePad */

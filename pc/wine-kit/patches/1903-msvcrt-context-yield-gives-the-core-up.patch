@@ -20,9 +20,9 @@ index cf35993..a842253 100644
      call_Context_Block(ctx);
  }
  
-+/* The headers' inline code calls this until what it waits for has come. The thread with the work may
-+ * need the core: give it up, and sleep once the wait isn't a short one, so that threads of a lower
-+ * priority get a core as well. Times are in units of QueryPerformanceCounter. */
++/* The headers' inline code calls this until what it waits for has come, once in 4000 turns of its loop
++ * (0.1 ms). The thread with the work may need the core: give it up, and sleep once the wait isn't a
++ * short one, so that every other thread gets a core. Times are in units of QueryPerformanceCounter. */
 +static void yield_to_others(void)
 +{
 +    static struct { DWORD last, start; } waits[32];
@@ -31,7 +31,7 @@ index cf35993..a842253 100644
 +
 +    QueryPerformanceFrequency(&freq);
 +    QueryPerformanceCounter(&now);
-+    if (now.u.LowPart - waits[slot].last > freq.QuadPart / 15000)
++    if (now.u.LowPart - waits[slot].last > freq.QuadPart / 1000)
 +        waits[slot].start = now.u.LowPart;
 +    if (now.u.LowPart - waits[slot].start < freq.QuadPart / 5000)
 +        SwitchToThread();

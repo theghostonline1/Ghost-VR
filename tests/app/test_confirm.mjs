@@ -46,6 +46,9 @@ const ring = playedSince(first.marks, installed, fs({...files, '/data/prospero-w
   '/data/prospero-win/logs/session-3.log': {text: 'tile entry: /data/ghostvr/games/FAKE79012/entry.ini', modified: 300}}));
 expect('the ring moved on: the new newest slot is read', ring.key === 'steam:356400');
 
+const chunk = playedSince(first.marks, installed, fs({...files, '/data/prospero-win/logs/session-2.log': {text: 'PW_REPORT/1 build=x profile=fake79012 cycle=0 pid=9 time=1\nREC seq=90000 t=9 alive', modified: 400}}));
+expect('a run over 1 MB: its game from the chunk\'s first line', chunk.key === 'steam:356400');
+
 const listed = {'steam:620980': {state: 'fixed', since: '1.0.10'}, 'ps4:CUSA06929': {state: 'waiting', since: '1.0.11'}};
 expect('fixed in this version: ask', shouldAsk('steam:620980', listed, {}, '1.0.10'));
 expect('asked already in this version: don\'t', !shouldAsk('steam:620980', listed, {'steam:620980': '1.0.10'}, '1.0.10'));

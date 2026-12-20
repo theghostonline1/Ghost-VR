@@ -224,7 +224,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '1.4.4-1';
+const FIX = '1.4.5-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 // The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
 // a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
@@ -404,7 +404,9 @@ const CRT_FIXES = ['msvcr110', 'msvcr120', 'concrt140', 'msvcp110', 'msvcp120', 
 // what came and kept it, and a sound track that ends before its picture had the rest of the film decoded into memory
 // (Arcade Paradise 653). The same three files in every kit.
 const MEDIA_SOURCES = ['mfmp4srcsnk', 'mfasfsrcsnk', 'mfsrcsnk'].map(name => ['x86_64-windows', `${name}.dll`]);
-export const PE_FIXES = [['x86_64-windows', 'winedmo.dll'], ...MEDIA_SOURCES, ...['x86_64-windows', 'i386-windows'].flatMap(arch => ['ntdll.dll', ...CRT_FIXES].map(name => [arch, name]))];
+// Wine's audio resampler (pc/winedmo/dmo): 48 kHz sound keeps its times, or a movie with it fails (Tin Can VR 624). 64-bit,
+// as winedmo.dll is.
+export const PE_FIXES = [['x86_64-windows', 'winedmo.dll'], ['x86_64-windows', 'resampledmo.dll'], ...MEDIA_SOURCES, ...['x86_64-windows', 'i386-windows'].flatMap(arch => ['ntdll.dll', ...CRT_FIXES].map(name => [arch, name]))];
 const PE_DIR = 'win/wine/lib/wine';
 
 /** stage/pe/<arch>/<name>/<size>/<name> for the runtime whose own <arch>/<name> has that size, else null. Our own
@@ -420,10 +422,12 @@ export function peFixFor(stage, folder, arch, name) {
 
 /** Patches a runtime's own Windows DLLs in place, whichever kit's they are. kernelbase.dll: a program can read its own
  * memory through a handle it opened on itself (engine/gv_ownmem.h): the server asks ptrace, which a PS5 program may
- * not use on itself, and GizmoVR 537 stayed black because it couldn't ask for its own name. ntdll.dll: UEVR's and
+ * not use on itself, and GizmoVR 537 stayed black because it couldn't ask for its own name. The same for writing
+ * (engine/gv_ownwrite.h): hook libraries and mod loaders change code with WriteProcessMemory. ntdll.dll: UEVR's and
  * REFramework's code scans no longer walk into the PS5's own modules, which ends the game (engine/gv_unixcall.h,
  * RESIDENT EVIL 7 533). Answers the ones patched now; one that can't be is left as it was, with a note. */
 const DLL_PATCHES = [['ownmem', 'x86_64-windows', 'kernelbase.dll'], ['ownmem', 'i386-windows', 'kernelbase.dll'],
+  ['ownwrite', 'x86_64-windows', 'kernelbase.dll'], ['ownwrite', 'i386-windows', 'kernelbase.dll'],
   ['unixcall', 'x86_64-windows', 'ntdll.dll']];
 export async function patchDlls(folder) {
   const done = [];

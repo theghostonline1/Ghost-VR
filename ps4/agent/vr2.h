@@ -39,6 +39,7 @@ void waitprof_leave(int slot);
 void waitprof_stalls(u64 min_us, const char *why);
 /* sceVrTracker2GetResult on the agent's own stack, one caller at a time; first n bytes of the result */
 int vr2_tracker_result(const void *param, void *out, size_t n);
+int vr2_tracker_says(void); /* its answers have a quality (sense_seen.h), seen on any device, the headset's too */
 int vr2_tracking_live(void); /* PS VR2's head tracking has started (the VR thread runs) */
 void flip_trace_report(void); /* system.c: the flip events the game got, for a stall report */
 
@@ -134,6 +135,7 @@ int player_pad_handle(s32 h);      /* system.c: the DualSense the game plays wit
 int vrt_tracks(u32 type);          /* vrtracker.c: the game has a device of this kind tracked now, */
 int vrt_tracked(u32 type);         /* or had one at some time */
 int sense_connected(int side);
+int sense_on_cameras(void);        /* one is on and registered with PS VR2's tracker */
 void sense_vibrate(int side, float amp, u32 ms);
 int sense_triggers(const void *effects); /* libScePad's parameter for both (core/haptics.h); < 0: not both on */
 
@@ -220,6 +222,8 @@ void hooks_log_audio(void);
 s32 hooks_register_buffers(s32 port, s32 start, void *const *addrs, s32 n, const void *attr);
 void hmd_distortion_flipped(s64 flip_arg);
 void defaults_report(void);
+/* calib.c: where Blood & Truth's calibration stands, for the log; once a refresh */
+void calib_tick(void);
 
 /* the game's own VR settings (core/vrset.h: its page's vr.ini), written by the payload at the start and at each change
  * (payload/main.c vr_settings). setting(): one of them; a value is a whole float, so reading it needs no lock */

@@ -1,0 +1,994 @@
+A game that starts VR and waits in its own window for the player (The Villain Simulator 679): the window is in the headset, with a controller as the mouse, until the first VR frame.
+
+diff --git a/DrvOpenXR/XrBackend.cpp b/DrvOpenXR/XrBackend.cpp
+index 18f9e3c..d6da4ec 100644
+--- a/DrvOpenXR/XrBackend.cpp
++++ b/DrvOpenXR/XrBackend.cpp
+@@ -584,11 +584,8 @@ void XrBackend::SubmitFrames(bool showSkybox, bool postPresent)
+ 	OOVR_FAILED_XR_SOFT_ABORT(xrEndFrame(xr_session.get(), &info));
+ 	loading_last_end = game_last_call = std::chrono::steady_clock::now();
+ #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
+-	if (loading_device && !window_pump_alive) {
+-		window_pump_alive = true;
+-		window_pump_stop = false;
+-		std::thread(&XrBackend::WindowPump, this).detach();
+-	}
++	if (loading_device)
++		StartWindowPump();
+ #endif
+ 	if (overlayFrame.owns_lock())
+ 		overlayFrame.unlock();
+@@ -895,13 +892,12 @@ void XrBackend::StopLoadingPump()
+ 		std::this_thread::sleep_for(std::chrono::milliseconds(2));
+ }
+ 
+-void XrBackend::PlaceInFront(XrPosef& pose, float distance)
++void XrBackend::PlaceInFront(XrPosef& pose, float distance, XrSpace space)
+ {
+ 	XrVector3f head = { 0.f, 1.6f, 0.f };
+ 	float yaw = 0.f;
+ 	XrSpaceLocation at = { XR_TYPE_SPACE_LOCATION };
+ 	const XrSpaceLocationFlags need = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+-	const XrSpace space = xr_space_from_ref_space_type(GetUnsafeBaseSystem()->currentSpace);
+ 	if (XR_SUCCEEDED(xrLocateSpace(xr_gbl->viewSpace, space, xr_gbl->nextPredictedFrameTime, &at)) && (at.locationFlags & need) == need) {
+ 		const XrQuaternionf& q = at.pose.orientation;
+ 		const float fx = -2.f * (q.x * q.z + q.w * q.y), fz = -(1.f - 2.f * (q.x * q.x + q.y * q.y)); // where -Z points
+@@ -913,96 +909,287 @@ void XrBackend::PlaceInFront(XrPosef& pose, float distance)
+ 	pose.position = { head.x - std::sin(yaw) * distance, head.y, head.z - std::cos(yaw) * distance };
+ }
+ 
++bool XrBackend::OutOfSight(const XrPosef& pose, XrSpace space)
++{
++	XrSpaceLocation at = { XR_TYPE_SPACE_LOCATION };
++	const XrSpaceLocationFlags need = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
++	if (XR_FAILED(xrLocateSpace(xr_gbl->viewSpace, space, xr_gbl->nextPredictedFrameTime, &at)) || (at.locationFlags & need) != need)
++		return false;
++	const XrQuaternionf& q = at.pose.orientation;
++	const float fx = -2.f * (q.x * q.z + q.w * q.y), fz = -(1.f - 2.f * (q.x * q.x + q.y * q.y));
++	const float dx = pose.position.x - at.pose.position.x, dz = pose.position.z - at.pose.position.z;
++	const float look = std::sqrt(fx * fx + fz * fz), away = std::sqrt(dx * dx + dz * dz);
++	if (look < .3f)
++		return false; // up or down: nothing to say about the sides
++	return away < .5f || away > 5.f || (fx * dx + fz * dz) / (look * away) < .5f; // more than 60 degrees
++}
++
++#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
++namespace {
++struct PumpStart {
++	XrBackend* backend;
++	void (XrBackend::*run)();
++	HMODULE self;
++};
++// The thread holds this DLL: a game may end VR and free it while the thread is on its last lines
++DWORD WINAPI pump_thread(void* arg)
++{
++	const PumpStart start = *(PumpStart*)arg;
++	delete (PumpStart*)arg;
++	(start.backend->*start.run)();
++	if (start.self)
++		FreeLibraryAndExitThread(start.self, 0);
++	return 0;
++}
++
++// Where a hand's ray meets a quad: 0 to 1 from its top left. The quad faces +Z of its own pose.
++bool ray_on_quad(const XrPosef& hand, const XrCompositionLayerQuad& quad, float& u, float& v)
++{
++	const auto turn = [](const XrQuaternionf& q, const XrVector3f& p) {
++		const XrVector3f t = { 2.f * (q.y * p.z - q.z * p.y), 2.f * (q.z * p.x - q.x * p.z), 2.f * (q.x * p.y - q.y * p.x) };
++		return XrVector3f{ p.x + q.w * t.x + q.y * t.z - q.z * t.y, p.y + q.w * t.y + q.z * t.x - q.x * t.z, p.z + q.w * t.z + q.x * t.y - q.y * t.x };
++	};
++	const XrQuaternionf& f = quad.pose.orientation;
++	const XrQuaternionf back = { -f.x, -f.y, -f.z, f.w };
++	const XrVector3f &h = hand.position, &c = quad.pose.position;
++	const XrVector3f from = turn(back, { h.x - c.x, h.y - c.y, h.z - c.z });
++	const XrVector3f to = turn(back, turn(hand.orientation, { 0.f, 0.f, -1.f }));
++	if (from.z <= 0.f || to.z > -1e-3f)
++		return false;
++	const float t = from.z / -to.z;
++	u = (from.x + to.x * t) / quad.size.width + .5f;
++	v = .5f - (from.y + to.y * t) / quad.size.height;
++	return u >= 0.f && u <= 1.f && v >= 0.f && v <= 1.f;
++}
++
++// The pointer: a white dot with a dark edge
++ID3D11Texture2D* make_dot(ID3D11Device* device)
++{
++	constexpr int N = 48;
++	std::vector<uint32_t> px(N * N);
++	for (int y = 0; y < N; y++)
++		for (int x = 0; x < N; x++) {
++			const float dx = x + .5f - N / 2.f, dy = y + .5f - N / 2.f, r = std::sqrt(dx * dx + dy * dy);
++			const float white = std::clamp(16.5f - r, 0.f, 1.f), solid = std::clamp(22.5f - r, 0.f, 1.f);
++			const uint32_t c = (uint32_t)(white * 255.f), a = (uint32_t)(solid * 255.f);
++			px[y * N + x] = c | c << 8 | c << 16 | a << 24;
++		}
++	D3D11_TEXTURE2D_DESC desc{};
++	desc.Width = desc.Height = N;
++	desc.MipLevels = desc.ArraySize = 1;
++	desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
++	desc.SampleDesc.Count = 1;
++	desc.Usage = D3D11_USAGE_IMMUTABLE;
++	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
++	const D3D11_SUBRESOURCE_DATA data = { px.data(), N * 4, 0 };
++	ID3D11Texture2D* dot = nullptr;
++	return SUCCEEDED(device->CreateTexture2D(&desc, &data, &dot)) ? dot : nullptr;
++}
++} // namespace
++#endif
++
++void XrBackend::StartWindowPump()
++{
++#if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
++	if (window_pump_alive)
++		return;
++	window_pump_alive = true;
++	window_pump_stop = false;
++	auto* start = new PumpStart{ this, &XrBackend::WindowPump, nullptr };
++	GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCSTR)&pump_thread, &start->self);
++	if (HANDLE thread = CreateThread(nullptr, 0, pump_thread, start, 0, nullptr)) {
++		CloseHandle(thread);
++	} else {
++		if (start->self)
++			FreeLibrary(start->self);
++		delete start;
++		window_pump_alive = false;
++	}
++#endif
++}
++
+ void XrBackend::WindowPump()
+ {
+ #if defined(SUPPORT_DX) && defined(SUPPORT_DX11)
+ 	using Clock = std::chrono::steady_clock;
+ 	constexpr auto kSilent = std::chrono::milliseconds(1500); // no frame call of the game's for this long
++	constexpr auto kNever = std::chrono::milliseconds(6000); // and none at all since VR started: it waits for the player, or loads
+ 	constexpr uint64_t kDrawn = 10; // and this many pictures in its window since: not a load that draws nothing
+ 	constexpr float kAway = 2.2f, kWide = 2.8f; // metres
+ 	std::unique_ptr<Compositor>& comp = window_comp; // freed with the session (PrepareForSessionShutdown)
+ 	XrCompositionLayerQuad quad = { XR_TYPE_COMPOSITION_LAYER_QUAD };
++	XrCompositionLayerQuad dot = { XR_TYPE_COMPOSITION_LAYER_QUAD };
++	ID3D11Texture2D* dot_picture = nullptr;
+ 	uint64_t first = 0, had = 0, frames = 0;
+-	bool watching = false, shown = false;
++	bool watching = false, shown = false, own = false;
++	Clock::time_point sight{}; // when the window was last in view
++	struct {
++		int hand = 1;
++		bool down = false, on = false, ready[2] = {}; // ready: its trigger was let go since the window came
++		float u = .5f, v = .5f;
++		Clock::time_point pulled{};
++		int clicks = 0;
++	} mouse;
+ 	while (!window_pump_stop) {
+ 		std::this_thread::sleep_for(std::chrono::milliseconds(shown ? 2 : 50));
+-		bool attach = false;
++		ID3D11Device* device = nullptr;
++		bool early = false, attach = false, leave = false;
+ 		{
+ 			const auto frame = LockFramesUnless(window_pump_stop);
+ 			if (!frame)
+ 				break;
+-			if (!sessionActive || !usingApplicationGraphicsAPI || loading_shown || Clock::now() - game_last_call < kSilent) {
++			// Before the game's first picture the session is on a device of our own
++			early = !usingApplicationGraphicsAPI;
++			const auto* binding = early && temporaryGraphics ? (const XrGraphicsBindingD3D11KHR*)temporaryGraphics->GetGraphicsBinding() : nullptr;
++			device = !early ? (ID3D11Device*)loading_device : binding && binding->type == XR_TYPE_GRAPHICS_BINDING_D3D11_KHR ? binding->device : nullptr;
++			if (!sessionActive || !device || loading_shown || Clock::now() - game_last_call < (early ? kNever : kSilent)) {
+ 				if (shown)
+-					OOVR_LOGF("The game sends frames again: its window goes, after %llu frames", (unsigned long long)frames);
++					OOVR_LOGF("The game sends frames%s: its window goes, after %llu frames", early ? "" : " again", (unsigned long long)frames);
++				leave = mouse.down;
+ 				if (watching)
+ 					gv_window::Want(false);
+ 				watching = shown = false;
+-				continue;
++			} else {
++				attach = !watching;
+ 			}
+-			attach = !watching;
++		}
++		if (leave) {
++			mouse.down = false;
++			gv_window::Mouse(mouse.u, mouse.v, false);
+ 		}
+ 		if (attach) {
+ 			// Without our lock: it makes a window and a swap chain of its own, once
+-			if (!gv_window::Attach((ID3D11Device*)loading_device)) {
+-				OOVR_LOG("The game stopped sending frames, and its window can't be seen: no swap chain to look at");
++			if (!gv_window::Attach(device, early)) {
++				OOVR_LOG("The game sends no frames, and its window can't be seen: no swap chain to look at");
+ 				break;
+ 			}
++			own |= early;
+ 			first = gv_window::Serial();
+ 			gv_window::Want(true);
+ 			watching = true;
++			mouse = {};
+ 			continue;
+ 		}
+-
+-		const auto frame = LockFramesUnless(window_pump_stop);
+-		if (!frame)
+-			break;
+-		gv_window::Picture picture;
+-		if (!sessionActive || Clock::now() - game_last_call < kSilent || !gv_window::Take(picture) || (!shown && picture.serial - first < kDrawn))
++		if (!watching)
+ 			continue;
+-		if (!shown) {
+-			PlaceInFront(quad.pose, kAway);
+-			frames = 0;
+-			OOVR_LOGF("The game sends no frames and draws in its window (%ux%u): shown in the headset", picture.width, picture.height);
+-		}
+-		shown = true;
+-		// A frame the game began is dropped (xrBeginFrame discards it), and its Submit ends none
+-		renderingFrame = false;
+-		XrFrameWaitInfo waitInfo{ XR_TYPE_FRAME_WAIT_INFO };
+-		XrFrameState state{ XR_TYPE_FRAME_STATE };
++
+ 		{
+-			auto lock = xr_session.lock_shared();
+-			if (XR_FAILED(xrWaitFrame(xr_session.get(), &waitInfo, &state)))
+-				break;
+-			xr_gbl->nextPredictedFrameTime = state.predictedDisplayTime;
+-			xr_gbl->predictedDisplayPeriod = state.predictedDisplayPeriod;
+-			xr_gbl->frameWaitReturned = Clock::now();
+-			XrFrameBeginInfo beginInfo{ XR_TYPE_FRAME_BEGIN_INFO };
+-			if (XR_FAILED(xrBeginFrame(xr_session.get(), &beginInfo)))
++			const auto frame = LockFramesUnless(window_pump_stop);
++			if (!frame)
+ 				break;
++			gv_window::Picture picture;
++			if (!sessionActive || early != !usingApplicationGraphicsAPI || Clock::now() - game_last_call < (early ? kNever : kSilent)
++			    || !gv_window::Take(picture) || (!shown && picture.serial - first < kDrawn))
++				continue;
++			// A frame the game began is dropped (xrBeginFrame discards it), and its Submit ends none
++			renderingFrame = false;
++			XrFrameWaitInfo waitInfo{ XR_TYPE_FRAME_WAIT_INFO };
++			XrFrameState state{ XR_TYPE_FRAME_STATE };
++			{
++				auto lock = xr_session.lock_shared();
++				if (XR_FAILED(xrWaitFrame(xr_session.get(), &waitInfo, &state)))
++					break;
++				xr_gbl->nextPredictedFrameTime = state.predictedDisplayTime;
++				xr_gbl->predictedDisplayPeriod = state.predictedDisplayPeriod;
++				xr_gbl->frameWaitReturned = Clock::now();
++				XrFrameBeginInfo beginInfo{ XR_TYPE_FRAME_BEGIN_INFO };
++				if (XR_FAILED(xrBeginFrame(xr_session.get(), &beginInfo)))
++					break;
++			}
++			BaseSystem* system = GetUnsafeBaseSystem(); // a game that hasn't drawn may not have asked for it
++			quad.space = system ? xr_space_from_ref_space_type(system->currentSpace) : xr_gbl->floorSpace;
++			const auto now = Clock::now();
++			if (!shown || !early || !OutOfSight(quad.pose, quad.space))
++				sight = now;
++			if (!shown || now - sight > std::chrono::milliseconds(1500)) { // the headset may have been put on since
++				PlaceInFront(quad.pose, kAway, quad.space);
++				sight = now;
++			}
++			if (!shown) {
++				frames = 0;
++				OOVR_LOGF("The game %s and draws in its window (%ux%u): shown in the headset%s", early ? "has sent no frame yet" : "sends no frames",
++				    picture.width, picture.height, early ? ", with a controller as the mouse" : "");
++			}
++			shown = true;
++			if (picture.serial != had || !comp) {
++				const vr::VRTextureBounds_t whole = { 0.f, 0.f, 1.f, 1.f };
++				vr::Texture_t texture = { picture.texture, vr::TextureType_DirectX, vr::ColorSpace_Auto };
++				if (!comp)
++					comp = BaseCompositor::CreateCompositorAPI(&texture);
++				if (comp)
++					comp->Invoke(&texture, &whole, quad.subImage);
++				had = picture.serial;
++			}
++			quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
++			quad.size = { kWide, kWide * (float)picture.height / (float)picture.width };
++
++			if (early) {
++				Pointer hands[2];
++				ReadPointers(quad.space, state.predictedDisplayTime, hands);
++				float u[2], v[2];
++				bool on[2];
++				for (int i = 0; i < 2; i++) {
++					on[i] = hands[i].valid && ray_on_quad(hands[i].pose, quad, u[i], v[i]);
++					mouse.ready[i] |= hands[i].valid && hands[i].trigger < .35f;
++				}
++				const int other = 1 - mouse.hand;
++				if (!mouse.down && on[other] && (!on[mouse.hand] || (hands[other].trigger > .6f && mouse.ready[other])))
++					mouse.hand = other;
++				const int at = mouse.hand;
++				const float pull = mouse.ready[at] ? hands[at].trigger : 0.f;
++				mouse.on = on[at];
++				// The hand moves as the trigger comes: the place it pointed at before counts, until it's a drag
++				if (pull < .15f)
++					mouse.pulled = {};
++				else if (mouse.pulled == Clock::time_point{})
++					mouse.pulled = now;
++				if (on[at] && (mouse.pulled == Clock::time_point{} || now - mouse.pulled > std::chrono::milliseconds(350)))
++					mouse.u = u[at], mouse.v = v[at];
++				const bool down = pull > (mouse.down ? .35f : .6f) && (mouse.down || mouse.on);
++				if (down && !mouse.down && mouse.clicks++ < 10)
++					OOVR_LOGF("Window: a click at %.3f %.3f", mouse.u, mouse.v);
++				mouse.down = down;
++				if (mouse.on) {
++					if (!dot_picture)
++						dot_picture = make_dot(device);
++					if (!window_dot_comp && dot_picture) {
++						const vr::VRTextureBounds_t whole = { 0.f, 0.f, 1.f, 1.f };
++						vr::Texture_t texture = { dot_picture, vr::TextureType_DirectX, vr::ColorSpace_Auto };
++						if ((window_dot_comp = BaseCompositor::CreateCompositorAPI(&texture)))
++							window_dot_comp->Invoke(&texture, &whole, dot.subImage);
++					}
++					const float x = (mouse.u - .5f) * quad.size.width, y = (.5f - mouse.v) * quad.size.height, z = .01f;
++					const XrQuaternionf& q = quad.pose.orientation; // a turn about Y only (PlaceInFront)
++					const float sin = 2.f * q.y * q.w, cos = 1.f - 2.f * q.y * q.y;
++					dot.space = quad.space;
++					dot.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
++					dot.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT | XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
++					dot.pose.orientation = q;
++					dot.pose.position = { quad.pose.position.x + x * cos + z * sin, quad.pose.position.y + y, quad.pose.position.z - x * sin + z * cos };
++					const float wide = mouse.down ? .028f : .04f;
++					dot.size = { wide, wide };
++				}
++			}
++			const XrCompositionLayerBaseHeader* layers[2] = { (const XrCompositionLayerBaseHeader*)&quad, (const XrCompositionLayerBaseHeader*)&dot };
++			XrFrameEndInfo info{ XR_TYPE_FRAME_END_INFO };
++			info.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
++			info.displayTime = state.predictedDisplayTime;
++			info.layers = layers;
++			info.layerCount = quad.subImage.swapchain == XR_NULL_HANDLE ? 0 : early && mouse.on && dot.subImage.swapchain != XR_NULL_HANDLE ? 2 : 1;
++			OOVR_FAILED_XR_SOFT_ABORT(xrEndFrame(xr_session.get(), &info));
++			loading_last_end = Clock::now();
++			frames++; // no PumpEvents here: it may restart the session, which waits for this thread
+ 		}
+-		if (picture.serial != had || !comp) {
+-			const vr::VRTextureBounds_t whole = { 0.f, 0.f, 1.f, 1.f };
+-			vr::Texture_t texture = { picture.texture, vr::TextureType_DirectX, vr::ColorSpace_Auto };
+-			if (!comp)
+-				comp = BaseCompositor::CreateCompositorAPI(&texture);
+-			if (comp)
+-				comp->Invoke(&texture, &whole, quad.subImage);
+-			had = picture.serial;
+-		}
+-		quad.space = xr_space_from_ref_space_type(GetUnsafeBaseSystem()->currentSpace);
+-		quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+-		quad.size = { kWide, kWide * (float)picture.height / (float)picture.width };
+-		const auto* layer = (const XrCompositionLayerBaseHeader*)&quad;
+-		XrFrameEndInfo info{ XR_TYPE_FRAME_END_INFO };
+-		info.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+-		info.displayTime = state.predictedDisplayTime;
+-		info.layers = &layer;
+-		info.layerCount = quad.subImage.swapchain != XR_NULL_HANDLE ? 1 : 0;
+-		OOVR_FAILED_XR_SOFT_ABORT(xrEndFrame(xr_session.get(), &info));
+-		loading_last_end = Clock::now();
+-		frames++; // no PumpEvents here: it may restart the session, which waits for this thread
++		if (early && (mouse.on || mouse.down)) // without our lock: the game may have a say in its mouse
++			gv_window::Mouse(mouse.u, mouse.v, mouse.down);
+ 	}
+ 	gv_window::Want(false);
++	if (mouse.down)
++		gv_window::Mouse(mouse.u, mouse.v, false);
++	if (dot_picture)
++		dot_picture->Release();
++	if (own)
++		gv_window::Detach(); // our own device goes with its session
+ #endif
+ 	window_pump_alive = false;
+ }
+@@ -1309,6 +1496,8 @@ void XrBackend::OnSessionCreated()
+ 	sessionState = XR_SESSION_STATE_UNKNOWN;
+ 	sessionActive = false;
+ 	renderingFrame = false;
++	if (!usingApplicationGraphicsAPI)
++		game_last_call = std::chrono::steady_clock::now(); // none yet: the window's clock runs from here
+ 
+ 	PumpEvents();
+ 
+@@ -1328,6 +1517,8 @@ void XrBackend::OnSessionCreated()
+ 
+ 		PumpEvents();
+ 	}
++	if (!usingApplicationGraphicsAPI)
++		StartWindowPump(); // in case the game waits in its window before it draws in VR
+ }
+ 
+ std::unique_lock<std::recursive_mutex> XrBackend::LockFrames()
+@@ -1354,6 +1545,7 @@ void XrBackend::PrepareForSessionShutdown()
+ 	skybox_compositor.reset();
+ 	overlay_compositors.clear();
+ 	window_comp.reset();
++	window_dot_comp.reset();
+ 	for (HoloQuad& quad : loading_holo_quads)
+ 		for (std::unique_ptr<Compositor>& c : quad.comp)
+ 			c.reset(); // made again for the next session's first hologram
+@@ -1361,6 +1553,8 @@ void XrBackend::PrepareForSessionShutdown()
+ 		OOVR_FAILED_XR_ABORT(xrDestroyActionSet(infoSet));
+ 		infoSet = XR_NULL_HANDLE;
+ 		infoAction = XR_NULL_HANDLE;
++		pointerTrigger = pointerAim = XR_NULL_HANDLE;
++		pointerSpaces[0] = pointerSpaces[1] = XR_NULL_HANDLE; // the session's, which goes
+ 	}
+ }
+ 
+@@ -1642,10 +1836,7 @@ void XrBackend::QueryForInteractionProfile()
+ 	// Note that we want to avoid using BaseInput here because it would allow for games to call GetControllerState before rendering
+ 	// and then we'd have to recreate the session twice, once for the input state and once for when the game submits a frame
+ 	const std::lock_guard<std::mutex> lock(inputRestartMutex);
+-	if (subactionPaths[0] == XR_NULL_PATH) {
+-		OOVR_FAILED_XR_ABORT(xrStringToPath(xr_instance, "/user/hand/left", &subactionPaths[0]));
+-		OOVR_FAILED_XR_ABORT(xrStringToPath(xr_instance, "/user/hand/right", &subactionPaths[1]));
+-	}
++	SetupSubactionPaths();
+ 
+ 	if (infoSet == XR_NULL_HANDLE) {
+ 		OOVR_LOG("Creating infoset");
+@@ -1666,6 +1857,84 @@ void XrBackend::QueryForInteractionProfile()
+ 	OOVR_FAILED_XR_ABORT(xrSyncActions(xr_session.get(), &info));
+ }
+ 
++void XrBackend::SetupSubactionPaths()
++{
++	if (subactionPaths[0] == XR_NULL_PATH) {
++		OOVR_FAILED_XR_ABORT(xrStringToPath(xr_instance, "/user/hand/left", &subactionPaths[0]));
++		OOVR_FAILED_XR_ABORT(xrStringToPath(xr_instance, "/user/hand/right", &subactionPaths[1]));
++	}
++}
++
++void XrBackend::ReadPointers(XrSpace space, XrTime time, Pointer (&out)[2])
++{
++	// Elsewhere the game's own actions would need a new session after ours
++	if (!oc_xr_reattach_action_sets)
++		return;
++	const std::lock_guard<std::mutex> lock(inputRestartMutex);
++	BaseInput* input = GetUnsafeBaseInput();
++	XrActionSet set = XR_NULL_HANDLE;
++	XrSpace aim[2] = { XR_NULL_HANDLE, XR_NULL_HANDLE };
++	XrAction trigger[2] = { XR_NULL_HANDLE, XR_NULL_HANDLE };
++	bool sync = true, ours = false;
++	if (!input || !input->ActionsComing()) {
++		// The game has asked for no controllers yet: the info set, which its own actions replace later
++		SetupSubactionPaths();
++		if (infoSet == XR_NULL_HANDLE) {
++			OOVR_LOG("Window: our own actions for the pointer");
++			CreateInfoSet();
++			BindInfoSet();
++		}
++		for (int i = 0; i < 2; i++) {
++			if (pointerSpaces[i] == XR_NULL_HANDLE) {
++				XrActionSpaceCreateInfo create = { XR_TYPE_ACTION_SPACE_CREATE_INFO };
++				create.action = pointerAim;
++				create.subactionPath = subactionPaths[i];
++				create.poseInActionSpace.orientation.w = 1.f;
++				if (XR_FAILED(xrCreateActionSpace(xr_session.get(), &create, &pointerSpaces[i])))
++					pointerSpaces[i] = XR_NULL_HANDLE;
++			}
++			aim[i] = pointerSpaces[i];
++			trigger[i] = pointerTrigger;
++		}
++		set = infoSet;
++		ours = true;
++	} else if (input->AreActionsLoaded()) {
++		for (int i = 0; i < 2; i++)
++			input->PointerActions(i, set, aim[i], trigger[i]);
++		// The game may read them itself
++		sync = pointer_serial == input->GetSyncSerial();
++		pointer_serial = input->GetSyncSerial();
++	}
++	if (set == XR_NULL_HANDLE)
++		return;
++	// Nothing here ends the game: its actions may come at this very moment
++	if (sync) {
++		const XrActiveActionSet active = { set, XR_NULL_PATH };
++		XrActionsSyncInfo info{ XR_TYPE_ACTIONS_SYNC_INFO };
++		info.countActiveActionSets = 1;
++		info.activeActionSets = &active;
++		if (XR_FAILED(xrSyncActions(xr_session.get(), &info)))
++			return;
++	}
++	for (int i = 0; i < 2; i++) {
++		if (aim[i] == XR_NULL_HANDLE || trigger[i] == XR_NULL_HANDLE)
++			continue;
++		XrSpaceLocation at = { XR_TYPE_SPACE_LOCATION };
++		const XrSpaceLocationFlags need = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
++		if (XR_FAILED(xrLocateSpace(aim[i], space, time, &at)) || (at.locationFlags & need) != need)
++			continue;
++		XrActionStateGetInfo get = { XR_TYPE_ACTION_STATE_GET_INFO };
++		get.action = trigger[i];
++		get.subactionPath = ours ? subactionPaths[i] : XR_NULL_PATH;
++		XrActionStateFloat state = { XR_TYPE_ACTION_STATE_FLOAT };
++		if (XR_FAILED(xrGetActionStateFloat(xr_session.get(), &get, &state)))
++			continue;
++		out[i].valid = true;
++		out[i].pose = at.pose;
++		out[i].trigger = state.isActive ? state.currentState : 0.f;
++	}
++}
++
+ void XrBackend::CreateInfoSet()
+ {
+ 	XrActionSetCreateInfo set_info{ XR_TYPE_ACTION_SET_CREATE_INFO };
+@@ -1680,6 +1949,15 @@ void XrBackend::CreateInfoSet()
+ 	act_info.countSubactionPaths = std::size(subactionPaths);
+ 	act_info.subactionPaths = subactionPaths;
+ 	OOVR_FAILED_XR_ABORT(xrCreateAction(infoSet, &act_info, &infoAction));
++
++	strcpy_s(act_info.actionName, XR_MAX_ACTION_NAME_SIZE, "opencomposite-internal-pointer-trigger");
++	strcpy_s(act_info.localizedActionName, XR_MAX_LOCALIZED_ACTION_NAME_SIZE, "OpenComposite internal pointer trigger");
++	act_info.actionType = XR_ACTION_TYPE_FLOAT_INPUT;
++	OOVR_FAILED_XR_ABORT(xrCreateAction(infoSet, &act_info, &pointerTrigger));
++	strcpy_s(act_info.actionName, XR_MAX_ACTION_NAME_SIZE, "opencomposite-internal-pointer-aim");
++	strcpy_s(act_info.localizedActionName, XR_MAX_LOCALIZED_ACTION_NAME_SIZE, "OpenComposite internal pointer aim");
++	act_info.actionType = XR_ACTION_TYPE_POSE_INPUT;
++	OOVR_FAILED_XR_ABORT(xrCreateAction(infoSet, &act_info, &pointerAim));
+ }
+ 
+ void XrBackend::BindInfoSet()
+@@ -1704,6 +1982,13 @@ void XrBackend::BindInfoSet()
+ 			XrPath path;
+ 			OOVR_FAILED_XR_ABORT(xrStringToPath(xr_instance, click_path->c_str(), &path));
+ 			bindings.push_back({ .action = infoAction, .binding = path });
++			// and the window's pointer (ReadPointers)
++			for (const auto& [action, input] : { std::pair{ pointerTrigger, "/input/trigger/value"s }, std::pair{ pointerAim, "/input/aim/pose"s } }) {
++				if (!profile->GetValidInputPaths().contains(path_name + input))
++					continue;
++				OOVR_FAILED_XR_ABORT(xrStringToPath(xr_instance, (path_name + input).c_str(), &path));
++				bindings.push_back({ .action = action, .binding = path });
++			}
+ 
+ 			suggestedBindings.interactionProfile = interactionProfilePath;
+ 			suggestedBindings.suggestedBindings = bindings.data();
+diff --git a/DrvOpenXR/XrBackend.h b/DrvOpenXR/XrBackend.h
+index bd665c6..b88a64a 100644
+--- a/DrvOpenXR/XrBackend.h
++++ b/DrvOpenXR/XrBackend.h
+@@ -127,10 +127,21 @@ private:
+ 	std::atomic<bool> window_pump_alive{ false }, window_pump_stop{ false };
+ 	std::chrono::steady_clock::time_point game_last_call{}; // the game's last frame call, under loading_frame_lock
+ 	void WindowPump();
+-	std::unique_ptr<Compositor> window_comp; // the window's picture, under loading_frame_lock
++	void StartWindowPump(); // its thread, unless it runs
++	std::unique_ptr<Compositor> window_comp, window_dot_comp; // the window's picture and the pointer's, under loading_frame_lock
++	// Before the game's first frame the window is shown on our own session, with a hand as the mouse: a game may wait there
++	// for the player to choose VR (The Villain Simulator, /gvr 679)
++	struct Pointer {
++		bool valid = false;
++		XrPosef pose{ { 0.f, 0.f, 0.f, 1.f }, { 0.f, 0.f, 0.f } };
++		float trigger = 0.f;
++	};
++	void ReadPointers(XrSpace space, XrTime time, Pointer (&out)[2]);
++	uint64_t pointer_serial = 0; // the game's own syncs, as of the last read
+ 	// The frames for one of our own threads, or none when it was told to end: who waits for that may hold them
+ 	std::unique_lock<std::recursive_mutex> LockFramesUnless(const std::atomic<bool>& stop);
+-	void PlaceInFront(XrPosef& pose, float distance); // level, where the player looks now
++	void PlaceInFront(XrPosef& pose, float distance, XrSpace space); // level, where the player looks now
++	bool OutOfSight(const XrPosef& pose, XrSpace space); // behind the player or far to a side
+ 	void LoadingCaptureDevice(const vr::Texture_t* texture); // the game's D3D11 device, from any of its textures
+ 	std::vector<std::shared_ptr<Compositor>> overlay_compositors;
+ 
+@@ -157,6 +168,7 @@ private:
+ 	 * to attach the actual inputs. BaseInput handles this when attaching its inputs.
+ 	 */
+ 	void QueryForInteractionProfile();
++	void SetupSubactionPaths();
+ 	void CreateInfoSet();
+ 	void BindInfoSet();
+ 
+@@ -190,6 +202,8 @@ private:
+ 	// Action set and action used for querying for the interaction profile
+ 	inline static XrActionSet infoSet = XR_NULL_HANDLE;
+ 	XrAction infoAction = XR_NULL_HANDLE;
++	XrAction pointerTrigger = XR_NULL_HANDLE, pointerAim = XR_NULL_HANDLE; // in the info set too (ReadPointers)
++	XrSpace pointerSpaces[2] = { XR_NULL_HANDLE, XR_NULL_HANDLE };
+ 	XrPath subactionPaths[2] = { XR_NULL_PATH, XR_NULL_PATH };
+ 
+ 	// Abstract class for holding a graphics binding.
+diff --git a/OpenOVR/Misc/gv_window_view.h b/OpenOVR/Misc/gv_window_view.h
+index ba51437..a1ebe12 100644
+--- a/OpenOVR/Misc/gv_window_view.h
++++ b/OpenOVR/Misc/gv_window_view.h
+@@ -3,14 +3,20 @@
+ // Ghost VR: what the game draws in its own window while it sends the headset nothing (XrBackend::WindowPump shows it).
+ // Gal*Gun 2 (/gvr 593) plays its opening through Unreal's movie player, which blocks the game and draws in the window
+ // only: on a PC that's on the monitor, on the PS5 the window is on no screen, and the headset stayed black for 75 s.
++// The Villain Simulator (/gvr 679) starts VR and then waits on a menu in its window for the player to choose VR: no VR
++// frame at all until a click nobody can make. Its window is shown too, with a controller as the mouse.
+ //
+ // The window's frames are seen where the game hands them over, IDXGISwapChain::Present: every swap chain of DXVK's has
+ // the same function table, found through a small one of our own. Nothing of this is there before a game first stops.
+ 
++#include <algorithm>
+ #include <atomic>
+ #include <chrono>
+ #include <cstdint>
++#include <cstring>
+ #include <mutex>
++#include <thread>
++#include <vector>
+ 
+ #include <d3d11.h>
+ #include <dxgi1_2.h>
+@@ -34,32 +40,152 @@ namespace detail {
+ 	inline uint64_t serial = 0;
+ 	inline std::mutex indexes; // the two indexes and the serial; never held over a D3D call
+ 	inline std::atomic<bool> wanted{ false }, busy{ false };
+-	inline ID3D11Device* device = nullptr; // the game's, kept for the process
++	inline ID3D11Device* device = nullptr; // whose textures the pictures are (referenced): the game's, or our own session's
++	inline bool others = false; // the windows of other devices too, through the processor's memory
+ 	inline IDXGISwapChain* from = nullptr; // the window shown: the largest that draws (only compared, never used)
+ 	inline uint64_t from_area = 0;
+ 	inline Clock::time_point from_last{};
++	inline std::atomic<HWND> window{ nullptr }; // that one's
+ 
+ 	using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
+ 	using Present1Fn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain1*, UINT, UINT, const DXGI_PRESENT_PARAMETERS*);
+ 	inline PresentFn real_present = nullptr;
+ 	inline Present1Fn real_present1 = nullptr;
+ 
++	// A window drawn by another device than ours: before the game's first eye picture our session is on a device of its
++	// own. The picture is read back on the game's thread that presents, the only one that may use its device (it can be
++	// a single-threaded one), a frame later so that nothing waits, and Take uploads it.
++	constexpr auto kReadEvery = std::chrono::milliseconds(30);
++	struct Read {
++		ID3D11Device* owner = nullptr; // only compared: the textures below hold it
++		ID3D11Texture2D *staging = nullptr, *single = nullptr; // single: without the window's samples
++		D3D11_TEXTURE2D_DESC desc{};
++		bool pending = false;
++		Clock::time_point last{};
++	};
++	inline Read read;
++	inline std::mutex pixels_lock; // the three below; a memcpy at most
++	inline std::vector<uint8_t> pixels;
++	inline D3D11_TEXTURE2D_DESC pixels_desc{};
++	inline uint64_t pixels_serial = 0;
++	inline ID3D11Texture2D* uploaded = nullptr; // our device's, Take's
++	inline D3D11_TEXTURE2D_DESC uploaded_desc{};
++	inline uint64_t uploaded_serial = 0;
++
++	inline void Drop(ID3D11Texture2D*& texture)
++	{
++		if (texture)
++			texture->Release();
++		texture = nullptr;
++	}
++	inline void DropRead()
++	{
++		Drop(read.staging), Drop(read.single);
++		read.owner = nullptr;
++		read.pending = false;
++	}
++	inline uint32_t PixelSize(DXGI_FORMAT format)
++	{
++		switch (format) {
++		case DXGI_FORMAT_R8G8B8A8_UNORM:
++		case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
++		case DXGI_FORMAT_B8G8R8A8_UNORM:
++		case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
++		case DXGI_FORMAT_B8G8R8X8_UNORM:
++		case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
++		case DXGI_FORMAT_R10G10B10A2_UNORM:
++			return 4;
++		case DXGI_FORMAT_R16G16B16A16_FLOAT:
++			return 8;
++		default:
++			return 0;
++		}
++	}
++	inline void ReadBack(ID3D11Device* owner, ID3D11Texture2D* back, const D3D11_TEXTURE2D_DESC& desc)
++	{
++		const uint32_t size = PixelSize(desc.Format);
++		if (!size || Clock::now() - read.last < kReadEvery)
++			return;
++		if (read.owner != owner || read.desc.Width != desc.Width || read.desc.Height != desc.Height || read.desc.Format != desc.Format
++		    || read.desc.SampleDesc.Count != desc.SampleDesc.Count) {
++			DropRead();
++			D3D11_TEXTURE2D_DESC d = desc;
++			d.MipLevels = d.ArraySize = 1;
++			d.SampleDesc = { 1, 0 };
++			d.Usage = D3D11_USAGE_DEFAULT;
++			d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
++			d.CPUAccessFlags = d.MiscFlags = 0;
++			if (desc.SampleDesc.Count > 1 && FAILED(owner->CreateTexture2D(&d, nullptr, &read.single)))
++				return DropRead();
++			d.Usage = D3D11_USAGE_STAGING;
++			d.BindFlags = 0;
++			d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
++			if (FAILED(owner->CreateTexture2D(&d, nullptr, &read.staging)))
++				return DropRead();
++			read.owner = owner;
++			read.desc = desc;
++		}
++		ID3D11DeviceContext* context = nullptr;
++		owner->GetImmediateContext(&context);
++		if (read.pending) {
++			D3D11_MAPPED_SUBRESOURCE at{};
++			const HRESULT hr = context->Map(read.staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &at);
++			if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
++				context->Release();
++				return; // at the next one
++			}
++			if (SUCCEEDED(hr)) {
++				{
++					std::lock_guard<std::mutex> lock(pixels_lock);
++					const size_t row = (size_t)desc.Width * size;
++					pixels.resize(row * desc.Height);
++					for (UINT y = 0; y < desc.Height; y++)
++						memcpy(&pixels[y * row], (const uint8_t*)at.pData + (size_t)y * at.RowPitch, row);
++					pixels_desc = desc;
++					pixels_serial++;
++				}
++				context->Unmap(read.staging, 0);
++				std::lock_guard<std::mutex> lock(indexes);
++				serial++;
++			}
++		}
++		ID3D11Texture2D* source = back;
++		if (read.single) {
++			context->ResolveSubresource(read.single, 0, back, 0, desc.Format);
++			source = read.single;
++		}
++		context->CopySubresourceRegion(read.staging, 0, 0, 0, 0, source, 0, nullptr);
++		context->Release();
++		read.pending = true;
++		read.last = Clock::now();
++	}
++
+ 	inline void Capture(IDXGISwapChain* chain)
+ 	{
+ 		if (busy.exchange(true))
+ 			return; // another window at the same moment
+ 		ID3D11Device* owner = nullptr;
+ 		ID3D11Texture2D* back = nullptr;
+-		if (SUCCEEDED(chain->GetDevice(__uuidof(ID3D11Device), (void**)&owner)) && owner == device
++		if (SUCCEEDED(chain->GetDevice(__uuidof(ID3D11Device), (void**)&owner)) && (owner == device || others)
+ 		    && SUCCEEDED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back))) {
+ 			D3D11_TEXTURE2D_DESC desc;
+ 			back->GetDesc(&desc);
+ 			const uint64_t area = (uint64_t)desc.Width * desc.Height;
+ 			const auto now = Clock::now();
+-			if (desc.Width >= 64 && desc.Height >= 64 && (chain == from || area > from_area || now - from_last > std::chrono::seconds(1))) {
++			const bool its = desc.Width >= 64 && desc.Height >= 64 && (chain == from || area > from_area || now - from_last > std::chrono::seconds(1));
++			if (its) {
++				if (from != chain) {
++					DXGI_SWAP_CHAIN_DESC whole{};
++					if (SUCCEEDED(chain->GetDesc(&whole)))
++						window = whole.OutputWindow;
++				}
+ 				from = chain;
+ 				from_area = area;
+ 				from_last = now;
++			}
++			if (its && owner != device) {
++				ReadBack(owner, back, desc);
++			} else if (its) {
+ 				int at = 0;
+ 				{
+ 					std::lock_guard<std::mutex> lock(indexes);
+@@ -101,10 +227,22 @@ namespace detail {
+ 		busy = false;
+ 	}
+ 
++	// What reading another device's window needed goes, on the thread that may use that device
++	inline void Forget()
++	{
++		if (busy.exchange(true))
++			return;
++		if (!wanted)
++			DropRead();
++		busy = false;
++	}
++
+ 	inline HRESULT STDMETHODCALLTYPE Present(IDXGISwapChain* chain, UINT interval, UINT flags)
+ 	{
+ 		if (wanted && !(flags & DXGI_PRESENT_TEST))
+ 			Capture(chain);
++		else if (read.owner)
++			Forget();
+ 		return real_present(chain, interval, flags);
+ 	}
+ 
+@@ -112,6 +250,8 @@ namespace detail {
+ 	{
+ 		if (wanted && !(flags & DXGI_PRESENT_TEST))
+ 			Capture(chain);
++		else if (read.owner)
++			Forget();
+ 		return real_present1(chain, interval, flags, params);
+ 	}
+ 
+@@ -127,13 +267,40 @@ namespace detail {
+ 		VirtualProtect(entry, sizeof(void*), before, &dummy);
+ 		return true;
+ 	}
++
++	// The pictures are textures of this device from here on, or of none
++	inline void Use(ID3D11Device* next)
++	{
++		while (busy.exchange(true))
++			std::this_thread::sleep_for(std::chrono::milliseconds(1));
++		{
++			std::lock_guard<std::mutex> lock(indexes);
++			newest = reading = -1;
++		}
++		for (Slot& slot : slots)
++			Drop(slot.texture);
++		Drop(uploaded);
++		{
++			std::lock_guard<std::mutex> lock(pixels_lock);
++			uploaded_serial = pixels_serial;
++		}
++		if (next)
++			next->AddRef();
++		if (device)
++			device->Release();
++		device = next;
++		busy = false;
++	}
+ } // namespace detail
+ 
+-/** Has the windows of the game's device watched from now on; true when they are. Not from a thread that holds a lock the
+- * game may wait for: it makes a window and a swap chain. */
+-inline bool Attach(ID3D11Device* device)
++/** Has windows watched from now on, the pictures as textures of this device; true when they are. others: also the windows
++ * another device draws. Not from a thread that holds a lock the game may wait for: it makes a window and a swap chain. */
++inline bool Attach(ID3D11Device* device, bool others = false)
+ {
+ 	static bool done = false, good = false;
++	if (detail::device != device)
++		detail::Use(device);
++	detail::others = others;
+ 	if (done)
+ 		return good;
+ 	done = true;
+@@ -157,8 +324,6 @@ inline bool Attach(ID3D11Device* device)
+ 			// The table now points into this DLL, so it has to stay loaded
+ 			HMODULE self;
+ 			GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCSTR)&detail::Present, &self);
+-			device->AddRef();
+-			detail::device = device;
+ 			good = detail::Put(&(*(void***)chain)[8], (void*)&detail::Present, (void**)&detail::real_present);
+ 			if (good && SUCCEEDED(chain->QueryInterface(__uuidof(IDXGISwapChain1), (void**)&chain1))) {
+ 				detail::Put(&(*(void***)chain1)[22], (void*)&detail::Present1, (void**)&detail::real_present1);
+@@ -178,6 +343,13 @@ inline bool Attach(ID3D11Device* device)
+ 	return good;
+ }
+ 
++/** Lets go of the device; nothing is watched until the next Attach. */
++inline void Detach()
++{
++	detail::wanted = false;
++	detail::Use(nullptr);
++}
++
+ /** Whether the window's pictures are kept. Off, a window's frame costs nothing. */
+ inline void Want(bool on) { detail::wanted = on; }
+ 
+@@ -187,9 +359,39 @@ inline uint64_t Serial()
+ 	return detail::serial;
+ }
+ 
+-/** The window's newest picture; false when there is none yet. */
++/** The window's newest picture; false when there is none yet. One thread's, which may use the device. */
+ inline bool Take(Picture& out)
+ {
++	if (detail::others) {
++		ID3D11DeviceContext* context = nullptr;
++		std::lock_guard<std::mutex> lock(detail::pixels_lock);
++		const D3D11_TEXTURE2D_DESC& desc = detail::pixels_desc;
++		if (detail::pixels_serial != detail::uploaded_serial && !detail::pixels.empty()) {
++			if (!detail::uploaded || detail::uploaded_desc.Width != desc.Width || detail::uploaded_desc.Height != desc.Height
++			    || detail::uploaded_desc.Format != desc.Format) {
++				detail::Drop(detail::uploaded);
++				D3D11_TEXTURE2D_DESC d = desc;
++				d.MipLevels = d.ArraySize = 1;
++				d.SampleDesc = { 1, 0 };
++				d.Usage = D3D11_USAGE_DEFAULT;
++				d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
++				d.CPUAccessFlags = d.MiscFlags = 0;
++				if (FAILED(detail::device->CreateTexture2D(&d, nullptr, &detail::uploaded)))
++					detail::uploaded = nullptr;
++				detail::uploaded_desc = d;
++			}
++			if (detail::uploaded) {
++				detail::device->GetImmediateContext(&context);
++				context->UpdateSubresource(detail::uploaded, 0, nullptr, detail::pixels.data(), desc.Width * detail::PixelSize(desc.Format), 0);
++				context->Release();
++			}
++			detail::uploaded_serial = detail::pixels_serial;
++		}
++		if (!detail::uploaded)
++			return false;
++		out = { detail::uploaded, detail::uploaded_desc.Width, detail::uploaded_desc.Height, Serial() };
++		return true;
++	}
+ 	std::lock_guard<std::mutex> lock(detail::indexes);
+ 	if (detail::newest < 0)
+ 		return false;
+@@ -199,4 +401,32 @@ inline bool Take(Picture& out)
+ 	return true;
+ }
+ 
++/** The player's hand as the mouse of the window shown: a place in it (0 to 1, from its top left) and the left button. */
++inline void Mouse(float u, float v, bool down)
++{
++	static bool held = false;
++	static POINT last = { -1, -1 };
++	const HWND window = detail::window;
++	RECT client{};
++	if (!window || !GetClientRect(window, &client) || client.right <= 0 || client.bottom <= 0)
++		return;
++	POINT at = { (LONG)(std::clamp(u, 0.f, 1.f) * (float)(client.right - 1) + .5f), (LONG)(std::clamp(v, 0.f, 1.f) * (float)(client.bottom - 1) + .5f) };
++	ClientToScreen(window, &at);
++	if (at.x == last.x && at.y == last.y && down == held)
++		return;
++	const LONG left = GetSystemMetrics(SM_XVIRTUALSCREEN), top = GetSystemMetrics(SM_YVIRTUALSCREEN);
++	const LONG wide = std::max(GetSystemMetrics(SM_CXVIRTUALSCREEN), 1), high = std::max(GetSystemMetrics(SM_CYVIRTUALSCREEN), 1);
++	INPUT input{};
++	input.type = INPUT_MOUSE;
++	// 65536 is the whole desktop; rounded up, for Windows cuts the pixel off
++	input.mi.dx = (LONG)(((LONGLONG)(at.x - left) * 65536 + wide - 1) / wide);
++	input.mi.dy = (LONG)(((LONGLONG)(at.y - top) * 65536 + high - 1) / high);
++	input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
++	if (down != held)
++		input.mi.dwFlags |= down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
++	SendInput(1, &input, sizeof(input));
++	last = at;
++	held = down;
++}
++
+ } // namespace gv_window
+diff --git a/OpenOVR/Reimpl/BaseInput.cpp b/OpenOVR/Reimpl/BaseInput.cpp
+index eb9cc5a..ccb9aa1 100644
+--- a/OpenOVR/Reimpl/BaseInput.cpp
++++ b/OpenOVR/Reimpl/BaseInput.cpp
+@@ -402,6 +402,7 @@ EVRInputError BaseInput::SetActionManifestPath(const char* pchActionManifestPath
+ 		usingLegacyInput = false;
+ 	}
+ 
++	loadingActions = true; // before MaybeRestartForInputs takes the lock XrBackend::ReadPointers suggests bindings under
+ 	restartingSession = true;
+ 	XrBackend::MaybeRestartForInputs();
+ 	restartingSession = false;
+@@ -702,6 +703,7 @@ void BaseInput::LoadEmptyManifestIfRequired()
+ 	if (hasLoadedActions)
+ 		return;
+ 
++	loadingActions = true; // before MaybeRestartForInputs takes the lock XrBackend::ReadPointers suggests bindings under
+ 	restartingSession = true;
+ 	XrBackend::MaybeRestartForInputs();
+ 	restartingSession = false;
+diff --git a/OpenOVR/Reimpl/BaseInput.h b/OpenOVR/Reimpl/BaseInput.h
+index 2cad31d..bcc4e41 100644
+--- a/OpenOVR/Reimpl/BaseInput.h
++++ b/OpenOVR/Reimpl/BaseInput.h
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include <atomic>
++
+ // Make this usable from DrvOpenXR to refresh the inputs after swapping sessions
+ // FIXME don't do that, it's ugly and slows down the build when modifying headers
+ 
+@@ -409,6 +411,16 @@ public: // INTERNAL FUNCTIONS
+ 
+ 	bool AreActionsLoaded();
+ 
++	// Loaded, or about to be: from here on nobody else may suggest bindings (XrBackend::ReadPointers)
++	bool ActionsComing() const { return hasLoadedActions || loadingActions; }
++	// What a hand points and pulls its trigger with, once the actions are loaded (null handles until then)
++	void PointerActions(int hand, XrActionSet& set, XrSpace& aim, XrAction& trigger)
++	{
++		set = legacyInputsSet;
++		aim = legacyControllers[hand].aimPoseSpace;
++		trigger = legacyControllers[hand].trigger;
++	}
++
+ 	/**
+ 	 * Get a number that increments each time xrSyncActions is called. Can be used to check if a cached input value
+ 	 * is current or not.
+@@ -802,6 +814,7 @@ private:
+ 	uint64_t syncSerialDigital = 0;
+ 
+ 	bool hasLoadedActions = false;
++	std::atomic<bool> loadingActions{ false }; // set before the first of the game's bindings is suggested
+ 	// hasLoadedActions came from LoadEmptyManifestIfRequired: a legacy game, not one with an action manifest
+ 	bool usingEmptyManifest = false;
+ 	std::string loadedActionsPath;

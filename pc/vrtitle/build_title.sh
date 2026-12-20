@@ -59,6 +59,8 @@ else
     git -C "$root" apply "$here/patches/0015-shader-cache.patch"
     # Unreal's own movies decode on the processor: their hardware path needs shared D3D11 textures (EXD 660, The Midnight Walk 576)
     git -C "$root" apply "$here/patches/0016-unreal-movies.patch"
+    # the log writer goes ahead of the game's threads and says when the title's loop gets no turn (Fallout 4 VR 619 674 682)
+    git -C "$root" apply "$here/patches/0017-log-first.patch"
     # a patch that is in the folder and not above would be missing from the release without a word
     for p in "$here"/patches/*.patch; do
         n=$(basename "$p")

@@ -1,0 +1,3 @@
+/* as Wine builds it: resampledmo.idl's class */
+LANGUAGE 0, 0
+1 WINE_REGISTRY "resampledmo_class.rgs"

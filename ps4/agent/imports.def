@@ -88,6 +88,7 @@ libSceVrTracker2.sprx    sceVrTracker2QueryMemory
 libSceVrTracker2.sprx    sceVrTracker2Initialize
 libSceVrTracker2.sprx    sceVrTracker2RegisterDevice
 libSceVrTracker2.sprx    sceVrTracker2GetResult
+libSceVrTracker2.sprx    sceVrTracker2SenseInUse=IB0qcDVu8vU
 # hand tracking (hand.c, ps5compat.c): libSceVrHand in the game, its GPU work translated
 libSceAgc.sprx           sceAgcCreateShader
 libSceAgc.sprx           sceAgcToolkitA=23LRUSvYu1M

@@ -70,4 +70,18 @@ elif mode in ("window", "still"):
         place = re.findall(r"window ([\d.]+) x ([\d.]+) m at (\S+) (\S+) (\S+), flags (\d+)", stub)
         ok = bool(place) and len(set(place)) == 1 and abs(float(place[0][0]) / float(place[0][1]) - 640 / 360) < .02 and place[0][5] == "0"
         check(ok, "one place, the window's own shape, not see-through", " ".join(place[0]) if place else "none")
+elif mode.startswith("menu"):
+    kinds = re.findall(r"at \d+ ms: (\w+)", stub)
+    n = kinds.count("window")
+    check(n >= 100, "the menu is in the headset before the game's first frame", "%d frames" % n)
+    check(n > 0 and kinds[:n] == ["window"] * n, "and nothing else until then", " ".join(sorted(set(kinds[:n]))) or "no frame at all")
+    check(kinds[n:].count("game") >= 140, "then the game's own frames, and only those", "%d of %d" % (kinds[n:].count("game"), len(kinds) - n))
+    seen = re.findall(r"window: quarters(.*?) \(", stub)
+    check(bool(seen) and all(same(q, SEEN["rgba8"]) for q in seen), "the menu's colours", seen[-1].strip() if seen else "none")
+    place = re.findall(r"window ([\d.]+) x ([\d.]+) m at (\S+) (\S+) (\S+), flags (\d+)", stub)
+    near = lambda got, want: all(abs(float(a) - b) <= .011 for a, b in zip(got, want))
+    check(len(set(place)) == 1 and near(place[0], (2.8, 1.575, 0, 0, -2.2, 0)), "in front of the player, in one place", " ".join(place[0]) if place else "none")
+    dots = sorted(set(re.findall(r"dot ([\d.]+) m at (\S+) (\S+) (\S+), flags (\d+)", stub)))
+    check(bool(dots) and all(near(d[1:], (.56, .315, -2.19, 6)) for d in dots), "the pointer's dot is where the hand points", " / ".join(" ".join(d) for d in dots) or "none")
+    check("refused, already attached" not in stub, "no action set was refused", "")
 sys.exit(1 if bad else 0)

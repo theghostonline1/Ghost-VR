@@ -1,0 +1,10 @@
+HKCR
+{
+    NoRemove CLSID
+    {
+        '{F447B69E-1884-4A7E-8055-346F74D6EDB3}' = s 'CResamplerMediaObject'
+        {
+            InprocServer32 = s '%MODULE%' { val ThreadingModel = s 'Both' }
+        }
+    }
+}

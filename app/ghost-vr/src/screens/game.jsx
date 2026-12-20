@@ -31,7 +31,7 @@ import {uevrPack, uevrSetupBehind, uevrSetupLines} from '../data/uevr.js';
 import {enqueue, cancel, getJobs, subscribeJobs} from '../data/jobs.js';
 import {launch} from '../data/launch.js';
 import {isFavourite, note, prefs, setPref, toggleFavourite, isSwapped, toggleSwapped, sentReports, rememberReport, forgetReport} from '../data/state.js';
-import {handsOn, setHands, writeGameProfiles} from '../data/tgovr.js';
+import {handsOn, setHands, staleLine, writeGameProfiles} from '../data/tgovr.js';
 import {ASTRO_EXTRAS, ASTRO_ID, ASTRO_OPTIONS, HAND_ANGLE, nextTitleSetting, settingLabel, settingWords, titleSetting} from '../data/titlesettings.js';
 import {buttonsChanged, gameButtons, takesPad} from '../data/buttons.js';
 import {BUTTON_GROUPS, COMFORT_GROUPS, FEEL_GROUPS, VR_PRESETS, setVrValues, vrCount, vrHas, vrPlace, vrPreset, vrRow, vrStep, vrValues, vrWords} from '../data/vrset.js';
@@ -622,6 +622,7 @@ export function GameScreen({params, hide, covered}) {
   }, [game, job]);
 
   const [sure, setSure] = useState(false);
+  const [older] = useState(() => { try { return game.t === 'psvr' ? staleLine() : null; } catch { return null; } });   // an older TGOVR than the app's
   const [hands, setHandsState] = useState(() => { try { return handsOn(); } catch { return false; } });
   const play = useCallback(async () => {
     try {
@@ -953,6 +954,7 @@ export function GameScreen({params, hide, covered}) {
               <Text key={text} numberOfLines={3} className={tone === 'warn' ? 'font-mid text-[15px] text-warn' : tone === 'soft' ? 'font-mid text-[15px] text-soft' : 'font-semi text-[15px]'}
                 style={tone === 'lit' ? {color: type.color} : undefined}>{text}</Text>
             ))}
+            {older ? <Text numberOfLines={2} className="font-semi text-[15px] text-warn">{older}</Text> : null}
             {game.f?.includes('h') && game.t === 'psvr' && !hands ? <Text numberOfLines={3} className="font-mid text-[15px] text-warn">{HANDS_OFF}</Text> : null}
             <View className="h-[6px]" />
             {job ? <JobPanel job={job} color={type.color} /> : null}

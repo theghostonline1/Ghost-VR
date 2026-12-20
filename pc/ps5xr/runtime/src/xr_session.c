@@ -335,6 +335,13 @@ static xpose rot_x(float deg)
     return r;
 }
 
+/* A Touch controller's aim pose, as games see it on Meta's runtime: 60 degrees below its grip pose and 10 cm ahead of
+ * it, the same for both hands (VirtualDesktop-OpenXR measured both poses on one controller; SteamVR's own files for the
+ * controller come to 58). PS5XR shows the Sense controllers as Touch controllers, but gave one pose for both: a game that
+ * draws its gloves or its laser from the aim pose had them 60 degrees too high, more than the app's Hand angle can take
+ * back (Boxing Underdog 680, Ancient Dungeon 306 453 503). SteamVR games read the grip through OpenComposite. */
+static const xpose TOUCH_AIM = {{-0.5f, 0, 0, 0.8660254f}, {0, -0.0672724f, -0.0734808f}};
+
 /* A space's pose in tracker space at `time`. */
 bool sess_space_pose(ps5xr_session *s, ps5xr_space *sp, XrTime time, xpose *out, bool *tracked,
                      float lin_vel[3], float ang_vel[3])
@@ -391,15 +398,13 @@ bool sess_space_pose(ps5xr_session *s, ps5xr_space *sp, XrTime time, xpose *out,
         return false;
     xpose p = pose_of(kind == 1 && c.source == 4 ? &c.aim : &c.pose);
     if (c.source == 1) {
-        /* A Sense controller's tracked pose, turned into the grip or aim pose
-         * (tunable in /app0/ps5xr.ini until measured on more games). */
-        if (kind == 1) {
-            p = xp_mul(p, rot_x(s->aim_pitch_deg));
-        } else {
-            p = xp_mul(p, rot_x(s->grip_pitch_deg));
-            xpose off = {{0, 0, 0, 1}, {s->grip_offset[0] * (buttons_side(hand) ? 1.0f : -1.0f), s->grip_offset[1], s->grip_offset[2]}};
-            p = xp_mul(p, off);
-        }
+        /* A Sense controller's tracked pose, turned into the grip pose a Touch controller has in the same hand, and from
+         * there into its aim pose (each tunable in ps5xr.ini). */
+        p = xp_mul(p, rot_x(kind == 1 ? s->aim_pitch_deg : s->grip_pitch_deg));
+        xpose off = {{0, 0, 0, 1}, {s->grip_offset[0] * (buttons_side(hand) ? 1.0f : -1.0f), s->grip_offset[1], s->grip_offset[2]}};
+        p = xp_mul(p, off);
+        if (kind == 1)
+            p = xp_mul(p, TOUCH_AIM);
     }
     *out = xp_mul(p, sp->offset);
     if (tracked)
@@ -444,8 +449,9 @@ static XrResult XRAPI_CALL x_CreateSession(XrInstance instance, const XrSessionC
     s->local_after_us = psvr2_now_us() + 1500000;
     s->last_worn = -1;
     s->floor_y = cfg_float("floor_y", 0.0f);
-    /* A Sense controller points about 32 degrees lower than the grip and aim poses games draw hands at
-     * (measured in Half-Life: Alyx by a tester; testers saw the same in every PC game at 0). */
+    /* A Sense controller points about 32 degrees lower than the grip pose games draw hands at (measured in Half-Life:
+     * Alyx by a tester; testers saw the same in every PC game at 0). aim_pitch is the grip's angle as the aim pose
+     * starts from it: the same number unless a game's laser alone is off. */
     s->grip_pitch_deg = cfg_float("grip_pitch", 32.0f);
     s->aim_pitch_deg = cfg_float("aim_pitch", 32.0f);
     s->grip_offset[0] = cfg_float("grip_x", 0.0f);

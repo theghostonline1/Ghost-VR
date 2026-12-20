@@ -16,6 +16,7 @@ static int free_cores;
 static struct waiter { HANDLE go; int prio, order, on; } q[THREADS];
 static int order;
 static volatile LONG sleeps, switches, stop;
+static int deaf;        /* SwitchToThread hands nothing on: no one has measured that it does between a console's FIFO threads */
 static __thread int me, prio;
 
 /* the next waiting thread of at least this priority, the highest and then the longest waiting first */
@@ -41,6 +42,7 @@ static void give_core(void) {
 }
 static BOOL WINAPI sim_switch(void) {
     InterlockedIncrement(&switches);
+    if (deaf) return FALSE;
     EnterCriticalSection(&cs);
     const int n = next_waiter(prio);
     if (n >= 0) {
@@ -60,6 +62,33 @@ static void WINAPI sim_sleep(DWORD ms) {
 
 static void (__cdecl *yield)(void);
 static volatile LONG given, ran;
+
+/* The loop in Microsoft's ppl.h that calls it (_Worker_proxy::_Receive_range): _SpinWait::_SpinOnce until the part has
+ * come, which yields once in 4000 turns, and each turn asks whether the other thread is blocked. On a PS5 with every core
+ * busy 4000 turns take 55 to 110 us (llvm-mca for its processor, two threads to a core), so that long between two yields
+ * here as well, in the units the DLL counts in: processor cycles, of which a PS5 has 1.596 GHz. */
+struct spinwait { ULONG spin, unknown; int state; void (__cdecl *yield)(void); void *room[4]; };
+static void *(__thiscall *sw_ctor)(struct spinwait *, void (__cdecl *)(void));
+static BOOLEAN (__thiscall *sw_once)(struct spinwait *);
+static BOOLEAN (__thiscall *is_blocked)(const void *);
+static void *(__cdecl *current_context)(void *);
+static int use_loop;
+#define CYCLES_4000 160000ull /* 100 us */
+static void wait_as_the_header(void)
+{
+    struct spinwait sw = {0};
+    void *context[2] = {0};
+    current_context(context);
+    sw_ctor(&sw, yield);
+    ULONGLONG from = __builtin_ia32_rdtsc();
+    for (unsigned turn = 1; !given && !stop; turn++) {
+        is_blocked(context);
+        sw_once(&sw);
+        if (turn % 100) continue;
+        while (__builtin_ia32_rdtsc() - from < CYCLES_4000 / 40) ;
+        from = __builtin_ia32_rdtsc();
+    }
+}
 struct arg { int id, prio; };
 static struct arg args[THREADS];
 /* a thread of the parallel_for that waits for the part of the range it asked another for */
@@ -67,6 +96,7 @@ static DWORD WINAPI thief(void *p) {
     const struct arg *a = p;
     me = a->id, prio = a->prio;
     take_core();
+    if (use_loop) wait_as_the_header();
     while (!given && !stop) yield();
     if (given) InterlockedIncrement(&ran);
     give_core();
@@ -147,6 +177,29 @@ int main(int argc, char **argv) {
     SAY("17 threads wait on 13 cores");
     ok = waits(17, -1, 4000, &took, &busy);
     SAY("17 wait, the thread with the work has a lower priority");
+    deaf = 1;
+    ok = waits(17, 0, 4000, &took, &busy);
+    SAY("17 wait, and SwitchToThread hands nothing on");
+    deaf = 0;
+    /* a small DLL made from patches/1903 alone has no _SpinWait */
+    #define GET(v, name) (v = (void *)GetProcAddress(dll, name))
+#ifdef _WIN64
+    if (GET(sw_ctor, "??0?$_SpinWait@$00@details@Concurrency@@QEAA@P6AXXZ@Z") && GET(sw_once, "?_SpinOnce@?$_SpinWait@$00@details@Concurrency@@QEAA_NXZ") &&
+        GET(is_blocked, "?_IsSynchronouslyBlocked@_Context@details@Concurrency@@QEBA_NXZ") && GET(current_context, "?_CurrentContext@_Context@details@Concurrency@@SA?AV123@XZ")) {
+#else
+    if (GET(sw_ctor, "??0?$_SpinWait@$00@details@Concurrency@@QAE@P6AXXZ@Z") && GET(sw_once, "?_SpinOnce@?$_SpinWait@$00@details@Concurrency@@QAE_NXZ") &&
+        GET(is_blocked, "?_IsSynchronouslyBlocked@_Context@details@Concurrency@@QBE_NXZ") && GET(current_context, "?_CurrentContext@_Context@details@Concurrency@@SA?AV123@XZ")) {
+#endif
+        use_loop = 1;
+        ok = waits(17, 0, 4000, &took, &busy);
+        SAY("17 wait in the header's own loop");
+        ok = waits(17, -1, 4000, &took, &busy);
+        SAY("17 wait in it, the thread with the work has a lower priority");
+        deaf = 1;
+        ok = waits(17, 0, 4000, &took, &busy);
+        SAY("17 wait in it, and SwitchToThread hands nothing on");
+        deaf = use_loop = 0;
+    }
     /* a wait of 0.1 ms is over before it sleeps; the Mac may stop this thread in the middle of a few of them */
     me = 0, prio = 0, free_cores = CORES - 1, sleeps = 0;
     LARGE_INTEGER hz, from, now;

@@ -90,6 +90,8 @@ struct Swapchain {
 struct Space {
 	Session* sess;
 	bool view;
+	XrAction action = XR_NULL_HANDLE; // an action space's
+	XrPath hand = XR_NULL_PATH;
 };
 struct ActionSet {
 	Instance* inst;
@@ -510,10 +512,26 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrCreateReferenceSpace(XrSession sess, c
 	return XR_SUCCESS;
 }
 
-static XRAPI_ATTR XrResult XRAPI_CALL s_xrCreateActionSpace(XrSession sess, const XrActionSpaceCreateInfo*, XrSpace* out)
+static XRAPI_ATTR XrResult XRAPI_CALL s_xrCreateActionSpace(XrSession sess, const XrActionSpaceCreateInfo* info, XrSpace* out)
 {
-	*out = (XrSpace) new Space{ (Session*)sess, false };
+	*out = (XrSpace) new Space{ (Session*)sess, false, info->action, info->subactionPath };
 	return XR_SUCCESS;
+}
+
+// GVR_STUB_AIM="px,py,pz,tx,ty,tz": the right hand's aim pose is at p and looks at t, the left one's looks at the floor
+// (menu_client.cpp). Unset, every pose sits at the origin.
+static int aimed_hand(const Space* sp); // 0 not an aim pose, 1 left, 2 right
+static bool g_aim_asked; // the pointer is in use: the presses' clock may start
+static XrPosef aim_pose(int hand)
+{
+	static float a[6];
+	static const bool set = sscanf(getenv("GVR_STUB_AIM"), "%f,%f,%f,%f,%f,%f", a, a + 1, a + 2, a + 3, a + 4, a + 5) == 6;
+	if (!set || hand == 1)
+		return { { -0.7071068f, 0, 0, 0.7071068f }, { -0.2f, -0.3f, 0 } };
+	const float dx = a[3] - a[0], dy = a[4] - a[1], dz = a[5] - a[2];
+	const float yaw = atan2f(-dx, -dz), pitch = atan2f(dy, sqrtf(dx * dx + dz * dz));
+	const float cy = cosf(yaw / 2), sy = sinf(yaw / 2), cp = cosf(pitch / 2), sp = sinf(pitch / 2);
+	return { { cy * sp, sy * cp, -sy * sp, cy * cp }, { a[0], a[1], a[2] } };
 }
 
 static XRAPI_ATTR XrResult XRAPI_CALL s_xrDestroySpace(XrSpace sp)
@@ -529,6 +547,10 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrLocateSpace(XrSpace sp, XrSpace base, 
 	loc->pose.position = { 0, 0, 0 };
 	loc->locationFlags = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT
 	    | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT | XR_SPACE_LOCATION_POSITION_TRACKED_BIT;
+	if (const int hand = getenv("GVR_STUB_AIM") ? aimed_hand((Space*)sp) : 0) {
+		g_aim_asked = true;
+		loc->pose = aim_pose(hand);
+	}
 	return XR_SUCCESS;
 }
 
@@ -728,18 +750,26 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrEndFrame(XrSession sess, const XrFrame
 		snprintf(what, sizeof(what), "quad %u of %u, swapchain %p", i, info->layerCount, (void*)quad->subImage.swapchain);
 		read_quad(s, (Swapchain*)quad->subImage.swapchain, quad->subImage.imageRect, what);
 	}
-	// Every frame in one line, with a lone quad's colour now and then (GVR_STUB_FRAMES: the window client)
+	// Every frame in one line, with the colours of a quad that is alone, or has only the pointer's dot with it, now and
+	// then (GVR_STUB_FRAMES: the window and menu clients)
 	static const bool tell_frames = getenv("GVR_STUB_FRAMES") != nullptr;
 	if (tell_frames) {
 		static ULONGLONG start = GetTickCount64();
 		const auto* quad = info->layerCount ? (const XrCompositionLayerQuad*)info->layers[0] : nullptr;
-		const bool lone = info->layerCount == 1 && quad->type == XR_TYPE_COMPOSITION_LAYER_QUAD;
+		bool lone = info->layerCount >= 1 && info->layerCount <= 2;
+		for (uint32_t i = 0; i < info->layerCount; i++)
+			lone &= info->layers[i]->type == XR_TYPE_COMPOSITION_LAYER_QUAD;
 		logf("at %llu ms: %s", GetTickCount64() - start, !quad ? "nothing" : lone ? "window" : "game");
 		static int lones;
 		if (lone && lones++ % 20 == 0) {
 			const XrVector3f& p = quad->pose.position;
 			logf("window %.2f x %.2f m at %.2f %.2f %.2f, flags %llu", quad->size.width, quad->size.height, p.x, p.y, p.z, (unsigned long long)quad->layerFlags);
 			read_quad(s, (Swapchain*)quad->subImage.swapchain, quad->subImage.imageRect, "window");
+			if (info->layerCount == 2) {
+				const auto* dot = (const XrCompositionLayerQuad*)info->layers[1];
+				const XrVector3f& d = dot->pose.position;
+				logf("dot %.3f m at %.2f %.2f %.2f, flags %llu", dot->size.width, d.x, d.y, d.z, (unsigned long long)dot->layerFlags);
+			}
 		}
 	}
 	const XrCompositionLayerProjection* proj = nullptr;
@@ -1005,9 +1035,22 @@ static const std::vector<Press>& stub_presses()
 	return presses;
 }
 
+static int aimed_hand(const Space* sp)
+{
+	std::lock_guard<std::recursive_mutex> l(g_lock);
+	auto it = g_touch_bindings.find(sp->action);
+	if (it == g_touch_bindings.end())
+		return 0;
+	const std::string hand = sp->hand && sp->hand < g_paths.size() ? g_paths[sp->hand] : "";
+	for (const auto& path : it->second)
+		if (path.compare(0, hand.size(), hand) == 0 && path.find("/input/aim/pose") != std::string::npos)
+			return path.find("/left/") != std::string::npos ? 1 : 2;
+	return 0;
+}
+
 static void sync_sources()
 {
-	if (stub_presses().empty())
+	if (stub_presses().empty() || (getenv("GVR_STUB_AIM") && !g_aim_asked))
 		return;
 	const XrTime now = now_ns();
 	if (!g_first_sync) {

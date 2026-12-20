@@ -13,6 +13,7 @@
 #include "gvr_stats.h"
 #include "hooks_decl.h"
 #include "dmem_learn.h"
+#include "sense_seen.h"
 
 #define VR_QUEUE_FULL ((int)0x8A72001A)
 #define VR_MODE_120HZ 0x2000full
@@ -1062,6 +1063,9 @@ __attribute__((noinline)) int vr2_on_agent_stack(int (*fn)(const void *, void *)
   return rc;
 }
 
+static volatile u32 g_tracker_says;
+int vr2_tracker_says(void) { return (int)g_tracker_says; }
+
 int vr2_tracker_result(const void *gp, void *out, size_t n) {
   if (!sceVrTracker2GetResult)
     return -1;
@@ -1072,8 +1076,11 @@ int vr2_tracker_result(const void *gp, void *out, size_t n) {
   memcpy(g_tgp, gp, sizeof g_tgp);
   int rc = vr2_on_agent_stack((int (*)(const void *, void *))sceVrTracker2GetResult, g_tgp, g_tres,
                               g_tstack + sizeof g_tstack);
-  if (rc == 0)
+  if (rc == 0) {
     memcpy(out, g_tres, n);
+    if (sense_quality_says(*(const s32 *)(g_tres + 0x1c)))
+      g_tracker_says = 1;
+  }
   __atomic_store_n(&g_tlock, 0, __ATOMIC_RELEASE);
   return rc;
 }

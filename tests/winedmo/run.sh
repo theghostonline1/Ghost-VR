@@ -19,9 +19,12 @@ x86_64-w64-mingw32-gcc -O1 -municode -o "$dir/ours/mf_player.exe" "$here/mf_play
 cp "$dir/mf_client.exe" "$dir/ours/"
 "$root/pc/winedmo/build.sh" "$dir/ours" > "$dir/build.log" 2>&1 || { echo "winedmo: build FAILED"; tail -5 "$dir/build.log"; exit 1; }
 "$root/pc/winedmo/srcsnk/build.sh" "$dir/ours" "$dir/ours" >> "$dir/build.log" 2>&1 || { echo "winedmo: the media sources' build FAILED"; tail -5 "$dir/build.log"; exit 1; }
+"$root/pc/winedmo/dmo/build.sh" "$dir/ours" >> "$dir/build.log" 2>&1 || { echo "winedmo: the resampler's build FAILED"; tail -5 "$dir/build.log"; exit 1; }
+x86_64-w64-mingw32-gcc -O1 -static -o "$dir/ours/dmo_client.exe" "$here/dmo_client.c" -lmfplat -lmfuuid -lole32 -luuid
 ffmpeg -v error -y -f lavfi -i testsrc=size=320x240:rate=30 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 3 \
     -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart "$dir/movie.mp4"
 cp "$dir/movie.mp4" "$dir/ours/movie.mp4"
+ffmpeg -v error -y -i "$dir/movie.mp4" -c:v copy -c:a aac -ar 44100 "$dir/ours/movie44.mp4"
 # A movie whose last frame FFmpeg gives no time (MPEG-4 with B-frames in AVI): Blade and Sorcery 564's
 # "IMFSample::GetSampleTime ... Timestamp is not set" (stock winedmo's samples 165 and 370 of this one had none)
 ffmpeg -v error -y -f lavfi -i testsrc=size=720x720:rate=30 -f lavfi -i sine=frequency=440:sample_rate=44100 -t 3 \
@@ -53,7 +56,7 @@ if WINEDLLOVERRIDES=winedmo=b "$wine" mf_client.exe movie.mp4 > "$dir/stock.txt"
     echo "Wine's winedmo: passed, but its Unix side should be missing here as on the console"; status=1
 else echo "Wine's winedmo (as on the console): $(grep 'mf_client:' "$dir/stock.txt" | tail -1)"; fi
 # ours as the system's DLLs (on the console they replace the builtins; here plain copies in system32)
-for dll in winedmo mfmp4srcsnk mfasfsrcsnk mfsrcsnk; do
+for dll in winedmo resampledmo mfmp4srcsnk mfasfsrcsnk mfsrcsnk; do
     python3 -c "import sys; d = bytearray(open(sys.argv[1], 'rb').read()); d[0x40:0x51] = bytes(17); open(sys.argv[2], 'wb').write(d)" \
         "$dir/ours/$dll.dll" "$WINEPREFIX/drive_c/windows/system32/$dll.dll"
 done
@@ -72,6 +75,25 @@ for movie in movie.mp4 movie.avi; do
         echo "ours ($movie): $(grep 'mf_client:' "$dir/ours-$movie.txt" | tail -1)"
     else echo "ours ($movie): FAILED: $(grep 'mf_client:\|winedmo:' "$dir/ours-$movie.txt" | tail -3)"; status=1; fi
 done
+# The resampler: every rate keeps its times, and a movie whose sound is asked for in a game's own format (Tin Can VR 624)
+if WINEDLLOVERRIDES=resampledmo=n "$wine" dmo_client.exe 'C:\windows\system32\resampledmo.dll' > "$dir/dmo.txt" 2>&1; then
+    echo "ours (resampler): $(grep -c '^ok' "$dir/dmo.txt") rates"
+else echo "ours (resampler): FAILED: $(grep 'FAIL' "$dir/dmo.txt" | head -3)"; status=1; fi
+for movie in movie.mp4 movie44.mp4; do
+    if WINEDLLOVERRIDES=winedmo,resampledmo,mfmp4srcsnk,mfasfsrcsnk,mfsrcsnk=n "$wine" mf_client.exe $movie 48000 > "$dir/ours-48-$movie.txt" 2>&1; then
+        echo "ours ($movie, 48 kHz stereo): $(grep 'mf_client:' "$dir/ours-48-$movie.txt" | tail -1)"
+    else echo "ours ($movie, 48 kHz stereo): FAILED: $(grep 'mf_client:\|winedmo:' "$dir/ours-48-$movie.txt" | tail -3)"; status=1; fi
+done
+# the kit's own resampler has to fail here, or the test shows nothing (GVR_KIT_RESAMPLER: the kit's resampledmo.dll)
+if [ -n "${GVR_KIT_RESAMPLER:-}" ]; then
+    python3 -c "import sys; d = bytearray(open(sys.argv[1], 'rb').read()); d[0x40:0x51] = bytes(17); open(sys.argv[2], 'wb').write(d)" \
+        "$GVR_KIT_RESAMPLER" "$WINEPREFIX/drive_c/windows/system32/resampledmo.dll"
+    if WINEDLLOVERRIDES=winedmo,resampledmo,mfmp4srcsnk,mfasfsrcsnk,mfsrcsnk=n "$wine" mf_client.exe movie.mp4 48000 > "$dir/kit-48.txt" 2>&1; then
+        echo "the kit's resampler: passed, so the test proves nothing"; status=1
+    else echo "the kit's resampler: $(grep 'mf_client:' "$dir/kit-48.txt" | tail -1)"; fi
+    python3 -c "import sys; d = bytearray(open(sys.argv[1], 'rb').read()); d[0x40:0x51] = bytes(17); open(sys.argv[2], 'wb').write(d)" \
+        "$dir/ours/resampledmo.dll" "$WINEPREFIX/drive_c/windows/system32/resampledmo.dll"
+fi
 "$server" -k 2> /dev/null || true
 [ $status = 0 ] && echo "winedmo: all passed"
 exit $status

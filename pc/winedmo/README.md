@@ -19,6 +19,11 @@ Unity's WindowsVideoMedia and Unreal's WmfMedia failed with `0xc00d36c4 ... Unsu
   720p (Arcade Paradise VR 653, 614). Now winedmo keeps the other streams' packets packed until they are asked for, and
   each stream ends by itself. `srcsnk/build.sh` builds them; the app lays them over the runtime with `winedmo.dll`.
 
+- `dmo/`: Wine's audio resampler (`resampledmo.dll`) with upstream's 91fabe0d, which prospero-win has since kit 0.47: sound
+  that goes from 48 kHz to 48 kHz lost its times, and Unity refused every movie with such sound (0xc00d36c8: Tin Can VR
+  624, Vertigo Remastered 566, Blade and Sorcery 591). The kits before 0.47 all have the same file, the old runtime for
+  REFramework games another one, which it keeps.
+
 The tile shell (patch 0005) sets `HKCU\Software\Wine\MediaFoundation\DisableGstByteStreamHandler = 1` in every
 prefix so Wine's media sources use it. Test: `tests/winedmo/run.sh` (the Mac's Wine 11, whose own winedmo can't
 load its Unix side either).

@@ -481,8 +481,13 @@ static void texfit_install(ID3D11Device *device)
     ID3D11DeviceVtbl *v = (ID3D11DeviceVtbl *)device->lpVtbl;
     ID3D11DeviceContext *context = NULL;
     ID3D11Device3 *three;
+    HMODULE self;
 
     if (InterlockedCompareExchange(&done, 1, 0)) return;
+    /* The tables hold this DLL's functions from here, and cut textures objects of its own: it stays loaded for the
+     * process. The OpenXR loader frees it whenever a game ends VR, and Unity 5 and 2017 end it once before they make the
+     * device they play on: their first texture jumped into the freed DLL (Duck Season, /gvr 677; 1.4.2 to 1.4.4). */
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)&done, &self)) return;
     if ((texfit_inside = TlsAlloc()) == TLS_OUT_OF_INDEXES) return;
     ID3D11Device_GetImmediateContext(device, &context);
     if (!context) return;
