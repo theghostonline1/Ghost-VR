@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ghost VR <ghostvr@invalid>
+Date: Sun, 20 Dec 2026 06:00:00 +0000
+Subject: [PATCH] msvcrt: Context::Yield gives the core up.
+
+It did nothing. Microsoft's parallel_for calls it until another thread has
+answered, and a PS5 runs a thread until it gives its core up: with as many
+waiting threads as cores the ones with the work never ran (Fallout 4 VR
+after New Game, /gvr 674). It is SwitchToThread now, and Sleep(1) once a
+thread has waited for 0.2 ms, for threads of a lower priority.
+Context::_SpinYield, a stub too, does the same. patch_yield.py makes the
+same change in DLLs that are already built; tests/pc/wineyield runs both
+on a simulated console scheduler.
+---
+diff --git a/dlls/msvcrt/concurrency.c b/dlls/msvcrt/concurrency.c
+index cf35993..a842253 100644
+--- a/dlls/msvcrt/concurrency.c
++++ b/dlls/msvcrt/concurrency.c
+@@ -1083,20 +1083,40 @@ void __cdecl Context_Block(void)
+     call_Context_Block(ctx);
+ }
+ 
++/* The headers' inline code calls this until what it waits for has come. The thread with the work may
++ * need the core: give it up, and sleep once the wait isn't a short one, so that threads of a lower
++ * priority get a core as well. Times are in units of QueryPerformanceCounter. */
++static void yield_to_others(void)
++{
++    static struct { DWORD last, start; } waits[32];
++    DWORD slot = (GetCurrentThreadId() / 4) % ARRAY_SIZE(waits);
++    LARGE_INTEGER freq, now;
++
++    QueryPerformanceFrequency(&freq);
++    QueryPerformanceCounter(&now);
++    if (now.u.LowPart - waits[slot].last > freq.QuadPart / 15000)
++        waits[slot].start = now.u.LowPart;
++    if (now.u.LowPart - waits[slot].start < freq.QuadPart / 5000)
++        SwitchToThread();
++    else
++        Sleep(1);
++    QueryPerformanceCounter(&now);
++    waits[slot].last = now.u.LowPart;
++}
++
+ /* ?Yield@Context@Concurrency@@SAXXZ */
+ /* ?_Yield@_Context@details@Concurrency@@SAXXZ */
+ void __cdecl Context_Yield(void)
+ {
+-    static unsigned int once;
+-
+-    if (!once++)
+-        FIXME("()\n");
++    TRACE("()\n");
++    yield_to_others();
+ }
+ 
+ /* ?_SpinYield@Context@Concurrency@@SAXXZ */
+ void __cdecl Context__SpinYield(void)
+ {
+-    FIXME("()\n");
++    TRACE("()\n");
++    yield_to_others();
+ }
+ 
+ #if _MSVCR_VER >= 110

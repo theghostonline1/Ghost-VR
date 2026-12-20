@@ -8,6 +8,8 @@
 #   user32.dll       + patches/1901             (a dialog the player can't see becomes a notification)
 #   msvcr110, msvcr120, concrt140, msvcp110, msvcp120, msvcp140
 #                    + patches/1902             (Visual C++ task groups and tasks: Fallout 4 VR's New Game)
+#                    + patches/1903             (Context::Yield gives the core up: Fallout 4 VR 674. patch_yield.py makes the
+#                                                same change in DLLs that are already built: those of Ghost VR 1.4.4)
 #   winevulkan.prx   + patches/19xx             (when one of ours changes it)
 # The microphone patch (../wineps5) is for kits before 0.31, which have none of their own.
 #

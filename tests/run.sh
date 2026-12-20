@@ -488,6 +488,8 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out"
     "$out/test_steam_interfaces" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # Media Foundation movies on FFmpeg in winedmo.dll (pc/winedmo) under the Mac's Wine 11; skipped without it
 GVR_REG_TOOL="$out/test_reg_ensure" bash tests/winedmo/run.sh "$out" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# Visual C++'s Context::Yield in the DLLs we ship, on a simulated console scheduler (Fallout 4 VR 674)
+bash tests/pc/wineyield/run.sh "" "$out/wineyield" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # TGOVR's check of Hmd2's buffers before the gen1 rewrite (gen1.c buffer_valid): Blood & Truth 479's zero header
 awk '/^static int buffer_valid\(/,/^}/' ps4/agent/gen1.c > "$out/convert_valid.inc"
 awk '/^static void gen1_dump\(/,/^}/' ps4/agent/gen1.c > "$out/gen1_dump.inc"
