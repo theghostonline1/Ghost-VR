@@ -552,7 +552,11 @@ static XrResult XRAPI_CALL x_DestroyInstance(XrInstance instance)
         free(inst->paths[i]);
     inst->magic = 0;
     g_instance = NULL;
-    free(inst);
+    /* kept until the next one goes, so the next instance can't get this one's address: a handle to this one that's used
+     * again (an Unreal game's plugin, after UEVR took its place) is refused, not mistaken for the new instance */
+    static ps5xr_instance *last_gone;
+    free(last_gone);
+    last_gone = inst;
     render_probe_stop();
     debug_stop();
     set_stop();
@@ -962,6 +966,13 @@ typedef struct {
  * already down to 2137x2180 and 2608x2660, and the console's direct memory 8.5-9.8 GB of 12 GB in use by the
  * second session. */
 #define PROBE_MEM_LOW (256ull << 20)
+/* The largest side of a new texture with `left` bytes of direct memory free, 0 for any (x_TextureLimitPS5XR) */
+uint32_t texture_limit_at(uint64_t left, bool ran_out_before)
+{
+    const uint64_t mb = left == UINT64_MAX ? UINT64_MAX : (left >> 20) < (ran_out_before ? 2048u : 0u) ? 0 :
+                        (left >> 20) - (ran_out_before ? 2048u : 0u);
+    return mb >= 4096 ? 0 : mb >= 2560 ? 2048 : mb >= 1280 ? 1024 : 512;
+}
 /* The smallest size a game that runs out of memory steps down to: 0.72 of 2000x2040 (1440x1469) */
 #define PROBE_MEM_FLOOR 0.72f
 
@@ -1169,6 +1180,42 @@ void render_size_asked(const char *game, uint32_t ask_w, uint32_t ask_h, uint32_
           *h, why, okw, okh, fw, fh, known ? "" : ", first launch", ew, eh);
 }
 
+/* xrTextureLimitPS5XR: how large a new texture may be with the memory there is left. A PC game loads its textures for a
+ * card with 8 GB of its own and a PC's memory beside it; here both come out of 12 GB, and Kayak 598, Arizona Sunshine
+ * Remake 661, Gunman Contracts 572, MADiSON 581 and Blade and Sorcery 591 loaded until nothing was left and stopped.
+ * The half-size picture of a texture is a quarter of its memory. A game whose memory ran out before starts earlier.
+ * Never up again: a smaller texture can't fill a larger one later (a level's textures copied into bigger ones). */
+static uint32_t XRAPI_CALL x_TextureLimitPS5XR(void)
+{
+    static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
+    static uint64_t at;
+    static uint32_t limit;
+    pthread_mutex_lock(&one);
+    const uint64_t now = psvr2_now_us();
+    if (!at || now - at >= 50000u) {
+        at = now ? now : 1;
+        const uint64_t left = psvr2_direct_largest_free();
+        pthread_mutex_lock(&probe.lock);
+        probe_rec r = {0.0f, 2.0f, 0.0f, 0, 0};
+        static char asked[sizeof probe.app];
+        static bool before;
+        if (strcmp(asked, probe.app)) {
+            snprintf(asked, sizeof asked, "%s", probe.app);
+            before = probe_read(probe.app, &r) && r.mem;
+        }
+        pthread_mutex_unlock(&probe.lock);
+        const uint32_t to = cfg_float("texture_limit", 1.0f) > 0.0f ? texture_limit_at(left, before) : 0;
+        if (to && (!limit || to < limit)) {
+            limit = to;
+            XRLOG("memory: %llu MB left%s: new textures are %u a side at most from here", (unsigned long long)(left >> 20),
+                  before ? " (it ran out before)" : "", limit);
+        }
+    }
+    const uint32_t result = limit;
+    pthread_mutex_unlock(&one);
+    return result;
+}
+
 /* Each frame the app ends: 300 of them = this size renders. */
 void render_probe_frame(uint64_t frames)
 {
@@ -1353,7 +1400,7 @@ static void *probe_watch(void *arg)
                   probe.h, (unsigned long long)(largest >> 20), (unsigned long long)(vk_used >> 20),
                   (unsigned long long)(vk_budget >> 20), (unsigned long)probe.frames);
             probe_tell("This game ran out of console memory. Close it and start it again: Ghost VR gives it a smaller "
-                       "picture size next time. Lower texture settings in the game's own options help too.");
+                       "picture size and smaller textures next time.");
         } else if (probe.watch && probe.frames != probe.frames_at) {
             probe.frames_at = probe.frames;
             probe.at_us = now;
@@ -1618,6 +1665,7 @@ static fn_entry kFns[] = {
     LOCAL_ENTRY(xrSessionInsertDebugUtilsLabelEXT, x_DebugLabelNoop)
     LOCAL_ENTRY(xrSessionEndDebugUtilsLabelRegionEXT, x_DebugLabelEnd)
     LOCAL_ENTRY(xrSetVulkanLoaderPS5XR, x_SetVulkanLoaderPS5XR)
+    LOCAL_ENTRY(xrTextureLimitPS5XR, x_TextureLimitPS5XR)
     LOCAL_ENTRY(gvrUpscale, sess_upscale)
     XR_SESSION_FNS(SESSION_ENTRY)
 };

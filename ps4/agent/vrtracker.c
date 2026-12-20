@@ -24,6 +24,16 @@ static int find_dev(s32 handle) {
   return -1;
 }
 
+/* does the game have a device of this kind tracked now; has it ever (one bit a kind) */
+static volatile u32 g_ever;
+int vrt_tracks(u32 type) {
+  for (int i = 0; i < MAX_DEVICES; i++)
+    if (g_dev[i].used && g_dev[i].type == type)
+      return 1;
+  return 0;
+}
+int vrt_tracked(u32 type) { return (g_ever >> type) & 1; }
+
 s32 h_sceVrTrackerQueryMemory(const void *param, struct vrt_query_memory_result *r) {
   LOG("vrt: QueryMemory");
   if (!param || !r)
@@ -74,6 +84,7 @@ s32 h_sceVrTrackerRegisterDeviceInternal(u32 type, s32 handle, s32 colour, s32 f
       g_dev[i].handle = handle, g_dev[i].type = type, g_dev[i].colour = colour < 0 ? 0 : colour;
       g_dev[i].recal_reported = 1;
       g_dev[i].used = 1;
+      g_ever |= 1u << type;
       if (type == VRT_DEVICE_HMD)
         g_vr.hmd_tracker_handle = handle;
       else if (type == VRT_DEVICE_DUALSHOCK4 && !g_vr.pad_tracker_handle) {

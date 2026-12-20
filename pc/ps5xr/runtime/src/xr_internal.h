@@ -546,6 +546,7 @@ enum { PROBE_CALL_WAIT, PROBE_CALL_BEGIN, PROBE_CALL_END, PROBE_CALL_POLL, PROBE
 void render_probe_call(int which, int out, int rc);
 void render_learn_speed(const char *app, double app_gpu_ms, double comp_gpu_ms, double frame_ms, double refresh_ms);
 void render_probe_start(void);
+uint32_t texture_limit_at(uint64_t left, bool ran_out_before);
 
 /* config (/app0/ps5xr.ini) */
 float cfg_float(const char *key, float def);

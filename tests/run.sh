@@ -28,6 +28,9 @@ cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o 
 # The player's button map, stay-on buttons, swapped hands, dead zone and crouching (core/buttons.h)
 cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_buttons" tests/core/test_buttons.c -lm &&
     "$out/test_buttons" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# the Sense pair as the gamepad of a game that only knows one (Devil May Cry 5 in REFramework, 571 589 628 643)
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_sense_pad" tests/core/test_sense_pad.c &&
+    "$out/test_sense_pad" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # Turning, looking further, blinders and the comfort presets (core/comfort.h), on a simulated clock
 cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_comfort" tests/core/test_comfort.c -lm &&
     "$out/test_comfort" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
@@ -147,7 +150,28 @@ cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_play
 awk '/^s32 h_sceVideoOutGetResolutionStatus\(/,/^}/' $a/system.c > "$out/resolution_src.inc"
 cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_resolution_status" tests/ps4/test_resolution_status.c && \
     "$out/test_resolution_status" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
-# the payload's entry wait on Densha de GO's start: a big pool's set-up runs untraced (reports 175, 310)
+# the payload's way in before the entry point, with a game that signs its crash handler in from its own malloc: that call
+# never returns while the game is traced (Densha de GO 175 310 586, Wraith 522, Kill It With Fire 509). OLD = 1.4.1
+git show fbd6f9b:ps4/payload/main.c > "$out/main_141.c"
+for v in OLD NEW; do
+    m=ps4/payload/main.c; [ $v = NEW ] || m=$out/main_141.c
+    mkdir -p "$out/entry_$v"
+    { sed -n '/^static const char \*const k_mem_nids/,/^static void move_off_mem_traps/p' $m | sed '$d'
+      awk '/^static void move_off_mem_traps\(/,/^}/' $m; awk '/^static void say_wait_end\(/,/^}/' $m; echo '#define BUSY_START_MS 60000'
+      awk '/^#define BIG_POOL/,/^}/' $m; awk '/^static int inject_at_entry\(/,/^}/' $m; } > "$out/entry_$v/entry_handler_src.inc"
+    cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -D$v -I"$out/entry_$v" -o "$out/test_entry_handler_$v" tests/ps4/test_entry_handler.c && \
+        "$out/test_entry_handler_$v" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+done
+# AstroBotVR2 and TGOVR on one console: one of them leaves (report 635: both went into Astro Bot). OLD = 1.4.1
+for v in OLD NEW; do
+    m=ps4/payload/main.c; [ $v = NEW ] || m=$out/main_141.c
+    mkdir -p "$out/two_$v"
+    awk '/^#define CTL_PORT/,/^int sceKernelGetAppInfo/' $m | sed '$d; s/9087/19087/' > "$out/two_$v/ctl_src.inc"
+    awk '/^#define ASTRO_MAGIC/,/^}/' $m > "$out/two_$v/other_agent_src.inc"
+    cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -D$v -I"$out/two_$v" -o "$out/test_two_payloads_$v" tests/ps4/test_two_payloads.c && \
+        "$out/test_two_payloads_$v" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+done
+# the payload's entry wait: how long a traced start takes, and that a big pool ends the tracing
 awk '/^#define BIG_POOL/,/^}/' ps4/payload/main.c > "$out/entry_wait_src.inc"
 cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_entry_wait" tests/ps4/test_entry_wait.c && \
     "$out/test_entry_wait" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
@@ -218,9 +242,22 @@ cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$
     tests/ps4/test_netlog.c && "$out/test_netlog" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # TGOVR's Aim (aim.c) on a console whose special port has a racing wheel: the game gets the wheel's
 # port while it is in, the Aim from the Sense controllers when the port is empty (0.9.20 hid wheels)
+# (a game that doesn't import every pad call the Aim needs, Everybody's Golf VR: 604)
 sed -n '/^#define PAD_PORT_SPECIAL/,$p' $a/aim.c > "$out/aim_src.inc"
-cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_aim_special" \
+sed -n '/^#define REAL_FN/,$p' $a/hooks_decl.h > "$out/real_calls.inc"
+cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -Icore -o "$out/test_aim_special" \
     tests/ps4/test_aim_special.c && "$out/test_aim_special" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# the Sense pair as two Moves and an Aim at once in a game that adds its controllers up (Borderlands 2 VR 668): 1.4.1's
+# code gives every press twice, now the Aim is silent while the game tracks Moves and not the Aim
+{ sed -n '/^#define MAX_DEVICES/,/^s32 h_sceVrTrackerQueryMemory/p' $a/vrtracker.c | sed '$d'; awk '/^s32 h_sceVrTrackerInit\(/,/^}/' $a/vrtracker.c
+  awk '/^s32 h_sceVrTrackerRegisterDeviceInternal\(/,/^}/' $a/vrtracker.c; awk '/^s32 h_sceVrTrackerRegisterDevice\(/,/^}/' $a/vrtracker.c
+  awk '/^s32 h_sceVrTrackerUnregisterDevice\(/,/^}/' $a/vrtracker.c; } > "$out/vrt_src.inc"
+for v in OLD NEW; do
+    mkdir -p "$out/aim_$v"
+    for f in aim move; do if [ $v = OLD ]; then git show fbd6f9b:ps4/agent/$f.c; else cat $a/$f.c; fi > "$out/aim_$v/${f}_src.inc"; done
+    cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -D$v -I"$out/aim_$v" -I$a -I"$out" -Icore -o "$out/test_aim_moves_$v" \
+        tests/ps4/test_aim_moves.c && "$out/test_aim_moves_$v" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+done
 # TGOVR's direct memory hooks (vr2.c) on Skyrim VR's start (report 265): 0.9.17 answered a fixed slot from the
 # extra segment (reproduced), now a slot stays in its range and the log names the holder
 awk '/^#define RESERVE_SIZE/,/^\/\* A7, Tetris Effect/' $a/vr2.c | sed '$d' > "$out/dmem_new.inc"
@@ -239,7 +276,8 @@ done
 bt_memory_src() {
   awk '/^#define RESERVE_SIZE/,/^\/\* A7, Tetris Effect/' "$1" | sed '$d'
   awk '/^int h_sceKernelAvailableDirectMemorySize\(/,/^}/' "$1"
-  awk '/^void \*vr2_dalloc_type\(/,/^}/' "$1"
+  awk '/^static void \*dalloc_where\(/,/^}/; /^void \*vr2_dalloc_(type|own)\(.*}$/' "$1" # one function in 1.4.1:
+  awk '/^void \*vr2_dalloc_type\(.*{$/{f=1} f{print} /^}/{f=0}' "$1"
   awk '/^int vr2_hand_memory\(/,/^}/' "$1"
 }
 # VR mode: 1.11 and 1.12 pick 90 Hz on a PS5 and need its capability bit (90/596 stayed a flat picture)
@@ -249,17 +287,20 @@ bt_vrmode_src() {
   grep '^static int is_vr_refresh' "$1"
   awk '/^s32 h_sceVideoOutConfigureOutputMode_\(/,/^}/' "$1"
 }
-for m in PREV NEW; do
-  mkdir -p "$out/bt_$m"; v=$a/vr2.c s=$a/system.c
-  if [ $m = PREV ]; then
-    v="$out/bt_PREV/vr2.c" s="$out/bt_PREV/system.c"
-    git show d2c79e8:ps4/agent/vr2.c > "$v"; git show d2c79e8:ps4/agent/system.c > "$s"
+# LATE = 1.4.1 (fbd6f9b): hand tracking that starts later than VR took its memory out of the game's range (VR WORLDS 663/665)
+for m in PREV LATE NEW; do
+  mkdir -p "$out/bt_$m"; v=$a/vr2.c s=$a/system.c rev=
+  case $m in PREV) rev=d2c79e8;; LATE) rev=fbd6f9b;; esac
+  if [ -n "$rev" ]; then
+    v="$out/bt_$m/vr2.c" s="$out/bt_$m/system.c"
+    git show $rev:ps4/agent/vr2.c > "$v"; git show $rev:ps4/agent/system.c > "$s"
   fi
   bt_memory_src "$v" > "$out/bt_$m/bt_memory.inc"
-  awk '/^  if \(g_res.keep\) \{/,/^  \}/' "$v" > "$out/bt_$m/bt_start.inc"
+  awk '/^  if \(g_res.keep\) \{/,/^  \}/; /^  if \(g_res.hand_keep && !g_hand_wanted\) \{/,/^  \}/' "$v" > "$out/bt_$m/bt_start.inc"
   awk '/^  for \(int i = 0; i < NLIBS && ok/,/^  \}/' "$v" > "$out/bt_$m/bt_load.inc"
   bt_vrmode_src "$s" > "$out/bt_$m/vrmode_src.inc"
   for t in test_bt_memory test_bt_vrmode; do
+    [ "$m $t" != "LATE test_bt_vrmode" ] || continue
     cc -arch x86_64 -std=gnu11 -O1 -g -w -D$m -I"$out/bt_$m" -Itests/ps4 -o "$out/bt_$m/$t" tests/ps4/$t.c && \
         "$out/bt_$m/$t" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
   done
@@ -396,11 +437,19 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out"
 # What the upscaler decides without a GPU: the sharp part's place, the eye, the exposure, the back end
 cc -std=gnu11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Wno-unused-function -Werror -Icore -o "$out/test_upscale_plan" tests/pc/test_upscale_plan.c -lm &&
     "$out/test_upscale_plan" || fail=1
+# The message boxes a game opens, from Wine's own trace lines (pc/vrtitle 0013, The Talos Principle VR 651)
+awk '/^\+\+\+ b\/native\/pw_message_box.h/{p=1;next} /^diff /{p=0} p&&/^\+/{print substr($0,2)}' pc/vrtitle/patches/0013-message-boxes.patch > "$out/pw_message_box.h"
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_message_box" tests/pc/test_message_box.c &&
+    "$out/test_message_box" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # the runtime's winegstreamer in a prefix older than it (pc/vrtitle 0010, Fallout 4 VR 587's voices)
 { sed -n '/^+static int tile_reg_merge/,/^+}/p' pc/vrtitle/patches/0010-runtime-media.patch
   sed -n '/^+static void tile_media/,/^+}/p' pc/vrtitle/patches/0010-runtime-media.patch; } | sed 's/^+//' > "$out/tile_media.inc"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_tile_media" tests/pc/test_tile_media.c &&
     "$out/test_tile_media" pc/vrtitle/prefix-registry/winegstreamer.reg | tail -8; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# Meta's OVRPlugin 1.103 and the cmd.exe a PS5 title can't start (pc/vrtitle/patches/0014, Paradiddle 625 659)
+awk '/^\+\+\+ b\/native\/pw_ovrplugin.h/{p=1;next} /^diff /{p=0} p&&/^\+/{print substr($0,2)}' pc/vrtitle/patches/0014-ovrplugin-cmd.patch > "$out/pw_ovrplugin.h"
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_ovrplugin" tests/pc/test_ovrplugin.c &&
+    "$out/test_ovrplugin" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # The tile shell's swap of every steam_api64.dll in a game's folder (pc/vrtitle/patches/0006, RoboCop 483)
 sed -n '/^+static int tile_steam_api_copies(/,/^+}/p' pc/vrtitle/patches/0006-steam-api-every-copy.patch | grep '^+' | sed 's/^+//' > "$out/steam_copies.inc"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_steam_copies" tests/pc/test_steam_copies.c &&
@@ -422,7 +471,7 @@ sed -n '/^+#define TILE_STEAMVR_DIR/p;/^+static int tile_openxr_manifest/,/^+}/p
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_openxr_steamvr" tests/pc/test_openxr_steamvr.c &&
     "$out/test_openxr_steamvr" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # The tile shell's steam_interfaces.txt for gbe_fork from the game's own Steam API (pc/vrtitle/patches/0008, Dreadhalls 549)
-sed -n '/^+static const char \*const tile_steam_itfs/,/NULL};$/p;/^+static int tile_steam_itf_scan/,/^+}/p;/^+static int tile_steam_interfaces/,/^+}/p' \
+sed -n '/^+static const char \*const tile_steam_itfs/,/NULL};$/p;/^+static int tile_steam_itf_word/,/^+}/p;/^+static int tile_steam_itf_scan/,/^+}/p;/^+static int tile_steam_interfaces/,/^+}/p' \
     pc/vrtitle/patches/0008-steam-interfaces.patch | sed 's/^+//' > "$out/steam_interfaces.inc"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_steam_interfaces" tests/pc/test_steam_interfaces.c &&
     "$out/test_steam_interfaces" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
@@ -612,6 +661,21 @@ if [ -x "$oc_wine/bin/wine" ] && command -v i686-w64-mingw32-gcc >/dev/null; the
 else
     echo "xr32: skipped (no Wine at $oc_wine or no i686 mingw)"
 fi
+# An OpenGL game on wineopenxr.dll (pc/wineopenxr/pe/gl.h), real OpenGL and DXVK under Wine (pc/wineopenxr/test/gl_test.c)
+if [ -x "$oc_wine/bin/wine" ] && [ -f "${GVR_DXVK:-$HOME/.local/opt/dxvk-macOS-1.10.3/dxvk-macOS-async-v1.10.3-20230507-repack/x64}/d3d11.dll" ]; then
+    GL_TEST_OUT="$out/gl" pc/wineopenxr/test/run_gl.sh >"$out/gl.txt" 2>&1 && echo "gl: $(tail -1 "$out/gl.txt")" ||
+        { grep -E '^FAIL|error' "$out/gl.txt" | head -20; fail=1; }
+else
+    echo "gl: skipped (no Wine at $oc_wine or no DXVK)"
+fi
+# Large textures a size smaller when memory runs low (pc/wineopenxr/pe/texfit.h), on DXVK under Wine, 64- and 32-bit
+if [ -x "$oc_wine/bin/wine" ] && command -v i686-w64-mingw32-gcc >/dev/null &&
+    [ -f "${GVR_DXVK:-$HOME/.local/opt/dxvk-macOS-1.10.3/dxvk-macOS-async-v1.10.3-20230507-repack/x64}/d3d11.dll" ]; then
+    TEXFIT_TEST_OUT="$out/texfit" pc/wineopenxr/test/run_texfit.sh >"$out/texfit.txt" 2>&1 && echo "$(tail -1 "$out/texfit.txt")" ||
+        { grep -E '^FAIL|error' "$out/texfit.txt" | head -20; fail=1; }
+else
+    echo "texfit: skipped (no Wine at $oc_wine, no i686 mingw or no DXVK)"
+fi
 # uevr_loader under Wine (tests/uevr_loader): the backend still loads after the window, and the watch names the module
 # that owns the game window's procedure, the modules loaded after UEVR and UEVR's log going quiet (Returnal 374).
 if [ -x "$oc_wine/bin/wine" ] && command -v x86_64-w64-mingw32-gcc >/dev/null; then
@@ -691,6 +755,8 @@ node --no-warnings tests/app/test_custom.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0
 tests/app/test_tool_copy.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 tests/app/test_tool_api.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 tests/app/test_tool_unbind.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# a program reads its own memory through a handle on itself (kernelbase.dll, GizmoVR 537), under the Mac's Wine 11
+tests/app/test_tool_ownmem.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # a picked shortcut or .bat: its program and launch arguments (Discord suggestion 1572174627155873842)
 tests/app/test_tool_lnk.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_launchfile.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1

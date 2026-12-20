@@ -36,7 +36,7 @@ void sense_poll(void) {
   for (int side = 0; side < 2; side++) {
     if (g_s.pad[side] >= 0) {
       /* opened before the game asked for a Move or aim controller: tracked from now on */
-      if (!g_s.registered[side] && g_vr.wants_sense && sceVrTracker2RegisterDevice) {
+      if (!g_s.registered[side] && (g_vr.wants_sense || sense_is_pad()) && sceVrTracker2RegisterDevice) {
         s32 rc = sceVrTracker2RegisterDevice(side ? 1 : 2, g_s.pad[side]);
         g_s.registered[side] = rc == 0;
         LOG("sense: %s controller tracker register 0x%x", side ? "right" : "left", rc);
@@ -51,8 +51,8 @@ void sense_poll(void) {
       LOG_FIRST(n, 4, "sense: %s controller not available (0x%x)", side ? "right" : "left", h);
       continue;
     }
-    /* tracked (camera LED tracking) only for a game with Move or aim controllers */
-    s32 rc = !g_vr.wants_sense ? 1 : sceVrTracker2RegisterDevice ? sceVrTracker2RegisterDevice(side ? 1 : 2, h) : -1;
+    /* tracked (camera LED tracking) only for a game with Move or aim controllers, or whose pad they are */
+    s32 rc = !g_vr.wants_sense && !sense_is_pad() ? 1 : sceVrTracker2RegisterDevice ? sceVrTracker2RegisterDevice(side ? 1 : 2, h) : -1;
     g_s.registered[side] = rc == 0;
     g_s.pad[side] = h;
     if (rc == 1)

@@ -87,6 +87,10 @@ enum { VRP_PICTURE, VRP_COLOUR, VRP_COMFORT, VRP_BUTTONS, VRP_FEEL, VRP_GRAPHICS
       "0:hold|1:press on and off") \
     X(CROUCH, "crouch", VRSET_BOTH, 0, 2, 0, VRP_BUTTONS, "Crouch", \
       "0:off|1:left stick click|2:right stick click") \
+    X(GAMEPAD, "gamepad", VRSET_BOTH, 0, 2, 0, VRP_BUTTONS, "Sense as gamepad", \
+      "0:auto|1:on|2:off") \
+    X(MOVESTICK, "movestick", VRSET_PS4, 0, 1, 0, VRP_BUTTONS, "Stick on a Move", \
+      "0:its other buttons|1:a stick") \
     X(DEADZONE, "deadzone", VRSET_BOTH, 0, 0.6, 0, VRP_BUTTONS, "Stick dead zone", \
       "0:as it is|0.08:small|0.15:medium|0.25:large") \
     X(CURVE, "curve", VRSET_BOTH, -0.5, 0.9, 0, VRP_BUTTONS, "Stick response", \

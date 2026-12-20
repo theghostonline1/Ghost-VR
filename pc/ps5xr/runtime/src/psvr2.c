@@ -579,14 +579,15 @@ static struct {
     int vib_mode_set[3];
     /* menu button: a short press is a menu tap, a 1 s hold recentres
      * (0 left Sense Create, 1 right Sense Options, 2 DualSense Options) */
-    uint64_t menu_down_us[3];
-    int menu_held_fired[3];
+    uint64_t menu_down_us[4];
+    int menu_held_fired[4];
     uint64_t menu_tap_until[2];
     int recenter_req;
     int ds_peek;               /* hosted: the host's DualSense, read for the hold and the menu only */
     pad_data_t pad_last;       /* its last sample, or the DualSense's own (psvr2_pad) */
     int pad_ok;
-} P = {.sense = {-1, -1}, .ds = -1, .ds_peek = -1};
+    int wheel_peek;            /* hosted: a wheel's pad, read for the hold only */
+} P = {.sense = {-1, -1}, .ds = -1, .ds_peek = -1, .wheel_peek = -1};
 
 enum { MENU_HOLD_US = 1000000, MENU_TAP_US = 150000 };
 
@@ -600,7 +601,7 @@ static int menu_hold(int i, int down, uint64_t now)
         } else if (!P.menu_held_fired[i] && now - P.menu_down_us[i] >= MENU_HOLD_US) {
             P.menu_held_fired[i] = 1;
             P.recenter_req = 1;
-            XRLOG("psvr2: menu button held: recentre (%s)", i == 0 ? "Create" : i == 1 ? "Options" : "the DualSense's");
+            XRLOG("psvr2: menu button held: recentre (%s)", i == 0 ? "Create" : i == 1 ? "Options" : i == 2 ? "the DualSense's" : "the wheel's");
         }
         return 0;
     }
@@ -827,6 +828,31 @@ static void dualsense_peek(void)
     menu_hold(2, (d.buttons & PAD_OPTIONS) && !(d.buttons & PAD_CREATE), psvr2_now_us());
 }
 
+/* Hosted: a racing wheel or flight stick sits on the special port, which winebus opens for the game (pc/winebus). A player
+ * in a racing seat has no DualSense in hand: its Options held recentres too (DiRT Rally 2.0 649 "no way to recenter"). */
+static void wheel_peek(void)
+{
+    static uint64_t next_try;
+    const uint64_t now = psvr2_now_us();
+    if (use_dualsense)
+        return;
+    if (P.wheel_peek < 0) {
+        if (now < next_try)
+            return;
+        next_try = now + 5000000;
+        P.wheel_peek = scePadGetHandle(H.user, 2, 0);
+        if (P.wheel_peek < 0)
+            return;
+        XRLOG("psvr2: a wheel or stick 0x%x on the special port (recentre hold only)", P.wheel_peek);
+    }
+    pad_data_t d;
+    memset(&d, 0, sizeof d);
+    if (scePadReadState(P.wheel_peek, &d) != 0 || !d.connected || (d.buttons & PAD_INTERCEPTED))
+        P.menu_down_us[3] = 0;
+    else
+        menu_hold(3, (d.buttons & PAD_OPTIONS) != 0, now);
+}
+
 int psvr2_pad(uint32_t *buttons, float left[2])
 {
     pthread_mutex_lock(&pad_lock);
@@ -858,6 +884,7 @@ void psvr2_poll(void)
             sense_read(side);
     dualsense_read();
     dualsense_peek();
+    wheel_peek();
     /* Injected menu presses (debug server) go through the hold too. */
     for (int side = 0; side < 2; side++)
         if (P.inj_input[side] && P.inj_until[side] > psvr2_now_us())

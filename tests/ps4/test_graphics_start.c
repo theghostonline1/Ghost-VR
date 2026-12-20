@@ -12,6 +12,7 @@
 #include <sys/types.h>
 #include "engine_scan.h"
 #include "engine_rate.h"
+#include "unity_learn.h"
 #define EBOOT_TEXT
 #include "eboot_map.h"
 
@@ -135,15 +136,18 @@ int main(int argc, char **argv) {
     g_eboot_end = EBOOT_BASE + text_of(path, g_game).size;
     EXPECT(asked(1.4f) == 1.4f, "Beat Saber asks for 1.4 by itself");
     static const struct { float drawn, one, two; const char *what; } s[] = {
-        {0, 2.1f, 2.1f, "as it is: 1.5 times, up to 2.1, as before"}, {0.7f, 0.98f, 1.26f, "70%"}, {0.85f, 1.19f, 1.53f, "85%"},
+        {0, 2.1f, 2.1f, "as it is, in a game seen drawing a texture per eye: 1.5 times, up to 2.1"}, {0.7f, 0.98f, 1.26f, "70%"}, {0.85f, 1.19f, 1.53f, "85%"},
         {1, 1.4f, 1.8f, "100%: its own"}, {1.2f, 1.68f, 2.1f, "120%"}, {1.4f, 1.96f, 2.1f, "140%"}, {1.7f, 2.38f, 2.5f, "170%: up to 2.5"}};
+    start(dumps, "CUSA12878", -1, 0);
+    EXPECT(asked(1.4f) == 1.4f, "a game not seen drawing in VR yet: its own size (core/unity_learn.h)");
+    g_profile = UL_PROFILE_PER_EYE;
     for (unsigned i = 0; i < sizeof s / sizeof s[0]; i++) {
       start(dumps, "CUSA12878", s[i].drawn ? VRSET_DRAWN : -1, s[i].drawn);
       const float one = asked(1.4f), two = asked(1.8f);
       EXPECT(fabsf(one - s[i].one) < 1e-5f && fabsf(two - s[i].two) < 1e-5f && g_engine.unity_raised == (s[i].drawn == 0) && (g_set.trial == 2) == (s[i].drawn != 0),
              "Picture size %s: 1.4 -> %.2f, 1.8 -> %.2f%s", s[i].what, one, two, s[i].drawn ? ", on trial" : "");
     }
-    g_profile = 0x8000;
+    g_profile = UL_PROFILE_PER_EYE | UL_PROFILE_OWN_SIZE;
     start(dumps, "CUSA12878", -1, 0);
     EXPECT(asked(1.4f) == 1.4f, "a game learned to keep its own size: kept");
     start(dumps, "CUSA12878", VRSET_DRAWN, 1.2f);

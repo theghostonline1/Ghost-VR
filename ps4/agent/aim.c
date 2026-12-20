@@ -10,6 +10,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "vr2.h"
 #include "hooks_decl.h"
+#include "sense_pad.h"
 
 #define PAD_PORT_SPECIAL 2
 #define PAD_CLASS_STANDARD 0
@@ -36,9 +37,19 @@ static int real_on(void) {
     return 0;
   u64 now = now_us();
   if (now >= next) {
+    if (!HAVE_REAL(scePadGetControllerInformation) || !HAVE_REAL(scePadReadState) || !HAVE_REAL(scePadRead)) {
+      agent_request(CMD_RESOLVE);
+      if (!HAVE_REAL(scePadGetControllerInformation) || !HAVE_REAL(scePadReadState) || !HAVE_REAL(scePadRead)) {
+        static u32 n;
+        LOG_FIRST(n, 2, "pad: the console's pad calls have no address yet (%p %p %p): the Aim answers",
+                  REAL_FN(scePadGetControllerInformation), REAL_FN(scePadReadState), REAL_FN(scePadRead));
+        next = now + 2000000;
+        return 0;
+      }
+    }
     u8 info[0x1c];
     memset(info, 0, sizeof info);
-    s32 rc = CALL_ORIG(s32(*)(s32, u8 *), scePadGetControllerInformation, g_real, info);
+    s32 rc = CALL_REAL(s32(*)(s32, u8 *), scePadGetControllerInformation, g_real, info);
     s32 cls = rc == 0 && info[0xc] ? *(s32 *)(info + 0x10) : -1;
     if (cls == PAD_CLASS_STANDARD)
       cls = -1; /* only a special class is a controller the game looks for there */
@@ -94,6 +105,23 @@ s32 h_scePadClose(s32 h) {
   return CALL_ORIG(s32(*)(s32), scePadClose, h);
 }
 
+/* The Sense pair is the game's DualShock 4, by the player's choice (vr.ini gamepad = 1): the game has no Move and no
+ * Aim, as on a PS4 with none switched on, and takes its DualShock 4 controls (sense_into_pad). */
+int sense_is_pad(void) { return (int)setting(VRSET_GAMEPAD) == 1; }
+/* ... or by itself in a game with no Move and no Aim controller, unless the player has that off */
+static int pair_is_pad(void) {
+  int way = (int)setting(VRSET_GAMEPAD);
+  return way == 1 || (way == 0 && !g_vr.wants_sense && !g_aim_open);
+}
+
+/* One press, one action. A game that has two Moves tracked and never the Aim reads the Aim as one more controller beside
+ * them: Borderlands 2 VR (report 668) adds every controller's buttons and sticks up, so each Sense press came twice, as
+ * the Move's button and as the Aim's, and a pushed stick both walked and pressed a Move button ("inputs overlap");
+ * Blood & Truth took the first press as the Move's and the Aim's at once. While that is so the Aim is there, with
+ * nothing pressed. Its sticks are the game's only with the stick left a stick (VRSET_MOVESTICK), and then they are no
+ * Move buttons (move.c). A game that has the Aim tracked, now or before, gets all of it. */
+static int aim_beside_moves(void) { return vrt_tracks(VRT_DEVICE_MOVE) && !vrt_tracked(VRT_DEVICE_GUN); }
+
 /* is a Sense controller on? read again at most every 0.5 s, as the game may not read a pad that
  * isn't connected */
 static int aim_connected(void) {
@@ -106,7 +134,7 @@ static int aim_connected(void) {
     sense_read(1, 0, &s);
     next = now + 500000;
   }
-  int on = sense_connected(0) || sense_connected(1);
+  int on = !sense_is_pad() && (sense_connected(0) || sense_connected(1));
   if (on != was)
     LOG("aim: %s", on ? "a Sense controller is on: the Aim is connected" : "no Sense controller on: the Aim is not connected");
   was = on;
@@ -116,8 +144,12 @@ static int aim_connected(void) {
 /* ScePadControllerInformation: touch pad {float density, u16 x, u16 y}, stick dead zones (2),
  * connectionType, connectedCount, connected, device class (s32 at +0x10), reserved */
 s32 h_scePadGetControllerInformation(s32 h, u8 *info) {
-  if (!aim_handle(h))
-    return CALL_ORIG(s32(*)(s32, u8 *), scePadGetControllerInformation, h, info);
+  if (!aim_handle(h)) {
+    s32 rc = CALL_ORIG(s32(*)(s32, u8 *), scePadGetControllerInformation, h, info);
+    if (rc == 0 && info && !info[0xc] && player_pad_handle(h) && pair_is_pad() && (sense_connected(0) || sense_connected(1)))
+      info[0xb] = info[0xc] = 1; /* the DualSense is off: the Sense pair is the controller (sense_into_pad) */
+    return rc;
+  }
   if (real_on())
     return CALL_ORIG(s32(*)(s32, u8 *), scePadGetControllerInformation, g_real, info);
   if (!info)
@@ -144,35 +176,78 @@ static u8 stick8(float v) {
  * at its select screen while its player held the Sense controllers. Their buttons (each its own half of the DualShock
  * 4's bits already, as the Aim takes them), sticks and triggers are added to the DualSense's own: a stick or trigger
  * the Sense moves further wins, the DualSense keeps working as it is, and a game with Moves or the Aim is left
- * alone (g_vr.wants_sense, g_aim_open). */
+ * alone unless the player has it so (pair_is_pad). The D-pad is Options held with the left stick pushed, or Create with
+ * the right one (core/sense_pad.h, as in a PC game), and Create by itself is the touch pad's click: a DualShock 4
+ * gives a game no Share button. With the DualSense off the pair is the controller by itself. */
+#define PAD_BTN_TOUCH 0x100000u
+static volatile u64 g_pair_used; /* when the pair last pressed or pushed anything */
+
 static u8 further(u8 pad, u8 sense) {
   int a = pad > 128 ? pad - 128 : 128 - pad, b = sense > 128 ? sense - 128 : 128 - sense;
   return b > a ? sense : pad;
 }
 void sense_into_pad(u8 *d) {
-  if (!d || g_vr.wants_sense || g_aim_open)
+  static spad chord;
+  if (!d || !pair_is_pad())
     return;
   struct sense_state l, r;
   sense_read(0, 0, &l);
   sense_read(1, 0, &r);
   int lo = l.connected != 0, ro = r.connected != 0;
-  if (!lo && !ro)
+  if ((!lo && !ro) || (*(u32 *)d & 0x80000000u)) {
+    spad_rest(&chord);
     return;
-  u32 b = (lo ? l.buttons : 0) | (ro ? r.buttons : 0);
+  }
+  if (!d[0x4c]) { /* a controller at rest, held level */
+    memset(d, 0, 0x4c);
+    d[4] = d[5] = d[6] = d[7] = 128;
+    *(float *)(d + 0x18) = 1.0f, *(float *)(d + 0x20) = 1.0f;
+    d[0x4c] = 1;
+    *(u64 *)(d + 0x50) = now_us();
+    d[0x68] = 1;
+  }
+  float stick[2][2] = {{lo ? l.stick[0] : 0, lo ? l.stick[1] : 0}, {ro ? r.stick[0] : 0, ro ? r.stick[1] : 0}};
+  u32 raw = (lo ? l.buttons : 0) | (ro ? r.buttons : 0);
+  if (menu_open())
+    spad_rest(&chord);
+  u32 b = spad_step(&chord, raw, stick, now_us());
+  if (b & SPAD_CREATE)
+    b = (b & ~SPAD_CREATE) | PAD_BTN_TOUCH;
   *(u32 *)d |= b & 0x7fffffffu; /* the intercepted bit stays the DualSense's */
-  if (lo)
-    d[4] = further(d[4], stick8(l.stick[0])), d[5] = further(d[5], stick8(-l.stick[1]));
-  if (ro)
-    d[6] = further(d[6], stick8(r.stick[0])), d[7] = further(d[7], stick8(-r.stick[1]));
+  for (int i = 0; i < 2; i++) {
+    d[4 + 2 * i] = further(d[4 + 2 * i], stick8(stick[i][0]));
+    d[5 + 2 * i] = further(d[5 + 2 * i], stick8(-stick[i][1]));
+  }
   u32 l2 = l.l2 > r.l2 ? l.l2 : r.l2, r2 = l.r2 > r.r2 ? l.r2 : r.r2;
   if (l2 > d[8])
     d[8] = (u8)l2;
   if (r2 > d[9])
     d[9] = (u8)r2;
+  int pushed = 0;
+  for (int i = 0; i < 4; i++)
+    pushed |= stick[i >> 1][i & 1] > 0.3f || stick[i >> 1][i & 1] < -0.3f;
+  if (raw || l2 > 25 || r2 > 25 || pushed)
+    g_pair_used = now_us();
   static u32 said;
   if (b && !said++)
-    LOG("aim: the Sense controllers' presses go to the game's DualShock 4 too (it has no Move or Aim controller)");
+    LOG("aim: the Sense controllers' presses go to the game's DualShock 4 too (%s)",
+        sense_is_pad() ? "the player's setting: it has no Moves" : "it has no Move or Aim controller");
 }
+
+/* With the player's setting the pair is also where the game's DualShock 4 is (vr.c) and how it moves: after the agent
+ * has read the DualSense's own for itself (vr_pad_read) */
+void sense_motion_into_pad(u8 *d) {
+  struct sense_state r;
+  struct tracked t;
+  if (!d || !sense_is_pad() || !sense_pad_pose(0, &t) || !sense_read(1, 0, &r) || !r.connected)
+    return;
+  memcpy(d + 0x0c, t.pose.rot, 16);
+  memcpy(d + 0x1c, r.imu_acc, 12);
+  memcpy(d + 0x28, r.imu_gyro, 12);
+}
+
+/* the game's DualShock 4 rumble is felt in the pair: it is the gamepad, and in the player's hands (feel.c) */
+int sense_pad_held(u64 now) { return pair_is_pad() && g_pair_used && now - g_pair_used < 30000000; }
 
 /* ScePadData (0x78): buttons, sticks L R {x,y}, analog L2 R2, orientation quat, acceleration,
  * angular velocity, touch data, connected (+0x4c), timestamp (+0x50), ..., connected count (+0x68) */
@@ -185,10 +260,22 @@ static void aim_fill(u8 *d) {
   *(u64 *)(d + 0x50) = now_us();
   if (!on)
     return;
-  *(u32 *)d = (l.connected ? l.buttons : 0) | (r.connected ? r.buttons : 0);
-  d[4] = stick8(l.stick[0]), d[5] = stick8(-l.stick[1]);
-  d[6] = stick8(r.stick[0]), d[7] = stick8(-r.stick[1]);
-  d[8] = (u8)(l.l2 > r.l2 ? l.l2 : r.l2), d[9] = (u8)(l.r2 > r.r2 ? l.r2 : r.r2);
+  const int beside = aim_beside_moves();
+  d[4] = d[5] = d[6] = d[7] = 128;
+  if (!beside) {
+    *(u32 *)d = (l.connected ? l.buttons : 0) | (r.connected ? r.buttons : 0);
+    d[8] = (u8)(l.l2 > r.l2 ? l.l2 : r.l2), d[9] = (u8)(l.r2 > r.r2 ? l.r2 : r.r2);
+  }
+  if (!beside || setting(VRSET_MOVESTICK) != 0) {
+    d[4] = stick8(l.stick[0]), d[5] = stick8(-l.stick[1]);
+    d[6] = stick8(r.stick[0]), d[7] = stick8(-r.stick[1]);
+  }
+  static int said = -1;
+  static u32 nsaid;
+  if (beside != said)
+    LOG_FIRST(nsaid, 6, "aim: %s", beside ? "the game has the Moves tracked and not the Aim: the Sense buttons are the Moves' alone"
+                                         : "the Sense buttons are the Aim's");
+  said = beside;
   struct tracked t;
   vr_device_pose(VRT_DEVICE_GUN, AIM_HANDLE, 0, &t);
   memcpy(d + 0x0c, t.pose.rot, 16);
@@ -222,8 +309,8 @@ int aim_read(s32 h, u8 *data, s32 num, s32 *out, int state) {
   if (!aim_handle(h))
     return 0;
   if (real_on()) {
-    *out = state ? CALL_ORIG(s32(*)(s32, u8 *), scePadReadState, g_real, data)
-                 : CALL_ORIG(s32(*)(s32, u8 *, s32), scePadRead, g_real, data, num);
+    *out = state ? CALL_REAL(s32(*)(s32, u8 *), scePadReadState, g_real, data)
+                 : CALL_REAL(s32(*)(s32, u8 *, s32), scePadRead, g_real, data, num);
     return 1;
   }
   if (data && num > 0)

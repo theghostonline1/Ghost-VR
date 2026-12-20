@@ -1181,6 +1181,7 @@ s32 h_sceAppContentAddcontMount(u32 label, const void *entitlement, void *mount)
 /* The tracked DualShock 4: the first controller the game reads. Its samples feed the controller's
  * orientation and the view gestures (vr.c). */
 static s32 g_player = -1;
+int player_pad_handle(s32 h) { return h >= 0 && h == g_player; }
 
 /* What the game gets from each pad it reads (the Aim included): its first read, errors, and the
  * first button changes with the connected flag and count, so "no input" can be told apart from
@@ -1243,6 +1244,7 @@ s32 h_scePadRead(s32 handle, u8 *data, s32 num) {
   for (s32 i = 0; data && handle == g_player && i < n; i++) {
     sense_into_pad(data + (u64)i * 0x78);
     vr_pad_read(data + (u64)i * 0x78);
+    sense_motion_into_pad(data + (u64)i * 0x78);
   }
   pad_trace(handle, "Read", n, n > 0 && data ? data + (u64)(n - 1) * 0x78 : 0);
   graphics_tick(0);
@@ -1264,6 +1266,7 @@ s32 h_scePadReadState(s32 handle, u8 *data) {
     astro_pad_read(handle, data, 1, 1);
     sense_into_pad(data);
     vr_pad_read(data);
+    sense_motion_into_pad(data);
   }
   pad_trace(handle, "ReadState", rc, rc == 0 ? data : 0);
   graphics_tick(0);
@@ -1272,7 +1275,7 @@ s32 h_scePadReadState(s32 handle, u8 *data) {
 
 /* A Move is there when a Sense controller is (a game then offers its Move controls). */
 s32 h_scePadIsMoveConnected(s32 user, s32 index) {
-  return sense_connected(buttons_side(index ? 0 : 1));
+  return !sense_is_pad() && sense_connected(buttons_side(index ? 0 : 1));
 }
 
 /* ---------------------------------------------------------------- system service */

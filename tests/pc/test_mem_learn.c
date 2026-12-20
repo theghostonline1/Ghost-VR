@@ -25,6 +25,8 @@ void render_learn_speed(const char *app, double app_gpu_ms, double comp_gpu_ms, 
 void render_probe_frame(uint64_t frames);
 #include <stdbool.h>
 bool probe_loop_alive(uint64_t now, uint64_t last_end_out);
+uint32_t texture_limit_at(uint64_t left, bool ran_out_before);
+PFN_xrVoidFunction ps5xr_proc(const char *name);
 
 static int failures;
 #define CHECK(c, ...)                                                                                                \
@@ -253,6 +255,24 @@ int main(void)
     render_size("othergame", &w, &h);
     render_size_asked("streamgame", 2476, 2594, &w, &h);
     CHECK(w < before_speed, "streamed: the speed learner reads the same record (%u after %u)", w, before_speed);
+
+    /* how large a new texture may be (xrTextureLimitPS5XR): by the memory left, sooner for a game that ran out before */
+    CHECK(texture_limit_at(UINT64_MAX, false) == 0 && texture_limit_at(UINT64_MAX, true) == 0, "memory not known: any size");
+    CHECK(texture_limit_at(5000ull << 20, false) == 0 && texture_limit_at(3000ull << 20, false) == 2048 &&
+          texture_limit_at(2000ull << 20, false) == 1024 && texture_limit_at(600ull << 20, false) == 512, "the limit by memory left");
+    CHECK(texture_limit_at(6200ull << 20, true) == 0 && texture_limit_at(5000ull << 20, true) == 2048 &&
+          texture_limit_at(1000ull << 20, true) == 512, "2 GB sooner after a run that ran out");
+    uint32_t (*limit)(void) = (uint32_t (*)(void))ps5xr_proc(PS5XR_TEXTURE_LIMIT_NAME);
+    CHECK(limit != NULL, "given out by name");
+    render_size("texgame", &w, &h);
+    const struct { uint64_t mb; uint32_t want; } steps[] = {{9000, 0}, {3500, 2048}, {8000, 2048}, {1500, 1024}, {300, 512}, {9000, 512}};
+    for (size_t i = 0; i < sizeof steps / sizeof *steps; i++) {
+        g_null.dmem_largest = steps[i].mb << 20;
+        usleep(60000);
+        const uint32_t got = limit ? limit() : 1;
+        CHECK(got == steps[i].want, "%llu MB left: %u a side, not %u (it only goes down)", (unsigned long long)steps[i].mb, steps[i].want, got);
+    }
+    g_null.dmem_largest = 0;
 
     printf(failures ? "mem learn: %d failure(s)\n"
                     : "mem learn: ok (memory run out counts against the size and lets it go below 2000x2040; slow GPU work caps it)\n",

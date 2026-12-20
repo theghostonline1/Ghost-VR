@@ -232,7 +232,7 @@ NTSTATUS CDECL winedmo_demuxer_destroy( struct winedmo_demuxer *demuxer )
 
 NTSTATUS CDECL winedmo_demuxer_read( struct winedmo_demuxer demuxer, UINT *stream, DMO_OUTPUT_DATA_BUFFER *buffer, UINT *buffer_size )
 {
-    struct demuxer_read_params params = {.demuxer = demuxer};
+    struct demuxer_read_params params = {.demuxer = demuxer, .stream = *stream}; /* Ghost VR: WINEDMO_WANT */
     NTSTATUS status;
 
     TRACE( "demuxer %#I64x, stream %p, buffer %p, buffer_size %p\n", demuxer.handle, stream, buffer, buffer_size );

@@ -7,6 +7,8 @@
  * the right hand and Move 1 the left; PROFILE_MOVE_SWAP (the app's Swap hands) turns that round, since
  * games take Move 0 as either hand and a PS4 player could hold the wands either way. Its pose comes from
  * vr.c (the Sense pose moved to the sphere and turned to the Move's axes).
+ * The player can keep the stick off the buttons (vr.ini movestick), or have the Sense pair as the game's DualShock 4
+ * instead (gamepad, aim.c): the Moves then read as not connected.
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "vr2.h"
 #include "hooks_decl.h"
@@ -39,6 +41,8 @@ int move_side_of_handle(s32 handle) {
 /* The Sense controllers are the PS VR2 player's: Moves another user opens (Dreams opens them for
  * every signed-in user) read as not connected, as on a PS4 where that user has none. */
 static int players_move(u32 i) {
+  if (sense_is_pad())
+    return 0;
   s32 u = g_vr.user_id >= 0 ? g_vr.user_id : g_mv.m[0].user;
   return g_mv.m[i].user == u;
 }
@@ -99,6 +103,17 @@ static u32 move_trigger(u32 analog, int bit, u8 *seen) {
 
 
 s32 h_sceMoveIsValidHandle(s32 handle) { return move_side_of_handle(handle) >= 0; }
+
+/* The stick as one of the Move's face buttons: the way it is pushed most, so a push a little off the straight isn't two
+ * of them, held until it comes back some way. `was` is what it pressed at the last read. */
+static u32 stick_button(float x, float y, u32 was) {
+  const float ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
+  const u32 way = ax > ay ? (x < 0 ? MOVE_BTN_SQUARE : MOVE_BTN_CIRCLE) : y < 0 ? MOVE_BTN_CROSS : MOVE_BTN_TRIANGLE;
+  const float far = ax > ay ? ax : ay, near = ax > ay ? ay : ax;
+  if (was && was != way && far - near < 0.15f && far > 0.45f)
+    return was; /* on the line between two: the one it has */
+  return far > (was == way ? 0.45f : 0.6f) ? way : 0;
+}
 
 static int read_one(s32 handle, struct move_data *d) {
   int side = move_side_of_handle(handle);
@@ -181,14 +196,9 @@ static int read_one(s32 handle, struct move_data *d) {
   if (b & (L3 | R3))
     o |= side ? MOVE_BTN_START : MOVE_BTN_SELECT;
   const u32 own = o;
-  if (s.stick[1] > 0.6f)
-    o |= MOVE_BTN_TRIANGLE;
-  if (s.stick[1] < -0.6f)
-    o |= MOVE_BTN_CROSS;
-  if (s.stick[0] < -0.6f)
-    o |= MOVE_BTN_SQUARE;
-  if (s.stick[0] > 0.6f)
-    o |= MOVE_BTN_CIRCLE;
+  static u32 stuck[MAX_MOVES];
+  stuck[i] = setting(VRSET_MOVESTICK) != 0 ? 0 : stick_button(s.stick[0], s.stick[1], stuck[i]);
+  o |= stuck[i];
   static u8 analog_seen[2];
   u32 trig = move_trigger(s.trigger, (b & (L2 | R2)) != 0, &analog_seen[side & 1]);
   if (trig > 20)

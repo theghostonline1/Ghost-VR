@@ -207,14 +207,18 @@ void sess_recenter_checks(ps5xr_session *s, uint64_t now)
         s->recenter_at_us = set_value(VRSET_WEARCENTRE) != 0 ? now + 1500000 : 0;   /* let the head settle */
     }
     s->last_worn = worn;
-    /* the tracker moved to its map frame under a LOCAL placed in the old one (xr_jump.h): placed again */
+    /* the tracker moved to its map frame under a LOCAL placed in the old one (xr_jump.h): placed again. Whether the headset
+     * says it's on or not: that reads "off" for a whole session on some (DiRT Rally 2.0 649 played 200 s with it, the
+     * reset came 1.7 s after LOCAL and the view stayed 90 degrees round; HL:A 499). */
     psvr2_pose dev;
-    if (worn && s->local_set && psvr2_head(0, &dev, NULL, NULL, NULL)) {
+    if (s->local_set && psvr2_head(0, &dev, NULL, NULL, NULL)) {
         float metres, cos_half;
         if (s->jump_t && now > s->jump_t &&
             xr_tracker_jumped(s->jump_pos, s->jump_q, dev.pos, dev.quat, now - s->jump_t, &metres, &cos_half)) {
-            XRLOG("session: the tracker jumped %.2f m, cos %.3f, in %u ms (it relocalised): LOCAL placed again",
-                  (double)metres, (double)cos_half, (unsigned)((now - s->jump_t) / 1000));
+            static unsigned said;
+            if (said++ < 40)
+                XRLOG("session: the tracker jumped %.2f m, cos %.3f, in %u ms (it relocalised): LOCAL placed again",
+                      (double)metres, (double)cos_half, (unsigned)((now - s->jump_t) / 1000));
             s->jump_t = 0;
             sess_recenter(s, true);
             return;

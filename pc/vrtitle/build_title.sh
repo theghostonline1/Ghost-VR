@@ -50,6 +50,11 @@ else
     git -C "$root" apply "$here/patches/0011-steam-net.patch"
     # the DualSense goes past PS5XR first (its settings menu in the headset keeps the presses from the game), the rumble with it
     git -C "$root" apply "$here/patches/0012-vr-pad-first.patch"
+    # a message box the game opens: shown as a notification and answered (The Talos Principle VR 651, Pirates VR 602);
+    # the Sense controllers as the gamepad also while the DualSense is off (Devil May Cry 5 571)
+    git -C "$root" apply "$here/patches/0013-message-boxes.patch"
+    # Meta's OVRPlugin 1.103 runs a command through cmd.exe, which no PS5 title can start: its runtime ended the game (Paradiddle 625)
+    git -C "$root" apply "$here/patches/0014-ovrplugin-cmd.patch"
 fi
 foundation=$pcvr/refs/boilerplate-9c0b994
 export PS5_PAYLOAD_SDK=$pcvr/refs/sdk/ps5-payload-sdk

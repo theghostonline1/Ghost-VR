@@ -39,6 +39,7 @@
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <poll.h>
 #include <pthread.h>
 
 #include <ps5/kernel.h>
@@ -716,6 +717,7 @@ static struct {
   uint64_t ue4_value[4];
   uint32_t render_pct; /* the scale set, for the resolution view (0 = the game's own) */
   int unity_raised;    /* the Unity stub went in this run (core/unity_learn.h) */
+  int unity, unity_eyes; /* Unity's SetRenderScale is in the game; how it draws its eyes (UL_EYES_*, 0: not seen yet) */
   struct engine_in in; /* for the agent (engine.c): the engine's frame rate and settings (core/engine_rate.h) */
 } g_engine;
 static uint64_t g_vr_start_ms; /* mono_ms() when the agent's log said the first VR frame went out (0: not yet) */
@@ -1171,43 +1173,96 @@ static void repatch(pid_t pid, int rescan) {
   }
 }
 
-/* ---- one instance at a time: a newer injector asks the running one to leave ---- */
+/* ---- one instance at a time: a newer injector asks the running one to leave ----
+ * AstroBotVR2 is asked too. Both payloads in one Astro Bot hook each other: each takes the other's hook for the real
+ * function, and the first call goes round until the stack ends (report 635, AstroBotVR2 1.1.12). It serves this port as
+ * well, on every address, while this payload had it on the loopback address alone: the PS5 allows both at once, so
+ * neither's bind failed and neither asked. So whoever answers is asked before the bind, and the port is held on every
+ * address, where AstroBotVR2's own bind fails and it stands down. */
 #define CTL_PORT 9087
+#ifndef ASTROBOTVR2_LOG
+#define ASTROBOTVR2_LOG "/data/astrobotvr2/agent.log"
+#endif
 static int g_ctl = -1;
 
-static int ctl_open(void) {
+static uint64_t mono_ms(void);
+
+static struct sockaddr_in ctl_addr(uint32_t ip) {
   struct sockaddr_in a;
   memset(&a, 0, sizeof a);
   a.sin_family = AF_INET;
   a.sin_port = htons(CTL_PORT);
-  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  for (int i = 0; i < 100; i++) {
-    int s = socket(AF_INET, SOCK_STREAM, 0), one = 1;
-    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    if (bind(s, (struct sockaddr *)&a, sizeof a) == 0 && listen(s, 4) == 0) {
-      fcntl(s, F_SETFL, O_NONBLOCK);
-      return s;
-    }
-    close(s);
-    if (i == 0) { /* an older injector holds the port: ask it to quit */
-      int c = socket(AF_INET, SOCK_STREAM, 0);
-      if (connect(c, (struct sockaddr *)&a, sizeof a) == 0)
-        write(c, "quit\n", 5);
-      close(c);
+  a.sin_addr.s_addr = htonl(ip);
+  return a;
+}
+
+/* Ask whoever serves the port to leave: 0 nobody does, 1 asked (and waited until it hung up, up to wait_ms). */
+static int ctl_ask(int wait_ms) {
+  struct sockaddr_in a = ctl_addr(INADDR_LOOPBACK);
+  int c = socket(AF_INET, SOCK_STREAM, 0);
+  if (c < 0)
+    return 0;
+  if (connect(c, (struct sockaddr *)&a, sizeof a) != 0) {
+    close(c);
+    return 0;
+  }
+  write(c, "quit tgovr\n", 11); /* AstroBotVR2 reads the first word; a TGOVR before 1.4.2 leaves for any connection */
+  struct pollfd pfd = {c, POLLIN, 0};
+  poll(&pfd, 1, wait_ms);
+  close(c);
+  return 1;
+}
+
+static int ctl_open(void) {
+  struct sockaddr_in a = ctl_addr(INADDR_ANY);
+  const uint64_t until = mono_ms() + 10000;
+  int asked = 0;
+  while (mono_ms() < until) {
+    if (ctl_ask((int)(until - mono_ms()))) {
+      if (!asked++)
+        say("another payload for PS VR games is running (AstroBotVR2, or an earlier TGOVR): asked it to leave");
+    } else {
+      int s = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+      setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+      if (bind(s, (struct sockaddr *)&a, sizeof a) == 0 && listen(s, 4) == 0) {
+        fcntl(s, F_SETFL, O_NONBLOCK);
+        return s;
+      }
+      close(s);
     }
     usleep(100000);
   }
   return -1;
 }
 
-/* A newer injector wants the console: only asked where leaving is safe (not ptrace-attached). */
+/* A newer injector wants the console: only asked where leaving is safe (not ptrace-attached). One from the network is
+ * not listened to, and neither is AstroBotVR2 as it starts (its log was just written): it then leaves by itself after
+ * 10 s, and Astro Bot runs here like every other game. */
 static int ctl_quit_requested(void) {
   if (g_ctl < 0)
     return 0;
-  int c = accept(g_ctl, NULL, NULL);
+  struct sockaddr_in peer;
+  socklen_t plen = sizeof peer;
+  memset(&peer, 0, sizeof peer);
+  int c = accept(g_ctl, (struct sockaddr *)&peer, &plen);
   if (c < 0)
     return 0;
+  if (peer.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) {
+    close(c);
+    return 0;
+  }
+  char buf[16] = {0};
+  struct pollfd pfd = {c, POLLIN, 0};
+  if (poll(&pfd, 1, 300) > 0)
+    recv(c, buf, sizeof buf - 1, 0);
   close(c);
+  struct stat st;
+  if (!strstr(buf, "tgovr") && stat(ASTROBOTVR2_LOG, &st) == 0 && time(NULL) - st.st_mtime < 60) {
+    say("AstroBotVR2 started too: it leaves by itself, as Astro Bot runs with Ghost VR");
+    notify("Ghost VR already runs Astro Bot, so AstroBotVR2 isn't needed and won't start. You can take it out of "
+           "Payload Manager.");
+    return 0;
+  }
   return 1;
 }
 
@@ -1260,7 +1315,25 @@ static const struct {
     {"CUSA15089", 0x40}, {"CUSA15080", 0x40}, {"CUSA20093", 0x40},
 };
 
-static uint32_t profile_for(const char *tid) {
+/* What the payload found out about a title by itself (core/unity_learn.h), beside its profile: nearly every Unity game
+ * has some, and a profile file would hide what a later release sets for that title in k_profiles. */
+static uint32_t learnt_for(const char *tid) {
+  char path[96];
+  unsigned v = 0;
+  snprintf(path, sizeof path, OUT_DIR "/learnt/%s", tid);
+  FILE *f = fopen(path, "r");
+  if (!f)
+    return 0;
+  if (fscanf(f, "%x", &v) != 1)
+    v = 0;
+  fclose(f);
+  return v & (UL_PROFILE_OWN_SIZE | UL_PROFILE_PER_EYE);
+}
+
+static uint32_t profile_set_for(const char *tid);
+static uint32_t profile_for(const char *tid) { return profile_set_for(tid) | learnt_for(tid); }
+
+static uint32_t profile_set_for(const char *tid) {
   char path[96];
   snprintf(path, sizeof path, OUT_DIR "/profiles/%s", tid);
   FILE *f = fopen(path, "r");
@@ -2024,6 +2097,34 @@ static void arm_mem_traps(pid_t pid) {
   }
 }
 
+/* sceCoredumpRegisterCoredumpHandler never returns while we trace the game: it starts the handler's thread and then
+ * asks the kernel for it (mdbg_service 12) until the kernel stops answering EINTR, which it doesn't under a tracer.
+ * Newer Unreal games sign their crash handler in right after their memory pool, from their own malloc, before the
+ * entry point (Densha de GO 175 310 586, Wraith 522, Kill It With Fire 509: 20000 system calls in 41.6 s, and the
+ * console closes a game that hasn't started by then); older ones do it in main (Creed, CUSA15302: the same pool, at
+ * the entry point in 0.3 s). So that import is trapped too: the agent goes in at the call, and it runs untraced.
+ * The slot is watched while the start is traced, as the game's libkernel binds its imports once more as it starts and
+ * takes a trap set before that away (the memory calls' above are left as they are then: the entry point is next). */
+#define HANDLER_NID "8zLSfEfW5AU"
+static void watch_handler(pid_t pid) {
+  for (int k = 0; k < g_nslots; k++) {
+    uint64_t now = 0;
+    if (strcmp(g_slots[k].nid, HANDLER_NID) != 0 || pt_copyout(pid, g_slots[k].slot, &now, 8) != 0 ||
+        mem_trap_index(now) >= 0 || now < 0x100000000ull || (g_unresolved && now == g_unresolved))
+      continue;
+    int i = 0;
+    while (i < g_nmt && g_mt_slot[i] != g_slots[k].slot)
+      i++;
+    if (i == MAX_MEM_TRAPS)
+      return;
+    uint64_t trap = MEM_TRAP_BASE + (uint64_t)i * 0x1000;
+    if (pt_copyin(pid, &trap, g_slots[k].slot, 8) != 0)
+      continue;
+    g_mt_slot[i] = g_slots[k].slot, g_mt_orig[i] = now, g_mt_nid[i] = HANDLER_NID;
+    if (i == g_nmt)
+      g_nmt++;
+  }
+}
 static void disarm_mem_traps(pid_t pid) {
   for (int i = 0; i < g_nmt; i++) {
     uint64_t now = 0;
@@ -2127,8 +2228,8 @@ static void engine_settings(uint64_t lo) {
  * stop:
  *  - Unity: every call and tail jump to its SetRenderScale (the script setters jump) goes through
  *    three 13-byte padding slots that multiply the requested scale, up to 2.1 and never below the
- *    game's own (Beat Saber 1.4 x 1.5 = 2.1: 2016x2268 an eye, from 1344x1512). Unity's own memory
- *    check let 1.8 x 1.5 = 2.7 through and two games died in its graphics memory (11-23, the cap).
+ *    game's own (Beat Saber 1.4 x 1.5 = 2.1: 2016x2268 an eye, from 1344x1512). Only a game seen drawing
+ *    a texture per eye gets it: the ones with both eyes in one texture died of it (core/unity_learn.h).
  *  - UE4 (off unless OUT_DIR/render.txt asks, "ue4 160"): the statics where its PS VR plugin keeps
  *    the address of r.ScreenPercentage's value go to the agent, which keeps that value at least
  *    there while the game runs (vr2.c). UE4 checks no memory first: Moss took 200 (3840x2160 from
@@ -2186,7 +2287,8 @@ static void engine_patch(pid_t pid) {
     if (drawn > 1.5f)
       unity_max = 2.5f;
   }
-  if (drawn <= 0 && (profile_for(g_title) & 0x8000)) {
+  const uint32_t prof = profile_for(g_title);
+  if (drawn <= 0 && (prof & UL_PROFILE_OWN_SIZE)) {
     say("render size: the game's own (profile 0x8000)");
     free(b);
     return;
@@ -2204,7 +2306,11 @@ static void engine_patch(pid_t pid) {
   }
   uint64_t fn, calls[8];
   int nc = es_unity_set_render_scale(&m, &fn, calls, 8);
-  if (nc && unity != 1.0f) {
+  g_engine.unity = nc > 0;
+  const int learnt = drawn > 0 || ul_raise(prof); /* core/unity_learn.h */
+  if (nc && unity != 1.0f && !learnt) {
+    say("render size: Unity, its own size (a game seen drawing a texture per eye gets %.2fx from its next start)", unity);
+  } else if (nc && unity != 1.0f) {
     uint64_t caves[4] = {0}, factor = es_find_float(&m, unity);
     int ncave = es_caves(&m, 13, fn, caves, 4);
     if (!factor && ncave == 4 && kernel_proc_copyin(pid, &unity, caves[3], 4) == 0)
@@ -2457,10 +2563,9 @@ static void narrow_question(pid_t pid, const struct reg *r) {
 
 /* Whether to keep tracing the game's system calls before its entry point, after one more (a pool expand of
  * pool_len bytes, or 0). Tracing is there for the free direct memory questions, and a traced call costs about
- * 2 ms here (Densha de GO: 20000 in 41.6 s). A pool of gigabytes is then set up page by page: traced, Densha's
- * 5215 MB never reached its entry point (report 175: the game ended 41.6 s in; 310: "not reached in 60000 ms",
- * so it asked for PS VR). The questions the pool is sized from come before its expand, so after a big pool the
- * rest of the start runs untraced and the entry breakpoint and memory traps still catch it. */
+ * 2 ms here (Densha de GO: 20000 in 41.6 s, all of them its crash handler's, watch_handler above). The questions a
+ * pool of gigabytes is sized from come before its expand, so after one the rest of the start runs untraced and the
+ * entry breakpoint and the traps still catch it. */
 static int entry_keep_tracing(unsigned syscalls, uint64_t pool_len) {
   return syscalls < 20000 && pool_len < BIG_POOL;
 }
@@ -2472,7 +2577,7 @@ static int inject_at_entry(pid_t pid, int wait_ms) {
   uint8_t orig = 0, bp = 0xcc;
   int have_bp = entry && pt_copyout(pid, entry, &orig, 1) == 0 && pt_copyin(pid, &bp, entry, 1) == 0;
   if (slots_bound(pid))
-    arm_mem_traps(pid);
+    arm_mem_traps(pid), watch_handler(pid);
   else
     g_nmt = 0;
   if (!have_bp && !g_nmt) {
@@ -2501,7 +2606,10 @@ static int inject_at_entry(pid_t pid, int wait_ms) {
       say("entry: not reached in %d ms (the game had started; %u system calls traced)", wait_ms,
           syscalls);
       kill(pid, SIGSTOP);
-      waitpid(pid, &st, 0);
+      for (int t = 0; t < 3000 && (w = waitpid(pid, &st, WNOHANG)) == 0; t++)
+        usleep(1000);
+      if (w == 0) /* Densha de GO 586: it only answered 69 s later, with its end */
+        say("entry: the game doesn't stop either");
       break;
     }
     if (w != pid || !WIFSTOPPED(st)) {
@@ -2522,8 +2630,13 @@ static int inject_at_entry(pid_t pid, int wait_ms) {
         say("entry: thread %d at the entry point", pt_tid);
     } else if (sig == SIGSEGV && (k = mem_trap_index(r.r_rip)) >= 0) {
       hit = 1, hit_k = k, hit_tid = pt_tid;
-      say("entry: thread %d called %s before the entry point", pt_tid, g_mt_nid[k]);
+      if (strcmp(g_mt_nid[k], HANDLER_NID) == 0)
+        say("entry: thread %d signs in the game's crash handler before the entry point: in here, as that never ends "
+            "while the game is traced", pt_tid);
+      else
+        say("entry: thread %d called %s before the entry point", pt_tid, g_mt_nid[k]);
     } else if (sig == SIGTRAP && tracing) {
+      watch_handler(pid);
       if (!entry_keep_tracing(++syscalls, 0)) {
         tracing = 0;
         /* still busy before its entry point: its start-up just takes longer (Densha de GO, report 143) */
@@ -2586,6 +2699,29 @@ static int inject_at_entry(pid_t pid, int wait_ms) {
   return rc == 0 ? 0 : -1;
 }
 
+/* Another payload's agent in the game (AstroBotVR2's, or a TGOVR agent nobody serves): the address its header is at, or
+ * 0. The game's imports then lead into memory that is no module's, with the header (its first 8 bytes are the magic)
+ * in the same block. Not hooked over: see ctl_open. */
+#define ASTRO_MAGIC 0x00524f5254534100ull /* "\0ASTRO" and its version, in the low 7 bytes and the 8th */
+#define OTHER_AGENT_MAX 0x800000ull /* ours is 3.8 MB, AstroBotVR2's less */
+static uint64_t other_agent(pid_t pid) {
+  uint64_t seen = 0;
+  for (int k = 0; k < g_nslots; k++) {
+    uint64_t v = 0, start = 0, end = 0;
+    unsigned prot = 0;
+    if (pt_copyout(pid, g_slots[k].slot, &v, 8) != 0 || v < 0x100000000ull || v >= 0x800000000ull ||
+        (seen && v >= seen && v < seen + OTHER_AGENT_MAX) || pt_vm_entry_at(pid, v, &start, &end, &prot) != 0)
+      continue;
+    seen = start;
+    static uint64_t page[0x4000 / 8];
+    for (uint64_t at = start; at < start + OTHER_AGENT_MAX && pt_copyout(pid, at, page, sizeof page) == 0; at += sizeof page)
+      for (size_t i = 0; i < sizeof page / 8; i++)
+        if (page[i] == AGENT_MAGIC || (page[i] & 0x00ffffffffffffffull) == ASTRO_MAGIC)
+          return at + i * 8;
+  }
+  return 0;
+}
+
 static int inject(pid_t pid) {
   int unstoppable = 0, entry_tried = 0;
   for (int tries = 0; tries < 400; tries++) {
@@ -2622,6 +2758,12 @@ static int inject(pid_t pid) {
         say("attach: try %d, %d threads, first at 0x%lx, imports %s", tries, nl, (long)r0.r_rip,
             bound ? "bound" : "not bound");
       pt_tid = keep;
+      uint64_t other = other_agent(pid);
+      if (other) {
+        say("attach: another payload's agent is in this game already (its header at 0x%lx): left to it", (long)other);
+        pt_detach(pid, 0);
+        return -4;
+      }
       dump_code();
       {
         char name[128], ver[16];
@@ -2709,35 +2851,50 @@ static int has_text(const char *p, size_t n, const char *text) {
   return 0;
 }
 
-/* A Unity game that crashed soon after its first VR frame with its scale raised starts at its own next time
- * (core/unity_learn.h: Shadow Legend VR 401/417, Racket Fury 145). */
+static int learnt_write(uint32_t v) {
+  char path[96];
+  mkdir(OUT_DIR "/learnt", 0777);
+  snprintf(path, sizeof path, OUT_DIR "/learnt/%s", g_title);
+  FILE *f = fopen(path, "w");
+  if (!f)
+    return 0;
+  const int ok = fprintf(f, "%x\n", v) > 0;
+  return fclose(f) == 0 && ok;
+}
+
+/* A Unity game that crashed with its render scale raised starts at its own next time (core/unity_learn.h). */
 static void unity_learn(int crashed, uint64_t gone_ms) {
-  const uint32_t was = profile_for(g_title);
-  const uint32_t next = ul_next_profile(was, g_engine.unity_raised, crashed, g_vr_start_ms, gone_ms);
-  if (g_engine.unity_raised && crashed && g_vr_start_ms)
-    say("render size: the game crashed %.1f s after its first VR frame with Unity's scale raised%s",
-        (double)(gone_ms - g_vr_start_ms) / 1000.0, next ? "" : " (not soon enough to blame the raise, or already off)");
+  if (!g_engine.unity_raised || !crashed)
+    return;
+  const uint32_t was = learnt_for(g_title), next = ul_next_profile(was, 1, 1, g_vr_start_ms);
+  if (g_vr_start_ms)
+    say("render size: the game crashed %.1f s after its first VR frame with Unity's scale raised",
+        (double)(gone_ms - g_vr_start_ms) / 1000.0);
   if (!next)
     return;
-  char path[96];
-  snprintf(path, sizeof path, OUT_DIR "/profiles/%s", g_title);
-  FILE *f = fopen(path, "w");
-  if (f) {
-    fprintf(f, "%x\n", next);
-    fclose(f);
-  }
-  say("render size: %s's graphics memory didn't take the raised scale: its next start keeps the game's own "
-      "(%s 0x%x -> 0x%x%s)", g_title, path, was, next, f ? "" : ", NOT written");
-  if (f)
-    notify("Ghost VR: this game stopped as its VR picture started at the sharper size. Start it again: it now "
-           "runs at its own size.");
+  const int ok = learnt_write(next);
+  say("render size: %s's next start keeps the game's own size (0x%x -> 0x%x%s)", g_title, was, next,
+      ok ? "" : ", NOT written");
+  if (ok)
+    notify("Ghost VR: this game stopped while it drew at the sharper size. Start it again: it now runs at its own size.");
+}
+
+/* The agent saw how this Unity game draws its eyes (core/unity_learn.h): one texture each gets the raise next time. */
+static void unity_eyes(int eyes) {
+  const uint32_t was = learnt_for(g_title), next = ul_eyes_profile(was, eyes);
+  if (next == was)
+    return;
+  const int ok = learnt_write(next);
+  say("render size: Unity draws %s: %s from the next start (0x%x -> 0x%x%s)",
+      eyes == UL_EYES_ONE ? "both eyes into one texture" : "a texture per eye",
+      ul_raise(next) ? "sharper" : "its own size", was, next, ok ? "" : ", NOT written");
 }
 
 /* A game whose own blocks filled its whole range (the agent gave the PS VR2 hold back for them) puts the blocks that
  * fit in the extra segment first from its next start (core/dmem_learn.h: RE7 524/526/506). Written as soon as the
  * agent says so: such a game runs on without PS VR2, and the player closes it. */
 static void dmem_learn(void) {
-  const uint32_t was = profile_for(g_title), next = dl_next_profile(was, 1);
+  const uint32_t was = profile_set_for(g_title), next = dl_next_profile(was, 1);
   if (!next)
     return;
   char path[96];
@@ -2786,6 +2943,11 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
       log_write(ring, n);
       if (!g_vr_start_ms && has_text(ring, n, "VR frames start")) /* hmd.c's line */
         g_vr_start_ms = mono_ms();
+      if (g_engine.unity && g_engine.unity_eyes != UL_EYES_ONE) { /* one texture seen once is that kind for good */
+        const int eyes = ul_eyes(ring, n);
+        if (eyes != UL_EYES_UNKNOWN && eyes != g_engine.unity_eyes)
+          g_engine.unity_eyes = eyes, unity_eyes(eyes);
+      }
       if (!g_dmem_marked && has_text(ring, n, DL_MARK)) /* vr2.c's line */
         g_dmem_marked = 1, dmem_learn();
       rpos = sh.log_wpos;
@@ -2958,6 +3120,8 @@ int main(void) {
         if (alive)
           notify(ir == -2 ? "TGOVR came too late: the game's PS VR screen was already up. Close "
                             "the game and start it again (TGOVR stays ready)."
+                 : ir == -4 ? "AstroBotVR2 is running too and has this game. Take it out of Payload Manager and restart "
+                              "the PS5: Ghost VR runs Astro Bot by itself."
                           : "TGOVR couldn't get into the game. Close it and start it again.");
         say("load failed (the game is %s)", alive ? "still running" : "gone");
         /* why it went before the agent was in: the kernel's lines, as at a game's end (Kill It With Fire 509 and

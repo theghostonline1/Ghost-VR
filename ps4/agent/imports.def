@@ -44,6 +44,10 @@ libScePad.sprx           scePadGetHandle
 libScePad.sprx           scePadVrControllerReadState
 libScePad.sprx           scePadSetVibrationMode
 libScePad.sprx           scePadSetVibration
+# the special port's own controller in a game that imports only one of the two reads (aim.c)
+libScePad.sprx           scePadGetControllerInformation
+libScePad.sprx           scePadReadState
+libScePad.sprx           scePadRead
 # Astro Bot 1.00's extras (astro_pads.c): the DualSense's adaptive triggers
 libScePad.sprx           scePadSetTriggerEffect
 # the Sense controllers' own setters: the two above refuse pad types 3/4 (0x80920003, libScePad sub_13e0)

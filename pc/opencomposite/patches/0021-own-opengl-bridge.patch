@@ -1,0 +1,15 @@
+diff --git a/DrvOpenXR/DrvOpenXR.cpp b/DrvOpenXR/DrvOpenXR.cpp
+index 1b08948..b5be444 100644
+--- a/DrvOpenXR/DrvOpenXR.cpp
++++ b/DrvOpenXR/DrvOpenXR.cpp
+@@ -198,7 +198,9 @@ IBackend* DrvOpenXR::CreateOpenXRBackend(const char* startupInfo)
+ 		apiFlags |= XR_SUPPORTED_GRAPHICS_API_VK;
+ 	}
+ #endif
+-#if defined(SUPPORT_GL)
++#if defined(SUPPORT_GL) && !defined(_WIN32)
++	// On Windows an OpenGL game's pictures go through GLBridgeCompositor onto our own D3D11 session, also when the runtime takes
++	// OpenGL itself (wineopenxr does since Ghost VR 1.4.2): that path is the one with every format and the flipped textures.
+ 	if (availableExtensions.count(XR_KHR_OPENGL_ENABLE_EXTENSION_NAME)) {
+ 		extensions.push_back(XR_KHR_OPENGL_ENABLE_EXTENSION_NAME);
+ 		apiFlags |= XR_SUPPORTED_GRAPHICS_API_GL;

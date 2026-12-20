@@ -15,8 +15,10 @@ fi
 dir=$out/winedmo-test
 rm -rf "$dir"; mkdir -p "$dir/ours"
 x86_64-w64-mingw32-gcc -O1 -municode -o "$dir/mf_client.exe" "$here/mf_client.c" -lmfreadwrite -lmfplat -lmfuuid -lole32 -luuid
+x86_64-w64-mingw32-gcc -O1 -municode -o "$dir/ours/mf_player.exe" "$here/mf_player.c" -lmfreadwrite -lmfplat -lmfuuid -lole32 -luuid
 cp "$dir/mf_client.exe" "$dir/ours/"
 "$root/pc/winedmo/build.sh" "$dir/ours" > "$dir/build.log" 2>&1 || { echo "winedmo: build FAILED"; tail -5 "$dir/build.log"; exit 1; }
+"$root/pc/winedmo/srcsnk/build.sh" "$dir/ours" "$dir/ours" >> "$dir/build.log" 2>&1 || { echo "winedmo: the media sources' build FAILED"; tail -5 "$dir/build.log"; exit 1; }
 ffmpeg -v error -y -f lavfi -i testsrc=size=320x240:rate=30 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 3 \
     -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart "$dir/movie.mp4"
 cp "$dir/movie.mp4" "$dir/ours/movie.mp4"
@@ -24,6 +26,11 @@ cp "$dir/movie.mp4" "$dir/ours/movie.mp4"
 # "IMFSample::GetSampleTime ... Timestamp is not set" (stock winedmo's samples 165 and 370 of this one had none)
 ffmpeg -v error -y -f lavfi -i testsrc=size=720x720:rate=30 -f lavfi -i sine=frequency=440:sample_rate=44100 -t 3 \
     -c:v mpeg4 -bf 2 -c:a mp3 "$dir/ours/movie.avi"
+# Sound that ends long before the picture, in each of the three containers Wine has a media source for
+ffmpeg -v error -y -f lavfi -i testsrc=size=1280x720:rate=30 -f lavfi -i sine=frequency=440:sample_rate=48000:duration=2 -t 20 \
+    -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac "$dir/ours/short.mp4"
+ffmpeg -v error -y -i "$dir/ours/short.mp4" -c:v wmv2 -b:v 2M -c:a wmav2 "$dir/ours/short.wmv"
+ffmpeg -v error -y -i "$dir/ours/short.mp4" -c:v mpeg4 -bf 0 -c:a mp3 "$dir/ours/short.avi"
 # A prefix of its own, set as Ghost VR's tiles are: Wine's media sources use winedmo, never GStreamer (the
 # console has none). Without this, mfsrcsnk hands every movie to the GStreamer handler {317df618-...}.
 [ -d "$WINEPREFIX" ] || "$wine" wineboot -u > /dev/null 2>&1
@@ -45,14 +52,26 @@ cd "$dir"
 if WINEDLLOVERRIDES=winedmo=b "$wine" mf_client.exe movie.mp4 > "$dir/stock.txt" 2>&1; then
     echo "Wine's winedmo: passed, but its Unix side should be missing here as on the console"; status=1
 else echo "Wine's winedmo (as on the console): $(grep 'mf_client:' "$dir/stock.txt" | tail -1)"; fi
-# ours as the system's winedmo.dll (on the console it replaces the builtin; here a plain copy in system32)
-python3 -c "import sys; d = bytearray(open(sys.argv[1], 'rb').read()); d[0x40:0x51] = bytes(17); open(sys.argv[2], 'wb').write(d)" \
-    "$dir/ours/winedmo.dll" "$WINEPREFIX/drive_c/windows/system32/winedmo.dll"
+# ours as the system's DLLs (on the console they replace the builtins; here plain copies in system32)
+for dll in winedmo mfmp4srcsnk mfasfsrcsnk mfsrcsnk; do
+    python3 -c "import sys; d = bytearray(open(sys.argv[1], 'rb').read()); d[0x40:0x51] = bytes(17); open(sys.argv[2], 'wb').write(d)" \
+        "$dir/ours/$dll.dll" "$WINEPREFIX/drive_c/windows/system32/$dll.dll"
+done
 cd "$dir/ours"
+# Wine's own media source on our winedmo, as released until 1.4.1: it must go over the limit, or the next test shows nothing
+if WINEDLLOVERRIDES="winedmo=n;mfmp4srcsnk=b" "$wine" mf_player.exe short.mp4 600 400 > "$dir/old-short.txt" 2>&1; then
+    echo "Wine's media source: a short sound track stayed under the limit, so the test proves nothing"; status=1
+else echo "Wine's media source (short sound track): $(grep 'mf_player:' "$dir/old-short.txt" | tail -1)"; fi
+for movie in short.mp4 short.wmv short.avi; do
+    if WINEDLLOVERRIDES=winedmo,mfmp4srcsnk,mfasfsrcsnk,mfsrcsnk=n "$wine" mf_player.exe $movie 600 400 > "$dir/ours-$movie.txt" 2>&1; then
+        echo "ours ($movie): $(grep 'mf_player:' "$dir/ours-$movie.txt" | tail -1)"
+    else echo "ours ($movie): FAILED: $(grep 'mf_player:\|winedmo:' "$dir/ours-$movie.txt" | tail -3)"; status=1; fi
+done
 for movie in movie.mp4 movie.avi; do
-    if WINEDLLOVERRIDES=winedmo=n "$wine" mf_client.exe $movie > "$dir/ours-$movie.txt" 2>&1; then
+    if WINEDLLOVERRIDES=winedmo,mfmp4srcsnk,mfasfsrcsnk,mfsrcsnk=n "$wine" mf_client.exe $movie > "$dir/ours-$movie.txt" 2>&1; then
         echo "ours ($movie): $(grep 'mf_client:' "$dir/ours-$movie.txt" | tail -1)"
     else echo "ours ($movie): FAILED: $(grep 'mf_client:\|winedmo:' "$dir/ours-$movie.txt" | tail -3)"; status=1; fi
 done
+"$server" -k 2> /dev/null || true
 [ $status = 0 ] && echo "winedmo: all passed"
 exit $status

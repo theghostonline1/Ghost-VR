@@ -23,7 +23,12 @@ static int tile_write_text(const char *path, const char *text, int only_missing)
     return 1;
 }
 #define PS5LOG_LOG(...) (printf("log  " __VA_ARGS__), printf("\n"))
+// A title's heap: about 8 MB, and it doesn't grow (prospero-win tests/test_native_contract.py). The scan took 64 MB for the
+// whole DLL and found nothing on every console (567 568 600 603 626).
+__attribute__((unused)) static void *title_malloc(size_t n) { return n > 4u << 20 ? NULL : malloc(n); }
+#define malloc title_malloc
 #include "steam_interfaces.inc"
+#undef malloc
 
 static int fails;
 #define EXPECT(what, cond) do { if (!(cond)) { printf("FAIL %s\n", what); fails++; } else printf("ok   %s\n", what); } while (0)
@@ -114,6 +119,25 @@ int main(void)
     snprintf(path, sizeof path, "%s/steam_api64.dll.orig", api);
     put(path, valve, sizeof valve);
     EXPECT("a steam_interfaces.txt beside the DLL stays the one", tile_steam_interfaces(api) == 0);
+    // read in pieces of 64 KB: a version across two pieces, one that ends the file, and a word of 80 letters
+    snprintf(api, sizeof api, "%s/large", root);
+    mkdir(api, 0777);
+    snprintf(path, sizeof path, "%s/steam_settings", api);
+    mkdir(path, 0777);
+    static char large[200000];
+    memset(large, 0x90, sizeof large);
+    memcpy(large + 65536 - 7, "SteamClient017", 14);
+    memcpy(large + 131072 - 1, "SteamUser018", 12);
+    memset(large + 140000, 'A', 80);
+    memcpy(large + 150000, "STEAMHTMLSURFACE_INTERFACE_VERSION_003", 38);
+    memcpy(large + sizeof large - 13, "SteamUtils007", 13);
+    snprintf(path, sizeof path, "%s/steam_api64.dll.orig", api);
+    put(path, large, sizeof large);
+    const int l = tile_steam_interfaces(api);
+    snprintf(path, sizeof path, "%s/steam_settings/steam_interfaces.txt", api);
+    text = slurp(path);
+    EXPECT("a large DLL, piece by piece",
+           l == 1 && text && !strcmp(text, "SteamClient017\nSteamUser018\nSTEAMHTMLSURFACE_INTERFACE_VERSION_003\nSteamUtils007\n"));
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", root);
     if (system(cmd)) return 1;
     printf(fails ? "STEAM INTERFACES FAIL %d\n" : "STEAM INTERFACES PASS\n", fails);

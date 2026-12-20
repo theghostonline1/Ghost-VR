@@ -20,6 +20,16 @@ const MAX_TABLE = 4000;
 const bytesOf = value => encodeURIComponent(value).replace(/%../g, '%').length;
 const ACCOUNTS = 'drive_c/users/prospero/AppData/Local/Venture/data/users';
 
+// A game's expansion and asset files (Android/obb). Venture publishes each in <install>/.obb/<account>: a hard link
+// where it can make one, else a copy. A PS5 title can't, so the first start of The Thrill of the Fight 2 copied 2.1 GB
+// behind a black screen at 4 MB a second (671: closed after 4 minutes, and the next start begins again), and Batman:
+// Arkham Shadow had 17 GB to copy (634: it never got there). With a link to the file in place, Venture finds that the
+// two are the same file and copies nothing. The few links Wine keeps go to the biggest; the rest are soon copied.
+export const FILE_LINKS = 30;
+export const SMALL_FILE = 4 * 1024 * 1024;
+const PUBLISHED = '.obb';
+const LEFT_COPY = /^\.obb-[0-9a-f]{12}$/;
+
 const list = path => { try { return FileSystem.readDir(path) || []; } catch { return []; } };
 const text = path => { try { return FileSystem.readFile(path); } catch { return ''; } };
 const plain = name => !!name && !name.startsWith('.') && !/[\t\r\n/]/.test(name);
@@ -136,6 +146,62 @@ export function linkQuestStorage({prefix, homes, pkg, accounts}) {
   return wanted.map(({to}) => to.replace(/^external\//, ''));
 }
 
+/** The links of a game's big files for one account: [[name, the file]], the biggest first. A copy Venture finished, or
+ * one the game has written to (both in its <account>.copies.json), stays. */
+export function questFileLinks(home, account, files) {
+  const sizes = new Map(list(home).filter(entry => !entry.isDirectory).map(entry => [entry.name, entry.size || 0]));
+  const there = new Map(list(`${home}/${PUBLISHED}/${account}`).map(entry => [entry.name, entry.isDirectory ? -1 : entry.size || 0]));
+  let copies = {};
+  try { copies = JSON.parse(text(`${home}/${PUBLISHED}/${account}.copies.json`)) || {}; } catch { /* none yet */ }
+  const links = [];
+  let size = 0;
+  for (const name of files.filter(name => plain(name) && (sizes.get(name) || 0) >= SMALL_FILE).sort((a, b) => sizes.get(b) - sizes.get(a))) {
+    if (there.get(name) === -1 || (there.has(name) && (copies[name]?.written || (copies[name] && there.get(name) === sizes.get(name))))) continue;
+    const target = `../../${name}`;   // from the link's folder: a full path made the table too long for Batman's names
+    size += bytesOf(`${name}\t${target}\n`);
+    if (links.length >= FILE_LINKS || size > MAX_TABLE) break;
+    links.push([name, target]);
+  }
+  return {links, stale: links.map(([name]) => name).filter(name => there.has(name))};
+}
+
+/** The view another account made becomes this one's, as the Quest runtime's shim does at a start (jitmap.c meta_view):
+ * signing in or out copies nothing again, and what the game keeps there stays with it. */
+function moveView(home, account) {
+  const views = `${home}/${PUBLISHED}`;
+  if (FileSystem.exists(`${views}/${account}`)) return;
+  const other = list(views).find(entry => entry.isDirectory && /^(local|[0-9a-f]{12})$/.test(entry.name))?.name;
+  if (!other) return;
+  FileSystem.rename(`${views}/${other}`, `${views}/${account}`);
+  for (const record of ['copies.json', 'published.json']) {
+    if (FileSystem.exists(`${views}/${account}.${record}`)) FileSystem.remove(`${views}/${account}.${record}`);
+    if (FileSystem.exists(`${views}/${other}.${record}`)) FileSystem.rename(`${views}/${other}.${record}`, `${views}/${account}.${record}`);
+  }
+}
+
+/** Lays those links for the account the game starts with. Returns how many there are. */
+export function linkQuestFiles({home, files, account}) {
+  moveView(home, account);
+  const dir = `${home}/${PUBLISHED}/${account}`, table = `${dir}/${LINK_TABLE}`;
+  const {links, stale} = questFileLinks(home, account, files);
+  if (!links.length) {
+    if (FileSystem.exists(table)) FileSystem.remove(table);
+    return 0;
+  }
+  for (const name of stale) FileSystem.remove(`${dir}/${name}`);   // half a copy, or an older version's
+  const body = links.map(([name, target]) => `${name}\t${target}\n`).join('');
+  if (text(table) === body) {
+    // With the links there no big copy is started any more: one lying here is from a start that was closed
+    for (const entry of list(`${home}/${PUBLISHED}`))
+      if (!entry.isDirectory && LEFT_COPY.test(entry.name)) FileSystem.remove(`${home}/${PUBLISHED}/${entry.name}`);
+  } else {
+    openDir(dir, `${home}/${PUBLISHED}`);
+    FileSystem.writeFile(table, body, {sync: true});
+    try { FileSystem.chmod(table, 0o666); } catch { /* it can be read either way */ }
+  }
+  return links.length;
+}
+
 /** A Quest tile's package and the folders its player's files are in, from its entry (`--game "Z:\\..."`) and the
  * plan.json beside the APK; null for any other tile. */
 export function questTile(title) {
@@ -146,11 +212,17 @@ export function questTile(title) {
   if (!at) return null;
   const home = at.replace(/\\/g, '/').replace(/\/+$/, '');
   const above = home.slice(0, home.lastIndexOf('/'));
-  let pkg = '';
-  try { pkg = JSON.parse(FileSystem.readFile(`${home}/plan.json`)).package || ''; } catch { return null; }
+  let pkg = '', files = [];
+  try {
+    const plan = JSON.parse(FileSystem.readFile(`${home}/plan.json`));
+    pkg = plan.package || '';
+    files = (plan.files || []).filter(file => file.kind === 'obb' || file.kind === 'asset').map(file => String(file.name));
+  } catch {
+    return null;
+  }
   // install.js moves an APK into its <package> folder; the player's other folders are one up, beside ghostvr.json
   const homes = !FileSystem.exists(`${home}/ghostvr.json`) && FileSystem.exists(`${above}/ghostvr.json`) ? [above, home] : [home];
-  return {pkg, homes, profile: value('profile') || title.toLowerCase()};
+  return {pkg, homes, home, files, profile: value('profile') || title.toLowerCase()};
 }
 
 /** Every Quest tile's data folders, shown to its game (as the app starts, when a tile is made, at a Meta sign-in). */
@@ -163,6 +235,8 @@ export function refreshQuestStorage(titles, prefixes) {
     if (!tile) continue;
     try {
       const names = linkQuestStorage({prefix: `${prefixes}/${tile.profile}`, homes: tile.homes, pkg: tile.pkg, accounts});
+      const big = linkQuestFiles({home: tile.home, files: tile.files, account: accounts.at(-1)});
+      if (big) names.push(`${big} game file${big === 1 ? '' : 's'}`);
       if (names.length) shown.push(`${title} ${names.join(' ')}`);
     } catch (error) {
       note(`quest storage: ${title}: ${error?.message || error}`);

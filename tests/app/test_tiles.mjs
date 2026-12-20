@@ -28,6 +28,7 @@ globalThis.__gv = {
     rename: (from, to) => { if (!files.has(from)) throw new Error(`rename: no ${from}`); files.set(to, files.get(from)); files.delete(from); },
   },
   chmods: [],
+  Archives: {},
   Http: {request: async () => ({json: () => ({status: 0, games})})},
   notes: [],
   prefs: {},
@@ -47,7 +48,7 @@ const addonSrc = "const clean = value => String(value ?? '').replace(/[\\r\\n]+/
   + entrySrc.slice(linesAt, entrySrc.indexOf('\n}\n', linesAt) + 3).replace('export function', 'function') + '\n';
 writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'utf8')
   .replace("import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';",
-    "const {FileSystem, Http} = globalThis.__gv, Archives = {}, Downloads = {}, Platform = {OS: 'ps5'};")
+    "const {FileSystem, Http, Archives} = globalThis.__gv, Downloads = {}, Platform = {OS: 'ps5'};")
   .replace("import {coverOf, loadHero} from '../art.js';", 'const coverOf = () => null, loadHero = () => null;')
   .replace("import {typeOf} from '../theme.js';", 'const typeOf = () => ({color: "#8a8f9c"});')
   .replace("import {DATA_DIR, note, prefs} from './state.js';", "const DATA_DIR = '/data/ghostvr', note = text => globalThis.__gv.notes.push(text), prefs = globalThis.__gv.prefs;")
@@ -70,7 +71,7 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {eyesInTurns} from './vrset.js';", 'const eyesInTurns = () => false;').replace("import {syncEyes} from './eyes.js';", 'const syncEyes = () => false;').replace("import {syncGraphics, unrealLinesOf} from './graphics.js';", 'const syncGraphics = () => false, unrealLinesOf = () => [];')
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {runtimes: {kit020: [], pw020: []}};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {SHADOWMOUNT_DOWN, UNIX_FIXES, registration, freeTitle, listTilesInIndex, refreshWinedebug, newUnrealCrash, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshExtended, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setPerfView, perfView, nextPerfView, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, PE_FIXES, peFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, openVr32Left, is32Bit, OPENVR_0911, markOpenVr0911, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, syncUevrProfile, layUevrScripts, withHeadDpad, UEVR_DPAD, staleStages, ventureMoves, switchVenture, retiredVentures, refreshQuestRate} = await import(join(temp, 'tiles.mjs'));
+const {SHADOWMOUNT_DOWN, UNIX_FIXES, ownMemory, registration, freeTitle, listTilesInIndex, refreshWinedebug, newUnrealCrash, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshExtended, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setPerfView, perfView, nextPerfView, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, PE_FIXES, peFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, openVr32Left, is32Bit, OPENVR_0911, markOpenVr0911, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, syncUevrProfile, layUevrScripts, withHeadDpad, UEVR_DPAD, staleStages, ventureMoves, switchVenture, freshenVenture, retiredVentures, refreshQuestRate, applyRuntimeFix, fixBeforeStart} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -230,6 +231,27 @@ expect('Unity VR switch: OpenVR first, no plugin, no boot.config, already there 
   files.get('/data/ghostvr/games/FAKE79105/entry.ini').includes('args = -vrmode openvr\n') &&
   files.get('/data/ghostvr/games/FAKE79106/entry.ini').includes('args = \n'));
 expect('Unity VR switch: only once', refreshLaunchArgs(unityTitles, () => null).length === 0);
+// Portal 2 VR 622: the mod's bin/d3d9.dll ends the game when -insecure isn't on the line (its dllmain.cpp), and the tile had none
+const sourceGame = (title, args = '', has = ['bin/d3d9.dll', 'VR/SteamVRActionManifest/action_manifest.json'], method = 'openvr') => {
+  const dir = `/mnt/ext1/${title}`;
+  files.set(`/data/ghostvr/games/${title}/entry.ini`, `[game]\ndir = ${dir}\nexe = portal2.exe\nmethod = ${method}\nargs = ${args}\n`);
+  for (const file of has) files.set(`${dir}/${file}`, 'x');
+};
+sourceGame('FAKE79110');
+sourceGame('FAKE79111', '-insecure -novid');
+sourceGame('FAKE79112', '', ['bin/d3d9.dll']);
+sourceGame('FAKE79113', '+map sp_a1_intro1');
+sourceGame('FAKE79114', '', undefined, 'uevr');
+sourceGame('FAKE79115');
+files.set('/mnt/ext1/FAKE79115/left4dead2', 'x');
+const sourceTitles = ['FAKE79110', 'FAKE79111', 'FAKE79112', 'FAKE79113', 'FAKE79114', 'FAKE79115'];
+const argsOf = title => /^args = (.*)$/m.exec(files.get(`/data/ghostvr/games/${title}/entry.ini`))[1];
+expect('Source VR mod: its launch line on the tiles that have the mod and not the line', refreshLaunchArgs(sourceTitles, () => null).length === 3 &&
+  /^-insecure -window -novid .*\+mat_queue_mode 0 .*-width 1280 -height 720$/.test(argsOf('FAKE79110')) && argsOf('FAKE79113').startsWith('+map sp_a1_intro1 -insecure ') &&
+  argsOf('FAKE79115').endsWith('+crosshair 0'));
+expect('Source VR mod: the player\'s own -insecure line, a game without the mod, another method: left alone',
+  argsOf('FAKE79111') === '-insecure -novid' && argsOf('FAKE79112') === '' && argsOf('FAKE79114') === '');
+expect('Source VR mod: only once', refreshLaunchArgs(sourceTitles, () => null).length === 0);
 // Into the Radius 434: Steam's VR entry "-hmd=SteamVr" on an OpenXR install: Unreal started SteamVR, no OpenXR at all
 expect('-hmd=SteamVr on OpenXR -> OpenXRHMD', hmdArgFor('openxr', '-hmd=SteamVr -vr') === '-hmd=OpenXRHMD -vr');
 expect('-hmd=OpenXR on OpenVR -> SteamVR', hmdArgFor('openvr', '-vr -hmd=OpenXR') === '-vr -hmd=SteamVR');
@@ -433,8 +455,31 @@ expect('ntdll: kit028 gets it', peFixFor(stage, '/data/ghostvr/runtime/kit028', 
   `${stage}/pe/x86_64-windows/ntdll.dll/7`);
 expect('winedmo: kit028 gets it', peFixFor(stage, '/data/ghostvr/runtime/kit028', 'x86_64-windows', 'winedmo.dll') ===
   `${stage}/pe/x86_64-windows/winedmo.dll/3`);
+files.set(`${stage}/pe/x86_64-windows/winedmo.dll/same.txt`, '8373248 3\n9 3\n');
+files.set('/data/ghostvr/runtime/kit012/win/wine/lib/wine/x86_64-windows/winedmo.dll', 'e'.repeat(9));
+expect('winedmo: our earlier build gets the kit\'s file too', peFixFor(stage, '/data/ghostvr/runtime/kit012', 'x86_64-windows', 'winedmo.dll') ===
+  `${stage}/pe/x86_64-windows/winedmo.dll/3`);
+files.delete('/data/ghostvr/runtime/kit012/win/wine/lib/wine/x86_64-windows/winedmo.dll');
+expect('the media sources go with it', ['mfmp4srcsnk', 'mfasfsrcsnk', 'mfsrcsnk'].every(name => PE_FIXES.some(([, n]) => n === `${name}.dll`)));
 expect('ntdll: pw020 keeps its own', peFixFor(stage, '/data/ghostvr/runtime/pw020', 'x86_64-windows', 'ntdll.dll') === null);
 expect('no file there, nothing', peFixFor(stage, '/data/ghostvr/runtime/kit012', 'i386-windows', 'ntdll.dll') === null);
+// GizmoVR 537: every kit's own kernelbase.dll is patched in place, both kinds, whatever its size
+{
+  const gv = globalThis.__gv, kit = '/data/ghostvr/runtime/pw020', lib = `${kit}/win/wine/lib/wine`;
+  const said = {};
+  gv.onTool = (name, {path}) => { if (name !== 'ownmem') throw new Error(name); if (said[path] instanceof Error) throw said[path]; return said[path] || {patched: true, code: 0, reason: 'patched'}; };
+  gv.tools.length = 0; gv.notes.length = 0;
+  expect('own memory: a runtime without kernelbase.dll is left', (await ownMemory(kit)).length === 0 && !gv.tools.length);
+  files.set(`${lib}/x86_64-windows/kernelbase.dll`, 'a'); files.set(`${lib}/i386-windows/kernelbase.dll`, 'b');
+  expect('own memory: both kinds', (await ownMemory(kit)).join(' ') === 'x86_64-windows,kernelbase.dll i386-windows,kernelbase.dll' && !gv.notes.length);
+  said[`${lib}/x86_64-windows/kernelbase.dll`] = {patched: false, code: 1, reason: 'already patched'};
+  said[`${lib}/i386-windows/kernelbase.dll`] = {patched: false, code: 4, reason: 'its functions start another way'};
+  expect('own memory: done already says nothing, one it can\'t do is noted', (await ownMemory(kit)).length === 0 && gv.notes.length === 1 && gv.notes[0].includes('another way'));
+  said[`${lib}/x86_64-windows/kernelbase.dll`] = new Error('read-only');
+  expect('own memory: an error leaves the other one its turn', (await ownMemory(kit)).length === 0 && gv.notes.length === 3 && gv.notes[1].includes('read-only'));
+  delete gv.onTool; gv.notes.length = 0; gv.tools.length = 0;
+  for (const arch of ['x86_64', 'i386']) files.delete(`${lib}/${arch}-windows/kernelbase.dll`);
+}
 // The performance view for every game: /data/ghostvr/osd, which PS5XR and TGOVR look at (core/perf.h prf_everywhere)
 expect('performance view: none without the file', perfView() === 0);
 expect('frames a second: a file that starts with f', setPerfView(1) === 1 && files.get('/data/ghostvr/osd') === 'fps\n');
@@ -712,5 +757,118 @@ expect('UEVR loader: no version.dll there, nothing laid', uevrLoaderDirs({dir: '
 expect('U12: stale unpacked kits go, clips and this level stay',
   staleStages(['clips', 'runtime-fix-1.0.15-1', 'runtime-fix-1.0.16-1', 'opencomposite-1.0.9-2', 'sfpc-0.9.17-3-1.0.14-1', 'sfpc-0.9.17-3-1.0.16-1', 'notes'], '1.0.16-1').join() ===
   'runtime-fix-1.0.15-1,opencomposite-1.0.9-2,sfpc-0.9.17-3-1.0.14-1');
+// 605/661: the fix of the app's start and the one before a new tile ran over the same folders at once, and one took the
+// other's openvr_api.dll away. 666: Play right after an update closed the app before the fix was through, so the game ran
+// on the old runtime. The console here copies a file at a time and takes a moment for each, as a real one does.
+{
+  files.clear(); dirs.clear();
+  const {FileSystem} = globalThis.__gv, old = {...FileSystem};
+  const pause = ms => new Promise(done => setTimeout(done, ms));
+  const parent = path => path.slice(0, path.lastIndexOf('/'));
+  const put = (path, text) => {
+    for (let at = path; at.includes('/') && at !== ''; at = parent(at)) {
+      const up = parent(at);
+      if (!up) break;
+      if (!dirs.has(up)) dirs.set(up, []);
+      const name = at.slice(up.length + 1);
+      if (!dirs.get(up).includes(name)) dirs.get(up).push(name);
+    }
+    files.set(path, text);
+  };
+  const gone = path => { files.delete(path); const list = dirs.get(parent(path)); if (list) dirs.set(parent(path), list.filter(name => name !== path.slice(parent(path).length + 1))); };
+  FileSystem.writeFile = put;
+  FileSystem.remove = gone;
+  FileSystem.removeTree = path => { for (const file of [...files.keys()]) if (file.startsWith(`${path}/`)) gone(file); };
+  FileSystem.rename = (from, to) => { if (!files.has(from)) throw new Error(`fs.rename ${from} -> ${to}: No such file or directory`); const text = files.get(from); gone(from); put(to, text); };
+  const kits = {'/app0/data/kit/runtime-fix.zip': {'win/wineopenxr.prx': 'new runtime'}, '/app0/data/kit/opencomposite.zip': {'openvr_api.dll': 'new opencomposite'}};
+  for (const zip of Object.keys(kits)) put(zip, 'zip');
+  globalThis.__gv.Archives.extract = ({sources, destination}) => ({done: (async () => { await pause(2); for (const [name, text] of Object.entries(kits[sources[0]] || {})) put(`${destination}/${name}`, text); })()});
+  let broken = '';   // a folder nothing can be copied to
+  globalThis.__gv.onTool = async (name, args) => {
+    if (name !== 'copy') return undefined;
+    const list = [...files].filter(([path]) => path.startsWith(`${args.from}/`));
+    await pause(3);
+    if (broken && args.to.startsWith(broken)) throw new Error(`copy: ${args.from} to ${args.to}: No such file or directory`);
+    for (const [path, text] of list) { put(`${args.to}/${path.slice(args.from.length + 1)}`, text); await pause(1); }
+    return {};
+  };
+  const RUNTIME = '/data/ghostvr/runtime/kit020', home = title => `/data/ghostvr/games/${title}`;
+  const tiles = ['FAKE79101', 'FAKE79102', 'FAKE79103'];
+  const reset = () => {
+    files.clear(); dirs.clear();
+    for (const zip of Object.keys(kits)) put(zip, 'zip');
+    put(`${RUNTIME}/win/wineopenxr.prx`, 'old runtime');
+    for (const title of tiles) {
+      put(`${home(title)}/entry.ini`, `method = openvr\nprofile = ${title.toLowerCase()}\nruntime = kit020\n`);
+      put(`${home(title)}/game.json`, JSON.stringify({key: `steam:${title}`, dir: `/mnt/usb1/${title}`, method: 'openvr', tile: title, files: [{path: 'openvr_api.dll', original: true}]}));
+      put(`/mnt/usb1/${title}/openvr_api.dll`, 'old opencomposite');
+      put(`/data/homebrew/${title}/eboot.bin`, 'shell');
+    }
+    globalThis.__gv.notes.length = 0;
+  };
+  const vr = title => files.get(`/data/prospero-win/prefixes/${title.toLowerCase()}/drive_c/ghostvr/openvr/bin/vrclient_x64.dll`);
+  const said = text => globalThis.__gv.notes.filter(line => line.includes(text));
+
+  // The Quest runtime's shim (671: the slow copy of a game's data) reaches a Venture that is already on the console
+  reset();
+  expect('Venture: no Quest runtime, nothing laid', await freshenVenture() === false);
+  kits['/app0/data/kit/quest-fix.zip'] = {'ghostvr_jitmap.dll': 'new shim'};
+  put('/app0/data/kit/quest-fix.zip', 'zip');
+  const venture = '/data/ghostvr/runtime/venture-0251';
+  put(`${venture}/venture-runtime.exe`, 'MZ'); put(`${venture}/ghostvr_jitmap.dll`, 'gv6');
+  put('/data/ghostvr/games/FAKE79104/entry.ini', `[game]\nmethod = quest\ndir = ${venture}\n`);
+  await applyRuntimeFix();
+  expect('Venture: the one on the console gets this app\'s shim', files.get(`${venture}/ghostvr_jitmap.dll`) === 'new shim' && files.get(`${venture}/venture-runtime.exe`) === 'MZ' && said('venture: fix').length === 1);
+  expect('Venture: once', await freshenVenture() === false);
+  delete kits['/app0/data/kit/quest-fix.zip'];
+
+  reset();
+  let waits = 0;
+  const start = applyRuntimeFix();
+  expect('666: the fix has not reached the runtime yet when Play is pressed', files.get(`${RUNTIME}/win/wineopenxr.prx`) === 'old runtime');
+  const waited = await fixBeforeStart(() => { waits += 1; });
+  expect('666: a game started right after an update has the new runtime', waited && files.get(`${RUNTIME}/win/wineopenxr.prx`) === 'new runtime'
+    && tiles.every(title => files.get(`/mnt/usb1/${title}/openvr_api.dll`) === 'new opencomposite' && vr(title) === 'new opencomposite'));
+  await start;
+  expect('666: later starts don\'t wait', !(await fixBeforeStart(() => { waits += 1; })) && waits === 0);
+
+  reset();
+  const both = await Promise.allSettled([applyRuntimeFix(), applyRuntimeFix()]);
+  await applyRuntimeFix();
+  expect('605/661: the start\'s fix and a new tile\'s at once', both.every(one => one.status === 'fulfilled') && said('No such file').length === 0
+    && said('fix 1.').length === 1 && tiles.every(title => vr(title) === 'new opencomposite'));
+  // a tile made while the start's run is under way: its own run comes after
+  reset();
+  const first = applyRuntimeFix();
+  await pause(6);
+  put(`${home('FAKE79104')}/entry.ini`, 'method = openvr\nprofile = fake79104\nruntime = kit020\n');
+  put(`${home('FAKE79104')}/game.json`, JSON.stringify({key: 'steam:4', dir: '/mnt/usb1/FAKE79104', method: 'openvr', tile: 'FAKE79104', files: [{path: 'openvr_api.dll', original: true}]}));
+  put('/mnt/usb1/FAKE79104/openvr_api.dll', 'old opencomposite');
+  const second = applyRuntimeFix();
+  expect('a tile made meanwhile gets a run of its own', second !== first);
+  await second;
+  expect('a tile made meanwhile has everything', vr('FAKE79104') === 'new opencomposite' && said('No such file').length === 0);
+  // one game's drive is gone: the others still get theirs, and it is tried again
+  reset();
+  broken = '/mnt/usb1/FAKE79101';
+  await applyRuntimeFix();
+  expect('one game that fails leaves the others theirs', vr('FAKE79102') === 'new opencomposite' && vr('FAKE79103') === 'new opencomposite'
+    && said('not done: FAKE79101: copy').length === 1);
+  broken = '';
+  await applyRuntimeFix();
+  expect('and it gets its own at the next run', vr('FAKE79101') === 'new opencomposite');
+  // a step that never comes back: the game starts without it
+  reset();
+  const kept = globalThis.__gv.onTool;
+  globalThis.__gv.onTool = () => new Promise(() => {});
+  applyRuntimeFix();
+  await pause(2);
+  const began = Date.now();
+  await fixBeforeStart(() => { waits += 1; }, 600);
+  expect('a fix that hangs doesn\'t keep the player out, and they\'re told', Date.now() - began < 2000 && waits === 1 && said('still going after').length === 1);
+  globalThis.__gv.onTool = kept;
+  Object.assign(FileSystem, old);
+  delete globalThis.__gv.onTool;
+}
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

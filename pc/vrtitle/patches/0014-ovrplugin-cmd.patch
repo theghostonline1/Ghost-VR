@@ -1,0 +1,110 @@
+diff --git a/native/pw_ovrplugin.h b/native/pw_ovrplugin.h
+new file mode 100644
+index 0000000..4a07e27
+--- /dev/null
++++ b/native/pw_ovrplugin.h
+@@ -0,0 +1,81 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Copyright (C) 2026 theghostonline
++/* Meta's OVRPlugin 1.103 (its SDK v71, the one release that does this) asks `cmd.exe /c curl https://www.facebook.com/
++ * should-use-devtel` through _popen on a thread of its own: is this PC inside Meta? A PS5 title can't start a second
++ * program, and Microsoft's C runtime ends the process when a _popen can't start one (it closes the pipe twice:
++ * _invalid_parameter, c0000409). Paradiddle (/gvr 625 659) closed 4.5 s in. The question is answered here as it is
++ * everywhere outside Meta: the function returns false (xor al,al; ret). Nothing else in the file changes, and the file
++ * as it came is kept as OVRPlugin.dll.orig. Only that exact DLL: its size, the function's first bytes and the address. */
++#ifndef PW_OVRPLUGIN_H
++#define PW_OVRPLUGIN_H
++#include <dirent.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <stdio.h>
++#include <string.h>
++#include <strings.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#define PW_OVRP_SIZE 12316408
++#define PW_OVRP_CHECK 0x1604d0   /* the function's place in the file */
++#define PW_OVRP_URL 0x861c08     /* the command it runs */
++
++static const unsigned char pw_ovrp_was[16] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74,
++                                              0x24, 0x10, 0x48, 0x89, 0x7c, 0x24, 0x18, 0x4c};
++static const unsigned char pw_ovrp_now[3] = {0x32, 0xc0, 0xc3};
++
++/* One file: 1 changed, 0 another version or done already, -1 it can't be written. */
++static int pw_ovrplugin_file(const char *path, int (*copy)(const char *, const char *, int))
++{
++    static const char url[] = "curl https://www.facebook.com/should-use-devtel";
++    unsigned char code[sizeof(pw_ovrp_was)];
++    char text[sizeof(url)], orig[PATH_MAX + 8];
++    struct stat st;
++    int fd, ok;
++
++    if (stat(path, &st) != 0 || st.st_size != PW_OVRP_SIZE || (fd = open(path, O_RDONLY)) < 0) return 0;
++    ok = pread(fd, code, sizeof(code), PW_OVRP_CHECK) == (ssize_t)sizeof(code) &&
++         memcmp(code, pw_ovrp_was, sizeof(code)) == 0 &&
++         pread(fd, text, sizeof(text), PW_OVRP_URL) == (ssize_t)sizeof(text) && memcmp(text, url, sizeof(url)) == 0;
++    close(fd);
++    if (!ok) return 0;
++    snprintf(orig, sizeof(orig), "%s.orig", path);
++    if (copy(path, orig, 1) < 0) return -1;
++    if ((fd = open(path, O_WRONLY)) < 0) return -1;
++    ok = pwrite(fd, pw_ovrp_now, sizeof(pw_ovrp_now), PW_OVRP_CHECK) == (ssize_t)sizeof(pw_ovrp_now);
++    if (close(fd) != 0) ok = 0;
++    return ok ? 1 : -1;
++}
++
++/* Every OVRPlugin.dll under root: Unreal keeps it twelve folders down (Engine/Plugins/Runtime/OculusXR/OculusXR/Source/
++ * ThirdParty/OVRPlugin/OVRPlugin/Lib/Win64/OpenXR), Unity in <Game>_Data/Plugins/x86_64. */
++static int pw_ovrplugin_fix(const char *root, int (*copy)(const char *, const char *, int), int depth, unsigned *changed)
++{
++    char path[PATH_MAX];
++    struct dirent *item;
++    struct stat st;
++    int status = 0;
++    DIR *d;
++
++    if (depth > 14 || !(d = opendir(root))) return 0;
++    while ((item = readdir(d)) != NULL) {
++        const int named = strcasecmp(item->d_name, "OVRPlugin.dll") == 0;
++        int folder = item->d_type == DT_DIR;
++
++        if (item->d_name[0] == '.') continue;
++        if (!named && !folder && item->d_type != DT_UNKNOWN) continue;
++        if (snprintf(path, sizeof(path), "%s/%s", root, item->d_name) >= (int)sizeof(path)) continue;
++        if (!named && !folder) folder = lstat(path, &st) == 0 && S_ISDIR(st.st_mode);
++        if (folder) {
++            if (pw_ovrplugin_fix(path, copy, depth + 1, changed) != 0) status = -1;
++        } else if (named) {
++            const int done = pw_ovrplugin_file(path, copy);
++            if (done > 0) (*changed)++;
++            if (done < 0) status = -1;
++        }
++    }
++    closedir(d);
++    return status;
++}
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 537d841..0a8b398 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -51,6 +51,7 @@
+ #include "pw_pad_ps5.h"
+ #include "pw_hid_ps5.h"
+ #include "pw_message_box.h"
++#include "pw_ovrplugin.h"
+ #include "pw_osk_ps5.h"
+ #include "pw_videoout_ps5.h"
+ #include "pw_wine_library.h"
+@@ -2743,6 +2744,10 @@ static void tile_setup(void)
+             PS5LOG_LOG("PW_WINE64 tile steam: state=%d dlc=%u", state, dlc);
+         }
+     }
++    /* Not a reason to stop: a game that never loads it runs as it is. */
++    unsigned ovrplugin = 0;
++    const int ovrp = pw_ovrplugin_fix(dir, tile_copy_file, 0, &ovrplugin);
++    if (ovrplugin || ovrp) PS5LOG_LOG("PW_WINE64 tile ovrplugin: 1.103's cmd.exe check off in %u files, status=%d", ovrplugin, ovrp);
+     PS5LOG_LOG("PW_WINE64 tile setup: game=%s copied=%u settings=%d prefix_copied=%u profile=%d status=%d", dir,
+                copied, settings, prefix_copied, wrote, status);
+     if (status != 0 || wrote < 0) {

@@ -54,10 +54,19 @@ struct stream
     int out_width, out_height, out_channels, out_rate;
     INT64 next_pts;   /* where the stream's last output ended (100 ns), INT64_MIN before the first */
     UINT untimed;     /* frames FFmpeg gave no time */
+    struct held *held, **held_tail; /* packets read past while another stream was asked for (demuxer_read_wanted) */
+    UINT held_count;
 #endif
 };
 
 #ifdef WINEDMO_PE
+/* a packet of a stream nobody asked for yet, as the file has it */
+struct held
+{
+    struct held *next;
+    AVPacket *packet;
+};
+
 /* a decoded frame or audio block waiting for the caller's buffer */
 struct output
 {
@@ -78,6 +87,7 @@ struct demuxer
     struct stream *last_stream; /* last read packet stream */
 #ifdef WINEDMO_PE
     struct output *outputs, **outputs_tail;
+    BOOL held_told;
 #endif
 };
 
@@ -172,8 +182,11 @@ static BOOL stream_open_decoder( struct stream *stream, const AVStream *av )
     return TRUE;
 }
 
+static void stream_clear_held( struct stream *stream );
+
 static void stream_close_decoder( struct stream *stream )
 {
+    stream_clear_held( stream );
     sws_freeContext( stream->scale );
     swr_free( &stream->resample );
     av_frame_free( &stream->frame );
@@ -190,6 +203,38 @@ static void demuxer_clear_outputs( struct demuxer *demuxer )
     }
     demuxer->outputs = NULL;
     demuxer->outputs_tail = &demuxer->outputs;
+}
+
+/* at the end of the stream's held packets, or back at their start */
+static BOOL stream_hold_packet( struct stream *stream, AVPacket *packet, BOOL first )
+{
+    struct held *held, **at = &stream->held;
+    if (!(held = malloc( sizeof(*held) ))) return FALSE;
+    if (!first && stream->held) at = stream->held_tail;
+    held->packet = packet;
+    held->next = *at;
+    *at = held;
+    if (!held->next) stream->held_tail = &held->next;
+    stream->held_count++;
+    return TRUE;
+}
+
+static AVPacket *stream_next_held( struct stream *stream )
+{
+    struct held *held = stream->held;
+    AVPacket *packet;
+    if (!held) return NULL;
+    packet = held->packet;
+    stream->held = held->next;
+    stream->held_count--;
+    free( held );
+    return packet;
+}
+
+static void stream_clear_held( struct stream *stream )
+{
+    AVPacket *packet;
+    while ((packet = stream_next_held( stream ))) av_packet_free( &packet );
 }
 
 static void demuxer_queue_output( struct demuxer *demuxer, struct output *output )
@@ -291,21 +336,50 @@ static void stream_decode_packet( struct demuxer *demuxer, UINT index, AVPacket 
     stream_receive_frames( demuxer, index );
 }
 
-/* At the end of the file: what the decoders still hold. FALSE when they had nothing left. */
+/* At the end of the file: what a decoder still holds. FALSE when it had nothing left. */
+static BOOL stream_drain_decoder( struct demuxer *demuxer, UINT index )
+{
+    struct stream *stream = demuxer->streams + index;
+    if (!stream->decoder || stream->decoder_eos) return FALSE;
+    avcodec_send_packet( stream->decoder, NULL );
+    stream_receive_frames( demuxer, index );
+    stream->decoder_eos = TRUE;
+    return TRUE;
+}
+
 static BOOL demuxer_drain_decoders( struct demuxer *demuxer )
 {
     BOOL drained = FALSE;
     UINT i;
-    for (i = 0; i < demuxer->ctx->nb_streams; i++)
-    {
-        struct stream *stream = demuxer->streams + i;
-        if (!stream->decoder || stream->decoder_eos) continue;
-        avcodec_send_packet( stream->decoder, NULL );
-        stream_receive_frames( demuxer, i );
-        stream->decoder_eos = TRUE;
-        drained = TRUE;
-    }
+    for (i = 0; i < demuxer->ctx->nb_streams; i++) drained |= stream_drain_decoder( demuxer, i );
     return drained;
+}
+
+/* Takes the first output of a stream (any stream: UINT_MAX) out of the queue. */
+static struct output **demuxer_find_output( struct demuxer *demuxer, UINT index )
+{
+    struct output **at;
+    for (at = &demuxer->outputs; *at; at = &(*at)->next)
+        if (index == UINT_MAX || (*at)->stream == index) return at;
+    return NULL;
+}
+
+static NTSTATUS demuxer_give_output( struct demuxer *demuxer, struct output **at, struct demuxer_read_params *params )
+{
+    struct sample *sample = &params->sample;
+    struct output *output = *at;
+    UINT capacity = sample->size;
+
+    sample->size = output->size;
+    params->stream = output->stream;
+    if (capacity < output->size) return STATUS_BUFFER_TOO_SMALL;
+    sample->pts = sample->dts = output->pts;
+    sample->duration = output->duration;
+    sample->flags |= SAMPLE_FLAG_SYNC_POINT;
+    memcpy( (void *)(UINT_PTR)sample->data, output->data, output->size );
+    if (!(*at = output->next)) demuxer->outputs_tail = at;
+    free( output );
+    return STATUS_SUCCESS;
 }
 #endif /* WINEDMO_PE */
 
@@ -523,6 +597,80 @@ static NTSTATUS demuxer_filter_packet( struct demuxer *demuxer, AVPacket **packe
     return STATUS_UNSUCCESSFUL;
 }
 
+#ifdef WINEDMO_PE
+static void give_packet( struct demuxer *demuxer, const AVPacket *packet, struct demuxer_read_params *params )
+{
+    const AVStream *stream = demuxer->ctx->streams[packet->stream_index];
+    struct sample *sample = &params->sample;
+
+    sample->pts = get_stream_time( stream, packet->pts );
+    sample->dts = get_stream_time( stream, packet->dts );
+    sample->duration = get_stream_time( stream, packet->duration );
+    if (packet->flags & AV_PKT_FLAG_KEY) sample->flags |= SAMPLE_FLAG_SYNC_POINT;
+    memcpy( (void *)(UINT_PTR)sample->data, packet->data, packet->size );
+}
+
+/* The next sample of one stream: what the file has of the others on the way there is kept packed until they are asked
+ * for. Wine's media source took whatever came and queued it: one request for sound past the end of a 5 s sound track
+ * decoded the rest of the picture, 2.6 GB for 25 s of 720p (Arcade Paradise VR 653: 8.5 GB in 4 s, then out of memory).
+ * Each stream ends by itself, with *stream telling which. */
+static NTSTATUS demuxer_read_wanted( struct demuxer *demuxer, struct demuxer_read_params *params, UINT wanted, UINT others )
+{
+    struct stream *stream = demuxer->streams + wanted;
+    struct output **output;
+    AVPacket *packet;
+    NTSTATUS status;
+
+    for (;;)
+    {
+        if ((output = demuxer_find_output( demuxer, wanted ))) return demuxer_give_output( demuxer, output, params );
+        if (!(packet = stream_next_held( stream )))
+        {
+            if ((status = demuxer_filter_packet( demuxer, &packet )))
+            {
+                if (status != STATUS_END_OF_FILE) return status;
+                if (stream_drain_decoder( demuxer, wanted )) continue;
+                params->stream = WINEDMO_WANT( wanted, 0 );
+                return STATUS_END_OF_FILE;
+            }
+            demuxer->last_packet = NULL;
+            if (packet->stream_index != wanted)
+            {
+                const UINT index = packet->stream_index;
+                struct stream *other = demuxer->streams + index;
+                if ((index < 8 && !(others & (1u << index))) || !stream_hold_packet( other, packet, FALSE ))
+                    av_packet_free( &packet );
+                else if (!demuxer->held_told && other->decoder && other->out_width
+                         && (UINT64)other->held_count * other->out_width * other->out_height * 4 > 256 << 20)
+                {
+                    demuxer->held_told = TRUE;
+                    ERR( "stream %u is read %u pictures of %dx%d ahead for stream %u: kept packed\n",
+                         index, other->held_count, other->out_width, other->out_height, wanted );
+                }
+                continue;
+            }
+        }
+        if (stream->decoder)
+        {
+            stream_decode_packet( demuxer, wanted, packet );
+            av_packet_free( &packet );
+            continue;
+        }
+        params->stream = wanted;
+        if (params->sample.size < packet->size)
+        {
+            params->sample.size = packet->size;
+            if (!stream_hold_packet( stream, packet, TRUE )) av_packet_free( &packet );
+            return STATUS_BUFFER_TOO_SMALL;
+        }
+        params->sample.size = packet->size;
+        give_packet( demuxer, packet, params );
+        av_packet_free( &packet );
+        return STATUS_SUCCESS;
+    }
+}
+#endif
+
 NTSTATUS demuxer_read( void *arg )
 {
     struct demuxer_read_params *params = arg;
@@ -536,22 +684,12 @@ NTSTATUS demuxer_read( void *arg )
     TRACE( "demuxer %p, capacity %#x\n", demuxer, capacity );
 
 #ifdef WINEDMO_PE
+    if (WINEDMO_IS_WANT( params->stream ) && WINEDMO_WANT_INDEX( params->stream ) < demuxer->ctx->nb_streams)
+        return demuxer_read_wanted( demuxer, params, WINEDMO_WANT_INDEX( params->stream ), WINEDMO_WANT_OTHERS( params->stream ) );
     for (;;)
     {
-        struct output *output = demuxer->outputs;
-        if (output)
-        {
-            params->sample.size = output->size;
-            params->stream = output->stream;
-            if (capacity < output->size) return STATUS_BUFFER_TOO_SMALL;
-            sample->pts = sample->dts = output->pts;
-            sample->duration = output->duration;
-            sample->flags |= SAMPLE_FLAG_SYNC_POINT;
-            memcpy( (void *)(UINT_PTR)sample->data, output->data, output->size );
-            if (!(demuxer->outputs = output->next)) demuxer->outputs_tail = &demuxer->outputs;
-            free( output );
-            return STATUS_SUCCESS;
-        }
+        struct output **output = demuxer_find_output( demuxer, UINT_MAX );
+        if (output) return demuxer_give_output( demuxer, output, params );
         status = demuxer_filter_packet( demuxer, &packet );
         if (status == STATUS_END_OF_FILE && demuxer_drain_decoders( demuxer )) continue;
         if (status) return status;
@@ -607,6 +745,7 @@ NTSTATUS demuxer_seek( void *arg )
         if (demuxer->streams[i].decoder) avcodec_flush_buffers( demuxer->streams[i].decoder );
         demuxer->streams[i].decoder_eos = FALSE;
         demuxer->streams[i].next_pts = params->timestamp;
+        stream_clear_held( demuxer->streams + i );
 #endif
     }
 #ifdef WINEDMO_PE

@@ -909,11 +909,35 @@ static void hand_motion(int slot, const float tracker_vel[3], const float p[3], 
     memcpy(vel, tracker_vel, 3 * sizeof(float));
 }
 
+/* The Sense pair as the game's DualShock 4 (aim.c): where the right hand is and the way it points, or the left one's
+ * when PS VR2 doesn't see the right. A DualShock 4's pose has its -Z ahead as a Sense controller's does. */
+int sense_pad_pose(u64 time, struct tracked *out) {
+  struct sense_state s;
+  if ((!sense_read(1, time, &s) || !s.tracked) && (!sense_read(0, time, &s) || !s.tracked))
+    return 0;
+  memset(out, 0, sizeof *out);
+  float q[4], mv[3], ma[3];
+  memcpy(q, s.rot, sizeof q);
+  qnorm(q);
+  vr_tracker_to_game(s.pos, q, &out->pose);
+  hand_motion(2, s.vel, s.pos, mv, ma);
+  if (g_seat.ok) {
+    qrot(g_seat.yaw_inv, mv, out->vel);
+    qrot(g_seat.yaw_inv, ma, out->acc);
+    qrot(g_seat.yaw_inv, s.angvel, out->ang_vel);
+  }
+  out->head = out->pose;
+  out->status = VRT_STATUS_TRACKING;
+  out->quality = 9;
+  return 1;
+}
+
 void vr_move_pose(int side, u64 time, struct tracked *out) {
   memset(out, 0, sizeof *out);
   out->pose.rot[3] = 1.0f;
   struct sense_state s;
-  if (!sense_read(side, time, &s) || !s.tracked) {
+  const int pad = sense_is_pad(); /* the game has no Moves: not tracked, as with the Sense pair off */
+  if (pad || !sense_read(side, time, &s) || !s.tracked) {
     /* not seen: held at the player's side, the status says so */
     struct tracked head;
     vr_get_pose(1, time, &head);
@@ -927,7 +951,7 @@ void vr_move_pose(int side, u64 time, struct tracked *out) {
      * headset is, at its place: Blood & Truth calibrates its Moves before VR and waited for them
      * for good (report 90: Recalibrate of headset, DualShock 4 and Moves, then back to the
      * DualShock 4 28 s later; Discord: can't get past the calibration). */
-    if (s.connected && !vr2_tracking_live()) {
+    if (!pad && s.connected && !vr2_tracking_live()) {
       static u32 said;
       if (!said++)
         LOG("move: no PS VR2 tracking yet: the Moves are reported tracked at the player's sides until it starts");
@@ -1019,7 +1043,7 @@ static void look_rot(const float fwd[3], const float up[3], float q[4]) {
 #define AIM_EASE_US 100000.0f
 static void vr_gun_pose(u64 time, struct tracked *out) {
   struct sense_state r, l;
-  if (!sense_read(1, time, &r) || !r.tracked) {
+  if (sense_is_pad() || !sense_read(1, time, &r) || !r.tracked) {
     vr_move_pose(1, time, out);
     return;
   }
@@ -1106,6 +1130,8 @@ void vr_device_pose(u32 type, s32 handle, u64 time, struct tracked *out) {
     vr_gun_pose(time, out);
     return;
   default:
+    if (sense_is_pad() && sense_pad_pose(time, out))
+      return;
     vr_get_pose(0, time, out);
     out->status = VRT_STATUS_TRACKING;
     out->quality = 9;

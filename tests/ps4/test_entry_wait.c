@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The payload's entry wait (main.c entry_keep_tracing, extracted by run.sh) on Densha de GO's start as its logs
-// have it: one free direct memory question, a 5215 MB pool expand 40 ms later, then the pool set up page by page
-// before the entry point, a traced system call costing 2.08 ms (20000 in 41638 ms, report 175). Traced to the end
-// the start took past 41.6 s, where the game ended (175), or past the 60 s wait (310: it asked for PS VR).
+// The payload's entry wait (main.c entry_keep_tracing, extracted by run.sh) on a start with tens of thousands of system
+// calls after its pool, a traced one costing 2.08 ms (20000 in 41638 ms, Densha de GO 175): traced to the end it takes
+// past 41.6 s, where the console closes a game that hasn't started. (Densha's own calls were its crash handler's, which
+// go on for as long as it is traced: test_entry_handler.c.)
 #include <stdint.h>
 #include <stdio.h>
 static int fails;

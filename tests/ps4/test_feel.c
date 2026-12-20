@@ -98,6 +98,9 @@ static s32 g_real;
 static struct { struct { u8 motor; } m[2]; } g_mv;
 int move_side_of_handle(s32 h) { return h == 0x700 ? 1 : h == 0x701 ? 0 : -1; }
 int menu_open(void) { return 1; }
+static int g_pair; /* aim.c: the Sense pair is the game's DualShock 4, in the player's hands */
+int sense_pad_held(u64 now) { return g_pair; }
+int sense_is_pad(void) { return g_pair; }
 #include "buttons.c" /* nothing chosen: test_buttons.c has the rest */
 #include "sense.c"
 #include "feel_src.inc" /* the motor; h_sceMoveSetVibration, h_scePadSetVibration */
@@ -215,6 +218,22 @@ int main(void) {
   h_scePadSetVibration(0x41494d00, v);
   EXPECT("the Aim's rumble on the right Sense controller", C.sense[1] == 180);
   v[0] = v[1] = 0, h_scePadSetVibration(0x41494d00, v);
+
+  /* the Sense pair as the game's DualShock 4: its rumble is felt there too, for as long as the game leaves it on */
+  set_all(1, 0, 0, 0.6f, 0), g_pair = 1;
+  pad_rumble(200, 80), frames(2, 0, 0, 1);
+  EXPECT("the large motor in the left hand, the small one in the right", C.sense[0] == 200 && C.sense[1] == 80 && C.pad[0] == 200);
+  n = C.nsense[0], frames(400, 0, 0, 1); /* 4.4 s */
+  EXPECT("asked for again every half second, and never off between", C.sense[0] == 200 && C.nsense[0] >= n + 8 && C.nsense[0] <= n + 10);
+  pad_rumble(0, 0), frames(2, 0, 0, 1);
+  EXPECT("it ends with the game's", !C.sense[0] && !C.sense[1]);
+  n = C.nsense[0] + C.nsense[1], frames(200, 0, 0, 1);
+  EXPECT("and nothing more is sent", C.nsense[0] + C.nsense[1] == n);
+  g_vrset.v[VRSET_RUMBLESTOP] = 3, pad_rumble(200, 0), frames(350, 0, 0, 1);
+  EXPECT("one that is stuck is ended in the pair too", !C.sense[0] && !C.pad[0]);
+  pad_rumble(0, 0), g_vrset.v[VRSET_RUMBLESTOP] = 0, pad_rumble(200, 0), frames(2, 0, 0, 1), g_pair = 0, frames(2, 0, 0, 1);
+  EXPECT("the pair put down: still", !C.sense[0] && C.pad[0] == 200);
+  pad_rumble(0, 0), frames(2, 0, 0, 1);
 
   /* the menu's test */
   set_all(1, 0.4f, HAP_TRIG_LIGHT, 0.6f, 0);

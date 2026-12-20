@@ -16,7 +16,7 @@ x86_64-w64-mingw32-gcc -O2 -s -shared -std=gnu11 -DWINEDMO_PE -DCOBJMACROS -D_WI
     -Wall -Wno-unused-function -Wno-missing-braces -Wno-unknown-pragmas \
     -I"$here/shim" -I"$here/src" -I"$ff/include" \
     -ffile-prefix-map="$here/"= -ffile-prefix-map="$ff/"=ffmpeg/ \
-    -o "$out/winedmo.dll" "$here/src/main.c" "$here/src/pe_unixlib.c" "$here/src/unix_demuxer.c" \
+    -o "$out/winedmo.dll" "$here/src/main.c" "$here/src/pe_unixlib.c" "$here/src/log.c" "$here/src/unix_demuxer.c" \
     "$here/src/unix_media_type.c" "$here/winedmo.def" \
     -L"$ff/lib" -lavformat -lavcodec -lswscale -lswresample -lavutil \
     -lmfuuid -lstrmiids -luuid -lole32 -lbcrypt -lntdll -lm -static-libgcc -static \

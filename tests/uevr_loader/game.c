@@ -12,6 +12,7 @@ static LRESULT CALLBACK game_proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
 {
     (void)prev; (void)show;
+    LoadLibraryW(L"wineopenxr.dll"); /* only there in the run of a game with VR of its own */
     GetFileVersionInfoSizeW(L"kernel32.dll", NULL); /* keeps the version.dll import */
     WNDCLASSW c = {0};
     c.lpfnWndProc = game_proc;

@@ -1,0 +1,60 @@
+diff --git a/OpenOVR/Misc/msvc_aggregate_returns.h b/OpenOVR/Misc/msvc_aggregate_returns.h
+index f134ace..ffcdc92 100644
+--- a/OpenOVR/Misc/msvc_aggregate_returns.h
++++ b/OpenOVR/Misc/msvc_aggregate_returns.h
+@@ -10,6 +10,9 @@
+ // hidden pointer too, both return that pointer, and every other argument stays where it was: swapping the
+ // first two arguments is all a call needs.
+ //
++// One exception: HiddenAreaMesh_t is 8 bytes in a 32-bit game, and GCC returns that in registers. The generator writes
++// such a method out with MSVC's convention and puts it over the thunk (scripts/stubs/codegen.py, SMALL_ON_I386).
++//
+ // Returns a copy of `vtable` (`count` entries) in which each slot in `slots` goes to a thunk that swaps
+ // them and calls the original entry. The generated interface constructors install it under mingw.
+ void** oc_msvc_aggregate_return_vtable(void** vtable, size_t count, std::initializer_list<int> slots);
+diff --git a/scripts/stubs/codegen.py b/scripts/stubs/codegen.py
+index f88cf33..69bdf1c 100644
+--- a/scripts/stubs/codegen.py
++++ b/scripts/stubs/codegen.py
+@@ -12,6 +12,24 @@ cflag_spec = re.compile(r"\[(?P<name>\w+)\]\s*=\s*(?P<value>.*)")
+ # OpenOVR/Misc/msvc_aggregate_returns.h). The thunks only work for structs larger than 8 bytes, which GCC also
+ # returns through the pointer: a new struct return type has to be checked and added here.
+ MSVC_AGGREGATE_RETURNS = {"HmdMatrix34_t", "HmdMatrix44_t", "HmdColor_t", "HiddenAreaMesh_t", "DistortionCoordinates_t"}
++# HiddenAreaMesh_t (a pointer and a count) is 16 bytes in a 64-bit game and 8 in a 32-bit one. There MSVC still passes the
++# result pointer, as for every member function that returns a struct, and the method pops it; GCC returns the struct in
++# registers and pops 4 bytes less, so the game's saved registers came back wrong (Unity 5.4's OpenVR::Initialize, Fruit
++# Ninja VR, /gvr 573 605 657). These slots get a function with MSVC's convention written out (_msvc_member_i386).
++SMALL_ON_I386 = {"HiddenAreaMesh_t"}
++
++
++def _small_on_i386(return_type: str) -> bool:
++    return return_type.split("::")[-1].strip() in SMALL_ON_I386
++
++
++def _msvc_member_i386(cname: str, f) -> str:
++    """`f` of `cname` as MSVC's i386 thiscall member function: `this` in ecx, the result pointer first on the stack, the
++    arguments after it, all popped by the function, which returns the result pointer."""
++    args = "".join(", " + part.strip() for part in [f.args_str()] if part.strip())
++    names = ", ".join(a.name for a in f.args)
++    return (f"static {f.return_type}* __thiscall {cname}_msvc_{f.name}({cname}* self, {f.return_type}* result{args}) {{\n"
++            f"\t*result = self->{cname}::{f.name}({names});\n\treturn result;\n}}\n")
+ 
+ 
+ def _returns_aggregate(return_type: str) -> bool:
+@@ -94,9 +112,16 @@ std::shared_ptr<{cls}> GetCreate{getter_name}() {{
+         ctor_body = ""
+         if aggregate_slots:
+             slots = ", ".join(str(i) for i in aggregate_slots)
++            small = [(i, f) for i, f in enumerate(ver.functions) if _small_on_i386(f.return_type)]
++            if small:
++                fi.write("#if defined(__MINGW32__) && defined(__i386__)\n"
++                         + "".join(_msvc_member_i386(cname, f) for _, f in small) + "#endif\n")
+             ctor_body = ("\n#ifdef __MINGW32__\n"
+                          "\tstatic void** const vtable = oc_msvc_aggregate_return_vtable(*(void***)this, "
+                          f"{len(ver.functions) + 4}, {{ {slots} }});\n"
++                         + ("#ifdef __i386__\n" if small else "")
++                         + "".join(f"\tvtable[{i}] = (void*)&{cname}_msvc_{f.name};\n" for i, f in small)
++                         + ("#endif\n" if small else "") +
+                          "\t*(void***)this = vtable;\n"
+                          "#endif\n")
+ 

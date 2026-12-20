@@ -50,7 +50,8 @@ typedef struct {
     uint8_t neutral;
     uint8_t motors;                   /* out: 1 = set the pad's motors to large and small now (xr_feel.c) */
     uint8_t large, small;             /* in: what the game's rumble runs them at, before any strength */
-    uint8_t rumble, free0;            /* out: the game's own rumble strength, percent */
+    uint8_t rumble;                   /* out: the game's own rumble strength, percent */
+    uint8_t connected;                /* out: 1 = the game has a gamepad here, even with the DualSense off (xr_buttons.c) */
 } ps5xr_pad;
 int ps5xr_host_pad(ps5xr_pad *p);     /* 1 = something is kept from the game */
 
@@ -59,5 +60,11 @@ int ps5xr_host_pad(ps5xr_pad *p);     /* 1 = something is kept from the game */
  * where the app creates them itself). */
 #define PS5XR_SET_VULKAN_LOADER_NAME "xrSetVulkanLoaderPS5XR"
 typedef XrResult(XRAPI_PTR *PFN_xrSetVulkanLoaderPS5XR)(XrInstance instance, PFN_vkGetInstanceProcAddr gipa);
+
+/* Given out by xrGetInstanceProcAddr as "xrTextureLimitPS5XR": the largest side a new texture should have now, 0 for
+ * any size (xr_instance.c). It only goes down while a game runs. For the side that sees the textures being made
+ * (pc/wineopenxr/pe/texfit.h). */
+#define PS5XR_TEXTURE_LIMIT_NAME "xrTextureLimitPS5XR"
+typedef uint32_t(XRAPI_PTR *PFN_xrTextureLimitPS5XR)(void);
 
 #endif

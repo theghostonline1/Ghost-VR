@@ -42,6 +42,15 @@ struct winedmo_stream
 
 struct winedmo_demuxer { UINT64 handle; };
 
+/* Ghost VR: what a caller may put in winedmo_demuxer_read's *stream: the one stream it wants a sample of, and a bit for
+ * each of the first 8 streams it reads at all (later ones count as read). Only that stream is then handed out, the others
+ * wait packed, and STATUS_END_OF_FILE is for that stream alone, with WINEDMO_WANT(index, 0) back in *stream. Wine's own
+ * winedmo leaves such a value unread and sets *stream as ever; a caller that says nothing gets the file's order. */
+#define WINEDMO_WANT(index, others) (0x47560000u | ((others) & 0xff) << 8 | ((index) & 0xff))
+#define WINEDMO_IS_WANT(stream) (((stream) & 0xffff0000u) == 0x47560000u)
+#define WINEDMO_WANT_INDEX(stream) ((stream) & 0xff)
+#define WINEDMO_WANT_OTHERS(stream) (((stream) >> 8) & 0xff)
+
 NTSTATUS CDECL winedmo_demuxer_check( const char *mime_type );
 NTSTATUS CDECL winedmo_demuxer_create( const WCHAR *url, struct winedmo_stream *stream, UINT64 stream_size, INT64 *duration,
                                        UINT *stream_count, WCHAR *mime_type, struct winedmo_demuxer *demuxer );

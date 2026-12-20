@@ -27,8 +27,8 @@ void *vr2_dalloc_type(size_t size, size_t align, int type);
 size_t vr2_room(void); /* what vr2_dalloc can still give: the reserve's free part, else free direct memory */
 int vr2_has_reserve(void);
 int vr2_half_rate(void);
-void vr2_hand_wanted(void); /* hand.c: keep the hand tracking hold past VR start */
-int vr2_hand_memory(void);  /* hand.c: free that hold for VrHand (1 if there was one) */
+void *vr2_dalloc_own(size_t size, size_t align, int type); /* outside what the game was told of, or none */
+int vr2_hand_memory(void);  /* hand.c: free the hand tracking hold for VrHand (1), 0 the game has it, -1 there was none */
 /* the work memory VrHand takes on this firmware: the header's hand_work (core/fw), else 60 MB */
 static inline unsigned long vr2_hand_work(void) { return tgovr_hdr.hand_work ? tgovr_hdr.hand_work : 0x3c00000ul; }
 void vr2_notify(const char *msg);
@@ -126,6 +126,13 @@ struct sense_state {
 void sense_poll(void);
 int sense_read(int side, u64 time, struct sense_state *out);
 void sense_into_pad(u8 *d); /* aim.c: the Sense controllers into a DualShock 4 report (no Move, no Aim) */
+void sense_motion_into_pad(u8 *d); /* and how the pair moves, when it is that controller by the player's choice */
+int sense_is_pad(void);            /* it is: the game has no Move and no Aim */
+int sense_pad_held(u64 now);       /* the pair is the game's DualShock 4 and in use: its rumble is felt there */
+int sense_pad_pose(u64 time, struct tracked *out); /* vr.c: where it is; 0 = no Sense controller is seen */
+int player_pad_handle(s32 h);      /* system.c: the DualSense the game plays with */
+int vrt_tracks(u32 type);          /* vrtracker.c: the game has a device of this kind tracked now, */
+int vrt_tracked(u32 type);         /* or had one at some time */
 int sense_connected(int side);
 void sense_vibrate(int side, float amp, u32 ms);
 int sense_triggers(const void *effects); /* libScePad's parameter for both (core/haptics.h); < 0: not both on */

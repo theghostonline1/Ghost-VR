@@ -709,6 +709,85 @@ static BOOL WINAPI hook_WriteFile(HANDLE file, LPCVOID data, DWORD bytes, LPDWOR
     return real_WriteFile(file, data, bytes, written, overlapped);
 }
 
+/* A game's expansion and asset files. Venture gives each to the game as a hard link, which a PS5 title can't make, and
+ * then copies it (saves_migration.cpp publish_obb_file_locked) with libstdc++'s copy_file: 4096 bytes at a time, 4.4 MB
+ * a second on a PS5. The Thrill of the Fight 2's 2.1 GB took 8 minutes behind a black screen (reports 616 and 671), and
+ * a start that was closed began again. The app lays links Wine understands for the big ones (data/queststorage.js);
+ * this copies the rest, and everything where those don't hold, in pieces of COPY_PIECE: after a refused hard link the
+ * same thread opens the file and then its copy, and by the time the second open returns all but the last bytes are
+ * there. Those are left to copy_file, which takes a copy of nothing for an error. */
+#define COPY_PIECE ((DWORD)4 << 20)
+#define COPY_WORTH ((LONG64)1 << 20)
+static BOOL (WINAPI *real_CreateHardLinkW)(LPCWSTR, LPCWSTR, LPSECURITY_ATTRIBUTES);
+static int (__cdecl *real_wopen)(const WCHAR *, int, ...);
+static struct { DWORD thread; int in; WCHAR from[1024], to[1024]; } refused;
+
+static BOOL WINAPI hook_CreateHardLinkW(LPCWSTR name, LPCWSTR existing, LPSECURITY_ATTRIBUTES sa)
+{
+    BOOL made = real_CreateHardLinkW(name, existing, sa);
+    DWORD error = GetLastError();
+
+    refused.thread = 0;
+    if (!made && name && existing && lstrlenW(name) < 1024 && lstrlenW(existing) < 1024) {
+        lstrcpyW(refused.from, existing);
+        lstrcpyW(refused.to, name);
+        refused.in = -1;
+        refused.thread = GetCurrentThreadId();
+    }
+    SetLastError(error);
+    return made;
+}
+
+static HANDLE handle_of(int fd)
+{
+    static intptr_t (__cdecl *of)(int);
+    if (!of) of = (void *)GetProcAddress(GetModuleHandleW(L"ucrtbase.dll"), "_get_osfhandle");
+    return of ? (HANDLE)of(fd) : INVALID_HANDLE_VALUE;
+}
+
+static void copy_ahead(HANDLE in, HANDLE out)
+{
+    LARGE_INTEGER size, zero = {0}, from, to;
+    LONG64 left, all;
+    DWORD start = GetTickCount();
+    BYTE *piece;
+    char text[160];
+
+    if (in == INVALID_HANDLE_VALUE || out == INVALID_HANDLE_VALUE || !GetFileSizeEx(in, &size) || size.QuadPart < COPY_WORTH) return;
+    if (!(piece = real_VirtualAlloc(NULL, COPY_PIECE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))) return;
+    all = left = (size.QuadPart - 1) & ~(LONG64)4095;
+    while (left > 0) {
+        DWORD want = left < COPY_PIECE ? (DWORD)left : COPY_PIECE, got = 0, put = 0;
+        if (!ReadFile(in, piece, want, &got, NULL) || !got || !real_WriteFile(out, piece, got, &put, NULL) || put != got) break;
+        left -= got;
+    }
+    real_VirtualFree(piece, 0, MEM_RELEASE);
+    if (left || !SetFilePointerEx(in, zero, &from, FILE_CURRENT) || !SetFilePointerEx(out, zero, &to, FILE_CURRENT) ||
+        from.QuadPart != all || to.QuadPart != all) {
+        /* copy_file does all of it, as without us */
+        SetFilePointerEx(in, zero, NULL, FILE_BEGIN);
+        SetFilePointerEx(out, zero, NULL, FILE_BEGIN);
+        SetEndOfFile(out);
+        log_line("jitmap: an expansion file couldn't be copied in big pieces");
+        return;
+    }
+    wsprintfA(text, "jitmap: copied an expansion file of %u MB in %u ms", (unsigned)(size.QuadPart >> 20), (unsigned)(GetTickCount() - start));
+    log_line(text);
+}
+
+static int __cdecl hook_wopen(const WCHAR *path, int flags, int mode)
+{
+    int fd = real_wopen(path, flags, mode);
+
+    if (fd < 0 || !path || !refused.thread || refused.thread != GetCurrentThreadId()) return fd;
+    if ((flags & 3) == 0 && !lstrcmpW(path, refused.from)) refused.in = fd;
+    else if ((flags & 3) == 1 && refused.in >= 0 && !lstrcmpW(path, refused.to)) {
+        refused.thread = 0;
+        copy_ahead(handle_of(refused.in), handle_of(fd));
+    }
+    return fd;
+}
+
 /* Ghost VR's Meta sign-in (app data/meta.js) in this tile's Venture data. Store games start Meta's platform,
  * which in Venture needs a signed-in account (without one its init fails "unauthenticated" and Batman: Arkham
  * Shadow stops at its terms page). The app keeps one sign-in in <data>/meta: `account` (the key), session.json
@@ -892,6 +971,8 @@ static const struct {
     { "AddVectoredExceptionHandler", hook_AddVectoredExceptionHandler, (void **)&real_AddVectoredExceptionHandler },
     { "WriteFile", hook_WriteFile, (void **)&real_WriteFile },
     { "CryptUnprotectData", hook_CryptUnprotectData, (void **)&real_CryptUnprotectData },
+    { "CreateHardLinkW", hook_CreateHardLinkW, (void **)&real_CreateHardLinkW },
+    { "_wopen", hook_wopen, (void **)&real_wopen },
 };
 #define HOOKS (sizeof(hooks) / sizeof(*hooks))
 

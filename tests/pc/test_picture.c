@@ -19,6 +19,7 @@
 #include "comfort.h"
 #include "look.h"
 #include "vrset.h"
+#include "xr_buttons.h"
 #include "xr_menu.h"
 #include "xr_perf.h"
 #include "xr_set.h"
@@ -1121,6 +1122,7 @@ static void check_comfort(void)
     head_in(stage, frame_time, was[1]);
     nothing();
     CHECK(fabsf(yaw0) < 0.01f, "straight ahead before any turn (%g)", (double)yaw0);
+    buttons_read(); /* a game that reads its hands, though not right here: no gamepad for it */
     ini("turn = 1\nturnback = 1\n");
     for (int k = 0; k < 2; k++, g_null.ahead_us += 60000)
         show(VK_FORMAT_R8G8B8A8_UNORM, eye_w, eye_h, colours, NULL);
@@ -1367,6 +1369,83 @@ static ps5xr_pad sample(uint32_t held)
     was = held;
     ps5xr_host_pad(&p);
     return p;
+}
+
+/* the Sense pair as the game's gamepad (core/sense_pad.h): by the player's setting here, by REFramework's name for its
+ * game below */
+static void check_sense_pad(void)
+{
+    for (int side = 0; side < 2; side++)
+        g_null.ctl[side] = (psvr2_controller){.connected = 1, .tracked = 1, .source = 1, .pose = {.quat = {0, 0, 0, 1}}};
+    ini(NULL), map(NULL);
+    frame_of();
+    hold(0x4000, 0, 0), game_reads();
+    ps5xr_pad p = sample(0);
+    CHECK(!p.connected && !p.held, "a game with hands: its gamepad is the DualSense alone (%x)", p.held);
+    ini("gamepad = 1\n");
+    g_null.ahead_us += 2000000;
+    frame_of();
+    hold(0x4000 | 0x800, 0.5f, 0), game_reads();
+    g_null.ctl[0].stick[0] = -1, g_null.ctl[0].stick[1] = 0.5f;
+    game_reads();
+    p = sample(0);
+    CHECK(p.connected && p.held == (0x4000 | 0x800 | 0x100) && p.pressed == p.held && p.l2 == 128 && p.r2 == 0 && p.lx == 1 && p.ly == 65 && p.rx == 128,
+          "Cross, R1, half of L2 and the left stick reach the gamepad (%x, %d, %d %d)", p.held, p.l2, p.lx, p.ly);
+    p = sample(0x8000 | 0x4000);
+    CHECK(p.held == (0x8000 | 0x4000 | 0x800 | 0x100) && p.pressed == (0x8000 | 0x4000), "the DualSense's buttons with them (%x %x)", p.held, p.pressed);
+    g_null.ctl[0].stick[0] = g_null.ctl[0].stick[1] = 0;
+    hold(0x800, 0, 0), game_reads();
+    p = sample(0x4000);
+    CHECK(p.held == (0x4000 | 0x800) && p.released == (0x8000 | 0x100), "Cross stays down on the DualSense (%x, %x let go)", p.held, p.released);
+    hold(0x1, 0, 0), g_null.ctl[1].stick[1] = 1, game_reads();
+    p = sample(0);
+    CHECK(p.held == 0x10 && p.ry == 128, "Create and the right stick up: the D-pad (%x)", p.held);
+    g_null.ctl[1].stick[1] = 0;
+    /* its rumble runs in the hands too */
+    hold(0, 0, 0), game_reads();
+    ps5xr_pad r = pad_now;
+    g_null.buzz[0] = g_null.buzz[1] = 0;
+    for (int i = 0; i < 2; i++, g_null.ahead_us += 20000) {
+        r = pad_now, r.large = 255;
+        ps5xr_host_pad(&r);
+    }
+    frame_of();
+    CHECK(g_null.buzz[0] == 1 && g_null.buzz[1] == 0, "the gamepad's large motor is felt in the left hand (%g %g)", (double)g_null.buzz[0], (double)g_null.buzz[1]);
+    r = pad_now;
+    ps5xr_host_pad(&r);
+    /* taken off, or put down: let go of, and gone with the setting */
+    hold(0x4000, 0, 0), game_reads();
+    p = sample(0);
+    g_null.ctl[0].connected = g_null.ctl[1].connected = 0;
+    game_reads();
+    ps5xr_pad q = sample(0);
+    CHECK(p.held == 0x4000 && q.held == 0 && q.released == 0x4000 && !q.connected, "the controllers off: let go, and no gamepad (%x %x)", p.held, q.released);
+    g_null.ctl[0].connected = g_null.ctl[1].connected = 1;
+    ini(NULL);
+    g_null.ahead_us += 2000000;
+    frame_of();
+    /* by itself: REFramework's name for Devil May Cry 5, not for Resident Evil 2, whose controls it has; off when the
+     * player says so; and a game that never asks for a motion controller */
+    static const struct { const char *name, *ini; bool reads, pad; } AUTO[] = {
+        {"dmc5", NULL, true, true}, {"re2", NULL, true, false}, {"dmc5", "gamepad = 2\n", true, false}, {"Flat Game", NULL, false, true}};
+    for (int i = 0; i < 4; i++) {
+        buttons_start(AUTO[i].name);
+        ini(AUTO[i].ini);
+        g_null.ahead_us += 9000000;
+        frame_of();
+        hold(0x2000, 0, 0);
+        psvr2_controller c[2] = {g_null.ctl[0], g_null.ctl[1]};
+        if (AUTO[i].reads)
+            game_reads();
+        else
+            menu_controllers(c); /* as the menu looks at them once a frame */
+        p = sample(0);
+        CHECK(p.connected == AUTO[i].pad && p.held == (AUTO[i].pad ? 0x2000u : 0), "%s: %s (%x)", AUTO[i].name, AUTO[i].pad ? "a gamepad by itself" : "its own controls", p.held);
+        hold(0, 0, 0), game_reads(), sample(0);
+    }
+    ini(NULL);
+    g_null.ahead_us += 2000000;
+    frame_of();
 }
 
 static void check_buttons(void)
@@ -1628,6 +1707,7 @@ int main(int argc, char **argv)
         bench();
     } else if (!strcmp(what, "buttons")) { /* that part alone, while working on it */
         check_buttons();
+        check_sense_pad();
     } else if (!strcmp(what, "die") || !strcmp(what, "long") || !strcmp(what, "shown")) {
         /* a game with the folder's vr.ini as it is: shown for a few frames (or past the proof), then gone without
          * a word, as a crash or the console's Close Game leaves it */
@@ -1672,6 +1752,7 @@ int main(int argc, char **argv)
         check_menu();
         check_comfort();
         check_buttons();
+        check_sense_pad();
         check_perf();
         check_unset("vr.ini gone: the game's own pixels again", NULL);
     }

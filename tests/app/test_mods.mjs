@@ -254,6 +254,32 @@ expect('no recipe, no install', /No VR mod recipe/.test(message));
   globalThis.__gvTool = tool0;
 }
 
+// IRON REBELLION 621: added from /data/pcvr, the folder 25 other games sit in, and the tile started one of those.
+// Ziggy 575 and 654: every .pak still called .pak.sndr, a copy that never finished.
+{
+  const all = join(temp, 'games', 'pcvr'), tryIt = async (path, k, n, t = 'openvr', exe = undefined) => {
+    try { await runInstall({source: 'folder', state: 'running', detail: {path, exe}}, {k, n, t, i: {}}, () => {}); return ''; } catch (e) { return e.message; } };
+  put(all, {'Synth Riders/SynthRiders.exe': 'x', 'Synth Riders/UnityPlayer.dll': 'x', 'Synth Riders/openvr_api.dll': 'game', 'Synth Riders/ghostvr.json': '{"key": "steam:885000", "files": []}',
+    'EarthVR/Earth.exe': 'x', 'EarthVR/openvr_api.dll': 'game', 'EarthVR/ghostvr.json': '{"key": "steam:348250", "files": []}',
+    'Iron Rebellion v1/IronRebellion.exe': 'x', 'Iron Rebellion v1/UnityPlayer.dll': 'x', 'Iron Rebellion v1/openvr_api.dll': 'game', 'steam_settings/steam_appid.txt': '1'});
+  const said = await tryIt(all, 'steam:1192900', 'IRON REBELLION');
+  expect('621: a folder of games isn’t added as one, and its own folder is named', /holds 3 games\. Pick Iron Rebellion v1 in it$/.test(said));
+  expect('621: nothing in the others was touched', text(join(all, 'EarthVR/openvr_api.dll')) === 'game' && !existsSync(join(all, 'ghostvr.json')));
+  expect('621: not there at all: pick its own folder', /Pick Beat Saber’s own folder$/.test(await tryIt(all, 'steam:620980', 'Beat Saber')));
+  expect('621: its own folder is added', (await tryIt(join(all, 'Iron Rebellion v1'), 'steam:1192900', 'IRON REBELLION')) === '');
+  // games with folders of their own: a flat and a VR build side by side, and one whose program sits further in
+  const two = join(temp, 'games', 'twobuilds');
+  put(two, {'Flat/Pools.exe': 'x', 'Flat/UnityPlayer.dll': 'x', 'VR/PoolsVR.exe': 'x', 'VR/UnityPlayer.dll': 'x', 'VR/openvr_api.dll': 'game'});
+  expect('a game with two builds in it is one game', (await tryIt(two, 'steam:2663530', 'POOLS')) === '');
+  const ziggy = join(temp, 'games', 'ziggy'), paks = 'Ziggy/Content/Paks';
+  put(ziggy, {'ZiggyGame.exe': 'x', 'Engine/Binaries/ThirdParty/OpenVR/openvr_api.dll': 'game', 'Ziggy/Binaries/Win64/ZiggyGame-Win64-Shipping.exe': 'x',
+    [`${paks}/pakchunk0-WindowsNoEditor.pak.sndr`]: 'x', [`${paks}/pakchunk1-WindowsNoEditor.pak.sndr`]: 'x'});
+  expect('575: an unfinished copy says so', /^This copy isn’t finished: 2 files are still .* \(\.sndr\)\. Copy the game again$/.test(await tryIt(ziggy, 'steam:1644820', 'Ziggy')));
+  rmSync(join(ziggy, paks), {recursive: true});
+  put(ziggy, {[`${paks}/pakchunk0-WindowsNoEditor.pak`]: 'x', [`${paks}/pakchunk0-WindowsNoEditor.pak.part`]: 'x', [`${paks}/read.part`]: 'x'});
+  expect('finished, with a leftover beside it: added', (await tryIt(ziggy, 'steam:1644820', 'Ziggy')) === '');
+}
+
 // FlatOut 4 VR 415: listed as OpenVR, OpenXR on Steam, no VR DLL anywhere in the folder; its program carries
 // OpenXR's loader (gv-tool api xr=1). Native OpenXR, nothing of ours beside it. Only asked with xr=1; a program
 // without the loader still has no VR files.

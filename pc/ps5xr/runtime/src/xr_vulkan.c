@@ -598,7 +598,7 @@ XrResult vk_output_start(ps5xr_session *s)
     menu_start();
     feel_start();
     comfort_start();
-    buttons_start();
+    buttons_start(s->inst->app_name);
     perf_start();
     psvr2_info hi;
     psvr2_get_info(&hi);

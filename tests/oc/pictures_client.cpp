@@ -3,6 +3,7 @@
 //   formats   the same for every other kind of texture a game may hand over, and the app's own drawing state after it
 //   eyes      eye pictures in 16-bit float, with several samples, that no shader may read
 //   model     617: LoadIntoTextureD3D11_Async with the null pointer Unity gives for a texture not made yet
+//   none      Cooking Simulator VR 582: textures with no picture behind them, for overlays and eyes, and an eye sent twice
 //   copies    618: two copies of openvr_api.dll, VR started in one and asked for in the other
 // Prints CHECK lines and CLIENT PASS / CLIENT FAIL (n). The overlays' pixels are read by the stub runtime (GVR_STUB_QUADS).
 #include <windows.h>
@@ -150,6 +151,50 @@ static int skybox()
 	vr::VRCompositor()->ClearSkyboxOverride();
 	frames(5, kEyes);
 	show("bc1", t);
+	frames(90, kEyes);
+	check(true, "frames go on after it");
+	return 0;
+}
+
+static int none()
+{
+	vr::VROverlayHandle_t h = vr::k_ulOverlayHandleInvalid;
+	vr::IVROverlay* ov = vr::VROverlay();
+	ov->CreateOverlay("none", "none", &h);
+	vr::Texture_t empty = { nullptr, vr::TextureType_DirectX, vr::ColorSpace_Auto };
+	char buf[96];
+	const auto refused = [&](const char* when) {
+		const int err = ov->SetOverlayTexture(h, &empty);
+		snprintf(buf, sizeof(buf), "answered %d", err);
+		check(err == vr::VROverlayError_InvalidTexture, when, buf);
+	};
+	refused("an overlay with no picture, before the first frame");
+	frames(5, kEyes);
+	refused("an overlay with no picture, first texture of it (582)");
+	ov->ShowOverlay(h);
+	frames(5, kEyes);
+	ID3D11Texture2D* t = texture(DXGI_FORMAT_R8G8B8A8_UNORM);
+	vr::Texture_t good = { t, vr::TextureType_DirectX, vr::ColorSpace_Auto }, odd = { t, (vr::ETextureType)77, vr::ColorSpace_Auto };
+	check(ov->SetOverlayTexture(h, &good) == vr::VROverlayError_None, "then a real one");
+	refused("and none again: it keeps the one it has");
+	check(ov->SetOverlayTexture(h, &odd) == vr::VROverlayError_InvalidTexture, "a kind of texture nobody has");
+	frames(5, kEyes);
+	for (int f = 0; f < 6; f++) { // an eye with none, the other one, both, and an eye twice
+		vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount];
+		vr::VRCompositor()->WaitGetPoses(poses, vr::k_unMaxTrackedDeviceCount, nullptr, 0);
+		for (int i = 0; i < 2; i++) {
+			vr::Texture_t tex = { f == 2 || f == i ? nullptr : eye[i], vr::TextureType_DirectX, vr::ColorSpace_Auto };
+			const int err = vr::VRCompositor()->Submit(i == 0 ? vr::Eye_Left : vr::Eye_Right, &tex);
+			if (err != vr::VRCompositorError_None)
+				snprintf(buf, sizeof(buf), "frame %d eye %d: %d", f, i, err), check(false, "Submit", buf);
+			if (f == 4 && i == 0) {
+				const int twice = vr::VRCompositor()->Submit(vr::Eye_Left, &tex);
+				snprintf(buf, sizeof(buf), "answered %d", twice);
+				check(twice == 108, "the same eye twice in a frame", buf); // AlreadySubmitted, newer than this header
+			}
+		}
+		vr::VRCompositor()->PostPresentHandoff();
+	}
 	frames(90, kEyes);
 	check(true, "frames go on after it");
 	return 0;
@@ -328,6 +373,8 @@ int main(int argc, char** argv)
 		skybox();
 	else if (mode == "formats")
 		formats();
+	else if (mode == "none")
+		none();
 	else if (mode == "model")
 		model();
 	else if (mode == "copies")

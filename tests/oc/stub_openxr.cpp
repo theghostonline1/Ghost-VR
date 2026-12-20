@@ -196,9 +196,10 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrEnumerateInstanceExtensionProperties(c
 {
 	// D3D11 for the app, Vulkan because PS5XR offers it too and DXVK's OpenVR helper asks OpenComposite for Vulkan
 	// extensions as soon as a D3D11 device is made
+	// OpenGL because wineopenxr offers it since 1.4.2: OpenComposite mustn't take it (run.sh looks; it has its own bridge)
 	// GVR_STUB_REATTACH=1 adds PS5XR's XR_PS5XR_reattach_action_sets (a second attach replaces the sets)
 	static const struct { const char* name; uint32_t ver; } exts[] = { { XR_KHR_D3D11_ENABLE_EXTENSION_NAME, XR_KHR_D3D11_enable_SPEC_VERSION },
-		{ "XR_KHR_vulkan_enable", 8 }, { "XR_PS5XR_reattach_action_sets", 1 } };
+		{ "XR_KHR_vulkan_enable", 8 }, { "XR_KHR_opengl_enable", 10 }, { "XR_PS5XR_reattach_action_sets", 1 } };
 	const char* re = getenv("GVR_STUB_REATTACH");
 	const uint32_t n = sizeof(exts) / sizeof(exts[0]) - (re && *re == '1' ? 0 : 1);
 	*count = n;

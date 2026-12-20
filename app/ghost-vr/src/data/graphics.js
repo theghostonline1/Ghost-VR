@@ -14,9 +14,11 @@ import {DATA_DIR, note} from './state.js';
 import {GAMES, windowsDir, writeUevrScripts} from './tiles.js';
 import {sameValue} from './uevr.js';
 import {ASTRO_ID} from './titlesettings.js';
+import {lastRunFacts} from './reports.js';
 import {GRAPHICS_GROUPS, GRAPHICS_PRESETS, TITLES, vrCount, vrHas, vrKeys, vrLeftOff, vrPreset, vrRow, vrValues} from './vrset.js';
 
 const PC = 2;
+const textOf = path => { try { return FileSystem.exists(path) ? FileSystem.readFile(path) : ''; } catch { return ''; } };
 const KEEP = null;
 /** [setting, how, console variable, a value per choice (1, 2, 3 ...)]: `set` those values, `times` and `over` the game's own
  * times the setting or divided by it, `minutes` in seconds. */
@@ -83,13 +85,38 @@ export function unrealLines(values) {
     return to === KEEP ? [] : [`${name} ${number(to)}`];
   });
 }
-/** A tile's; none while a crash has its settings off (vrLeftOff). */
+/** A tile's, and what its memory needs (memoryStep); the player's none while a crash has their settings off (vrLeftOff). */
 export function unrealLinesOf(title) {
   const place = {side: PC, dir: `${DATA_DIR}/games/${title}`};
-  return vrLeftOff(place) ? [] : unrealLines(vrValues(place));
+  return [...(vrLeftOff(place) ? [] : unrealLines(vrValues(place))), ...MEMORY_STEPS[memoryOf(title).step]];
 }
 
-const textOf = path => { try { return FileSystem.exists(path) ? FileSystem.readFile(path) : ''; } catch { return ''; } };
+/** Unreal's own memory for textures, by how often the game used the console's up. Unreal keeps as many textures as its
+ * pool holds, and a PC game's pool is made for a card's 8 GB or more: here the game, Wine and the graphics share 12 GB.
+ * Into the Radius 2 601 (DirectX 12) had 338 MB left after 24 minutes and stopped making a picture; Kayak 598. */
+const MEMORY_STEPS = [[],
+  ['r.Streaming.PoolSize 800', 'r.Streaming.LimitPoolSizeToVRAM 1'],
+  ['r.Streaming.PoolSize 500', 'r.Streaming.LimitPoolSizeToVRAM 1', 'r.Streaming.MipBias 1', 'r.Shadow.Virtual.MaxPhysicalPages 2048']];
+/** A run with less than this free at any time had used it up (the tile's memory line, every 5 s). */
+const MEMORY_LOW_K = 512 * 1024;
+const memoryFile = title => `${GAMES}/${title}/memory.ini`;
+function memoryOf(title) {
+  const text = textOf(memoryFile(title)), step = Number(/^step = (\d)$/m.exec(text)?.[1]) || 0;
+  return {step: Math.min(step, MEMORY_STEPS.length - 1), run: /^run = (.*)$/m.exec(text)?.[1] || ''};
+}
+/** Whether a run used the console's memory up, from its log. */
+export function ranLow(text) {
+  if (/DxvkMemoryAllocator: Memory allocation failed|vkd3d_allocate_device_memory: Failed|direct memory allocate refused/.test(text || '')) return true;
+  return [...String(text || '').matchAll(/ dmem_free=(\d+)K of /g)].some(([, free]) => Number(free) < MEMORY_LOW_K);
+}
+/** A step further when the last run used the memory up; each run counts once. */
+function memoryStep(title, facts) {
+  const was = memoryOf(title), run = was.step < MEMORY_STEPS.length - 1 ? facts(title) : null;
+  if (!run?.mark || run.mark === was.run || !ranLow(run.text)) return;
+  FileSystem.writeFile(memoryFile(title), `step = ${was.step + 1}\nrun = ${run.mark}\n`, {sync: true});
+  note(`graphics: ${title} used the console's memory up: less of it for Unreal's textures from now on (step ${was.step + 1})`);
+}
+
 const jsonOf = path => { try { return JSON.parse(textOf(path)); } catch { return null; } };
 
 /** The project of an Unreal game with VR of its own (its program is <Project>/Binaries/Win64/...), or null: what its
@@ -141,8 +168,9 @@ export function systemSetting(text, name) {
 
 const markOf = title => `${GAMES}/${title}/.ghostvr-graphics`;
 /** Brings a PC game's engine in line with its Graphics settings, for its next start; true when it wrote something. */
-export function syncGraphics(title) {
+export function syncGraphics(title, facts = lastRunFacts) {
   const info = jsonOf(`${GAMES}/${title}/game.json`), way = graphicsWay(info && {tile: title, ...info});
+  if (way) memoryStep(title, facts);
   const before = jsonOf(markOf(title)), lines = way ? unrealLinesOf(title) : [];
   if (!way || (!before && !lines.length)) return false;
   let had;

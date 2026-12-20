@@ -3,7 +3,9 @@
 # Copyright (C) 2026 theghostonline
 # run.sh on the Mac (Wine 11 under Rosetta, MoltenVK): run_mac.sh PACKAGE APK OUTDIR [SECONDS]
 # MOCK=<folder of Venture's mock headset>. EXTERNAL=<folder> is linked into the headset's storage the way
-# app data/queststorage.js links the player's folders. ENOUGH=<n> stops at n pictures.
+# app data/queststorage.js links the player's folders. ENOUGH=<n> stops at n pictures. OBB="a.obb" adds expansion files,
+# LINKS=1 links them in .obb/local as the app does. With OUTDIR on another disk than the prefix (a disk image) Venture
+# has no hard links, as on a PS5, and copies them.
 set -uo pipefail
 package=$(cd "$1" && pwd); apk=$(realpath "$2"); mkdir -p "$3"; out=$(cd "$3" && pwd); seconds=${4:-90}
 root=${GVR_WINE:-$HOME/.local/opt/wine-11.0_1/Wine Stable.app/Contents/Resources/wine}
@@ -13,8 +15,14 @@ export WINEPREFIX=${WINEPREFIX:-$HOME/.local/opt/wine-11.0_1/prefix} WINEDEBUG=$
 rm -rf "$out"/{game,frames,venture.log,wine.log,result.txt}; mkdir -p "$out/game" "$out/frames"
 ln "$apk" "$out/game/base.apk" 2>/dev/null || cp "$apk" "$out/game/base.apk"
 read -r pkg code version < <("$aapt2" dump badging "$apk" 2>/dev/null | sed -n "s/^package: name='\([^']*\)' versionCode='\([^']*\)' versionName='\([^']*\)'.*/\1 \2 \3/p")
-printf '{"source":"import","package":"%s","version":"%s","versionCode":%s,"files":[{"kind":"apk","name":"base.apk","size":%s}]}' \
-    "$pkg" "${version:-1}" "${code:-1}" "$(stat -f %z "$apk")" > "$out/game/plan.json"
+more=""
+for obb in ${OBB:-}; do
+    name=$(basename "$obb"); ln "$obb" "$out/game/$name" 2>/dev/null || cp "$obb" "$out/game/$name"
+    more="$more,{\"kind\":\"obb\",\"name\":\"$name\",\"size\":$(stat -f %z "$obb")}"
+    [ -n "${LINKS:-}" ] && mkdir -p "$out/game/.obb/local" && ln -s "../../$name" "$out/game/.obb/local/$name"
+done
+printf '{"source":"import","package":"%s","version":"%s","versionCode":%s,"files":[{"kind":"apk","name":"base.apk","size":%s}%s]}' \
+    "$pkg" "${version:-1}" "${code:-1}" "$(stat -f %z "$apk")" "$more" > "$out/game/plan.json"
 win() { printf 'Z:%s' "${1//\//\\}"; }
 data="$WINEPREFIX/drive_c/users/$(id -un)/AppData/Local/Venture/data/users/local/$pkg"
 if [ -n "${EXTERNAL:-}" ]; then

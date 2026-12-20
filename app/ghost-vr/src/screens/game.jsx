@@ -617,7 +617,7 @@ export function GameScreen({params, hide, covered}) {
   const [hands, setHandsState] = useState(() => { try { return handsOn(); } catch { return false; } });
   const play = useCallback(async () => {
     try {
-      const online = await launch(game);
+      const online = await launch(game, line => showToast(line, {ms: 15000}));
       playLaunch(launchSound);
       showToast(online || `Starting ${game.n}`, online ? {error: true} : undefined);
     } catch (error) {

@@ -75,6 +75,7 @@ static void *orig_sceKernelAllocateDirectMemory = sim_alloc;
 static int pool_expand(s64 s, s64 e, size_t len, size_t align, s64 *phys) { return sim_alloc(s, e, len, align, 0, phys); }
 static void *orig_sceKernelMemoryPoolExpand = pool_expand;
 #define CALL_ORIG(type, name, ...) (((type)orig_##name)(__VA_ARGS__))
+#define CALL_REAL CALL_ORIG /* hooks_decl.h: the same, or the agent's own import when the game has none */
 static size_t sceKernelGetDirectMemorySize(void) { return TOTAL; }
 static int sceKernelAllocateDirectMemory(s64 s, s64 e, size_t l, size_t al, int t, s64 *p) { return sim_alloc(s, e, l, al, t, p); }
 static int sceKernelReleaseDirectMemory(s64 a, size_t l) { return sim_release(a, l); }
@@ -361,6 +362,7 @@ int main(void) {
     restore_skyrim();
   }
 
+#ifdef NEW /* vr2_spare_take is 1.4.1's */
   { /* a third pair of eye pictures (2 x 2624x2728) from the spare above the game's range (Blood & Truth 644) */
     setup();
     const s64 spare = g_res.spare, top = g_res.spare_end;
@@ -379,6 +381,7 @@ int main(void) {
     EXPECT("a third pair: none without the extra segment", vr2_spare_take(pair) == 0 && g_n == n);
     g_seg = seg;
   }
+#endif
   printf("%s: dmem slot %d failures\n", fails ? "FAIL" : "PASS", fails);
   return fails != 0;
 #endif

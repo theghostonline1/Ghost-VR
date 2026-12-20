@@ -105,6 +105,9 @@ for sdk in ${OC_TEST_SDKS:-2.15.6 2.5.1 1.0.10}; do
         else
             echo "CHECK ok   no frame named a destroyed swapchain"
         fi
+        if grep -q "xrCreateInstance .*XR_KHR_opengl_enable" "$run/gvr_stub_openxr.log" 2>/dev/null; then
+            echo "CHECK FAIL OpenComposite took the runtime's OpenGL instead of its own bridge (patch 0021)"; fail=1
+        fi
         # oovr_abort_raw_va writes "Abort!"; a soft abort only logs and carries on
         if grep -q "oovr_abort_raw_va" "$run/opencomposite.log"; then echo "CHECK FAIL OpenComposite aborted"; fail=1; fi
         # The 2.15.6 client stops sending frames for 17 s at its end

@@ -96,6 +96,16 @@ void vr_move_pose(int side, u64 time, struct tracked *out) { /* vr.c's, as far a
   memcpy(out->pose.pos, s.pos, 12), memcpy(out->pose.rot, s.rot, 16);
 }
 void vr_device_pose(u32 type, s32 h, u64 t, struct tracked *out) { vr_move_pose(1, t, out); }
+int sense_pad_pose(u64 time, struct tracked *out) { vr_move_pose(1, time, out), out->pose.rot[0] = 0.5f; return 1; }
+int player_pad_handle(s32 h) { return h == 0x100; }
+/* the console's own pad calls, which the Aim asks for a wheel on the special port (aim.c real_on) */
+int agent_request(u32 cmd) { return 0; }
+int (*scePadGetControllerInformation)(s32, void *);
+int (*scePadReadState)(s32, void *);
+int (*scePadRead)(s32, void *, s32);
+static u32 g_tracks, g_tracked; /* what the game had VrTracker follow (vrtracker.c; test_aim_moves.c has the real one) */
+int vrt_tracks(u32 type) { return (g_tracks >> type) & 1; }
+int vrt_tracked(u32 type) { return (g_tracked >> type) & 1; }
 #define H(name) void *orig_##name;
 #include "hooks.inc"
 #undef H
@@ -253,6 +263,59 @@ int main(int argc, char **argv) {
   C.b[0] = 0, C.b[1] = 0x800, rest_pad(), sense_into_pad(g_d), rest_pad(), sense_into_pad(g_d);
   EXPECT("the left stick is the D-pad while R1 is held", *(u32 *)g_d == 0x10 && g_d[5] == 128);
   map(NULL), g_vr.wants_sense = 1;
+
+  /* the same pair as the DualShock 4 of a game with Moves, by the player's choice (Monster of the Deep 669) */
+  all_off(), rest_pad();
+  C.b[1] = CRO, sense_into_pad(g_d);
+  EXPECT("a game with Moves: its DualShock 4 is the DualSense alone", *(u32 *)g_d == 0 && moves(RIGHT) == MOVE_BTN_CROSS);
+  set(VRSET_GAMEPAD, 1);
+  EXPECT("the pair is the gamepad: the Moves aren't connected", h_sceMoveReadStateLatest(MOVE_HANDLE_BASE, &g_mv_now[0]) == (s32)0x80ee0008 && !g_mv_now[0].buttons &&
+         move_camera_spheres(sp, 4) == 0);
+  sense_into_pad(g_d);
+  EXPECT("its Cross is the DualShock 4's", *(u32 *)g_d == CRO);
+  C.b[1] = 0, C.stick[0][1] = 255, rest_pad(), sense_into_pad(g_d);
+  EXPECT("its stick down is the stick down, no button", *(u32 *)g_d == 0 && g_d[5] == 255);
+  C.b[1] = 0x8, g_clock += 8000, rest_pad(), sense_into_pad(g_d);
+  EXPECT("Options held with the left stick is the D-pad", *(u32 *)g_d == 0x40 && g_d[5] == 128);
+  C.b[1] = 0, C.stick[0][1] = 128, g_clock += 8000, rest_pad(), sense_into_pad(g_d);
+  EXPECT("and no Options when it is let go", *(u32 *)g_d == 0);
+  C.b[1] = 0x8, g_clock += 8000, rest_pad(), sense_into_pad(g_d);
+  EXPECT("Options by itself waits for the stick", *(u32 *)g_d == 0);
+  C.b[1] = 0, g_clock += 8000, rest_pad(), sense_into_pad(g_d);
+  EXPECT("and is a press when let go", *(u32 *)g_d == 0x8);
+  g_clock += 100000, rest_pad(), sense_into_pad(g_d);
+  EXPECT("that ends", *(u32 *)g_d == 0);
+  C.b[0] = 0x1, g_clock += 8000, rest_pad(), sense_into_pad(g_d), C.b[0] = 0, g_clock += 8000, rest_pad(), sense_into_pad(g_d);
+  EXPECT("Create is the touch pad's click", *(u32 *)g_d == PAD_BTN_TOUCH);
+  g_clock += 100000;
+  rest_pad(), sense_motion_into_pad(g_d);
+  EXPECT("it moves as the right controller does", *(float *)(g_d + 0xc) == 0.5f && *(float *)(g_d + 0x1c) == 2);
+  C.b[1] = CRO, memset(g_d, 0, sizeof g_d), sense_into_pad(g_d);
+  EXPECT("the DualSense off: the pair is the controller", g_d[0x4c] == 1 && g_d[0x68] == 1 && g_d[4] == 128 && g_d[7] == 128 && *(u32 *)g_d == CRO && *(float *)(g_d + 0x18) == 1);
+  EXPECT("in the player's hands", sense_pad_held(g_clock) && !sense_pad_held(g_clock + 31000000));
+  C.on[0] = C.on[1] = 0, memset(g_d, 0, sizeof g_d), sense_into_pad(g_d);
+  EXPECT("the pair off as well: no controller", !g_d[0x4c]);
+  C.on[0] = C.on[1] = 1, set(VRSET_GAMEPAD, 2), g_vr.wants_sense = 0, rest_pad(), sense_into_pad(g_d);
+  EXPECT("never the gamepad, if the player says so", *(u32 *)g_d == 0);
+  C.b[1] = 0, set(VRSET_GAMEPAD, 0), g_vr.wants_sense = 1;
+
+  /* the stick as a Move's other buttons */
+  all_off();
+  C.stick[1][0] = 235, C.stick[1][1] = 30;
+  EXPECT("a push a little off the straight is one button", moves(RIGHT) == MOVE_BTN_CIRCLE);
+  C.stick[1][0] = 225, C.stick[1][1] = 25;
+  EXPECT("and stays that one on the line between two", moves(RIGHT) == MOVE_BTN_CIRCLE);
+  C.stick[1][0] = 150;
+  EXPECT("until it is clearly the other", moves(RIGHT) == MOVE_BTN_TRIANGLE);
+  C.stick[1][0] = 128, C.stick[1][1] = 65;
+  EXPECT("held half way back", moves(RIGHT) == MOVE_BTN_TRIANGLE);
+  C.stick[1][1] = 80;
+  EXPECT("let go", moves(RIGHT) == 0);
+  C.stick[1][1] = 65;
+  EXPECT("a half push is none", moves(RIGHT) == 0);
+  C.stick[1][1] = 0, set(VRSET_MOVESTICK, 1);
+  EXPECT("a stick, by the player's choice: no button", moves(RIGHT) == 0);
+  C.stick[1][1] = 128, set(VRSET_MOVESTICK, 0);
 
   /* the Aim */
   all_off();

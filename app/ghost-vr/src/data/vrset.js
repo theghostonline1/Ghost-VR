@@ -49,6 +49,8 @@ export const VRSET = [
   row('gripstay', BOTH, 0, 1, 0, '0:hold|1:press on and off', 'Grips'),
   row('aimstay', BOTH, 0, 1, 0, '0:hold|1:press on and off', 'Aim (L2)'),
   row('crouch', BOTH, 0, 2, 0, '0:off|1:left stick click|2:right stick click', 'Crouch'),
+  row('gamepad', BOTH, 0, 2, 0, '0:auto|1:on|2:off', 'Sense as gamepad'),
+  row('movestick', PS4, 0, 1, 0, '0:its other buttons|1:a stick', 'Stick on a Move'),
   row('deadzone', BOTH, 0, 0.6, 0, '0:as it is|0.08:small|0.15:medium|0.25:large', 'Stick dead zone'),
   row('curve', BOTH, -0.5, 0.9, 0, '0:as it is|0.4:gentle|0.8:very gentle|-0.4:quick', 'Stick response'),
   row('rumble', BOTH, 0, 2, 1, '1:as it is|1.5:150%|0:off|0.25:25%|0.5:50%|0.75:75%', 'Rumble'),
@@ -119,8 +121,8 @@ export const COMFORT_GROUPS = [
 ];
 /** The hands and the sticks; what each button does is the map beside them (data/buttons.js). */
 export const BUTTON_GROUPS = [
-  [['HANDS', ['hands', 'gripstay', 'aimstay']]],
-  [['STICKS', ['crouch', 'deadzone', 'curve']]],
+  [['HANDS', ['hands', 'gripstay', 'aimstay', 'gamepad']]],
+  [['STICKS', ['crouch', 'movestick', 'deadzone', 'curve']]],
 ];
 /** core/vrset.h's presets: several settings at once, a list for Comfort and one for Graphics. The first of each is every one
  * of its settings at its default. */

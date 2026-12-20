@@ -75,7 +75,8 @@ void menu_controllers(psvr2_controller c[2])
     if (U.started)
         menu_takes(c);
     buttons_controllers(c, U.started && has_input()); /* what the menu leaves: the player's buttons and hands, */
-    comfort_controllers(c);                           /* then their own turning takes its part of the stick */
+    if (!buttons_as_pad())                            /* (as the gamepad they turn with it, ps5xr_host_pad) */
+        comfort_controllers(c);                       /* then their own turning takes its part of the stick */
 }
 
 static void menu_takes(psvr2_controller c[2])
@@ -113,6 +114,7 @@ int ps5xr_host_pad(ps5xr_pad *p)
     feel_pad(p, psvr2_now_us());
     if (!U.started) {
         const bool changed = buttons_pad(p, false);
+        p->connected = 0;
         return comfort_pad(p) || changed;
     }
     const uint32_t raw = p->held;
@@ -129,8 +131,8 @@ int ps5xr_host_pad(ps5xr_pad *p)
         p->lx = p->ly = p->rx = p->ry = 0x80;
         p->l2 = p->r2 = 0;
     }
-    const bool changed = buttons_pad(p, open), turns = comfort_pad(p);
-    return open || may != raw || changed || turns;
+    const bool changed = buttons_pad(p, open), sense = buttons_add_sense(p, open), turns = comfort_pad(p);
+    return open || may != raw || changed || sense || turns;
 }
 
 bool menu_frame(uint64_t now_us, const psvr2_pose *head, psvr2_pose *pose, bool *redraw, bool *recentre)

@@ -1,0 +1,5 @@
+LIBRARY mfasfsrcsnk.dll
+EXPORTS
+  DllGetClassObject PRIVATE
+  DllRegisterServer PRIVATE
+  DllUnregisterServer PRIVATE

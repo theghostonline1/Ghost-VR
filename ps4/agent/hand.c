@@ -649,10 +649,10 @@ static int load_lib(void) {
 /* The game's own direct memory, as AstroBotVR2 gives VrHand on Astro Bot (vr2_dalloc would take
  * TGOVR's reserve in the container's extra segment, where VrHand's first start crashed the console,
  * LESSONS 11-03). */
-static void *game_dalloc(size_t size) {
+static void *game_dalloc(size_t size, int own) {
   static const int types[] = {0, 3, 10, 12};
   for (unsigned t = 0; t < sizeof types / sizeof types[0]; t++) {
-    void *va = vr2_dalloc_type(size, 0x10000, types[t]);
+    void *va = own ? vr2_dalloc_own(size, 0x10000, types[t]) : vr2_dalloc_type(size, 0x10000, types[t]);
     if (va)
       return va;
   }
@@ -660,9 +660,13 @@ static void *game_dalloc(size_t size) {
 }
 
 static int start(void) {
-  vr2_hand_memory(); /* the hold kept out of the game's reach for this (vr2.c HAND_HOLD) */
-  void *work = game_dalloc(HAND_WORK);
-  g_pool = game_dalloc(POOL_SIZE);
+  const int own = vr2_hand_memory(); /* the hold kept out of the game's reach for this (vr2.c HAND_HOLD) */
+  if (!own) {
+    LOG("hand: the game has taken the memory held for hand tracking");
+    return -1;
+  }
+  void *work = game_dalloc(HAND_WORK, own > 0);
+  g_pool = game_dalloc(POOL_SIZE, own > 0);
   LOG("hand: work memory %p (%u MB), pool %p (the game's direct memory)", work, HAND_WORK >> 20, g_pool);
   if (!work || !g_pool) {
     LOG("hand: no direct memory for hand tracking (%u MB)", (HAND_WORK + POOL_SIZE) >> 20);
@@ -794,7 +798,6 @@ void hand_wanted(void) {
     return;
   }
   LOG("hand: the game tracks a DualShock 4 by its light bar: hand tracking starts with the headset");
-  vr2_hand_wanted();
   u8 attr[64], thr[16];
   scePthreadAttrInit(attr);
   scePthreadAttrSetstacksize(attr, 256 * 1024);

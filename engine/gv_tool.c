@@ -48,6 +48,7 @@
 #include "stb_image_write.h"
 #include "dds.h"      // home screen backgrounds as BC7 DDS (pic0.dds / pic1.dds)
 #include "JXRGlue.h"   // jxrlib (third_party/jxrlib, BSD-2-Clause): the PS5's clip thumbnails are JPEG XR
+#include "gv_ownmem.h" // a program may read its own memory through a handle on itself (kernelbase.dll)
 #include "gv_unbind.h" // SteamStub (Steam DRM) unwrap for a player's own copy (gv_unbind.h + gv_aes256.h)
 
 #define MAX_KEYS 16
@@ -502,6 +503,47 @@ static int do_api(void) {
       opengl ? "true" : "false", direct3d ? "true" : "false", openvr ? "true" : "false", openxr ? "true" : "false",
       xr_built_in ? "true" : "false", steamstub ? "true" : "false", bind >= 0 ? "true" : "false",
       stub, stub_appid, stub_flags, read_u16(head + pe + 4), boot_exe, boot_args);
+  return 0;
+}
+
+// Let Windows programs read their own memory through a handle they opened on themselves (gv_ownmem.h): patches a Wine
+// runtime's kernelbase.dll, whichever build it is. Written beside it and moved into place; one already done is left.
+// ownmem {"path": "<kernelbase.dll>"}  ->  ok {"patched":true|false,"reason":"..."}
+static int do_ownmem(void) {
+  const char *path = arg("path");
+  if (!path[0]) return fail("ownmem: path is needed");
+  const int file = open(path, O_RDONLY);
+  if (file < 0) return fail("ownmem: %s: %s", path, strerror(errno));
+  struct stat info;
+  if (fstat(file, &info) != 0 || info.st_size <= 0 || info.st_size > 64 * 1024 * 1024) {
+    close(file);
+    return fail("ownmem: %s isn't a readable DLL", path);
+  }
+  const size_t size = (size_t)info.st_size;
+  uint8_t *image = malloc(size);
+  size_t got = 0;
+  ssize_t n = 0;
+  while (image && got < size && (n = pread(file, image + got, size - got, (off_t)got)) > 0) got += (size_t)n;
+  close(file);
+  if (got != size) { free(image); return fail("ownmem: %s couldn't be read whole", path); }
+  const int code = gv_ownmem(image, size);
+  if (code != GV_OWNMEM_OK) {
+    free(image);
+    say("ok {\"patched\":false,\"code\":%d,\"reason\":\"%s\"}", code, gv_ownmem_why(code));
+    return 0;
+  }
+  char tmp[PATH_MAX];
+  if (snprintf(tmp, sizeof tmp, "%s.ghostvr-new", path) >= (int)sizeof tmp) { free(image); return fail("ownmem: path too long"); }
+  const int out = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, info.st_mode & 0777);
+  if (out < 0) { free(image); return fail("ownmem: writing %s: %s", tmp, strerror(errno)); }
+  size_t wrote = 0;
+  while (wrote < size && (n = write(out, image + wrote, size - wrote)) > 0) wrote += (size_t)n;
+  const int synced = fsync(out) == 0;
+  close(out);
+  free(image);
+  if (wrote != size || !synced) { unlink(tmp); return fail("ownmem: %s couldn't be written whole", tmp); }
+  if (rename(tmp, path) != 0) { const int e = errno; unlink(tmp); return fail("ownmem: %s: %s", path, strerror(e)); }
+  say("ok {\"patched\":true,\"code\":0,\"reason\":\"%s\"}", gv_ownmem_why(code));
   return 0;
 }
 
@@ -2086,7 +2128,7 @@ int main(void) {
   static const struct { const char *name; int (*run)(void); } verbs[] = {
     {"art", do_art}, {"copy", do_copy}, {"allow", do_allow}, {"remove", do_remove}, {"rmtree", do_rmtree}, {"launch", do_launch},
     {"api", do_api}, {"exports", do_exports}, {"clips", do_clips}, {"shots", do_shots}, {"shot", do_shot}, {"crashes", do_crashes}, {"titles", do_titles},
-    {"apk", do_apk}, {"meta", do_meta}, {"nxm", do_meta}, {"words", do_words}, {"unbind", do_unbind}, {"lnk", do_lnk},
+    {"apk", do_apk}, {"meta", do_meta}, {"nxm", do_meta}, {"words", do_words}, {"unbind", do_unbind}, {"ownmem", do_ownmem}, {"lnk", do_lnk},
     {"modinfo", do_modinfo}, {"modput", do_modput}, {"modout", do_modout},
   };
   for (size_t i = 0; i < sizeof verbs / sizeof verbs[0]; i++)

@@ -99,6 +99,7 @@ static void *orig_sceKernelMemoryPoolExpand = pool_expand;
 static int main_alloc(size_t len, size_t align, int type, s64 *phys) { return k_alloc(0, TOTAL, len, align, type, phys); }
 static void *orig_sceKernelAllocateMainDirectMemory = main_alloc;
 #define CALL_ORIG(type, name, ...) (((type)orig_##name)(__VA_ARGS__))
+#define CALL_REAL CALL_ORIG /* hooks_decl.h: the same, or the agent's own import when the game has none */
 #define sceKernelGetDirectMemorySize k_size
 #define sceKernelReleaseDirectMemory k_release
 #define sceKernelDirectMemoryQuery k_query
@@ -228,6 +229,13 @@ static int game_load(void) {
   return g_file >= 0 && ftruncate(g_file, TOTAL) == 0;
 }
 
+#if defined(PREV) || defined(LATE)
+#define OLD_HOLD
+#define own_dalloc(size, type) vr2_dalloc_type(size, PG, type)
+#else
+#define own_dalloc(size, type) vr2_dalloc_own(size, PG, type)
+#endif
+static int g_late; /* the game registers its DualShock 4 only after VR started */
 /* the game up to the moment PS VR2 starts: its allocator's start (0x10367b0), then pages up to phys `upto` */
 static void game_start(s64 upto) {
   static u64 *table;
@@ -235,7 +243,9 @@ static void game_start(s64 upto) {
   { __typeof__(g_res) zero = {0}; g_res = zero; }
   g_page[0] = (struct page){SYSTEM, 0, 0};
   vr2_reserve();
-  g_hand_wanted = 1;
+#ifdef OLD_HOLD
+  g_hand_wanted = !g_late; /* 1.4.1 and before: a controller registered before VR kept the hold */
+#endif
   size_t told = h_sceKernelGetDirectMemorySize(), len = 0;
   s64 base = 0, got;
   h_sceKernelAvailableDirectMemorySize(0, (s64)told, PG, &base, &len);
@@ -319,7 +329,24 @@ int main(void) {
   for (u32 i = 0; i < 64 * PG / 4; i++) ((float *)g_va)[i] = 1.0f;
   u32 shared = shared_pages(&with);
   int after = packets_ok();
-#ifdef PREV
+#ifdef LATE
+  /* PlayStation VR WORLDS 663, 665: VrHand's start ten seconds after VR's, then the game goes on taking pages */
+  g_late = 1;
+  game_start(0xb8a00000);
+  start_libraries();
+  g_touch = 1;
+  vr2_hand_memory();
+  own_dalloc(0x3c00000, 0);
+  s64 work = g_mapped;
+  take_pages(g_va, 64, 0);
+  shared = shared_pages(&with);
+  print_lines("goes to the game (no light-bar controller)");
+  int same = work < 0x15c400000 && shared == 64 && with == TGOVR && strstr(g_log, "in its own range 0xb8a00000-0xb8a10000 failed (0x80020023)") &&
+             strstr(g_log, "(61440 KB, type 0)");
+  printf("%s: 1.4.1 puts VrHand's 60 MB at 0x%lx in the game's next pages, %u of the game's next 64 pages are VrHand's too (665's line)\n",
+         same ? "reproduced" : "NOT reproduced", work, shared);
+  return !same;
+#elif defined(PREV)
   print_lines("no block from elsewhere");
   int same = g_drv_phys == 0xb8a00000 && before && !after && shared == 32 &&
              strstr(g_log, "in its own range 0xb8a00000-0xb8a10000 failed (0x80020023), no block from elsewhere: in use there "
@@ -333,9 +360,9 @@ int main(void) {
   EXPECT("the game's next 4 MB: none refused, no page with two owners", g_refused == 0 && shared == 0);
   EXPECT("AgcDriver's packets are as it wrote them", before && after);
   EXPECT("the game is told the same size after the start as before (5572 MB)", h_sceKernelGetDirectMemorySize() == 0x15c400000);
-  vr2_hand_memory();
+  EXPECT("the hand tracking hold is there for VrHand, and only once", vr2_hand_memory() == 1 && vr2_hand_memory() == 0);
   EXPECT("hand tracking's memory goes in its own place too",
-         vr2_dalloc_type(0x3c00000, 0x200000, 12) && g_mapped >= 0x15c400000 && g_mapped + 0x3c00000 <= 0x160400000);
+         vr2_dalloc_own(0x3c00000, 0x200000, 12) && g_mapped >= 0x15c400000 && g_mapped + 0x3c00000 <= 0x160400000);
   EXPECT("and the game is still told 5572 MB", h_sceKernelGetDirectMemorySize() == 0x15c400000);
   /* the game uses every page it was told of */
   g_touch = 0;
@@ -361,6 +388,27 @@ int main(void) {
   EXPECT("threads: AgcDriver always in its place", in_range == 0);
   EXPECT("threads: none refused, no page with two owners, the packets whole", refused == 0 && bad == 0);
   EXPECT("threads: everything held back was given back", held == 0);
+
+  /* PlayStation VR WORLDS 663, 665: the DualShock 4 comes into use ten seconds after VR started, while the game takes pages */
+  game_start(0xb8a00000);
+  start_libraries();
+  g_touch = 1;
+  take_pages(g_va, 256, 0);
+  EXPECT("a controller that comes late: the hold is still there", vr2_hand_memory() == 1);
+  void *hand_work = vr2_dalloc_own(0x3c00000, PG, 0);
+  s64 where = g_mapped;
+  void *pool = vr2_dalloc_own(0x200000, PG, 0);
+  EXPECT("a controller that comes late: VrHand's 60 MB and its pool outside what the game was told of",
+         hand_work && pool && where >= 0x158400000 && g_mapped >= 0x158400000);
+  g_touch = 0;
+  for (fresh = (u32)eboot_get(g_game, 0x2bd2ae8, 4); fresh < all;) { u32 n = all - fresh > 1024 ? 1024 : all - fresh; take_pages(g_va, n, 0); fresh += n; }
+  EXPECT("a controller that comes late: the game fills its memory, none refused, no page with two owners", g_refused == 0 && shared_pages(&with) == 0);
+  /* the game needed the hold first: no hand tracking, and nothing out of its range */
+  game_start(0xb8a00000);
+  start_libraries();
+  hand_give();
+  EXPECT("the game has the hold: no hand tracking in its range", vr2_hand_memory() == 0 && g_cq_hands_off == 1);
+  g_cq_hands_off = 0;
 
   /* no place left for the library (a game that took the hold): as before, and nothing is shut */
   game_start(0x10000000);

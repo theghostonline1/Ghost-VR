@@ -28,6 +28,8 @@ static struct {
   u64 sense_retry, pad_retry;
   int sense_on, pad_on;
   volatile s32 pad;   /* the DualSense the game rumbles */
+  volatile u32 motors; /* and how: large | small << 8 */
+  struct { u32 v; u64 us; } pair[2]; /* that rumble in the Sense pair, when it is the game's gamepad */
 } g_feel = {.pad = -1};
 
 static void feel_lock(void) {
@@ -52,6 +54,7 @@ void feel_pad_rumble(s32 handle, const u8 v[2], u8 out[2]) {
   float gain = setting(VRSET_RUMBLE);
   feel_lock();
   g_feel.pad = handle;
+  g_feel.motors = v[0] | (u32)v[1] << 8;
   hap_game(&g_feel.h, HAP_LARGE, (float)v[0] / 255.0f, 0, now_us());
   hap_game(&g_feel.h, HAP_SMALL, (float)v[1] / 255.0f, 0, now_us());
   feel_unlock();
@@ -111,6 +114,20 @@ void feel_worn(int worn) {
   }
 }
 
+/* The Sense pair is the game's DualShock 4 (aim.c): its large motor in the left hand, the small one in the right. A
+ * DualShock 4's rumble lasts until the game ends it, a Sense controller's ends by itself: asked for again every half
+ * second, as PS5XR does (xr_feel.c pair_rumble). */
+static void pair_rumble(u64 now) {
+  const int is = sense_pad_held(now);
+  for (int i = 0; i < 2; i++) {
+    const u32 v = is ? (g_feel.motors >> (8 * i)) & 0xff : 0;
+    if (v == g_feel.pair[i].v && (!v || now - g_feel.pair[i].us < 500000))
+      continue;
+    g_feel.pair[i].v = v, g_feel.pair[i].us = now;
+    sense_vibrate(i, (float)v / 255.0f, v ? 1000 : 0);
+  }
+}
+
 /* The VR thread's loop. It never waits: a game thread that holds the lock costs one turn. */
 void feel_tick(u64 now) {
   if (now < g_feel.next)
@@ -142,6 +159,10 @@ void feel_tick(u64 now) {
         __atomic_fetch_or(&g_feel.ended, 1u << side, __ATOMIC_ACQ_REL);
       sense_vibrate(side, o.motor[HAP_LEFT + side], o.motor[HAP_LEFT + side] > 0 ? 1000 : 0);
     }
+  for (int i = 0; i < 2; i++)
+    if (o.motor[HAP_LARGE + i] == 0 && !hap_testing(&g_feel.h))
+      __atomic_fetch_and(&g_feel.motors, ~(0xffu << (8 * i)), __ATOMIC_ACQ_REL); /* the watchdog ended it */
+  pair_rumble(now);
   if ((o.motor[HAP_LARGE] >= 0 || o.motor[HAP_SMALL] >= 0) && scePadSetVibration) {
     if (pad < 0) /* a game that never rumbled it */
       pad = scePadGetHandle ? scePadGetHandle(g_vr.user_id, 0, 0) : -1;

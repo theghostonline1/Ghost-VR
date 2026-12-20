@@ -22,13 +22,14 @@ globalThis.__gv = {
   DATA_DIR: `${temp}/data`, GAMES: games, note() {}, ASTRO_ID: 'CUSA12392',
   windowsDir: (title, name) => (existsSync(`${temp}/prefix/${title}`) ? `${temp}/prefix/${title}/${name}` : null),
   writeUevrScripts: title => globalThis.__gv.script(title),
+  lastRunFacts: title => globalThis.__gv.run?.[title] || null,
 };
 const module = (name, swap) => writeFileSync(join(temp, `${name}.mjs`), swap.reduce((body, [from, to]) => body.replace(from, to), text(join(source, `${name}.js`))));
 const fs = [/import \{FileSystem\} from '@ps5-react\/core';/, 'const {FileSystem} = globalThis.__gv;'], console_ = ["import {ON_CONSOLE} from './console.js';", 'const ON_CONSOLE = true;'];
 const from = file => [new RegExp(`import \\{(.*?)\\} from '\\./${file}\\.js';`), 'const {$1} = globalThis.__gv;'];
 module('vrset', [fs, console_, from('state')]);
 writeFileSync(join(temp, 'uevr.mjs'), text(join(source, 'uevr.js')).replace(/^import .*$/gm, '').replace(/export function uevrPack[\s\S]*?\n}\n/, '').replace(/^export const uevrPicked.*$/m, ''));
-module('graphics', [fs, console_, from('state'), from('tiles'), from('titlesettings'), ["'./uevr.js'", "'./uevr.mjs'"], ["'./vrset.js'", "'./vrset.mjs'"]]);
+module('graphics', [fs, console_, from('state'), from('tiles'), from('titlesettings'), from('reports'), ["'./uevr.js'", "'./uevr.mjs'"], ["'./vrset.js'", "'./vrset.mjs'"]]);
 const g = await import(join(temp, 'graphics.mjs')), m = await import(join(temp, 'vrset.mjs')), u = await import(join(temp, 'uevr.mjs'));
 
 // the table, as the C compiler reads core/engine_gfx.h
@@ -140,6 +141,31 @@ expect('the page’s words', g.graphicsWords(d, 2) === '' && g.graphicsWords({..
   put(file, text(file).replace('r.BloomQuality=0', 'r.BloomQuality=5'));
   rmSync(vr);
   expect('a value the player wrote over ours since is theirs', g.syncGraphics(t) && g.systemSetting(text(file), 'r.BloomQuality') === '5');
+}
+// a game that used the console's memory up gets less of it for Unreal's textures at its next start, once per run
+{
+  const line = free => `REC seq=1 t=9.1 PW_WINE64 memory flexible_free=315392K dmem=1057664K dmem_failures=0 fds=737 dmem_free=${free}K of 12582912K threads=107\n`;
+  expect('a run with room left', !g.ranLow(line(8405568) + line(2405568)) && !g.ranLow('') && !g.ranLow(null));
+  expect('338 MB left at one point (Into the Radius 2 601), or an allocation refused', g.ranLow(line(8405568) + line(346112) + line(1093632)) &&
+    g.ranLow('WINESERVER wine-ps5: direct memory allocate refused: address 0') && g.ranLow('err: DxvkMemoryAllocator: Memory allocation failed'));
+  const t = 'FAKE79060', dir = `${games}/${t}`, file = `${temp}/prefix/${t}/local/IntoTheRadius2/Saved/Config/Windows/Engine.ini`;
+  put(`${dir}/game.json`, JSON.stringify({dir: `${temp}/itr2`, exe: 'IntoTheRadius2/Binaries/Win64/IntoTheRadius2-Win64-Shipping.exe', method: 'openxr'}));
+  put(`${temp}/itr2/IntoTheRadius2/Content/Paks/a.pak`, '');
+  put(file, '[Core.System]\nPaths=x\n');
+  const run = globalThis.__gv.run = {};
+  expect('never started, or a run with room: nothing', g.syncGraphics(t) === false && (run[t] = {text: line(4405568), end: 'clean', mark: '1'}, g.syncGraphics(t) === false));
+  run[t] = {text: line(346112), end: null, mark: '2'};
+  expect('memory used up: a smaller pool', g.syncGraphics(t) && g.systemSetting(text(file), 'r.Streaming.PoolSize') === '800' && text(file).startsWith('[Core.System]\nPaths=x'));
+  expect('the same run counts once', g.syncGraphics(t) === false && g.systemSetting(text(file), 'r.Streaming.PoolSize') === '800');
+  run[t] = {text: line(3346112), end: 'clean', mark: '3'};
+  expect('a run with room after that: it stays', g.syncGraphics(t) === false && g.systemSetting(text(file), 'r.Streaming.PoolSize') === '800');
+  run[t] = {text: line(100000), end: 'unhandled', mark: '4'};
+  expect('used up again: a step further', g.syncGraphics(t) && g.systemSetting(text(file), 'r.Streaming.PoolSize') === '500' && g.systemSetting(text(file), 'r.Streaming.MipBias') === '1');
+  run[t] = {text: line(100000), end: 'unhandled', mark: '5'};
+  expect('and no further', g.syncGraphics(t) === false);
+  put(`${games}/FAKE79061/game.json`, JSON.stringify({dir: `${temp}/unity`, exe: 'Game.exe', method: 'openxr'}));
+  run.FAKE79061 = {text: line(100000), end: 'unhandled', mark: '1'};
+  expect('a game that isn’t Unreal: nothing written', g.syncGraphics('FAKE79061') === false && !existsSync(`${games}/FAKE79061/memory.ini`));
 }
 rmSync(temp, {recursive: true, force: true});
 console.log(failed ? `test_graphics: ${failed} FAILED` : 'test_graphics: all ok');

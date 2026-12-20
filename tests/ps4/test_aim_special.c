@@ -35,12 +35,22 @@ struct tracked { struct pose pose, head, eye[2]; float vel[3], ang_vel[3], acc[3
 struct sense_state { u32 connected, tracked, intercepted, buttons, touch, trigger, l2, r2; float stick[2], pos[3], rot[4], vel[3], angvel[3], imu_acc[3], imu_gyro[3]; };
 static void sense_poll(void) {}
 static int sense_connected(int side) { return g_sense_on; }
-static void sense_read(int side, int x, struct sense_state *s) { memset(s, 0, sizeof *s); s->connected = g_sense_on; s->buttons = side ? 0x2000 : 0; }
+static int sense_read(int side, int x, struct sense_state *s) { memset(s, 0, sizeof *s); s->connected = g_sense_on; s->buttons = side ? 0x2000 : 0; return g_sense_on; }
 static void sense_vibrate(int side, float amp, u32 ms) {}
 static int buttons_side(int side) { return side; } /* buttons.c */
 static int feel_hand(int side, float amp) { return 0; } /* feel.c */
 static void feel_pad_rumble(s32 h, const u8 v[2], u8 out[2]) { out[0] = v[0], out[1] = v[1]; }
 #define VRT_DEVICE_GUN 3
+#define VRT_DEVICE_MOVE 2
+/* the player's settings at their defaults, and a game that tracks no Move (test_aim_moves.c, test_buttons.c) */
+enum { VRSET_GAMEPAD, VRSET_MOVESTICK };
+static float setting(int id) { return 0; }
+static int vrt_tracks(u32 type) { return 0; }
+static int vrt_tracked(u32 type) { return 0; }
+static int menu_open(void) { return 0; }
+static int player_pad_handle(s32 h) { return h == 0x400; }
+static int sense_pad_pose(u64 time, struct tracked *out) { return 0; }
+#include "sense_pad.h"
 static void vr_device_pose(u32 type, s32 handle, u64 time, struct tracked *out) { memset(out, 0, sizeof *out); }
 
 /* the console's libScePad: user 0x10000101's special port; a wheel when g_wheel */
@@ -92,6 +102,16 @@ static void *orig_scePadOpen = sim_open, *orig_scePadClose = sim_close, *orig_sc
             *orig_scePadDeviceClassGetExtendedInformation = sim_ext, *orig_scePadSetLightBar = sim_light,
             *orig_scePadSetVibration = sim_vib, *orig_scePadResetOrientation = sim_reset;
 #define CALL_ORIG(type, name, ...) (((type)orig_##name)(__VA_ARGS__))
+/* the agent's own imports (imports.def), filled in once libScePad is loaded */
+static void *scePadGetControllerInformation, *scePadReadState, *scePadRead;
+static int g_lib_in, g_resolves;
+#define CMD_RESOLVE 1
+static void agent_request(int cmd) {
+  g_resolves++;
+  if (g_lib_in)
+    scePadGetControllerInformation = sim_info, scePadReadState = sim_read_state, scePadRead = sim_read;
+}
+#include "real_calls.inc" /* REAL_FN, HAVE_REAL, CALL_REAL */
 
 int astro_pad_vibration(s32 h, const u8 *v) { (void)h; (void)v; return 0; } /* astro.c: Astro Bot 1.00's only */
 #include "aim_src.inc"
@@ -133,11 +153,24 @@ int main(void) {
   EXPECT("port refused: still the Aim", h == AIM_HANDLE && *(s32 *)(info + 0x10) == 9);
   EXPECT("port refused: the log has its code", strstr(g_log, "special port -> 0x80920001") != 0);
   h_scePadClose(h);
+  /* 6. Everybody's Golf VR (report 604): opens the special port and reads it with scePadReadState, without importing
+   * scePadGetControllerInformation or scePadRead. 1.0.24's aim.c called address 0 from the first read. */
+  g_real_open_rc = 0, g_now += 600000, g_log[0] = 0;
+  orig_scePadGetControllerInformation = orig_scePadRead = 0;
+  h = h_scePadOpen(0x10000101, 2, 0, 0);
+  EXPECT("604: the first read answers with the Aim while the calls have no address", aim_read(h, d, 1, &got, 1) && got == 0);
+  EXPECT("604: it asked for the address, and says so", g_resolves == 1 && strstr(g_log, "no address yet") != 0);
+  g_lib_in = 1, g_now += 2100000, g_wheel = 1;
+  EXPECT("604: resolved, a wheel there reaches the game", aim_read(h, d, 1, &got, 1) && got == 0 && *(u32 *)d == 0x4000);
+  g_wheel = 0, g_now += 600000;
+  EXPECT("604: nothing there: the Sense controllers", aim_read(h, d, 1, &got, 1) && got == 0 && *(u32 *)d == 0x2000);
+  h_scePadClose(h);
   /* sense_into_pad: a DualShock 4 game (no Move, no Aim) gets the Sense controllers' presses too (Invasion! 213) */
   {
     g_sense_on = 1, g_aim_open = 0, g_vr.wants_sense = 0;
     unsigned char pad[0x78] = {0};
     pad[4] = pad[5] = pad[6] = pad[7] = 128;
+    pad[0x4c] = 1;
     *(u32 *)pad = 0x0008; /* the DualSense's own OPTIONS */
     sense_into_pad(pad);
     EXPECT("DS4 game: the right Sense's cross reaches the DualShock 4, its own press kept", *(u32 *)pad == (0x2000 | 0x0008));

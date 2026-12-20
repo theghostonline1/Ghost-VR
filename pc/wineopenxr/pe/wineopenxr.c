@@ -14,6 +14,8 @@
  *   D3D11 textures / D3D12 resources; layout handover at acquire/release.
  * - The game's queue is DXVK's/vkd3d's: it is locked around every PS5XR call
  *   that submits to it.
+ * - OpenGL sessions (gl.h): a D3D11 session of ours, the game's textures copied
+ *   into it as each frame ends.
  * - XR_KHR_win32_convert_performance_counter_time.
  * The design follows Proton's wineopenxr (openxr_loader.c, LGPL-2.1+).
  */
@@ -36,6 +38,7 @@
 #define XR_USE_GRAPHICS_API_D3D11
 #define XR_USE_GRAPHICS_API_D3D12
 #define XR_USE_GRAPHICS_API_VULKAN
+#define XR_USE_GRAPHICS_API_OPENGL
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 #include <openxr/openxr_loader_negotiation.h>
@@ -115,6 +118,26 @@ static UINT64 native_proc(const char *name)
     ucall(WXR_GET_PROC, &p);
     return p.fn;
 }
+
+/* -- large textures a size smaller when memory runs low (texfit.h) --------------------- */
+static UINT64 texture_limit_fn;   /* PS5XR's xrTextureLimitPS5XR, 0 in an older one */
+static UINT texfit_limit(void)
+{
+    static volatile LONG64 at;
+    static volatile LONG limit;
+    const LONG64 now = (LONG64)GetTickCount64();
+    if (now - at >= 50)
+    {
+        struct wxr_call p = {texture_limit_fn, {0}, 0};
+        at = now;
+        ucall(WXR_CALL, &p);
+        limit = (LONG)(UINT32)p.ret;
+    }
+    return (UINT)limit;
+}
+#define texfit_log wlog
+#include "texfit.h"
+#undef texfit_log
 
 #ifdef _WIN64
 static XrResult forward(UINT64 fn, UINT64 a, UINT64 b, UINT64 c, UINT64 d, UINT64 e, UINT64 f, UINT64 g, UINT64 h)
@@ -361,6 +384,11 @@ typedef struct session {
     VkQueue vk_queue;
     VkCommandPool pool;
     vk_funcs vk;
+    HDC gl_dc;                            /* an OpenGL game's: its context, and the D3D11 device it runs on here */
+    HGLRC gl_rc;
+    ID3D11Device *gl_device;
+    ID3D11DeviceContext *gl_ctx;
+    struct gl_frame *gl_frame;            /* room for a frame's layers, turned over (gl.h) */
     struct session *next;
 } session;
 
@@ -378,12 +406,13 @@ typedef struct swapchain {
     VkCommandBuffer cmd_acquire[IMAGES_MAX], cmd_release[IMAGES_MAX];
     BOOL acquired[IMAGES_MAX];
     uint32_t order[IMAGES_MAX], first, held;
+    struct gl_chain *gl;                  /* an OpenGL game's textures (gl.h) */
     struct swapchain *next;
 } swapchain;
 
 static session *sessions;
 static swapchain *swapchains;
-static BOOL ext_d3d11, ext_d3d12, ext_win32_time, ext_vulkan;
+static BOOL ext_d3d11, ext_d3d12, ext_win32_time, ext_vulkan, ext_opengl;
 /* Vulkan apps: the instance the game made through us, and the loader entry it gave */
 static VkInstance app_vk_instance;
 static PFN_vkGetInstanceProcAddr app_vk_gipa;
@@ -405,6 +434,8 @@ static swapchain *swapchain_of(XrSwapchain h)
     LeaveCriticalSection(&lock);
     return c;
 }
+
+#include "gl.h"
 
 /* -- the game's queue -------------------------------------------------------- */
 static void queue_lock(session *s, BOOL drain)
@@ -438,6 +469,7 @@ static BOOL hidden_extension(const char *name)
 static const char *const added_extensions[] = {
     XR_KHR_D3D11_ENABLE_EXTENSION_NAME,
     XR_KHR_D3D12_ENABLE_EXTENSION_NAME,
+    XR_KHR_OPENGL_ENABLE_EXTENSION_NAME,
     XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME,
 };
 
@@ -550,8 +582,38 @@ static XrResult XRAPI_CALL w_ConvertTimeToWin32PerformanceCounterKHR(XrInstance 
     return XR_SUCCESS;
 }
 
+static XrInstance made_instance; /* the one instance PS5XR has */
+
+static XrResult XRAPI_CALL w_DestroyInstance(XrInstance instance)
+{
+    const XrResult r = forward(NATIVE(xrDestroyInstance), H(instance), 0, 0, 0, 0, 0, 0, 0);
+    if (XR_SUCCEEDED(r) && instance == made_instance)
+        made_instance = XR_NULL_HANDLE;
+    return r;
+}
+
+/* What an instance turned on, kept while it lives: a second one that's refused (UEVR's in a game with VR of its own, EXD
+ * 660) must not change what the first one's sessions are made of. */
+struct app_choice {
+    BOOL d3d11, d3d12, win32_time, vulkan, opengl;
+    VkInstance vk;
+    PFN_vkGetInstanceProcAddr gipa;
+};
+static struct app_choice app_choice_now(void)
+{
+    const struct app_choice c = {ext_d3d11, ext_d3d12, ext_win32_time, ext_vulkan, ext_opengl, app_vk_instance, app_vk_gipa};
+    return c;
+}
+static void app_choice_back(const struct app_choice *c)
+{
+    ext_d3d11 = c->d3d11, ext_d3d12 = c->d3d12, ext_win32_time = c->win32_time, ext_vulkan = c->vulkan, ext_opengl = c->opengl;
+    app_vk_instance = c->vk;
+    app_vk_gipa = c->gipa;
+}
+
 static XrResult XRAPI_CALL w_CreateInstance(const XrInstanceCreateInfo *info, XrInstance *instance)
 {
+    const struct app_choice before = app_choice_now();
     XrInstanceCreateInfo ours;
     const char **names;
     uint32_t n = 0;
@@ -562,13 +624,14 @@ static XrResult XRAPI_CALL w_CreateInstance(const XrInstanceCreateInfo *info, Xr
     if (!unix_ready())
         return XR_ERROR_RUNTIME_UNAVAILABLE;
     names = calloc(info->enabledExtensionCount + 1, sizeof *names);
-    ext_d3d11 = ext_d3d12 = ext_win32_time = ext_vulkan = FALSE;
+    ext_d3d11 = ext_d3d12 = ext_win32_time = ext_vulkan = ext_opengl = FALSE;
     app_vk_instance = VK_NULL_HANDLE;
     app_vk_gipa = NULL;
     for (uint32_t i = 0; i < info->enabledExtensionCount; i++) {
         const char *e = info->enabledExtensionNames[i];
         if (!strcmp(e, XR_KHR_D3D11_ENABLE_EXTENSION_NAME)) { ext_d3d11 = d3d = TRUE; continue; }
         if (!strcmp(e, XR_KHR_D3D12_ENABLE_EXTENSION_NAME)) { ext_d3d12 = d3d = TRUE; continue; }
+        if (!strcmp(e, XR_KHR_OPENGL_ENABLE_EXTENSION_NAME)) { ext_opengl = d3d = TRUE; continue; }
         if (!strcmp(e, XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME)) { ext_win32_time = TRUE; continue; }
         if (!strcmp(e, XR_KHR_VULKAN_ENABLE_EXTENSION_NAME) || !strcmp(e, XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME)) {
             if (!ext_vulkan) names[n++] = XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME;
@@ -577,6 +640,7 @@ static XrResult XRAPI_CALL w_CreateInstance(const XrInstanceCreateInfo *info, Xr
         }
         if (hidden_extension(e)) {
             free(names);
+            app_choice_back(&before);
             return XR_ERROR_EXTENSION_NOT_PRESENT;
         }
         names[n++] = e;
@@ -590,14 +654,25 @@ static XrResult XRAPI_CALL w_CreateInstance(const XrInstanceCreateInfo *info, Xr
     ours.enabledApiLayerCount = 0;
     ours.enabledApiLayerNames = NULL;
     r = forward(NATIVE(xrCreateInstance), P(&ours), P(instance), 0, 0, 0, 0, 0, 0);
+    /* UEVR in an Unreal game whose OpenXR plugin only made an instance (it asks which GPU the headset is on) and draws no
+     * VR: the plugin's goes, as UEVR's own "Nullify VR Plugins" has it on a PC. Its handle is refused from then on. */
+    if (r == XR_ERROR_LIMIT_REACHED && made_instance && !sessions && !strncmp(info->applicationInfo.applicationName, "UEVR_", 5)) {
+        const XrResult gone = w_DestroyInstance(made_instance);
+        wlog("xrCreateInstance '%s': the game's own instance has no session, it makes room -> %d", info->applicationInfo.applicationName, gone);
+        if (XR_SUCCEEDED(gone))
+            r = forward(NATIVE(xrCreateInstance), P(&ours), P(instance), 0, 0, 0, 0, 0, 0);
+    }
     free(names);
-    wlog("xrCreateInstance '%s' d3d11 %d d3d12 %d vulkan %d win32time %d -> %d", info->applicationInfo.applicationName,
-         ext_d3d11, ext_d3d12, ext_vulkan, ext_win32_time, r);
+    wlog("xrCreateInstance '%s' d3d11 %d d3d12 %d vulkan %d opengl %d win32time %d -> %d", info->applicationInfo.applicationName,
+         ext_d3d11, ext_d3d12, ext_vulkan, ext_opengl, ext_win32_time, r);
     if (XR_SUCCEEDED(r)) {
+        made_instance = *instance;
         EnterCriticalSection(&lock);
         ref_tick = 0;
         time_calibrate();
         LeaveCriticalSection(&lock);
+    } else {
+        app_choice_back(&before);
     }
     return r;
 }
@@ -645,6 +720,18 @@ static XrResult XRAPI_CALL w_GetD3D12GraphicsRequirementsKHR(XrInstance instance
     native_requirements(instance, system);
     req->minFeatureLevel = D3D_FEATURE_LEVEL_11_0;
     return adapter_luid(&req->adapterLuid);
+}
+
+/* what gl.h reads the pictures back with is OpenGL 3.0 */
+static XrResult XRAPI_CALL w_GetOpenGLGraphicsRequirementsKHR(XrInstance instance, XrSystemId system,
+                                                              XrGraphicsRequirementsOpenGLKHR *req)
+{
+    if (!req)
+        return XR_ERROR_VALIDATION_FAILURE;
+    native_requirements(instance, system);
+    req->minApiVersionSupported = XR_MAKE_VERSION(3, 0, 0);
+    req->maxApiVersionSupported = XR_MAKE_VERSION(4, 6, 0);
+    return XR_SUCCESS;
 }
 
 /* -- Vulkan apps (XR_KHR_vulkan_enable, enable2) --------------------------------------
@@ -792,7 +879,37 @@ static void session_free(session *s)
     if (s->dxvk) s->dxvk->lpVtbl->Release(s->dxvk);
     if (s->d12) s->d12->lpVtbl->Release(s->d12);
     if (s->d12_queue) ID3D12CommandQueue_Release(s->d12_queue);
+    if (s->gl_ctx) ID3D11DeviceContext_Release(s->gl_ctx);
+    if (s->gl_device) ID3D11Device_Release(s->gl_device);
+    free(s->gl_frame);
     free(s);
+}
+
+/* The D3D11 device an OpenGL game's session runs on (gl.h): DXVK's, as the prefix has it. */
+static BOOL gl_session(session *s, const XrGraphicsBindingOpenGLWin32KHR *b)
+{
+    typedef HRESULT (WINAPI *create_t)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT, UINT,
+                                       ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
+    HMODULE d3d11 = LoadLibraryA("d3d11.dll");
+    create_t create = d3d11 ? (create_t)GetProcAddress(d3d11, "D3D11CreateDevice") : NULL;
+    gl_scope g;
+    HRESULT hr;
+    if (!b->hDC || !b->hGLRC || !gl_load_core() || !gl_enter(b->hDC, b->hGLRC, &g)) {
+        wlog("xrCreateSession OpenGL: the game's context can't be used (dc %p, context %p)", b->hDC, b->hGLRC);
+        return FALSE;
+    }
+    if (!gl_load_three()) {
+        gl_leave(&g);
+        return FALSE;
+    }
+    gl_leave(&g);
+    hr = create ? create(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &s->gl_device, NULL, &s->gl_ctx) : E_FAIL;
+    if (FAILED(hr)) {
+        wlog("xrCreateSession OpenGL: no D3D11 device to run on (%#lx)", (unsigned long)hr);
+        return FALSE;
+    }
+    s->gl_dc = b->hDC, s->gl_rc = b->hGLRC;
+    return (s->gl_frame = calloc(1, sizeof *s->gl_frame)) != NULL;
 }
 
 static XrResult XRAPI_CALL w_CreateSession(XrInstance instance, const XrSessionCreateInfo *info, XrSession *out)
@@ -809,14 +926,25 @@ static XrResult XRAPI_CALL w_CreateSession(XrInstance instance, const XrSessionC
         return XR_ERROR_VALIDATION_FAILURE;
     s = calloc(1, sizeof *s);
     for (const XrBaseInStructure *n = info->next; n; n = n->next) {
-        if (n->type == XR_TYPE_GRAPHICS_BINDING_D3D11_KHR) {
+        if (n->type == XR_TYPE_GRAPHICS_BINDING_D3D11_KHR || n->type == XR_TYPE_GRAPHICS_BINDING_OPENGL_WIN32_KHR) {
             const XrGraphicsBindingD3D11KHR *b = (const void *)n;
+            XrGraphicsBindingD3D11KHR own = {XR_TYPE_GRAPHICS_BINDING_D3D11_KHR};
+            if (n->type == XR_TYPE_GRAPHICS_BINDING_OPENGL_WIN32_KHR) {
+                if (!gl_session(s, (const void *)n)) {
+                    session_free(s);
+                    return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+                }
+                own.device = s->gl_device;
+                b = &own;
+            }
             if (FAILED(ID3D11Device_QueryInterface(b->device, &IID_IDXGIVkInteropDevice2, (void **)&s->dxvk))) {
                 wlog("xrCreateSession: the D3D11 device is not DXVK's");
-                free(s);
+                session_free(s);
                 return XR_ERROR_GRAPHICS_DEVICE_INVALID;
             }
             s->type = TYPE_D3D11;
+            if (!s->gl_device && !texture_limit_fn && (texture_limit_fn = native_proc("xrTextureLimitPS5XR")))
+                texfit_install(b->device);
             s->dxvk->lpVtbl->GetVulkanHandles(s->dxvk, &vk_instance, &vk_physical, &s->vk_device);
             s->dxvk->lpVtbl->GetSubmissionQueue2(s->dxvk, &s->vk_queue, &binding.queueIndex,
                                                  &binding.queueFamilyIndex);
@@ -850,7 +978,7 @@ static XrResult XRAPI_CALL w_CreateSession(XrInstance instance, const XrSessionC
     }
     if (s->type == TYPE_OTHER) {
         free(s);
-        wlog("xrCreateSession: no D3D11, D3D12 or Vulkan binding (headless sessions are not supported)");
+        wlog("xrCreateSession: no D3D11, D3D12, Vulkan or OpenGL binding (headless sessions are not supported)");
         return XR_ERROR_GRAPHICS_DEVICE_INVALID;
     }
     if (!load_vk(s)) {
@@ -876,7 +1004,7 @@ static XrResult XRAPI_CALL w_CreateSession(XrInstance instance, const XrSessionC
     loader.instance = H(instance);
     ucall(WXR_VK_LOADER, &loader);
     wlog("xrCreateSession %s: vk instance %p->%p physical %p->%p device %p->%p queue family %u index %u loader %u",
-         s->type == TYPE_D3D12 ? "D3D12" : s->type == TYPE_VULKAN ? "Vulkan" : "D3D11", vk_instance, binding.instance, vk_physical,
+         s->type == TYPE_D3D12 ? "D3D12" : s->type == TYPE_VULKAN ? "Vulkan" : s->gl_device ? "OpenGL on D3D11" : "D3D11", vk_instance, binding.instance, vk_physical,
          binding.physicalDevice, s->vk_device, binding.device, binding.queueFamilyIndex, binding.queueIndex,
          loader.ok);
     if (!loader.ok || !binding.instance || !binding.device) {
@@ -953,7 +1081,14 @@ static XrResult XRAPI_CALL w_EnumerateSwapchainFormats(XrSession h, uint32_t cap
         for (uint32_t i = 0; i < n; i++)
             for (size_t f = 0; f < ARRAYSIZE(formats); f++)
                 if (formats[f].vk == native[i]) {
-                    if (cap && o < cap) out[o] = formats[f].dxgi;
+                    int64_t give = formats[f].dxgi;
+                    if (s && s->gl_device) { /* the OpenGL format that is read back as this one */
+                        size_t g = 0;
+                        while (g < ARRAYSIZE(gl_formats) && gl_formats[g].dxgi != formats[f].dxgi) g++;
+                        if (g == ARRAYSIZE(gl_formats)) continue;
+                        give = gl_formats[g].gl;
+                    }
+                    if (cap && o < cap) out[o] = give;
                     else if (cap) r = XR_ERROR_SIZE_INSUFFICIENT;
                     o++;
                 }
@@ -967,11 +1102,22 @@ static XrResult XRAPI_CALL w_CreateSwapchain(XrSession h, const XrSwapchainCreat
 {
     session *s = session_of(h);
     swapchain *c;
-    XrSwapchainCreateInfo ours;
+    XrSwapchainCreateInfo ours, dx;
     XrResult r;
     size_t f;
+    int gl = -1;
     if (!s || !info || !out)
         return XR_ERROR_HANDLE_INVALID;
+    if (s->gl_device) { /* the D3D11 swapchain behind an OpenGL game's textures */
+        if ((gl = gl_format_of(info->format)) < 0)
+            return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
+        if (info->sampleCount > 1 || info->faceCount != 1)
+            return XR_ERROR_FEATURE_UNSUPPORTED;
+        dx = *info;
+        dx.format = gl_formats[gl].dxgi;
+        dx.usageFlags |= XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
+        info = &dx;
+    }
     ours = *info;
     if (s->type == TYPE_VULKAN) {
         /* the game's VkFormat and usage go to PS5XR as they are */
@@ -989,6 +1135,8 @@ static XrResult XRAPI_CALL w_CreateSwapchain(XrSession h, const XrSwapchainCreat
         ours.format = formats[f].vk;
         ours.usageFlags |= XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT;
     }
+    if (gl >= 0 && (c->gl = calloc(1, sizeof *c->gl)))
+        c->gl->format = gl;
     queue_lock(s, FALSE); /* PS5XR records the images' first layout on the queue */
     r = forward(NATIVE(xrCreateSwapchain), H(h), P(&ours), P(out), 0, 0, 0, 0, 0);
     queue_unlock(s);
@@ -996,6 +1144,7 @@ static XrResult XRAPI_CALL w_CreateSwapchain(XrSession h, const XrSwapchainCreat
          info->arraySize, (int)info->format, info->sampleCount, info->mipCount,
          (unsigned long long)info->usageFlags, r);
     if (XR_FAILED(r)) {
+        free(c->gl);
         free(c);
         return r;
     }
@@ -1101,6 +1250,18 @@ static XrResult wrap_images(swapchain *c)
                 return XR_ERROR_RUNTIME_FAILURE;
             }
         }
+        if (c->gl) {
+            gl_scope g;
+            if (!gl_enter(s->gl_dc, s->gl_rc, &g))
+                return XR_ERROR_RUNTIME_FAILURE;
+            const BOOL made = gl_make(c->gl, &c->info, n, s->gl_device);
+            gl_leave(&g);
+            wlog("swapchain %#llx: %u OpenGL textures %ux%u x%u, format %#x, copied into D3D11 ones (%s)",
+                 (unsigned long long)c->handle, n, c->info.width, c->info.height, c->info.arraySize,
+                 gl_formats[c->gl->format].gl, made ? "ready" : "NOT made");
+            if (!made)
+                return XR_ERROR_RUNTIME_FAILURE;
+        }
     } else {
         ID3D12DeviceExt1 *ext;
         D3D12_RESOURCE_DESC1 desc;
@@ -1164,6 +1325,8 @@ static XrResult XRAPI_CALL w_EnumerateSwapchainImages(XrSwapchain h, uint32_t ca
     for (uint32_t i = 0; i < c->count; i++) {
         if (c->s->type == TYPE_VULKAN)
             ((XrSwapchainImageVulkanKHR *)images)[i].image = c->vk[i];
+        else if (c->gl)
+            ((XrSwapchainImageOpenGLKHR *)images)[i].image = c->gl->tex[i];
         else if (c->s->type == TYPE_D3D11)
             ((XrSwapchainImageD3D11KHR *)images)[i].texture = c->d3d11[i].texture;
         else
@@ -1202,6 +1365,40 @@ static void d3d11_transition(swapchain *c, uint32_t index, BOOL to_runtime)
     surface->lpVtbl->Release(surface);
 }
 
+static XrResult release_image(swapchain *c, const XrSwapchainImageReleaseInfo *info);
+
+/* An OpenGL game's released image, finished: its pixels into the D3D11 image, which PS5XR then has. */
+static XrResult gl_finish(swapchain *c)
+{
+    static LONG failed;
+    XrSwapchainImageReleaseInfo info = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    gl_scope g;
+    BOOL ok = FALSE;
+    if (!c->gl || !c->gl->pending)
+        return XR_SUCCESS;
+    c->gl->pending = FALSE;
+    if (gl_enter(c->s->gl_dc, c->s->gl_rc, &g)) {
+        ok = gl_write(c->gl, &c->info, c->s->gl_ctx, c->d3d11[c->gl->index].texture);
+        gl_leave(&g);
+    }
+    if (!ok && InterlockedIncrement(&failed) <= 5)
+        wlog("OpenGL picture of swapchain %#llx could not be copied", (unsigned long long)c->handle);
+    return release_image(c, &info);
+}
+
+static void gl_finish_all(const session *s)
+{
+    for (;;) { /* by handle: the copy itself waits for the GPU and is not done under the lock */
+        swapchain *c;
+        EnterCriticalSection(&lock);
+        for (c = swapchains; c && !(c->s == s && c->gl && c->gl->pending); c = c->next);
+        LeaveCriticalSection(&lock);
+        if (!c)
+            return;
+        gl_finish(c);
+    }
+}
+
 static XrResult XRAPI_CALL w_AcquireSwapchainImage(XrSwapchain h, const XrSwapchainImageAcquireInfo *info,
                                                    uint32_t *index)
 {
@@ -1209,6 +1406,7 @@ static XrResult XRAPI_CALL w_AcquireSwapchainImage(XrSwapchain h, const XrSwapch
     XrResult r;
     if (!c)
         return XR_ERROR_HANDLE_INVALID;
+    gl_finish(c); /* released and acquired again before the frame ended */
     if (c->held >= c->count && c->count)
         return XR_ERROR_CALL_ORDER_INVALID;
     queue_lock(c->s, FALSE);
@@ -1234,19 +1432,33 @@ static XrResult XRAPI_CALL w_WaitSwapchainImage(XrSwapchain h, const XrSwapchain
 static XrResult XRAPI_CALL w_ReleaseSwapchainImage(XrSwapchain h, const XrSwapchainImageReleaseInfo *info)
 {
     swapchain *c = swapchain_of(h);
-    uint32_t index;
-    XrResult r;
+    gl_scope g;
     if (!c)
         return XR_ERROR_HANDLE_INVALID;
-    if (!c->held)
+    if (!c->held || (c->gl && c->gl->pending && c->held < 2))
         return XR_ERROR_CALL_ORDER_INVALID;
+    if (c->gl) {
+        gl_finish(c);
+        if (gl_enter(c->s->gl_dc, c->s->gl_rc, &g)) {
+            gl_read(c->gl, &c->info, c->order[c->first]);
+            gl_leave(&g);
+            return XR_SUCCESS; /* on to PS5XR as the frame ends: gl_finish */
+        }
+    }
+    return release_image(c, info);
+}
+
+static XrResult release_image(swapchain *c, const XrSwapchainImageReleaseInfo *info)
+{
+    uint32_t index;
+    XrResult r;
     index = c->order[c->first];
     if (c->s->type == TYPE_D3D11)
         d3d11_transition(c, index, TRUE);
     queue_lock(c->s, TRUE);
     if (c->s->type == TYPE_D3D12)
         submit(c->s, c->cmd_release[index]);
-    r = forward(NATIVE(xrReleaseSwapchainImage), H(h), P(info), 0, 0, 0, 0, 0, 0);
+    r = forward(NATIVE(xrReleaseSwapchainImage), H(c->handle), P(info), 0, 0, 0, 0, 0, 0);
     if (XR_SUCCEEDED(r)) {
         c->acquired[index] = FALSE;
         c->first = (c->first + 1) % c->count;
@@ -1269,6 +1481,13 @@ static XrResult XRAPI_CALL w_DestroySwapchain(XrSwapchain h)
                 break;
             }
         LeaveCriticalSection(&lock);
+        if (c->gl) {
+            gl_scope g;
+            const BOOL current = gl_enter(c->s->gl_dc, c->s->gl_rc, &g);
+            gl_free(c->gl, c->count, current);
+            if (current)
+                gl_leave(&g);
+        }
         for (uint32_t i = 0; i < c->count; i++) {
             if (c->d3d11[i].texture) ID3D11Texture2D_Release(c->d3d11[i].texture);
             if (c->d3d12[i].texture) ID3D12Resource_Release(c->d3d12[i].texture);
@@ -1299,6 +1518,10 @@ static XrResult XRAPI_CALL w_EndFrame(XrSession h, const XrFrameEndInfo *info)
     static LONG frames;
     session *s = session_of(h);
     XrResult r;
+    if (s && s->gl_device) {
+        gl_finish_all(s);
+        info = gl_layers(info, s->gl_frame);
+    }
     queue_lock(s, FALSE);
     r = forward(NATIVE(xrEndFrame), H(h), P(info), 0, 0, 0, 0, 0, 0);
     queue_unlock(s);
@@ -1326,8 +1549,10 @@ static const struct { const char *name; void *fn; } overrides[] = {
     {"xrEnumerateInstanceExtensionProperties", (void *)w_EnumerateInstanceExtensionProperties},
     {"xrEnumerateApiLayerProperties", (void *)w_EnumerateApiLayerProperties},
     {"xrCreateInstance", (void *)w_CreateInstance},
+    {"xrDestroyInstance", (void *)w_DestroyInstance},
     {"xrGetD3D11GraphicsRequirementsKHR", (void *)w_GetD3D11GraphicsRequirementsKHR},
     {"xrGetD3D12GraphicsRequirementsKHR", (void *)w_GetD3D12GraphicsRequirementsKHR},
+    {"xrGetOpenGLGraphicsRequirementsKHR", (void *)w_GetOpenGLGraphicsRequirementsKHR},
     {"xrGetVulkanGraphicsRequirementsKHR", (void *)w_GetVulkanGraphicsRequirementsKHR},
     {"xrGetVulkanGraphicsRequirements2KHR", (void *)w_GetVulkanGraphicsRequirements2KHR},
     {"xrGetVulkanInstanceExtensionsKHR", (void *)w_GetVulkanInstanceExtensionsKHR},
@@ -1424,6 +1649,13 @@ __declspec(dllexport) INT32 WINAPI gvrUpscale(void *ask)
     (void)ask; /* OptiScaler and the AI upscalers are 64-bit only */
     return -1;
 #endif
+}
+
+/* For UEVR's loader (pc/uevr_loader): 1 while the game has an OpenXR session, so VR of its own */
+__declspec(dllexport) INT32 WINAPI gvrOwnVr(void);
+__declspec(dllexport) INT32 WINAPI gvrOwnVr(void)
+{
+    return sessions != NULL;
 }
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)

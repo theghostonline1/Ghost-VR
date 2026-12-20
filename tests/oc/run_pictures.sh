@@ -47,7 +47,7 @@ one() { # arch mode: the client with its own log folder, then what the runtime s
     } > "$run/result.txt" 2>&1
 }
 export GVR_STUB_REATTACH=${GVR_STUB_REATTACH:-1} # PS5XR takes a second attach: no session restart for the inputs
-modes=${OC_PICTURES:-skybox formats eyes model copies state}
+modes=${OC_PICTURES:-skybox formats eyes model none copies state}
 archs=x86_64
 build x86_64 "$dll" "$dxvk" 'HKLM\Software\Khronos\OpenXR\1'
 if [ -f "$dll32" ] && [ -f "$(dirname "$dxvk")/x32/d3d11.dll" ]; then

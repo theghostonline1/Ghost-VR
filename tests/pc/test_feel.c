@@ -30,6 +30,7 @@ void psvr2_headset_haptic(float a) { D.head++, D.head_amp = a, D.calls++; }
 void psvr2_set_trigger(int side, uint32_t m, const uint8_t d[4]) { (void)d, D.sense_fx++, D.sense_mode[side] = m, D.calls++; }
 void psvr2_set_pad_triggers(const uint32_t m[2], const uint8_t d[8]) { D.pad_fx++, D.pad_mode[0] = m[0], D.pad_mode[1] = m[1], memcpy(D.pad, d, 8), D.calls++; }
 void ps5xr_log(const char *f, ...) { (void)f; }
+bool buttons_as_pad(void) { return false; } /* xr_buttons.c: test_picture.c plays with the pair as the gamepad */
 
 static void begin(void)
 {

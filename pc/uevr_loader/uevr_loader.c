@@ -340,6 +340,15 @@ static void watch(DWORD seconds)
 }
 
 /* ---- loading the backend ----------------------------------------------------- */
+/* A game added for UEVR can have VR of its own (EXD 579, 607, 660: an OpenXR session at 60 fps with its own hand controls
+ * until UEVR went in; then both stood still). Our OpenXR DLL (pc/wineopenxr) says whether a session is there. */
+static BOOL game_has_vr(void)
+{
+    HMODULE xr = GetModuleHandleW(L"wineopenxr.dll");
+    INT32(WINAPI *own)(void) = xr ? (INT32(WINAPI *)(void))(void *)GetProcAddress(xr, "gvrOwnVr") : NULL;
+    return own && own() > 0;
+}
+
 static DWORD WINAPI loader_thread(void *arg)
 {
     (void)arg;
@@ -370,6 +379,10 @@ static DWORD WINAPI loader_thread(void *arg)
     }
     seen_count = list_modules(seen_modules, MAX_MODULES);
     log_line("%lu modules loaded before UEVR", (unsigned long)seen_count);
+    if (game_has_vr()) {
+        log_line("the game already draws VR of its own: UEVR stays out");
+        return 0;
+    }
     HMODULE h = LoadLibraryW(path);
     log_line("LoadLibrary(%ls) -> %p (error %lu)", path, (void *)h, h ? 0ul : (unsigned long)GetLastError());
     if (h && watch_s)

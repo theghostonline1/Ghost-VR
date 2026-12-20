@@ -223,7 +223,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '1.4.1-1';
+const FIX = '1.4.2-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 // The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
 // a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
@@ -240,6 +240,8 @@ const ORIGINAL = '.ghostvr-orig';
 const UEVR_LOADER_ZIP = '/app0/data/kit/uevr-loader.zip';
 const REFW_ZIP = '/app0/data/kit/refw-settings.zip';
 // our own UEVR scripts, a folder per game (pc/uevr, uevrpacks.json `kit`)
+// The Quest runtime's shim (quest/jitmap/ghostvr_jitmap.dll), newer than the one in Venture's download
+const QUEST_FIX_ZIP = '/app0/data/kit/quest-fix.zip';
 const UEVR_SCRIPTS_ZIP = '/app0/data/kit/uevr-scripts.zip';
 const REFW_SETTINGS = 'reframework/autorun/ps5vr_settings.lua';
 const UEVR_DIR = /(^|\/)uevr$/;
@@ -397,13 +399,42 @@ export const UNIX_FIXES = ['ntdll', 'winebus', 'wineserver', 'wineps5'];
  * 1902 (task groups and tasks, which were stubs: Fallout 4 VR 587 ended at New Game on msvcr110's
  * _AsyncTaskCollection) export everything the kit's do; tests/pc/winetasks compares them with Microsoft's. */
 const CRT_FIXES = ['msvcr110', 'msvcr120', 'concrt140', 'msvcp110', 'msvcp120', 'msvcp140'].map(name => `${name}.dll`);
-export const PE_FIXES = [['x86_64-windows', 'winedmo.dll'], ...['x86_64-windows', 'i386-windows'].flatMap(arch => ['ntdll.dll', ...CRT_FIXES].map(name => [arch, name]))];
+// Wine's media sources with winedmo: one that asks for the stream that waits (pc/winedmo/srcsnk). The kit's own took
+// what came and kept it, and a sound track that ends before its picture had the rest of the film decoded into memory
+// (Arcade Paradise 653). The same three files in every kit.
+const MEDIA_SOURCES = ['mfmp4srcsnk', 'mfasfsrcsnk', 'mfsrcsnk'].map(name => ['x86_64-windows', `${name}.dll`]);
+export const PE_FIXES = [['x86_64-windows', 'winedmo.dll'], ...MEDIA_SOURCES, ...['x86_64-windows', 'i386-windows'].flatMap(arch => ['ntdll.dll', ...CRT_FIXES].map(name => [arch, name]))];
 const PE_DIR = 'win/wine/lib/wine';
 
-/** stage/pe/<arch>/<name>/<size>/<name> for the runtime whose own <arch>/<name> has that size, else null. */
+/** stage/pe/<arch>/<name>/<size>/<name> for the runtime whose own <arch>/<name> has that size, else null. Our own
+ * earlier builds get the same file as the kit's: same.txt beside the sizes has "<their size> <the kit's size>" lines. */
 export function peFixFor(stage, folder, arch, name) {
   const size = FileSystem.stat(`${folder}/${PE_DIR}/${arch}/${name}`)?.size;
-  return size && FileSystem.exists(`${stage}/pe/${arch}/${name}/${size}/${name}`) ? `${stage}/pe/${arch}/${name}/${size}` : null;
+  if (!size) return null;
+  const home = `${stage}/pe/${arch}/${name}`;
+  const same = textOf(`${home}/same.txt`).split('\n').map(line => line.trim().split(' ')).find(([from]) => from === String(size));
+  const from = `${home}/${same?.[1] || size}`;
+  return FileSystem.exists(`${from}/${name}`) ? from : null;
+}
+
+/** Patches a runtime's own kernelbase.dll, whichever kit's it is, so a program can read its own memory through a handle
+ * it opened on itself (engine/gv_ownmem.h): the server asks ptrace, which a PS5 program may not use on itself, and
+ * GizmoVR 537 stayed black because it couldn't ask for its own name. Answers the ones patched now; one that can't be
+ * is left as it was, with a note. */
+export async function ownMemory(folder) {
+  const done = [];
+  for (const arch of ['x86_64-windows', 'i386-windows']) {
+    const path = `${folder}/${PE_DIR}/${arch}/kernelbase.dll`;
+    if (!FileSystem.exists(path)) continue;
+    try {
+      const {patched, code, reason} = await tool('ownmem', {path});
+      if (patched) done.push([arch, 'kernelbase.dll']);
+      else if (code !== 1) note(`runtime: ${path}: ${reason}`);
+    } catch (error) {
+      note(`runtime: ${path}: ${error?.message || error}`);
+    }
+  }
+  return done;
 }
 
 /** A Wine Unix module the fix carries only for the builds it was made for (stage/<name>/<size>/<name>.prx,
@@ -607,7 +638,6 @@ export async function placeOpenVrRuntime(game, oc, oc32 = null) {
   return true;
 }
 
-/** Brings every runtime, tile and OpenVR game up to FIX; run as the app starts and before a tile is made. */
 // prospero-win's launcher index: when it is there the shell offers only the profiles it names, so a
 // tile's own profile went unseen and the shell opened its launcher instead of the game (report 58,
 // "library ... listed_by=2 entries=0", Google Earth VR on a console that had used prospero-win).
@@ -835,12 +865,26 @@ export function setRumbleStrength(pct) {
 /** The next step a press goes to (100, 75, 50, 25, off, 100 ...); a value set by hand goes back to 100. */
 export const nextRumble = pct => RUMBLE_STEPS[(RUMBLE_STEPS.indexOf(pct) + 1) % RUMBLE_STEPS.length];
 
+/** The launch line the Source VR mods ask for: Portal 2 VR (Gistix/portal2vr) and the Left 4 Dead 2 VR it comes from
+ * (sd805/l4d2vr) are a bin/d3d9.dll that ends the game at once when -insecure isn't on the line (dllmain.cpp:
+ * `if (!insecureEnabled) ExitProcess(0)`). Portal 2, report 622: "closed by itself 3.0 s in", args empty. The rest is
+ * from both README files: their drawing hooks need the game's queued and antialiased rendering off. */
+const SOURCE_VR = '-insecure -window -novid +mat_motion_blur_percent_of_screen_max 0 +mat_queue_mode 0 +mat_vsync 0 +mat_antialias 0 +mat_grain_scale_override 0 -width 1280 -height 720';
+export function sourceVrArgs(dir, args = '') {
+  if (/(^|\s)-insecure(\s|$)/i.test(args)) return '';   // the player's own launch line, or ours
+  const mod = ['bin/d3d9.dll', 'VR/SteamVRActionManifest/action_manifest.json'].every(file => FileSystem.exists(`${dir}/${file}`));
+  if (!mod) return '';
+  return FileSystem.exists(`${dir}/left4dead2`) ? `${SOURCE_VR} +crosshair 0` : SOURCE_VR;
+}
+
 /** Unity's own VR, for a game that doesn't start in it: boot.config has VR off or a first device other than
  * OpenVR, and it carries OpenVR's plugin. On a PC the game then turns VR on through something a PS5 hasn't got:
  * Paper Beast (332, also 80 and 282) logged `XR Enabled=False`, `OculusVRSystem::IsAvailable=True`, never loaded
  * openvr_api.dll and sat on its loading screen with the sound playing. -vrmode OpenVR is Unity's own switch. */
 export function unityVrArg(dir, exe, method, args = '') {
-  if (method !== 'openvr' || !exe || /(^|\s)-vrmode(\s|$)/i.test(args)) return '';
+  if (method !== 'openvr' || !exe) return '';
+  const source = sourceVrArgs(dir, args);
+  if (source || /(^|\s)-vrmode(\s|$)/i.test(args)) return source;
   const data = `${dir}/${exe.replace(/\.exe$/i, '')}_Data`;
   const boot = textOf(`${data}/boot.config`);
   if (!boot) return '';
@@ -945,7 +989,7 @@ export function windowsDir(title, name) {
 /** Steam's VR entry arguments (the catalog's `l`) on a tile made without them: before 0.9.10 a folder of
  * the player's own got none without a Steam sign-in (Paper Beast, report 80, needs -store steam). Only a
  * tile with an empty args line that starts the same program. Then Unity's VR switch for a game that
- * needs it (unityVrArg), added to whatever the line holds. */
+ * needs it, or a Source VR mod's launch line (unityVrArg), added to whatever the line holds. */
 export function refreshLaunchArgs(titles = gameTitles(), lookup = gameBySteam) {
   const done = [];
   const base = path => (path || '').split('/').pop().toLowerCase();
@@ -982,7 +1026,7 @@ export function refreshLaunchArgs(titles = gameTitles(), lookup = gameBySteam) {
     if (!extra) continue;
     const args = [field('args'), extra].filter(Boolean).join(' ');
     FileSystem.writeFile(path, text.replace(/^args[ \t]*=.*$/m, `args = ${args}`), {sync: true});
-    note(`Unity VR switch: ${title} (${args})`);
+    note(`${extra.startsWith('-insecure') ? "The Source VR mod's launch line" : 'Unity VR switch'}: ${title} (${args})`);
     done.push(`${title} (${args})`);
   }
   return done;
@@ -1221,6 +1265,21 @@ function followMeta() {
   });
 }
 
+/** The Venture a console already has, or just fetched, gets this app's shim, so a fix in it needs no 78 MB download. */
+export async function freshenVenture() {
+  const home = `${RUNTIMES}/${VENTURE}`;
+  if (!FileSystem.exists(`${home}/${VENTURE_EXE}`) || !FileSystem.exists(QUEST_FIX_ZIP) || textOf(`${home}/${FIX_MARK}`) === FIX) return false;
+  try {
+    await tool('copy', {from: await staged(QUEST_FIX_ZIP, 'quest-fix'), to: home});
+    FileSystem.writeFile(`${home}/${FIX_MARK}`, FIX, {sync: true});
+    note(`venture: fix ${FIX}`);
+    return true;
+  } catch (error) {
+    note(`venture: fix ${FIX}: ${error?.message || error}`);
+    return false;
+  }
+}
+
 async function moveVenture() {
   if (gameTitles().some(ventureOf)) await ensureRuntime(VENTURE, () => {}, VENTURE_EXE);
   switchVenture();
@@ -1304,8 +1363,53 @@ async function applyShellFix() {
   note(`shell ${level}: ${tiles.map(tile => tile.slice(tile.lastIndexOf('/') + 1)).join(', ')}`);
 }
 
-export async function applyRuntimeFix() {
-  if (!ON_CONSOLE) return;
+// Runs of the fix go one after another. A tile made while the start's run was still laying files began a second one
+// over the same folders, and each took the other's files away (605, 661: "openvr_api.dll -> vrclient_x64.dll: No such
+// file"). The second starts when the first is done, and sees what it left; callers that ask while one waits share it.
+let lastFix = Promise.resolve(), nextFix = null, fixRunning = false, fixRan = false;
+
+/** Brings every runtime, tile and OpenVR game up to FIX; run as the app starts and before a tile is made. */
+export function applyRuntimeFix() {
+  if (!ON_CONSOLE) return Promise.resolve();
+  if (!nextFix) {
+    const run = lastFix.then(async () => {
+      nextFix = null;
+      fixRunning = true;
+      try {
+        await bringUpToFix();
+      } finally {
+        fixRunning = false;
+        fixRan = true;
+      }
+    });
+    nextFix = run;
+    lastFix = run.catch(error => note(`fix ${FIX}: ${error?.message || error}`));
+  }
+  return nextFix;
+}
+
+const FIX_WAIT_MS = 3 * 60 * 1000;
+
+/** Before a tile starts: waits for the fix if this start of the app hasn't finished it. Starting a game closes the
+ * app, which cut the fix off: a player who updated and pressed Play at once kept the old runtime, and the new
+ * version's fix for their game with it (666). onWait tells them when it takes more than a moment; a fix that hangs
+ * doesn't keep them from playing. Resolves true when it had to wait. */
+export async function fixBeforeStart(onWait = () => {}, limit = FIX_WAIT_MS) {
+  if (!ON_CONSOLE || (fixRan && !fixRunning && !nextFix)) return false;
+  const run = fixRunning && !nextFix ? lastFix : applyRuntimeFix().catch(() => {});
+  let told = null, stop = null;
+  const late = new Promise(done => { stop = setTimeout(() => { note(`fix ${FIX}: still going after ${limit / 1000} s, the game starts without it`); done(); }, limit); });
+  told = setTimeout(onWait, 400);
+  try {
+    await Promise.race([run, late]);
+  } finally {
+    clearTimeout(told);
+    clearTimeout(stop);
+  }
+  return true;
+}
+
+async function bringUpToFix() {
   followMeta();
   try {
     openRuntimes();   // first: the tiles' own Wine only goes once their runtime's loads
@@ -1359,11 +1463,20 @@ export async function applyRuntimeFix() {
   }
   const {runtimes, games} = behind();
   if (!runtimes.length && !games.length) return;
-  const done = [];
+  const done = [], failed = [];
+  const nameOf = path => path.slice(path.lastIndexOf('/') + 1);
+  // One that fails (a game's drive gone, a full disk) leaves the others theirs, and is tried again at the next start.
+  const each = async (name, step) => {
+    try {
+      done.push(await step());
+    } catch (error) {
+      failed.push(`${name}: ${error?.message || error}`);
+    }
+  };
   try {
     if (runtimes.length && FileSystem.exists(FIX_ZIP)) {
       const stage = await staged(FIX_ZIP, 'runtime-fix');
-      for (const folder of runtimes) {
+      for (const folder of runtimes) await each(nameOf(folder), async () => {
         // read before anything is copied
         const modules = UNIX_FIXES.map(name => [name, unixFixFor(stage, folder, name)]).filter(([, from]) => from);
         const pe = PE_FIXES.map(([arch, name]) => [arch, name, peFixFor(stage, folder, arch, name)]).filter(([, , from]) => from);
@@ -1372,10 +1485,11 @@ export async function applyRuntimeFix() {
         if (FileSystem.exists(`${stage}/pcvr`) && FileSystem.exists(`${folder}/pcvr`)) await tool('copy', {from: `${stage}/pcvr`, to: `${folder}/pcvr`});
         for (const [, from] of modules) await tool('copy', {from, to: `${folder}/${NTDLL}`});
         for (const [arch, , from] of pe) await tool('copy', {from, to: `${folder}/${PE_DIR}/${arch}`});
+        const own = await ownMemory(folder);
         FileSystem.writeFile(`${folder}/win/${FIX_MARK}`, FIX, {sync: true});
-        done.push([folder.slice(folder.lastIndexOf('/') + 1), ...modules.map(([name]) => name),
-          ...pe.map(([arch, name]) => `${arch === 'i386-windows' ? '32-bit ' : ''}${name}`)].join(' '));
-      }
+        return [nameOf(folder), ...modules.map(([name]) => name),
+          ...[...pe, ...own].map(([arch, name]) => `${arch === 'i386-windows' ? '32-bit ' : ''}${name}`)].join(' ');
+      });
     }
     if (games.length) {
       const oc = games.some(game => game.dlls.length || game.left32) && FileSystem.exists(OC_ZIP) ? await staged(OC_ZIP, 'opencomposite') : null;
@@ -1383,7 +1497,7 @@ export async function applyRuntimeFix() {
       const refw = games.some(game => game.refw) && FileSystem.exists(REFW_ZIP) ? await staged(REFW_ZIP, 'refw-settings') : null;
       const loader = games.some(game => uevrLoaderDirs(game).length) && FileSystem.exists(UEVR_LOADER_ZIP) ? await staged(UEVR_LOADER_ZIP, 'uevr-loader') : null;
       const scripts = games.some(game => game.uevr.length) && FileSystem.exists(UEVR_SCRIPTS_ZIP) ? await staged(UEVR_SCRIPTS_ZIP, 'uevr-scripts') : null;
-      for (const game of games) {
+      for (const game of games) await each(game.title, async () => {
         const parts = [];
         if (game.left32 && oc32) game.dlls.push(...await openVr32Left(game.title));
         const x86 = new Set();
@@ -1414,13 +1528,14 @@ export async function applyRuntimeFix() {
           parts.push('UEVR loader');
         }
         FileSystem.writeFile(`${GAMES}/${game.title}/${FIX_MARK}`, FIX, {sync: true});
-        done.push(`${game.title} ${parts.join(' + ') || 'nothing to lay'}`);
-      }
+        return `${game.title} ${parts.join(' + ') || 'nothing to lay'}`;
+      });
     }
-    if (done.length) note(`fix ${FIX}: ${done.join(', ')}`);
   } catch (error) {
-    note(`fix ${FIX}: ${error.message} (done: ${done.join(', ') || 'none'})`);
+    failed.push(error?.message || String(error));   // a kit zip that didn't unpack
   }
+  if (done.length) note(`fix ${FIX}: ${done.join(', ')}`);
+  if (failed.length) note(`fix ${FIX}: not done: ${failed.join('; ')}`);
 }
 
 // The PC runtime (Wine, the prefix template, PS5XR; about 800 MB unpacked). On a player's console it
@@ -1429,7 +1544,9 @@ export async function applyRuntimeFix() {
 // renamed in, so a stopped download never looks like a runtime; a newer release's runtime replaces it.
 const fetching = {};
 function ensureRuntime(name, progress, probe = 'win') {
-  fetching[name] ||= fetchRuntime(name, progress, probe).finally(() => { delete fetching[name]; });
+  fetching[name] ||= fetchRuntime(name, progress, probe)
+    .then(async answer => { if (name === VENTURE) await freshenVenture(); return answer; })
+    .finally(() => { delete fetching[name]; });
   return fetching[name];
 }
 

@@ -12,6 +12,7 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -196,6 +197,28 @@ static bool pressed(XrActionSet set, XrAction button)
     return XR_SUCCEEDED(r) && st.isActive && st.currentState;
 }
 
+/* The tracker's frame resets 1.7 s after LOCAL was placed in the old one, a quarter turn and 12 cm away (DiRT Rally 2.0
+ * 649), while the headset says it isn't worn, as it did for that whole session: LOCAL goes with it. */
+static void relocalised(int unworn)
+{
+    ps5xr_session *s = (ps5xr_session *)ss;
+    const psvr2_pose was = g_null.head;
+    g_null.unworn = unworn;
+    g_null.head = (psvr2_pose){{-0.08f, 0.43f, 0}, {0, -0.712f, 0, 0.702f}};
+    sess_recenter(s, true);
+    CHECK(s->local.q[1] < -0.7f, "LOCAL is where the tracker's first frame has the head: %.3f", (double)s->local.q[1]);
+    uint64_t now = psvr2_now_us();
+    sess_recenter_checks(s, now);
+    sess_recenter_checks(s, now += 8300);
+    CHECK(s->local.q[1] < -0.7f, "a still head moves nothing");
+    g_null.head = (psvr2_pose){{0, 0.43f, -0.09f}, {0, 0, 0, 1}};
+    sess_recenter_checks(s, now += 8300);
+    CHECK(fabsf(s->local.q[1]) < 0.01f && s->local.q[3] > 0.99f && fabsf(s->local.p[2] + 0.09f) < 0.001f,
+          "%s: LOCAL follows the tracker's reset: yaw %.3f %.3f", unworn ? "\"not worn\"" : "worn", (double)s->local.q[1], (double)s->local.q[3]);
+    g_null.head = was, g_null.unworn = 0;
+    sess_recenter(s, false);
+}
+
 static void xr_close(void)
 {
     XR(xrDestroySession(ss));
@@ -244,6 +267,8 @@ int main(void)
     CHECK(r == XR_SUCCESS, "third attach after a destroyed set -> %d", r);
     r = sync_and_read(game2, game2_button);
     CHECK(r == XR_SUCCESS, "the third set's action answers %d", r);
+    relocalised(0);
+    relocalised(1);
     xr_close();
 
     /* The menu button (The Thrill of the Fight 2, 616): Options is the left hand's when that is the only one the game has */

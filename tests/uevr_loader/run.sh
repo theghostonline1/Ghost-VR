@@ -41,4 +41,14 @@ rm -f "$out/prefix/drive_c/users/"*/AppData/Roaming/UnrealVRMod/game/log.txt
 "$wine_dir/bin/wineserver" -w || true
 check 'watch off: backend still loaded' 'LoadLibrary\(.*UEVRBackend.dll\) -> [0-9A-F]*[1-9A-F][0-9A-F]* \(error 0\)'
 nocheck 'watch off: no watch line' 'watch [0-9]+ ms'
+
+# A game with VR of its own (EXD 660): UEVR stays out while the game has an OpenXR session, and goes in when it hasn't
+$cc -O1 -shared -o "$out/game/wineopenxr.dll" tests/uevr_loader/ownvr.c
+(cd "$out/game" && GVR_OWN_VR=1 "$wine_dir/bin/wine" game.exe 0 >/dev/null 2>&1) || true
+"$wine_dir/bin/wineserver" -w || true
+check 'a game with VR of its own: UEVR stays out' 'the game already draws VR of its own: UEVR stays out'
+nocheck 'a game with VR of its own: no backend' 'LoadLibrary'
+(cd "$out/game" && GVR_OWN_VR=0 "$wine_dir/bin/wine" game.exe 0 >/dev/null 2>&1) || true
+"$wine_dir/bin/wineserver" -w || true
+check 'OpenXR there, no session: UEVR goes in' 'LoadLibrary\(.*UEVRBackend.dll\) -> [0-9A-F]*[1-9A-F][0-9A-F]* \(error 0\)'
 [ $fail = 0 ] && echo "uevr_loader: watch names who replaced UEVR's window hook; off = no watch" || exit 1

@@ -42,6 +42,7 @@ int vr2_head_pose(u64 t, float p[3], float q[4]) {
 int vr2_device_pose(int w, u64 t, float p[3], float q[4], float v[3], float a[3]) { (void)w, (void)t, (void)p, (void)q, (void)v, (void)a; return 0; }
 int sense_read(int side, u64 t, struct sense_state *s) { (void)side, (void)t; memset(s, 0, sizeof *s); return 0; }
 int menu_open(void) { return 0; }
+int sense_is_pad(void) { return 0; } /* aim.c: test_buttons.c */
 static u32 g_made_delay; /* vr2.c's, made_out.h: test_made.c */
 u32 vr2_made_delay(void) { return g_made_delay; }
 #include "vr.c"

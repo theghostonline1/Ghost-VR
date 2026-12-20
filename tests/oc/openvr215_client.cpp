@@ -110,6 +110,19 @@ int main()
 	}
 
 	vr::EVRInitError err = vr::VRInitError_None;
+
+	// A game that draws its VR through OpenXR and asks OpenVR only for what SteamVR knows (Boxing Underdog, /gvr 670):
+	// no SteamVR runs, so it gets an error and goes on. OpenComposite aborted, with a box nobody could press.
+	{
+		vr::IVRSystem* none = vr::VR_Init(&err, vr::VRApplication_Background);
+		snprintf(buf, sizeof(buf), "error %d", (int)err);
+		check(!none && err == vr::VRInitError_Init_NoServerForBackgroundApp, "VR_Init as a background app: no SteamVR, the game goes on", buf);
+		none = vr::VR_Init(&err, vr::VRApplication_Overlay);
+		check(!none && err != vr::VRInitError_None, "VR_Init as an overlay: an error, no abort");
+		none = vr::VR_Init(&err, vr::VRApplication_Bootstrapper);
+		check(!none && err != vr::VRInitError_None, "VR_Init as a bootstrapper: an error, no abort");
+	}
+
 	vr::IVRSystem* sys = vr::VR_Init(&err, vr::VRApplication_Scene);
 	printf("SDK header: %s, %s\n", vr::IVRSystem_Version, vr::IVRCompositor_Version);
 	snprintf(buf, sizeof(buf), "%s -> error %d", vr::IVRSystem_Version, (int)err);
@@ -117,6 +130,14 @@ int main()
 	if (!sys) {
 		printf("CLIENT FAIL (%d)\n", g_fail);
 		return 1;
+	}
+
+	// Asked again by another part of the game
+	{
+		vr::EVRInitError again = vr::VRInitError_Unknown;
+		check(vr::VR_Init(&again, vr::VRApplication_Scene) == sys && again == vr::VRInitError_None, "VR_Init a second time: the same session");
+		again = vr::VRInitError_Unknown;
+		check(vr::VR_Init(&again, vr::VRApplication_Background) == sys && again == vr::VRInitError_None, "VR_Init as a background app while VR runs: the same session");
 	}
 
 	// What a game shows when VR_Init fails (upstream OpenComposite aborted here)
@@ -142,6 +163,30 @@ int main()
 	vr::HmdMatrix34_t seated{};
 	((MsvcMat34)vslot(sys, slot_of(&vr::IVRSystem::GetSeatedZeroPoseToStandingAbsoluteTrackingPose)))(sys, &seated);
 	check(finite_mat(&seated.m[0][0], 12), "GetSeatedZeroPoseToStandingAbsoluteTrackingPose (MSVC call)");
+
+	// HiddenAreaMesh_t is 8 bytes in a 32-bit game: MSVC still passes a result pointer and has the method pop it. Unity 5.4
+	// asks both eyes in OpenVR::Initialize, and a method that pops less gives it back the wrong registers (Fruit Ninja VR,
+	// /gvr 573 605 657: write to 0x89). `left` is what the method forgot on the stack.
+	for (int eye = 0; eye < 2; eye++) {
+		vr::HiddenAreaMesh_t mesh;
+		memset(&mesh, 0xcc, sizeof(mesh));
+		int left = 0;
+		void* fn = vslot(sys, slot_of(&vr::IVRSystem::GetHiddenAreaMesh));
+#ifdef __i386__
+		void* ret = nullptr;
+		void *in = sys, *out = &mesh;
+		asm volatile("movl %%esp, %%esi\n\tpushl $0\n\tpushl %[eye]\n\tpushl %%edx\n\tcall *%[fn]\n\t"
+		             "movl %%esi, %%edi\n\tsubl %%esp, %%edi\n\tmovl %%esi, %%esp"
+		             : "=a"(ret), "=D"(left), "+c"(in), "+d"(out) : [eye] "b"(eye), [fn] "0"(fn) : "esi", "memory", "cc");
+#else
+		typedef vr::HiddenAreaMesh_t*(*MsvcMesh)(void*, vr::HiddenAreaMesh_t*, vr::EVREye, int);
+		void* ret = ((MsvcMesh)fn)(sys, &mesh, (vr::EVREye)eye, 0);
+#endif
+		snprintf(buf, sizeof(buf), "slot %d, %u triangles at %p, %d bytes left on the stack", slot_of(&vr::IVRSystem::GetHiddenAreaMesh),
+		    mesh.unTriangleCount, (const void*)mesh.pVertexData, left);
+		check(left == 0 && ret == &mesh && mesh.unTriangleCount < 100000 && (mesh.unTriangleCount == 0) == (mesh.pVertexData == nullptr),
+		    eye ? "GetHiddenAreaMesh right eye (MSVC call)" : "GetHiddenAreaMesh left eye (MSVC call)", buf);
+	}
 
 	// The interface is still whole after the struct returns (the bug these thunks fixed overwrote the vtable pointer)
 	char model[128] = {};

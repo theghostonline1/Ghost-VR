@@ -12,7 +12,7 @@
 //   expects. A community mod comes from its maker's GitHub releases, placed as its recipe says (mods.js).
 import {Archives, Downloads, FileSystem, Http} from '@ps5-react/core';
 import {DATA_DIR, note} from './state.js';
-import {SHIPPING, chooseSteamDir, detectGame, extendedGame, questObbs, scanFolder, scanSummary, vrBuild} from './detect.js';
+import {SHIPPING, chooseSteamDir, detectGame, extendedGame, gamesInside, namedLike, questObbs, scanFolder, scanSummary, vrBuild} from './detect.js';
 import {REAL_VR_DLL, matchRealVr, realVrRules, realVrSection} from './realvr.js';
 import {gameData} from './entry.js';
 import {UEVR_BASE, UEVR_BUILD, UEVR_PROFILE, UEVR_WHOSE, isOwnDownload, isUevrProfile, profileUrl, setupOf, uevrPack, uevrPicked, uploadedAt,
@@ -1182,7 +1182,18 @@ export async function runInstall(job, game, report) {
   const earlier = readGameFile(root);
   const ours = new Set((earlier?.files || []).filter(file => !file.original).map(file => `${root}/${file.path}`));
   const own = path => list(path).filter(entry => !ours.has(`${path}/${entry.name}`));
+  const several = game.t === 'quest' ? [] : gamesInside(root, own, game.k, path => readGameFile(path)?.key || null);
+  if (several.length) {
+    const its = namedLike(several, game.n);
+    note(`install ${game.k}: ${root} holds ${several.length} games: ${several.slice(0, 12).join(', ')}`);
+    throw new Error(`${root} holds ${several.length} games. ${its ? `Pick ${its} in it` : `Pick ${game.n}’s own folder`}`);
+  }
   let found = await detectGame(root, own, game.t, pause, realVrOnConsole(), game.n);
+  const {unfinished} = found.scan;
+  if (unfinished.length) {
+    note(`install ${game.k}: unfinished files in ${root}: ${unfinished.slice(0, 12).join(', ')}`);
+    throw new Error(`This copy isn’t finished: ${unfinished.length === 1 ? `${unfinished[0]} is` : `${unfinished.length} files are`} still downloading or copying (${unfinished[0].slice(unfinished[0].lastIndexOf('.'))}). Copy the game again`);
+  }
   // No openvr_api.dll in the folder, but the game's program links OpenVR by name (its import table): Fallout 4
   // VR's copy in report 207 had Fallout4VR.exe and no DLL ("No VR files"). OpenComposite's goes beside it.
   if (!found.method) {
@@ -1301,7 +1312,7 @@ export async function runInstall(job, game, report) {
     // the bootstrap's own arguments come first, as it passes them (unrealBoot)
     boot: boot ? `${boot.from} -> ${boot.exe}${boot.args ? ` ${boot.args}` : ''}` : undefined,
     args: hmdArgFor(found.method, [exe === boot?.exe ? boot.args : null, recipe?.args, launch?.args, unrealVr(found.method, exe, launch?.args || '') && '-vr',
-      unityVrArg(root, exe, found.method, [recipe?.args, launch?.args].filter(Boolean).join(' '))].filter(Boolean).join(' ')),
+      unityVrArg(root, exe, found.method, [recipe?.args, launch?.args, customArgs].filter(Boolean).join(' '))].filter(Boolean).join(' ')),
     overrides: start.modOverrides || recipe?.overrides || start.uevrOverrides || undefined,
     // what the game's Nexus mods need of its tile (nexusmods.js, tiles.js setAddons): they stay in through a reinstall
     addon_overrides: earlier?.addon_overrides, addon_settings: earlier?.addon_settings,

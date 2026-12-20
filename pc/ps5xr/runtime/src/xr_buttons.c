@@ -5,12 +5,17 @@
  *  - Swapped hands change places whole: poses, sticks, buttons, and the rumble on its way back (xr_input.c). A
  *    DualSense standing in for the hands keeps its places, only its buttons change over.
  *  - The host's DualSense (prospero-win's title) gets the same map; its edges are counted again from what the game saw.
+ *  - A game that only knows a gamepad (core/sense_pad.h; the setting Sense as gamepad) gets the Sense pair as one: added
+ *    to the DualSense on its way to the game, and in its place when it is off.
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "xr_buttons.h"
 
+#include <pthread.h>
 #include <string.h>
 
 #include "buttons.h"
+#include "sense_pad.h"
+#include "xr_internal.h"
 #include "xr_set.h"
 
 static struct {
@@ -19,6 +24,21 @@ static struct {
     bool pad_on;
 } B;
 
+#define AS_PAD_FRESH_US 500000u  /* read longer ago than this: the pair is gone */
+#define AS_PAD_UNREAD_US 8000000u /* a game that asked for no motion controller by now knows none */
+
+/* The Sense pair on its way into the game's gamepad: read on the game's thread, given on the host's. */
+static pthread_mutex_t as_pad_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    bool flat;          /* a game known to take only a gamepad */
+    bool read;          /* the game reads the hands itself */
+    bool on, said;
+    uint64_t start_us, us, host_us; /* this output's start; the hands last read; the host's gamepad last came by */
+    btn_pad p;
+    spad s;
+    uint32_t given;     /* the buttons of the pair the game saw held */
+} G;
+
 static const struct { uint32_t btn; uint8_t side, id; } k_map[] = {
     {PSVR2_BTN_TRIGGER, 0, BTN_L2}, {PSVR2_BTN_TRIGGER, 1, BTN_R2}, {PSVR2_BTN_GRIP, 0, BTN_L1}, {PSVR2_BTN_GRIP, 1, BTN_R1},
     {PSVR2_BTN_X, 0, BTN_SQUARE},   {PSVR2_BTN_Y, 0, BTN_TRIANGLE}, {PSVR2_BTN_A, 1, BTN_CROSS}, {PSVR2_BTN_B, 1, BTN_CIRCLE},
@@ -26,7 +46,94 @@ static const struct { uint32_t btn; uint8_t side, id; } k_map[] = {
 };
 enum { MAP_N = sizeof k_map / sizeof k_map[0] };
 
-void buttons_start(void) { memset(&B, 0, sizeof B); }
+void buttons_start(const char *game)
+{
+    memset(&B, 0, sizeof B);
+    pthread_mutex_lock(&as_pad_lock);
+    memset(&G, 0, sizeof G);
+    G.flat = spad_flat_game(game);
+    G.start_us = psvr2_now_us();
+    pthread_mutex_unlock(&as_pad_lock);
+}
+
+void buttons_read(void) { __atomic_store_n(&G.read, true, __ATOMIC_RELAXED); }
+
+bool buttons_as_pad(void)
+{
+    pthread_mutex_lock(&as_pad_lock);
+    const uint64_t now = psvr2_now_us();
+    const bool on = G.on && now - G.us < AS_PAD_FRESH_US && now - G.host_us < AS_PAD_FRESH_US;
+    pthread_mutex_unlock(&as_pad_lock);
+    return on;
+}
+
+/* both hands as the game would have them, kept for the gamepad; p NULL: the menu has them */
+static void keep_pad(const psvr2_controller c[2], const btn_pad *p)
+{
+    const uint64_t now = psvr2_now_us();
+    const int way = (int)set_value(VRSET_GAMEPAD);
+    bool sense = false;
+    for (int side = 0; side < 2; side++) /* a DualSense standing in for the hands is the gamepad already */
+        sense |= c[side].connected && c[side].source != 2 && c[side].source != 0;
+    pthread_mutex_lock(&as_pad_lock);
+    const bool unread = !__atomic_load_n(&G.read, __ATOMIC_RELAXED) && now - G.start_us > AS_PAD_UNREAD_US;
+    G.on = sense && (way == 1 || (way == 0 && (G.flat || unread)));
+    G.us = now;
+    if (p)
+        G.p = *p;
+    else
+        memset(&G.p, 0, sizeof G.p), spad_rest(&G.s);
+    if (G.on && !G.said)
+        G.said = true, XRLOG("buttons: the Sense controllers are the game's gamepad (%s)", way == 1 ? "the player's setting" : G.flat ? "REFramework has no motion controls for it" : "it reads no motion controllers");
+    pthread_mutex_unlock(&as_pad_lock);
+}
+
+static uint8_t pad_axis(float v, int way)
+{
+    const int i = (int)(v * 127.0f * (float)way + 128.5f);
+    return (uint8_t)(i < 0 ? 0 : i > 255 ? 255 : i);
+}
+
+/* a stick of the pad, or the Sense pair's where that one is pushed further */
+static void add_stick(uint8_t *x, uint8_t *y, const float s[2])
+{
+    const float px = ((float)*x - 128.0f) / 127.0f, py = (128.0f - (float)*y) / 127.0f;
+    if (s[0] * s[0] + s[1] * s[1] > px * px + py * py)
+        *x = pad_axis(s[0], 1), *y = pad_axis(s[1], -1);
+}
+
+bool buttons_add_sense(ps5xr_pad *p, bool menu)
+{
+    const uint64_t now = psvr2_now_us();
+    uint32_t held = 0;
+    pthread_mutex_lock(&as_pad_lock);
+    const bool on = G.on && now - G.us < AS_PAD_FRESH_US;
+    G.host_us = now;
+    if (on && !menu) {
+        btn_pad b = G.p;
+        held = spad_step(&G.s, b.held, b.stick, now);
+        add_stick(&p->lx, &p->ly, b.stick[0]);
+        add_stick(&p->rx, &p->ry, b.stick[1]);
+        for (int side = 0; side < 2; side++) {
+            uint8_t *const to = side ? &p->r2 : &p->l2;
+            const float pull = b.pull[2 + side];
+            const uint8_t v = (uint8_t)(pull <= 0 ? 0 : pull >= 1 ? 255 : pull * 255.0f + 0.5f);
+            if (v > *to)
+                *to = v;
+            held = v > 25 ? held | btn_defs[BTN_L2 + side].bit : held & ~btn_defs[BTN_L2 + side].bit;
+        }
+    } else {
+        spad_rest(&G.s);
+    }
+    const uint32_t came = held & ~G.given, gone = G.given & ~held;
+    G.given = held;
+    pthread_mutex_unlock(&as_pad_lock);
+    p->connected = on;
+    p->pressed |= came & ~p->held;
+    p->released = (p->released & ~held) | (gone & ~p->held);
+    p->held |= held;
+    return on || gone;
+}
 
 int buttons_side(int side) { return btn_side(set_values(), side); }
 bool buttons_crouched(void) { return set_value(VRSET_CROUCH) != 0 && (B.sense.crouched || B.pad.crouched); }
@@ -48,13 +155,6 @@ void buttons_controllers(psvr2_controller c[2], bool menu)
     const btn_map *const m = set_buttons();
     const float *const v = set_values();
     btn_pad p = {0}, touch = {0};
-    if (menu || !btn_wanted(m, v)) {
-        if (menu)
-            btn_rest(&B.sense);
-        else
-            btn_step(&B.sense, m, v, BTN_SENSE, &p);
-        return;
-    }
     for (unsigned i = 0; i < MAP_N; i++) {
         const psvr2_controller *const h = &c[k_map[i].side];
         if (h->connected && h->buttons & k_map[i].btn)
@@ -69,7 +169,17 @@ void buttons_controllers(psvr2_controller c[2], bool menu)
             p.pull[side] = c[side].grip, p.pull[2 + side] = c[side].trigger;
             p.stick[side][0] = c[side].stick[0], p.stick[side][1] = c[side].stick[1];
         }
+    if (menu || !btn_wanted(m, v)) {
+        btn_pad none = {0};
+        if (menu)
+            btn_rest(&B.sense);
+        else
+            btn_step(&B.sense, m, v, BTN_SENSE, &none);
+        keep_pad(c, menu ? NULL : &p);
+        return;
+    }
     btn_step(&B.sense, m, v, BTN_SENSE, &p);
+    keep_pad(c, &p);
     uint32_t touched = 0;
     for (unsigned i = 0; i < MAP_N; i++) /* a finger resting on a button rests on what it does */
         if (touch.held & btn_defs[k_map[i].id].bit) {

@@ -54,11 +54,48 @@ const lower = name => name.toLowerCase();
 const join = (dir, name) => (dir ? `${dir}/${name}` : name);
 const parent = path => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
 
+// What a download or copy that isn't finished calls its files until it is: Ziggy's Cosmic Adventures 575 and 654 had all
+// 35 of its .pak files as .pak.sndr, and started to a black screen. Some name a finished file they sit beside.
+const UNFINISHED = /\.(sndr|crdownload|opdownload|filepart|partial|part|!qb|!ut|bc!|aria2)$/i;
+/** Those of a folder's files that aren't there under their real name yet. `.aria2` sits beside a file it's still writing. */
+export function unfinishedIn(names) {
+  const there = new Set(names.map(lower));
+  return names.filter(name => {
+    const real = name.replace(UNFINISHED, '');
+    return real !== name && /\.\w{1,8}$/.test(real) && (/\.aria2$/i.test(name) || !there.has(lower(real)));
+  });
+}
+
+/** The games a folder holds when it's a folder of games and not one itself, or []: IRON REBELLION 621 was added from
+ * /data/pcvr with 25 other games in it, and its tile started one of those. `keyOf(path)` is the game Ghost VR knows a
+ * folder as (its ghostvr.json), if it does. A folder with a program of its own is a game. */
+export function gamesInside(root, list, key = null, keyOf = () => null) {
+  const entries = list(root);
+  const program = entry => !entry.isDirectory && /\.exe$/i.test(entry.name) && !HELPER_EXE.test(entry.name);
+  if (entries.some(entry => program(entry) || (entry.isDirectory && (entry.name === 'Engine' || /_Data$/i.test(entry.name))))) return [];
+  const known = [], looks = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory || SKIP_DIR.test(entry.name) || NOT_GAME_DIR.test(entry.name)) continue;
+    const is = keyOf(join(root, entry.name));
+    if (is && is !== key) known.push(entry.name);
+    const inside = list(join(root, entry.name));
+    if (is || (inside.some(program) && inside.some(item => (item.isDirectory ? item.name === 'Engine' || /_Data$/i.test(item.name) : lower(item.name) === 'unityplayer.dll'))))
+      looks.push(entry.name);
+  }
+  return known.length && looks.length > 1 ? looks : looks.length > 2 ? looks : [];
+}
+/** Of those, the one named for a game, or null. */
+export function namedLike(folders, name) {
+  const plain = text => lower(text).replace(/[^a-z0-9]/g, ''), want = plain(name || '');
+  const like = want.length < 4 ? [] : folders.filter(folder => plain(folder).includes(want));
+  return like.length === 1 ? like[0] : null;
+}
+
 /** Walks the folder breadth first; `pause` lets a long walk give the interface a turn. `realvr` is
  * the rules of a R.E.A.L. VR build on the console (realVrRules), when there is one. */
 export async function scanFolder(root, list, pause = null, realvr = null) {
   const scan = {openvr: [], openxr: [], steam: [], rechunk: null, shipping: [], engine: false, paks: null, realvr: null, steamvrActions: false, unityOpenVr: false,
-    realvrGame: null, exes: [], eac: false, apks: [], obbs: [], viveport: null, walked: 0, cut: false, deep: false};
+    realvrGame: null, exes: [], eac: false, apks: [], obbs: [], viveport: null, unfinished: [], walked: 0, cut: false, deep: false};
   const queue = [{dir: '', depth: 0}];
   let walked = 0;
   while (queue.length && walked < MAX_DIRS) {
@@ -71,6 +108,7 @@ export async function scanFolder(root, list, pause = null, realvr = null) {
       .map(entry => lower(entry.name.slice(0, -5))));
     const configs = new Set(entries.filter(entry => !entry.isDirectory && /\.exe\.config$/i.test(entry.name))
       .map(entry => lower(entry.name)));
+    for (const name of unfinishedIn(entries.filter(entry => !entry.isDirectory).map(entry => entry.name))) scan.unfinished.push(join(dir, name));
     if (realvr && !scan.realvrGame) {
       const game = matchRealVr(realvr, entries.filter(entry => !entry.isDirectory).map(entry => entry.name));
       if (game) scan.realvrGame = {key: game.key, dir, exe: join(dir, game.exe)};

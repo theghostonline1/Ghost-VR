@@ -3,10 +3,10 @@
 // A Quest game's own data folders (app/ghost-vr/src/data/queststorage.js): what the player put beside the APK is found
 // at the headset's paths Venture looks in. The lookups run through prospero-win's own link table code (kit012's
 // pw_wine_cwd.c, quest_link_lookup.c) when its sources are on this Mac. Port0r's Virtua Cop, report 647: Download/vcop.zip.
-import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, truncateSync, writeFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
+import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -17,15 +17,15 @@ const data = join(temp, 'data'), prefixes = join(temp, 'prefixes');
 globalThis.__gv = {data, notes: [], blind: new Set(), fs: {
   readDir: path => {
     if (globalThis.__gv.blind.has(path)) throw new Error('EACCES');
-    return readdirSync(path).map(name => ({name, isDirectory: statSync(join(path, name)).isDirectory()}));
+    return readdirSync(path).map(name => { const at = statSync(join(path, name)); return {name, isDirectory: at.isDirectory(), size: at.size}; });
   },
   exists: existsSync, chmod: chmodSync, mkdir: (path, options) => mkdirSync(path, options), readFile: path => readFileSync(path, 'utf8'),
-  remove: path => rmSync(path, {recursive: true, force: true}), writeFile: (path, body) => writeFileSync(path, body),
+  remove: path => rmSync(path, {recursive: true, force: true}), rename: renameSync, writeFile: (path, body) => writeFileSync(path, body),
 }};
 writeFileSync(join(temp, 'queststorage.mjs'), readFileSync(join(here, '../../app/ghost-vr/src/data/queststorage.js'), 'utf8')
   .replace("import {FileSystem} from '@ps5-react/core';", 'const FileSystem = globalThis.__gv.fs;')
   .replace("import {DATA_DIR, note} from './state.js';", 'const DATA_DIR = globalThis.__gv.data, note = text => globalThis.__gv.notes.push(text);'));
-const {refreshQuestStorage, questTile, questFolders, LINK_TABLE, MAX_LINKS} = await import(pathToFileURL(join(temp, 'queststorage.mjs')).href);
+const {refreshQuestStorage, questTile, questFolders, LINK_TABLE, MAX_LINKS, FILE_LINKS, SMALL_FILE} = await import(pathToFileURL(join(temp, 'queststorage.mjs')).href);
 
 const refs = process.env.KIT012_SRC || join(here, '../../../pcvr/refs/kit012-src');
 const lookup = join(temp, 'lookup');
@@ -36,13 +36,13 @@ if (real) {
 } else console.log('     (no kit012 sources: the links are followed by this test\'s own reader)');
 // One process a call, as one start of the game: its tables are read afresh.
 const find = path => {
-  if (real) return spawnSync(lookup, [path]).stdout.toString().trim();
+  if (real) { const at = spawnSync(lookup, [path]).stdout.toString().trim(); return at === '-' ? at : resolve(at); }
   const parts = path.split('/').slice(1);
   let at = '';
   for (const part of parts) {
     const row = existsSync(`${at}/${part}`) || !existsSync(`${at}/${LINK_TABLE}`) ? null
       : readFileSync(`${at}/${LINK_TABLE}`, 'utf8').split('\n').map(line => line.split('\t')).find(([name]) => name === part);
-    at = row ? row[1] : `${at}/${part}`;
+    at = row ? resolve(at || '/', row[1]) : `${at}/${part}`;
   }
   return existsSync(at) ? at : '-';
 };
@@ -127,6 +127,59 @@ const big = readFileSync(`${storage('FAKE79011', 'local', 'com.many')}/external/
 expect('a table stays under the 4096 bytes Wine reads, with whole lines', big.length < 4096 && big.endsWith('\n') && big.split('\n').length - 1 <= MAX_LINKS);
 put(`${data}/games/FAKE79012/entry.ini`, '[game]\nmethod = openvr\nargs = --game "Z:\\x"\n');
 expect('a PC tile is left alone', questTile('FAKE79012') === null && refreshQuestStorage(['FAKE79012'], prefixes).length === 0);
+
+// The game's big data files (671 The Thrill of the Fight 2, 634 Batman: Arkham Shadow): Venture copied each one before
+// the game could start, behind a black screen, and from the beginning again after every close.
+rmSync(`${data}/meta/account`, {force: true});
+{
+  const fight = `${data}/The Thrill of the Fight 2 -JF/com.fight`, view = `${fight}/.obb/local`;
+  tile('FAKE79013', fight, 'com.fight');
+  const bytes = (path, size) => { mkdirSync(dirname(path), {recursive: true}); writeFileSync(path, ''); truncateSync(path, size); };
+  const plan = files => writeFileSync(`${fight}/plan.json`, JSON.stringify({package: 'com.fight', files: [{kind: 'apk', name: 'game.apk'}, ...files]}));
+  const obb = 'main.8722962.com.fight.obb';
+  bytes(`${fight}/game.apk`, SMALL_FILE * 2); bytes(`${fight}/${obb}`, SMALL_FILE * 3); bytes(`${fight}/tiny.bundle`, 100); bytes(`${fight}/Audio en.bundle`, SMALL_FILE);
+  plan([{kind: 'obb', name: obb}, {kind: 'asset', name: 'tiny.bundle'}, {kind: 'asset', name: 'Audio en.bundle'}, {kind: 'asset', name: 'gone.bundle'}]);
+  expect('before: no file where Venture looks, so it copies', find(`${view}/${obb}`) === '-');
+  expect('its big files are noted', refreshQuestStorage(['FAKE79013'], prefixes).join() === 'FAKE79013 2 game files');
+  expect('671: the expansion file is the player\'s own', find(`${view}/${obb}`) === `${fight}/${obb}`);
+  expect('an asset with a space in its name too', find(`${view}/Audio en.bundle`) === `${fight}/Audio en.bundle`);
+  expect('small files, missing ones and the APK are left to Venture', ['tiny.bundle', 'gone.bundle', 'game.apk'].every(name => find(`${view}/${name}`) === '-'));
+  expect('the game can write there', (statSync(view).mode & 0o777) === 0o777 && (statSync(`${fight}/.obb`).mode & 0o777) === 0o777);
+  // what a closed start left: half a copy, removed once the links have been there for a start
+  bytes(`${fight}/.obb/.obb-d9623c9b7253`, SMALL_FILE); put(`${fight}/.obb/local.lock`, ''); put(`${fight}/.obb/.obb-mine`, 'x');
+  refreshQuestStorage(['FAKE79013'], prefixes);
+  expect('half a copy goes, nothing else does', !existsSync(`${fight}/.obb/.obb-d9623c9b7253`) && existsSync(`${fight}/.obb/local.lock`) && existsSync(`${fight}/.obb/.obb-mine`));
+  // a copy that was finished stays; a game update has another name and another size
+  rmSync(`${view}/${LINK_TABLE}`); bytes(`${view}/${obb}`, SMALL_FILE * 3); put(`${fight}/.obb/local.copies.json`, JSON.stringify({[obb]: {source: [1, 2, 3, 4, 5], copy: [1, 2, 3, 4, 5]}}));
+  refreshQuestStorage(['FAKE79013'], prefixes);
+  expect('a finished copy stays', statSync(`${view}/${obb}`).size === SMALL_FILE * 3 && find(`${view}/${obb}`) === `${view}/${obb}`);
+  bytes(`${fight}/${obb}`, SMALL_FILE * 4);
+  refreshQuestStorage(['FAKE79013'], prefixes);
+  expect('an older version\'s copy gives way to the new file', find(`${view}/${obb}`) === `${fight}/${obb}`);
+  rmSync(`${view}/${LINK_TABLE}`); bytes(`${view}/${obb}`, 50); put(`${fight}/.obb/local.copies.json`, JSON.stringify({[obb]: {source: [1], copy: [1, 2], written: true}}));
+  refreshQuestStorage(['FAKE79013'], prefixes);
+  expect('a file the game wrote to stays its own', statSync(`${view}/${obb}`).size === 50 && find(`${view}/${obb}`) === `${view}/${obb}`);
+  // signing in to Meta: the same data for the new account, and back, with what the game has written
+  put(`${data}/meta/account`, 'abcdef012345\n'); put(`${view}/bank.awb`, 'unpacked');
+  refreshQuestStorage(['FAKE79013'], prefixes);
+  expect('a sign-in takes the data along', !existsSync(view) && readFileSync(`${fight}/.obb/abcdef012345/bank.awb`, 'utf8') === 'unpacked'
+    && statSync(`${fight}/.obb/abcdef012345/${obb}`).size === 50 && existsSync(`${fight}/.obb/abcdef012345.copies.json`) && !existsSync(`${fight}/.obb/local.copies.json`));
+  expect('and links what it lacks', find(`${fight}/.obb/abcdef012345/Audio en.bundle`) === `${fight}/Audio en.bundle`);
+  rmSync(`${data}/meta/account`);
+  refreshQuestStorage(['FAKE79013'], prefixes);
+  expect('signing out too', existsSync(`${view}/bank.awb`) && !existsSync(`${fight}/.obb/abcdef012345`) && find(`${view}/Audio en.bundle`) === `${fight}/Audio en.bundle`);
+  // Batman: 88 asset files, more than Wine keeps links for: the biggest
+  const many = Array.from({length: 88}, (_, i) => `scene_${String(i).padStart(2, '0')}_assets_all.bundle`);
+  many.forEach((name, i) => bytes(`${fight}/${name}`, SMALL_FILE + i));
+  plan(many.map(name => ({kind: 'asset', name})));
+  rmSync(`${fight}/.obb`, {recursive: true});
+  refreshQuestStorage(['FAKE79013'], prefixes);
+  const lines = readFileSync(`${view}/${LINK_TABLE}`, 'utf8').trim().split('\n');
+  expect('634: the biggest files get the links Wine can keep', lines.length === FILE_LINKS && lines[0].startsWith('scene_87_') && readFileSync(`${view}/${LINK_TABLE}`).length < 4096);
+  plan([]);
+  refreshQuestStorage(['FAKE79013'], prefixes);
+  expect('no data files: no links', !existsSync(`${view}/${LINK_TABLE}`));
+}
 rmSync(temp, {recursive: true, force: true});
 console.log(failed ? `${failed} failed` : `quest storage: all passed${real ? ' (through kit012\'s link code)' : ''}`);
 process.exit(failed ? 1 : 0);

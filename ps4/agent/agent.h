@@ -139,6 +139,8 @@ extern struct agent_header tgovr_hdr; /* core.c */
 /* The game's requests over its whole direct memory range go to the extra segment first while they fit there, so
  * its fixed blocks leave PS VR2 room in its own range (vr2.c; the payload learns it: core/dmem_learn.h, RE7 524/526) */
 #define PROFILE_DMEM_FIRST 0x400000
+/* The game draws each eye into a texture of its own, as the agent saw (core/unity_learn.h, written by the payload) */
+#define PROFILE_EYE_TEXTURES 0x800000
 u32 vr_profile(void);
 
 struct size_align {

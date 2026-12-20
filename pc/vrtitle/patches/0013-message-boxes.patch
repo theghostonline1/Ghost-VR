@@ -1,0 +1,285 @@
+diff --git a/native/pw_message_box.h b/native/pw_message_box.h
+new file mode 100644
+index 0000000..4a41a9d
+--- /dev/null
++++ b/native/pw_message_box.h
+@@ -0,0 +1,149 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_MESSAGE_BOX_H
++#define PW_MESSAGE_BOX_H
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++/* A Windows message box (MessageBox) the game opened, read from Wine's trace, which every profile asks for
++ * (+msgbox, +dialog):
++ *   0024:trace:msgbox:MSGBOX_OnInit L"Display driver is too old ...\nPress OK to ..."
++ *   0024:trace:dialog:MSGBOX_DlgProc Message number 0x0082 is being ignored.      (the box is gone)
++ * A game in the headset shows none of it: it waits for an answer the player can't see is wanted, black for ever
++ * (The Talos Principle VR 651, Serious Sam VR 570, Pirates VR 602 606 615 656). The title shows the box's text as a
++ * notification; L3 + R3 answers it, and after PW_MESSAGE_BOX_WAIT_MS it is answered without the player: with the key
++ * that goes on, which is Enter (the box's default button), or Escape where the text says Cancel goes on. A
++ * question about deleting something is only ever answered by the player. */
++enum {
++    PW_MESSAGE_BOX_WAIT_MS = 20000,  /* the player's time to read it and answer */
++    PW_MESSAGE_BOX_AGAIN_MS = 5000,  /* still open after an answer: the next key */
++    PW_MESSAGE_BOX_TRIES = 4,
++    PW_MESSAGE_BOX_ENTER = 0x0d,     /* VK_RETURN, VK_ESCAPE */
++    PW_MESSAGE_BOX_ESCAPE = 0x1b,
++};
++
++typedef struct PwMessageBox {
++    char thread[16];        /* the Wine thread whose box is open, "" = none */
++    char text[512];         /* its text, UTF-8, one line */
++    uint64_t opened_ms, answered_ms;
++    unsigned serial;        /* boxes seen so far */
++    uint8_t tries, ask, cancel;
++} PwMessageBox;
++
++/* Wine's L"..." as UTF-8 on one line: \n \r \t become a space, \" and \\ themselves, \xxxx its character. */
++static inline void pw_message_box_text(const char *at, char *out, size_t size)
++{
++    size_t n = 0;
++    unsigned high = 0;
++
++    while (*at && *at != '"' && n + 5 < size) {
++        unsigned c = (unsigned char)*at++;
++
++        if (c == '\\' && *at) {
++            const char e = *at++;
++
++            if (e == 'n' || e == 'r' || e == 't') c = ' ';
++            else if (e == '"' || e == '\\') c = (unsigned char)e;
++            else {
++                char hex[5] = { e, 0, 0, 0, 0 };
++                char *end;
++                unsigned i = 1;
++
++                while (i < 4 && *at && *at != '"') hex[i++] = *at++;
++                c = (unsigned)strtoul(hex, &end, 16);
++                if (*end || i < 4) c = '?';
++            }
++        }
++        if (c >= 0xd800 && c < 0xdc00) { high = c; continue; }
++        if (c >= 0xdc00 && c < 0xe000) c = high ? 0x10000u + ((high - 0xd800u) << 10) + (c - 0xdc00u) : '?';
++        high = 0;
++        if (c < 0x20) c = ' ';
++        if (c == ' ' && (!n || out[n - 1] == ' ')) continue;
++        if (c < 0x80) out[n++] = (char)c;
++        else if (c < 0x800) { out[n++] = (char)(0xc0 | c >> 6); out[n++] = (char)(0x80 | (c & 63)); }
++        else if (c < 0x10000) {
++            out[n++] = (char)(0xe0 | c >> 12); out[n++] = (char)(0x80 | (c >> 6 & 63)); out[n++] = (char)(0x80 | (c & 63));
++        } else {
++            out[n++] = (char)(0xf0 | c >> 18); out[n++] = (char)(0x80 | (c >> 12 & 63));
++            out[n++] = (char)(0x80 | (c >> 6 & 63)); out[n++] = (char)(0x80 | (c & 63));
++        }
++    }
++    while (n && out[n - 1] == ' ') n--;
++    out[n] = 0;
++}
++
++/* 1 when one of the words (small letters) is in the text, whatever its letters' size there. */
++static inline int pw_message_box_has(const char *text, const char *const *words)
++{
++    for (; *words; words++)
++        for (const char *from = text; *from; from++) {
++            size_t n = 0;
++
++            while ((*words)[n] && (from[n] >= 'A' && from[n] <= 'Z' ? from[n] + 32 : from[n]) == (*words)[n]) n++;
++            if (!(*words)[n]) return 1;
++        }
++    return 0;
++}
++
++/* One line of Wine's output. 1 when it opened a box, 2 when it closed the open one, else 0. */
++static inline int pw_message_box_line(PwMessageBox *box, const char *line, uint64_t now_ms)
++{
++    static const char open[] = ":trace:msgbox:MSGBOX_OnInit L\"", gone[] = ":trace:dialog:MSGBOX_DlgProc Message number 0x0082";
++    static const char *const go_on[] = { "cancel to continue", "cancel to ignore", "cancel to proceed", "cancel to skip", NULL };
++    static const char *const loses[] = { "delete", "erase", "overwrite", "uninstall", NULL };
++    const char *at = strchr(line, ':');
++    size_t id;
++
++    if (!at || (id = (size_t)(at - line)) == 0 || id >= sizeof(box->thread)) return 0;
++    if (strncmp(at, ":trace:", 7) != 0) return 0;
++    if (!strncmp(at, open, sizeof(open) - 1)) {
++        memcpy(box->thread, line, id);
++        box->thread[id] = 0;
++        pw_message_box_text(at + sizeof(open) - 1, box->text, sizeof(box->text));
++        box->opened_ms = now_ms;
++        box->answered_ms = 0;
++        box->tries = 0;
++        box->cancel = (uint8_t)pw_message_box_has(box->text, go_on);
++        box->ask = (uint8_t)(strchr(box->text, '?') && pw_message_box_has(box->text, loses));
++        box->serial++;
++        return 1;
++    }
++    if (box->thread[0] && !strncmp(at, gone, sizeof(gone) - 1) && strlen(box->thread) == id &&
++        !strncmp(line, box->thread, id)) {
++        box->thread[0] = 0;
++        return 2;
++    }
++    return 0;
++}
++
++/* The key to press now for the open box, or 0: at once when the player answers (go), else when its time is up. A box
++ * still there after an answer gets the next key: some games' buttons take only one of the two. */
++static inline int pw_message_box_key(PwMessageBox *box, uint64_t now_ms, int go)
++{
++    int escape;
++
++    if (!box->thread[0]) return 0;
++    if (!go) {
++        if (box->tries >= PW_MESSAGE_BOX_TRIES) return 0;
++        if (box->tries ? now_ms < box->answered_ms + PW_MESSAGE_BOX_AGAIN_MS
++                       : box->ask || now_ms < box->opened_ms + PW_MESSAGE_BOX_WAIT_MS) return 0;
++    }
++    escape = box->cancel ^ (box->tries & 1);
++    box->tries++;
++    box->answered_ms = now_ms;
++    return escape ? PW_MESSAGE_BOX_ESCAPE : PW_MESSAGE_BOX_ENTER;
++}
++
++/* What the notification says: the box's text, then what happens next. */
++static inline void pw_message_box_notice(const PwMessageBox *box, char *out, size_t size)
++{
++    const char *tail = box->ask ? " (L3 + R3 answers it.)" : " (L3 + R3 goes on, or wait 20 seconds.)";
++    const size_t room = size > 120 ? size - 120 : 0;
++    int n = (int)strlen(box->text) < (int)room ? (int)strlen(box->text) : (int)room;
++
++    while (n > 0 && n < (int)strlen(box->text) && ((unsigned char)box->text[n] & 0xc0) == 0x80) n--; /* whole characters */
++    snprintf(out, size, "The game says: %.*s%s%s", n, box->text, n < (int)strlen(box->text) ? "..." : "", tail);
++}
++
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 18521fb..537d841 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -50,6 +50,7 @@
+ #include "pw_audio_ps5.h"
+ #include "pw_pad_ps5.h"
+ #include "pw_hid_ps5.h"
++#include "pw_message_box.h"
+ #include "pw_osk_ps5.h"
+ #include "pw_videoout_ps5.h"
+ #include "pw_wine_library.h"
+@@ -713,6 +714,8 @@ static char sink_line[1024];
+ static size_t sink_used;
+ static pthread_mutex_t sink_lock = PTHREAD_MUTEX_INITIALIZER;
+ static volatile unsigned long sink_calls;
++/* The message box the game has open, as its trace tells it (native/pw_message_box.h); under sink_lock. */
++static PwMessageBox message_box;
+ 
+ static void wine_output_sink(const char *str, size_t len)
+ {
+@@ -722,6 +725,7 @@ static void wine_output_sink(const char *str, size_t len)
+         if (str[i] == '\n' || sink_used == sizeof(sink_line) - 1) {
+             sink_line[sink_used] = 0;
+             PS5LOG_LOG("WINE %s", sink_line);
++            (void)pw_message_box_line(&message_box, sink_line, now_ns() / 1000000u);
+             sink_used = 0;
+             if (str[i] == '\n') continue;
+         }
+@@ -771,10 +775,11 @@ enum { PW_WINE64_QUIESCE_MS = 500 };
+  * while it is open. In: the sample. Out: what the game gets of it; neutral = the pad untouched. The game's rumble
+  * goes along for the headset's motor and the triggers (large, small: what it runs the motors at now, before any
+  * strength); motors = 1: they are to run at large and small now, until the game changes its rumble. rumble: the
+- * game's own rumble strength in percent. */
++ * game's own rumble strength in percent. connected = 1: the Sense controllers are the game's gamepad, also while the
++ * DualSense is off or the system has it. */
+ typedef struct PwVrPad {
+     uint32_t size, held, pressed, released;
+-    uint8_t lx, ly, rx, ry, l2, r2, neutral, motors, large, small, rumble, free0;
++    uint8_t lx, ly, rx, ry, l2, r2, neutral, motors, large, small, rumble, connected;
+ } PwVrPad;
+ 
+ /* Wine's dlsym, for the exports of the modules it loaded (libvulkan.prx). */
+@@ -3420,6 +3425,10 @@ int main(int argc, char **argv)
+     int (*invite_accept)(uint64_t, uint64_t) = NULL;
+     static PwInvitePrompt invite_prompt;
+     int invite_open = 0;
++    /* A message box of the game's: the headset doesn't show it, so it comes as a notification, and L3+R3 or time
++     * answers it (native/pw_message_box.h). */
++    unsigned box_seen = 0;
++    int box_open = 0, box_go = 0;
+     static PwPadPs5 game_pad;   /* the pad as the game sees it while the menu has it */
+     /* A two-finger touchpad click opens the console's own keyboard over
+      * the game, and the menu's "Keyboard input" does too; the accepted
+@@ -4382,6 +4391,35 @@ int main(int argc, char **argv)
+             }
+         }
+ #endif
++        {
++            char notice[600] = "";
++            int key;
++
++            pthread_mutex_lock(&sink_lock);
++            if (message_box.serial != box_seen) {
++                box_seen = message_box.serial;
++                if (message_box.thread[0]) pw_message_box_notice(&message_box, notice, sizeof(notice));
++            }
++            box_open = message_box.thread[0] != 0;
++            key = post_input ? pw_message_box_key(&message_box, now / 1000000u, box_go) : 0;
++            pthread_mutex_unlock(&sink_lock);
++            if (notice[0]) {
++                const int rc = title_notify("", notice);
++
++                PS5LOG_LOG("PW_WINE64 message box %u shown notify=%d", box_seen, rc);
++            }
++            if (key) {
++                PwWineInput press = { PW_WINE_INPUT_KEY, (uint16_t)key, 0, 0, 1 }, release = press;
++                int pressed, released;
++
++                release.down = 0;
++                pressed = post_input(&press);
++                released = post_input(&release);
++                PS5LOG_LOG("PW_WINE64 message box %u answered key=%#x by=%s status=%d/%d", box_seen, (unsigned)key,
++                           box_go ? "player" : "time", pressed, released);
++            }
++            box_go = 0;
++        }
+         int pad_read = pad_status == PW_OK && post_input && pw_pad_ps5_read(&pad) == PW_OK;
+         /* The [helper]'s program while the game runs: its messages, and a
+          * question L3+R3 answers when the title has the pad. */
+@@ -4423,11 +4461,11 @@ int main(int argc, char **argv)
+             if (vr.motors) (void)pw_pad_ps5_vibrate(&pad, vr.large, vr.small);
+         }
+         uint32_t pad_rumble = game_input.rumble * vr.rumble / 100u; /* the game's own strength on the profile's */
+-        if (pad_read && (vr_kept || invite_pending || helper_asks || set_menu || osk_status == PW_OK || has_other_input)) {
++        if (pad_read && (vr_kept || invite_pending || helper_asks || box_open || set_menu || osk_status == PW_OK || has_other_input)) {
+             uint32_t held = vr.held, pressed = vr.pressed, released = vr.released;
+             int neutral = vr_kept && vr.neutral;
+ 
+-            if (invite_pending || helper_asks) {
++            if (invite_pending || helper_asks || box_open) {
+                 PwInvitePromptView view;
+                 /* While the menu is open L3+R3 is the menu's, and closes it;
+                  * while the console's keyboard is up the pad is its. The
+@@ -4436,7 +4474,7 @@ int main(int argc, char **argv)
+                  * question comes first; the game's waits behind it. */
+                 uint64_t generation = 0;
+                 const uint64_t helper_question = helper_asks ? pw_helper_session_question(&helper_state.helper) : 0;
+-                int open = helper_question || (invite_pending && invite_pending(now / 1000000u, &generation));
++                int open = helper_question || box_open || (invite_pending && invite_pending(now / 1000000u, &generation));
+ 
+                 if (open != invite_open) {
+                     PS5LOG_LOG("PW_WINE64 invite %s", open ? "asked" : "closed");
+@@ -4446,6 +4484,8 @@ int main(int argc, char **argv)
+                                           &view)) {
+                     if (helper_question) {
+                         pw_helper_session_accept(&helper_state.helper, &helper_state.config);
++                    } else if (box_open) {
++                        box_go = 1; /* the next tick presses its key */
+                     } else {
+                         int accepted = invite_accept(now / 1000000u, generation);
+ 
+@@ -4484,6 +4524,7 @@ int main(int argc, char **argv)
+                 game_pad.left_stick.x = vr.lx, game_pad.left_stick.y = vr.ly;
+                 game_pad.right_stick.x = vr.rx, game_pad.right_stick.y = vr.ry;
+                 game_pad.l2 = vr.l2, game_pad.r2 = vr.r2;
++                if (vr.connected) game_pad.core.connected = 1, game_pad.intercepted = 0;
+             }
+             if (has_other_input) {
+                 /* While the menu or the keyboard has the pad, the touchpad is theirs. */

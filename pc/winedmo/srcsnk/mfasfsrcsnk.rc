@@ -1,0 +1,4 @@
+/* as Wine builds it: mfasfsrcsnk.idl's classes and mfasfsrcsnk.rgs */
+LANGUAGE 0, 0
+MFASFSRCSNK_R_RES WINE_REGISTRY "mfasfsrcsnk_class.rgs"
+1 WINE_REGISTRY "mfasfsrcsnk.rgs"

@@ -644,6 +644,7 @@ void input_sync_controllers(ps5xr_session *s, XrTime time)
     uint64_t us = xr_to_us(time);
     for (int side = 0; side < 2; side++)
         psvr2_get_controller(side, us, &s->ctl[side]);
+    buttons_read();
     menu_controllers(s->ctl); /* the menu in the headset sees them first (xr_menu.c) */
     s->ctl_time = time;
 }

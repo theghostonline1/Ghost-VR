@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "haptics.h"
+#include "xr_buttons.h"
 #include "xr_internal.h"
 #include "xr_set.h"
 
@@ -29,6 +30,7 @@ static struct {
     int pad_out[2];               /* motors the host is to set at its next sample; -1 = none */
     bool own_triggers;            /* the game's */
     int head;
+    struct { uint8_t v; uint64_t from_us, us; } pair[2]; /* the gamepad's motors in the hands that are it (pair_rumble) */
     hap_fx trigger[2];
     unsigned said;
 } F;
@@ -133,6 +135,26 @@ void feel_controllers(const psvr2_controller c[2])
     pthread_mutex_unlock(&lock);
 }
 
+/* The Sense pair is the game's gamepad (xr_buttons.c): its large motor in the left hand, the small one in the right. A
+ * Sense controller's rumble ends by itself, the gamepad's lasts until the game ends it: asked for again every half
+ * second. Under the lock. */
+static void pair_rumble(const ps5xr_pad *p, uint64_t now)
+{
+    const bool is = buttons_as_pad();
+    const float stop = set_value(VRSET_RUMBLESTOP);
+    for (int i = 0; i < 2; i++) {
+        const uint8_t v = !is ? 0 : i ? p->small : p->large;
+        if (v != F.pair[i].v)
+            F.pair[i].v = v, F.pair[i].from_us = now;
+        else if (!v || now - F.pair[i].us < 500000)
+            continue;
+        const bool stuck = stop > 0 && (float)(now - F.pair[i].from_us) > stop * 1e6f;
+        const float a = stuck ? 0 : (float)v / 255.0f * gain();
+        F.pair[i].us = now;
+        psvr2_haptic(i, a > 1 ? 1 : a, 1);
+    }
+}
+
 void feel_pad(ps5xr_pad *p, uint64_t now)
 {
     pthread_mutex_lock(&lock);
@@ -147,6 +169,7 @@ void feel_pad(ps5xr_pad *p, uint64_t now)
         if (p->small != F.small)
             hap_game(&F.h, HAP_SMALL, (float)p->small / 255.0f, 0, now);
         F.large = p->large, F.small = p->small;
+        pair_rumble(p, now);
         step(now);
         if (F.pad_out[0] >= 0 || F.pad_out[1] >= 0) {
             p->motors = 1;

@@ -152,7 +152,8 @@ static void dmem_leave(void);
 /* CPU and GPU readable and writable direct memory of one memory type. Above what the game was told when there is
  * room (the hand tracking hold, the rest of the PS VR2 hold): a page in the game's own range is the game's to use
  * as it likes, allocated by us or not (see dmem_shut). */
-void *vr2_dalloc_type(size_t size, size_t align, int type) {
+/* own: only in the place outside what the game was told of, never in its range */
+static void *dalloc_where(size_t size, size_t align, int type, int own) {
   size = (size + 0xffff) & ~(size_t)0xffff;
   if (align < 0x10000)
     align = 0x10000;
@@ -160,7 +161,7 @@ void *vr2_dalloc_type(size_t size, size_t align, int type) {
   void *va = 0;
   dmem_enter();
   int rc = told < total ? sceKernelAllocateDirectMemory(told, total, size, align, type, &off) : -1;
-  if (rc != 0)
+  if (rc != 0 && !own)
     rc = sceKernelAllocateDirectMemory(0, total, size, align, type, &off);
   dmem_leave();
   if (rc != 0 || sceKernelMapDirectMemory(&va, size, 0x33, 0, off, align) != 0)
@@ -168,6 +169,8 @@ void *vr2_dalloc_type(size_t size, size_t align, int type) {
   memset(va, 0, size);
   return va;
 }
+void *vr2_dalloc_type(size_t size, size_t align, int type) { return dalloc_where(size, align, type, 0); }
+void *vr2_dalloc_own(size_t size, size_t align, int type) { return dalloc_where(size, align, type, 1); }
 
 /* A PS4 game may size its pools to all the direct memory it has, and the PS VR2 buffers then find
  * none (Squadrons). When the agent comes in before the game's first memory call it takes its share
@@ -190,6 +193,7 @@ static struct {
   s64 hand_keep;        /* HAND_HOLD below it while hand tracking is on (vr2_hand_memory) */
   s64 libs;             /* hidden: where the hold was, once it is the PS VR2 libraries' (still not the game's) */
   int hand_used;        /* the same for the hand tracking hold: VrHand's memory is in it */
+  int hand_had;         /* there was a hand tracking hold: VrHand's memory is that or none */
 } g_res;
 /* Hand tracking's work memory comes from the game's own direct memory (hand.c game_dalloc), and a game
  * that takes all of it left none (Moss #147, Statik #138: "no direct memory for hand tracking (62 MB)",
@@ -198,7 +202,6 @@ static struct {
 /* VrHand's work memory and its 2 MB shader pool, rounded up: 64 MB for the 60 MB the 10.x-13.x builds take,
  * 84 MB for the 80 MB 9.x's 7.6 MB build asks for (core/fw hand_work, written into the header) */
 #define HAND_HOLD (vr2_hand_work() + 0x400000ul)
-static volatile int g_hand_wanted;
 
 /* Some games have all their direct memory set aside, allocated but not yet mapped, before any of
  * their code runs. Squadrons sizes its use of it from the size it is told, so the top of that block
@@ -279,7 +282,7 @@ static int reserve_hidden(size_t total, size_t size) {
     s64 hk = 0;
     int hrc = sceKernelAllocateDirectMemory((s64)(total - RESERVE_HIDE - HAND_HOLD), (s64)(total - RESERVE_HIDE),
                                             HAND_HOLD, 0x10000, 0, &hk);
-    g_res.hand_keep = hrc == 0 ? hk : 0;
+    g_res.hand_keep = hrc == 0 ? hk : 0, g_res.hand_had = hrc == 0;
     LOG("mem: hand tracking is on: %lu MB held for it -> 0x%x at 0x%lx", HAND_HOLD >> 20, hrc, hrc == 0 ? hk : 0);
   }
   return 0;
@@ -522,7 +525,7 @@ static void dmem_open(const char *lib) {
  * (rip 0x80003a7ca, as 211 on 0.9.15). Such a request keeps the kernel's own answer, and the log
  * names what holds the slot, the part no report has shown yet. */
 static int game_slot(s64 start, s64 end) {
-  size_t told = told_of(CALL_ORIG(size_t(*)(void), sceKernelGetDirectMemorySize));
+  size_t told = told_of(CALL_REAL(size_t(*)(void), sceKernelGetDirectMemorySize));
   return start > 0 || (end > 0 && (size_t)end < told);
 }
 
@@ -542,7 +545,7 @@ static int log_slot_holder(const char *what, s64 start, s64 end, size_t len, int
 }
 
 size_t h_sceKernelGetDirectMemorySize(void) {
-  size_t real = CALL_ORIG(size_t(*)(void), sceKernelGetDirectMemorySize), told = told_of(real);
+  size_t real = CALL_REAL(size_t(*)(void), sceKernelGetDirectMemorySize), told = told_of(real);
   static u32 nq;
   if (nq < 4) {
     const char *mod;
@@ -618,7 +621,7 @@ static int game_allocate(s64 start, s64 end, size_t len, size_t align, int type,
               type, align,
               (g_res.given - given0) >> 20, g_res.size >> 20, spilled >> 10, rc, rc == 0 && phys ? *phys : 0);
     int gave = 0;
-    size_t real = CALL_ORIG(size_t(*)(void), sceKernelGetDirectMemorySize);
+    size_t real = CALL_REAL(size_t(*)(void), sceKernelGetDirectMemorySize);
     s64 told = (s64)told_of(real);
     if (rc != 0 && keep_give()) {
       gave = 1;
@@ -687,7 +690,7 @@ static int game_pool_expand(s64 start, s64 end, size_t len, size_t align, s64 *p
     LOG("mem: the game's %lu MB pool goes to the extra segment (%lu MB of the reserve added to it, "
         "%lu MB left) -> 0x%x at 0x%lx", len >> 20, (g_res.given - given0) >> 20, g_res.size >> 20,
         rc, rc == 0 && phys ? *phys : 0);
-    size_t real = CALL_ORIG(size_t(*)(void), sceKernelGetDirectMemorySize);
+    size_t real = CALL_REAL(size_t(*)(void), sceKernelGetDirectMemorySize);
     s64 told = (s64)told_of(real);
     if (rc != 0 && keep_give()) {
       end = told_now(end, &told, real);
@@ -1824,12 +1827,11 @@ static void *vr2_thread(void *arg) {
         sceKernelReleaseDirectMemory(g_res.keep, RESERVE_HIDE));
     g_res.libs = g_res.keep, g_res.keep = 0;
   }
-  if (g_res.hand_keep && !g_hand_wanted) { /* no light-bar controller by now: the game gets it back */
-    LOG("mem: the %lu MB held for hand tracking goes to the game (no light-bar controller) -> 0x%x",
-        HAND_HOLD >> 20, sceKernelReleaseDirectMemory(g_res.hand_keep, HAND_HOLD));
-    g_res.hand_keep = 0;
-    g_cq_hands_off = 1; /* VrHand won't run: its queue (pipe 5 queue 0) is the game's (system.c cq_psvr2) */
-  }
+  /* The hand tracking hold stays until VrHand starts or the game needs the memory (hand_give). It used to go back to the
+   * game here when no light-bar controller was in use yet. PlayStation VR WORLDS registers its DualShock 4 ten seconds
+   * after VR starts: VrHand's 60 MB then came out of the game's range, which the game takes page by page without a look at
+   * the answers, as Blood & Truth does. It wrote over VrHand's heap and the library ended the game (663, 665:
+   * sceLibcMspaceFree's abort under sceVrHandInitialize). */
   s64 fs = 0;
   size_t free_sz = 0;
   sceKernelAvailableDirectMemorySize(0, (s64)sceKernelGetDirectMemorySize(), 0x10000, &fs, &free_sz);
@@ -1875,12 +1877,12 @@ void vr2_start(void) {
 /* The game set up its PS VR reprojection. PS VR2 comes up once its frames flow (agent_tick). */
 void vr2_preload(void) {}
 
-/* hand.c: a game tracks a light-bar controller and hand tracking will start (keeps the hold), then, just
- * before VrHand asks for its memory, the hold is freed into the game's range for it. */
-void vr2_hand_wanted(void) { g_hand_wanted = 1; }
+/* hand.c: just before VrHand asks for its memory, the hold is freed for it. 1 = freed, it is vr2_dalloc_own's; 0 = there
+ * was one and the game has it (hand_give): no hand tracking in this run, the game uses its range as its own; -1 = there
+ * never was one (no reserve outside the game's range): from the game's memory, as before. */
 int vr2_hand_memory(void) {
   if (!g_res.hand_keep)
-    return 0;
+    return g_res.hand_had ? 0 : -1;
   int rc = sceKernelReleaseDirectMemory(g_res.hand_keep, HAND_HOLD);
   LOG("mem: the %lu MB held for hand tracking freed for it -> 0x%x", HAND_HOLD >> 20, rc);
   g_res.hand_keep = 0, g_res.hand_used = rc == 0;

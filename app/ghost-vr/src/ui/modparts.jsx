@@ -97,7 +97,7 @@ export function useMod(mod, {look = false} = {}) {
   }, [title5, settled]);
   const play = useCallback(async game => {
     try {
-      const online = await launch(game);
+      const online = await launch(game, line => showToast(line, {ms: 15000}));
       playLaunch(launchSound);
       showToast(online || `Starting ${game.n}`, online ? {error: true} : undefined);
     } catch (error) { showToast(error.message, {error: true}); }

@@ -1,0 +1,81 @@
+diff --git a/OCOVR/openvr_api.cpp b/OCOVR/openvr_api.cpp
+index 641e4d0..d707036 100644
+--- a/OCOVR/openvr_api.cpp
++++ b/OCOVR/openvr_api.cpp
+@@ -322,46 +322,41 @@ VR_INTERFACE uint32_t VR_CALLTYPE VR_InitInternal(EVRInitError* peError, EVRAppl
+ VR_INTERFACE uint32_t VR_CALLTYPE VR_InitInternal2(EVRInitError* peError, EVRApplicationType eApplicationType, const char* pStartupInfo)
+ {
+ 	OOVR_LOG_ONCEF("Initializing OpenComposite - revision %s", OC_VERSION);
+-	BaseClientCore::appType = eApplicationType;
+ 	if (peError) {
+ 		*peError = VRInitError_None;
+ 	}
+ 
+ 	oovr_install_crash_handler();
+ 
+-	if (eApplicationType == VRApplication_Bootstrapper) {
+-#ifdef _WIN32
+-		char szFileName[MAX_PATH];
+-		GetModuleFileNameA(NULL, szFileName, MAX_PATH);
+-		string filename = szFileName;
+-
+-		filename.erase(0, filename.find_last_of('\\') + 1);
+-
+-		if (filename == "vrstartup.exe") {
+-			// AFAIK vrstartup is the only program that uses this mode, and returning an
+-			// error makes it exit immediately.
+-			*peError = VRInitError_Unknown;
+-			return 0;
+-		}
+-
+-		OOVR_ABORT("VRApplication_Bootstrapper currently only supported for vrstartup.exe");
+-#else
+-		LINUX_STUBBED();
+-#endif
++	if (eApplicationType == VRApplication_Utility) {
++		return current_init_token;
+ 	}
+ 
+-	if (eApplicationType == VRApplication_Utility) {
++	// Asked again, or by another part of the game that only wants to look on: there's one VR session, and it goes on
++	if (running) {
++		OOVR_LOGF("VR_Init: VR already runs here, app type %d gets the same session", (int)eApplicationType);
+ 		return current_init_token;
+ 	}
+ 
+-	if (eApplicationType != VRApplication_Scene)
++	bool supported = eApplicationType == VRApplication_Scene;
+ #ifndef _WIN32
+-		if (eApplicationType != VRApplication_Background) // Proton uses this
++	supported = supported || eApplicationType == VRApplication_Background; // Proton uses this
+ #endif
+-			ERR("Cannot init VR: unsupported apptype " + to_string(eApplicationType));
+-
+-	if (running)
+-		ERR("Cannot init VR: Already running!");
++	if (!supported) {
++#ifdef _WIN32
++		if (running_copy()) {
++			borrowed = true;
++			return current_init_token;
++		}
++#endif
++		// A game that draws its VR through OpenXR and asks OpenVR only for what SteamVR knows (Boxing Underdog, /gvr 670:
++		// app type 3, background) goes on without it when there's no SteamVR running. An abort here ended the game.
++		const EVRInitError why = eApplicationType == VRApplication_Background ? VRInitError_Init_NoServerForBackgroundApp : VRInitError_Init_NotSupportedWithCompositor;
++		OOVR_LOGF("VR_Init: no VR for app type %d, the game gets error %d and goes on", (int)eApplicationType, (int)why);
++		if (peError)
++			*peError = why;
++		return 0;
++	}
+ 
+ #ifdef _WIN32
+ 	if (running_copy()) {
+@@ -374,6 +369,7 @@ VR_INTERFACE uint32_t VR_CALLTYPE VR_InitInternal2(EVRInitError* peError, EVRApp
+ 	running_ovr = true;
+ 
+ 	current_apptype = eApplicationType;
++	BaseClientCore::appType = eApplicationType;
+ 	running = true;
+ #ifdef _WIN32
+ 	announce_running_copy(true);
