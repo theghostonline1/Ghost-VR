@@ -1,5 +1,5 @@
 diff --git a/native/pw_diagnostics.c b/native/pw_diagnostics.c
-index c8a202e..65d4343 100644
+index df0c5ef..1934019 100644
 --- a/native/pw_diagnostics.c
 +++ b/native/pw_diagnostics.c
 @@ -5,10 +5,12 @@
@@ -28,7 +28,7 @@ index c8a202e..65d4343 100644
  /* Set while the retry thread reconnects: records then skip the network (they
   * are still saved) instead of waiting for the connect timeout. */
  static int reconnecting; /* __atomic: written by the retry thread */
-@@ -162,19 +170,80 @@ static void pass(void)
+@@ -198,19 +206,80 @@ static void pass(void)
      pthread_cond_broadcast(&drained);
  }
  
@@ -110,7 +110,7 @@ index c8a202e..65d4343 100644
          }
          pass();
      }
-@@ -314,6 +383,7 @@ void pw_diagnostics_log(const char *format, ...)
+@@ -350,6 +419,7 @@ void pw_diagnostics_log(const char *format, ...)
  void pw_diagnostics_tick(uint64_t now)
  {
      pthread_mutex_lock(&lock);
@@ -118,7 +118,7 @@ index c8a202e..65d4343 100644
      if (now - last_signal >= PW_DIAGNOSTICS_CADENCE_NS) { pthread_cond_signal(&wake); last_signal = now; }
      pthread_mutex_unlock(&lock);
  }
-@@ -400,6 +470,7 @@ void pw_diagnostics_emergency(int signal, uintptr_t address, uint64_t pc,
+@@ -436,6 +506,7 @@ void pw_diagnostics_emergency(int signal, uintptr_t address, uint64_t pc,
  }
  
  #ifdef PW_DIAGNOSTICS_TESTING
@@ -150,7 +150,7 @@ index 3b2cec7..8958cc2 100644
  void pw_diagnostics_test_settle(void);
  /* While set, a session starts no writer thread, as when its start fails. */
 diff --git a/tests/test_pw_diagnostics.c b/tests/test_pw_diagnostics.c
-index be0db61..303ffa5 100644
+index b5f4e0d..d6b6bf7 100644
 --- a/tests/test_pw_diagnostics.c
 +++ b/tests/test_pw_diagnostics.c
 @@ -38,6 +38,13 @@ static void *writer(void *arg)
@@ -166,8 +166,8 @@ index be0db61..303ffa5 100644
 +
  static char data[1 << 16];
  
- /* The session's chunk (part 0) or its previous chunk (part 1), as text. */
-@@ -136,6 +143,28 @@ int main(void)
+ static unsigned mode_of(const char *root, const char *name)
+@@ -153,6 +160,28 @@ int main(void)
      /* Without a tick, the writer's own cadence saves a record within 100 ms. */
      pw_diagnostics_log("cadence-check");
      assert(wait_saved(root, "cadence-check", 1000) < 300);

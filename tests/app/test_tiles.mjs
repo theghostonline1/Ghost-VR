@@ -54,7 +54,7 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {typeOf} from '../theme.js';", 'const typeOf = () => ({color: "#8a8f9c"});')
   .replace("import {DATA_DIR, note, prefs} from './state.js';", "const DATA_DIR = '/data/ghostvr', note = text => globalThis.__gv.notes.push(text), prefs = globalThis.__gv.prefs;")
   .replace("import {isOnline, sweepOnline} from './steamonline.js';", 'const isOnline = () => false, sweepOnline = () => [];')
-  .replace("import {lastRunEnd} from './reports.js';", 'const lastRunEnd = tile => globalThis.__gv.runEnd?.[tile] ?? null;')
+  .replace("import {lastRunEnd, lastRunFacts} from './reports.js';", 'const lastRunEnd = tile => globalThis.__gv.runEnd?.[tile] ?? null, lastRunFacts = () => null;')
   .replace("import {cleanArgs} from './launchfile.js';", "const cleanArgs = text => String(text ?? '').replace(/[\\u0000-\\u001f]+/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 500);")
   .replace("import {makeEntry, entryIni, paramJson, withSteamOnline, gameData, programHome, addonFor, addonLines, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,\n  DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV, QUEST_RATE} from './entry.js';",
     programHomeSrc + addonSrc + "const makeEntry = null, entryIni = null, paramJson = null, withSteamOnline = entry => entry, gameData = key => globalThis.__gv.gamedata?.[key] || {}, OLD_WINEDEBUG = ['err+all,+loaddll', 'err+all,+loaddll,+dialog,+msgbox'], WINEDEBUG = 'err+all,warn+module,+loaddll,+dialog,+msgbox', OVERRIDES_ADDED = ['vulkan-1=b'], SETTINGS_ADDED = {refw: ['re2_fw_config.txt FirstPerson_Enabled=true']}, RUNTIME = {refw: 'pw020', quest: 'kit012', default: 'kit020'}, VENTURE = 'venture-0251', VENTURE_EXE = 'venture-runtime.exe', DXVK_CONF = 'dxvk.allowMemoryOvercommit = True\\ndxgi.maxDeviceMemory = 4096\\n', DXVK_ENV = 'DXVK_CONFIG_FILE=Z:/data/ghostvr/dxvk.conf', OLD_DXVK_ENV = 'DXVK_CONFIG=dxvk.allowMemoryOvercommit=True', QUEST_RATE = 'PW_PS5XR_REFRESH=90';")
@@ -73,7 +73,7 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {eyesInTurns} from './vrset.js';", 'const eyesInTurns = () => false;').replace("import {syncEyes} from './eyes.js';", 'const syncEyes = () => false;').replace("import {syncGraphics, unrealLinesOf} from './graphics.js';", 'const syncGraphics = () => false, unrealLinesOf = () => [];')
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {runtimes: {kit020: [], pw020: []}};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {SHADOWMOUNT_DOWN, UNIX_FIXES, patchDlls, registration, freeTitle, listTilesInIndex, refreshWinedebug, newUnrealCrash, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshExtended, refreshAddon, uevrLoaderDirs, reclaimTileWine, applyBackdrops, refreshSettings, setPerfView, perfView, nextPerfView, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, PE_FIXES, peFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, openVr32Left, is32Bit, OPENVR_0911, markOpenVr0911, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, syncUevrProfile, layUevrScripts, withHeadDpad, UEVR_DPAD, staleStages, ventureMoves, switchVenture, freshenVenture, retiredVentures, refreshQuestRate, applyRuntimeFix, fixBeforeStart} = await import(join(temp, 'tiles.mjs'));
+const {SHADOWMOUNT_DOWN, UNIX_FIXES, patchDlls, registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshTurns, TURNS, newUnrealCrash, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshExtended, refreshAddon, uevrLoaderDirs, placeUevrLoaderInPrefix, reclaimTileWine, applyBackdrops, refreshSettings, setPerfView, perfView, nextPerfView, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, PE_FIXES, peFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, openVr32Left, is32Bit, OPENVR_0911, markOpenVr0911, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, syncUevrProfile, layUevrScripts, withHeadDpad, UEVR_DPAD, staleStages, ventureMoves, switchVenture, freshenVenture, retiredVentures, refreshQuestRate, applyRuntimeFix, fixBeforeStart} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -131,6 +131,16 @@ expect('Wine ended before VR loaded (UnLoop 457): the next launch traces excepti
   files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes(`+msgbox${SEH_TRACE}\n`));
 globalThis.__gv.runEnd = {FAKE79000: null};
 expect('no finished run: left as it is', refreshWinedebug().length === 0);
+// Fallout 4 VR 688: its threads kept every core and the title's loop got no turn (1.4.5's log); a mark makes the next start's
+// threads take turns. Two cores busy is not that, a tile with the mark keeps it, and a tile without a run gets none.
+{
+  const runs = {FAKE79000: "PW_WINE64 the title's loop had no turn for 49627 ms, 12.9 cores busy meanwhile", FAKE79001: "PW_WINE64 the title's loop had no turn for 3073 ms, 2.0 cores busy meanwhile"};
+  const marked = refreshTurns(['FAKE79000', 'FAKE79001', 'FAKE79002'], title => runs[title]);
+  expect('688: a run whose threads held every core gets the mark, two cores do not', marked.join() === 'FAKE79000' &&
+    files.get(`/data/ghostvr/games/FAKE79000/${TURNS}`).startsWith("the title's loop had no turn for 49627 ms") && !files.has(`/data/ghostvr/games/FAKE79001/${TURNS}`));
+  expect('688: and only once', refreshTurns(['FAKE79000'], title => runs[title]).length === 0);
+  files.delete(`/data/ghostvr/games/FAKE79000/${TURNS}`);
+}
 globalThis.__gv.runEnd = {FAKE79000: 'clean'};
 expect('a clean run: the trace comes off', refreshWinedebug().join() === 'FAKE79000' &&
   files.get('/data/ghostvr/games/FAKE79000/entry.ini').includes('winedebug = err+all,warn+module,+loaddll,+dialog,+msgbox\n'));
@@ -471,6 +481,7 @@ expect('PE fixes: winedmo and ntdll (both kinds), not user32 (held)', !PE_FIXES.
   PE_FIXES.some(([, n]) => n === 'winedmo.dll') && PE_FIXES.filter(([, n]) => n === 'ntdll.dll').length === 2);
 expect('ntdll: kit028 gets it', peFixFor(stage, '/data/ghostvr/runtime/kit028', 'x86_64-windows', 'ntdll.dll') ===
   `${stage}/pe/x86_64-windows/ntdll.dll/7`);
+expect('PE fixes: the 64-bit video decoders (686)', PE_FIXES.filter(([, n]) => n === 'winegstreamer.dll').map(([a]) => a).join() === 'x86_64-windows');
 expect('winedmo: kit028 gets it', peFixFor(stage, '/data/ghostvr/runtime/kit028', 'x86_64-windows', 'winedmo.dll') ===
   `${stage}/pe/x86_64-windows/winedmo.dll/3`);
 files.set(`${stage}/pe/x86_64-windows/winedmo.dll/same.txt`, '8373248 3\n9 3\n');
@@ -606,6 +617,26 @@ files.set('/mnt/usb1/Stray/version.dll', 'old loader');
 expect('UEVR loader: where install put it, a level down or at the top', uevrLoaderDirs({dir: '/mnt/usb1/Returnal', uevr: ['Returnal/Binaries/Win64']}).join() === '/mnt/usb1/Returnal/Returnal/Binaries/Win64'
   && uevrLoaderDirs({dir: '/mnt/usb1/Stray', uevr: ['']}).join() === '/mnt/usb1/Stray');
 expect('UEVR loader: no version.dll there, nothing laid', uevrLoaderDirs({dir: '/mnt/usb1/Gone', uevr: ['']}).length === 0 && uevrLoaderDirs({dir: '/x', uevr: []}).length === 0);
+// Ghostrunner 687: the loader in the tile prefix's system32 too, for a UEVR tile only; out again when it isn't one
+{
+  globalThis.__gv.onTool = (name, args) => {
+    if (name !== 'copy') return;
+    for (const n of args.names ? args.names.split(' ') : []) if (files.has(`${args.from}/${n}`)) files.set(`${args.to}/${n}`, files.get(`${args.from}/${n}`));
+  };
+  const sys = '/data/prospero-win/prefixes/fake79002/drive_c/windows/system32';
+  files.set('/mnt/usb0/Ghostrunner/Ghostrunner/Binaries/Win64/version.dll', 'uevr loader');
+  files.set('/data/ghostvr/games/FAKE79002/entry.ini', 'method = uevr\nprofile = fake79002\n');
+  const dirs = uevrLoaderDirs({dir: '/mnt/usb0/Ghostrunner', uevr: ['Ghostrunner/Binaries/Win64']});
+  const laid = await placeUevrLoaderInPrefix('FAKE79002', dirs);
+  expect('687: a UEVR tile has the loader in its prefix\'s system32 too, marked ours', laid && files.get(`${sys}/version.dll`) === 'uevr loader' && files.has(`${sys}/version.dll.ghostvr`));
+  files.set('/data/ghostvr/games/FAKE79002/entry.ini', 'method = openxr\nprofile = fake79002\n');
+  const gone = await placeUevrLoaderInPrefix('FAKE79002', []);
+  expect('687: and out again when the tile is no UEVR one', !gone && !files.has(`${sys}/version.dll`) && !files.has(`${sys}/version.dll.ghostvr`));
+  files.set(`${sys}/version.dll`, 'wine');
+  expect('687: a version.dll that isn\'t ours stays', !await placeUevrLoaderInPrefix('FAKE79002', []) && files.get(`${sys}/version.dll`) === 'wine');
+  files.delete(`${sys}/version.dll`);
+  delete globalThis.__gv.onTool;
+}
 // Half-Life: Alyx 412: ShadowMount+ not running, the install failed on "Could not connect to server"
 {
   const before = globalThis.__gv.Http.request;

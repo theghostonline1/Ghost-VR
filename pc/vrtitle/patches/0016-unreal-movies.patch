@@ -1,9 +1,9 @@
 diff --git a/native/pw_unreal_movies.h b/native/pw_unreal_movies.h
 new file mode 100644
-index 0000000..3f0372f
+index 0000000..bddc2f9
 --- /dev/null
 +++ b/native/pw_unreal_movies.h
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,160 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later */
 +/* Unreal's own movie player, told to decode on the processor. With its HardwareAcceleratedVideoDecoding a picture goes
 + * from the decoder's D3D11 device to the game's in a shared texture with a keyed mutex, which needs
@@ -24,6 +24,16 @@ index 0000000..3f0372f
 +
 +#define PW_UNREAL_SECTION "[/Script/WmfMediaFactory.WmfMediaSettings]"
 +#define PW_UNREAL_KEY "HardwareAcceleratedVideoDecoding"
++
++/* What failed last, for the shell's log line: G-Rebels 686 and Ghostrunner 687 had only "can't be written". */
++static char pw_unreal_why[200];
++static int pw_unreal_failed(const char *what, const char *path)
++{
++    const size_t keep = strlen(path) > 120 ? strlen(path) - 120 : 0;   /* the end of a long path says the most */
++
++    snprintf(pw_unreal_why, sizeof(pw_unreal_why), "%s %s%s: %s", what, keep ? "..." : "", path + keep, strerror(errno));
++    return -1;
++}
 +
 +/* The project of an Unreal game: <dir>/.../<Project>/Binaries/Win64/<program> with Content/Paks beside Binaries. */
 +static int pw_unreal_project(const char *dir, const char *exe, char *project, size_t size)
@@ -54,7 +64,11 @@ index 0000000..3f0372f
 +
 +        if (was && was != '/') continue;
 +        *c = 0;
-+        const int failed = mkdir(path, 0777) != 0 && errno != EEXIST;
++        /* a folder that is there is fine, whatever mkdir answers for it: on the console it isn't always EEXIST for the
++         * ones above the title's own, and every Unreal game's Engine.ini went unwritten (686, 687) */
++        struct stat st;
++        const int failed = mkdir(path, 0777) != 0 && errno != EEXIST && (stat(path, &st) != 0 || !S_ISDIR(st.st_mode));
++        if (failed) pw_unreal_failed("mkdir", path);
 +        *c = was;
 +        if (failed) return -1;
 +        if (!was) return 0;
@@ -75,15 +89,15 @@ index 0000000..3f0372f
 +
 +        if (fstat(fileno(f), &st) != 0 || st.st_size < 0 || st.st_size > 4 << 20 || !(text = malloc((size_t)st.st_size + 1))) {
 +            fclose(f);
-+            return -1;
++            return pw_unreal_failed("size of", path);
 +        }
 +        length = fread(text, 1, (size_t)st.st_size, f);
 +        fclose(f);
-+        if (length != (size_t)st.st_size) { free(text); return -1; }
++        if (length != (size_t)st.st_size) { free(text); return pw_unreal_failed("read", path); }
 +        text[length] = 0;
-+        if (strlen(text) != length) { free(text); return -1; } /* Unreal's two-byte kind: left alone */
++        if (strlen(text) != length) { free(text); errno = EILSEQ; return pw_unreal_failed("two-byte", path); } /* left alone */
 +    } else if (errno != ENOENT || !(text = calloc(1, 1))) {
-+        return -1;
++        return pw_unreal_failed("open", path);
 +    }
 +    if (!(out = malloc(length + 160))) { free(text); return -1; }
 +    const char *const eol = strstr(text, "\r\n") ? "\r\n" : "\n";
@@ -112,10 +126,12 @@ index 0000000..3f0372f
 +    free(text);
 +    if (!changed) { free(out); return 0; }
 +    ok = snprintf(temp, sizeof(temp), "%s.ghostvr", path) < (int)sizeof(temp) && (f = fopen(temp, "wb"));
++    if (!ok) pw_unreal_failed("write", temp);
 +    if (ok) {
 +        ok = fwrite(out, 1, used, f) == used;
 +        ok = fclose(f) == 0 && ok;
-+        ok = ok && rename(temp, path) == 0;
++        if (!ok) pw_unreal_failed("write", temp);
++        if (ok && rename(temp, path) != 0) ok = pw_unreal_failed("rename to", path) + 1;
 +        if (!ok) (void)unlink(temp);
 +    }
 +    free(out);
@@ -149,10 +165,10 @@ index 0000000..3f0372f
 +}
 +#endif
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 5964e03..de7a70c 100644
+index 309ea71..0a04f0f 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -52,6 +52,7 @@
+@@ -56,6 +56,7 @@
  #include "pw_hid_ps5.h"
  #include "pw_message_box.h"
  #include "pw_shader_cache.h"
@@ -160,14 +176,14 @@ index 5964e03..de7a70c 100644
  #include "pw_ovrplugin.h"
  #include "pw_osk_ps5.h"
  #include "pw_videoout_ps5.h"
-@@ -2739,6 +2740,10 @@ static void tile_setup(void)
+@@ -3015,6 +3016,10 @@ static void tile_setup(void)
      }
      tile_registry(dst);
      tile_media(dst);
 +    const int movies = pw_unreal_movies(dst, dir, entry.exe); /* native/pw_unreal_movies.h */
 +    if (movies > 0 || movies == -1)
-+        PS5LOG_LOG("PW_WINE64 tile movies: Unreal's own player decodes on the processor (%s)",
-+                   movies > 0 ? "set in its Engine.ini" : "its Engine.ini can't be written");
++        PS5LOG_LOG("PW_WINE64 tile movies: Unreal's own player decodes on the processor (%s%s)",
++                   movies > 0 ? "set in its Engine.ini" : "its Engine.ini can't be written: ", movies > 0 ? "" : pw_unreal_why);
      if (tile_uevr_profile(dir, dst, &prefix_copied) != 0) status = -1;
      snprintf(src, sizeof(src), "%s/pcvr/ps5xr.ini", tile_kit);
      if (tile_copy_file(src, PW_WINE64_ROOT_DATA "/ps5xr.ini", 1) < 0) status = -1;

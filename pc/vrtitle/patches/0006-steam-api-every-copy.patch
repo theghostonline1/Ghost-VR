@@ -1,24 +1,29 @@
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 6b8a352..15f8c73 100644
+index d092f2c..802fd65 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -2383,15 +2383,44 @@ static int tile_steam_online(const char *dir, int *state)
+@@ -2438,16 +2438,45 @@ static int tile_steam_online(const char *dir, int *state)
      return status;
  }
  
+-static int tile_steam_api(const char *dir, const char *prefix, int *state, unsigned *dlc)
 +static int tile_steam_settings(const char *dir, const char *api, unsigned *dlc);
 +
 +/* Every steam_api64.dll under root (down to 8 levels) but the one in skip: renamed .orig and replaced by ours,
 + * with the emulator's settings beside it. A copy that already is ours is left as it is. */
 +static int tile_steam_api_copies(const char *root, const char *skip, const char *src, off_t ours, int depth,
 +                                 unsigned *swapped)
-+{
+ {
+-    char src[PATH_MAX], dll[PATH_MAX], path[PATH_MAX], text[4096];
+-    struct stat ours, theirs;
 +    char path[PATH_MAX], orig[PATH_MAX + 8];
-+    struct dirent *item;
+     struct dirent *item;
+-    size_t used;
+-    unsigned id;
 +    struct stat st;
-+    int status = 0;
-+    DIR *d;
-+
+     int status = 0;
+     DIR *d;
+ 
 +    if (depth > 8 || !(d = opendir(root))) return 0;
 +    while ((item = readdir(d)) != NULL) {
 +        if (item->d_name[0] == '.' || strcasecmp(item->d_name, "steam_settings") == 0) continue;
@@ -39,20 +44,16 @@ index 6b8a352..15f8c73 100644
 +    return status;
 +}
 +
- static int tile_steam_api(const char *dir, const char *prefix, int *state, unsigned *dlc)
- {
--    char src[PATH_MAX], dll[PATH_MAX], path[PATH_MAX], text[4096];
++static int tile_steam_api(const char *dir, const char *prefix, int *state, unsigned *dlc)
++{
 +    char src[PATH_MAX], dll[PATH_MAX], path[PATH_MAX];
-     struct stat ours, theirs;
--    struct dirent *item;
--    size_t used;
--    unsigned id;
-     int status = 0;
--    DIR *d;
- 
++    struct stat ours, theirs;
++    int status = 0;
++
      *state = -1;
      snprintf(src, sizeof(src), "%s/pcvr/steam/steam_api64.dll", tile_kit);
-@@ -2413,6 +2442,26 @@ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsig
+     if (stat(src, &ours) != 0) return 0;
+@@ -2468,6 +2497,26 @@ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsig
          if (tile_copy_file(src, dll, 0) < 0) return -1;
          *state = 1;
      }
@@ -79,7 +80,7 @@ index 6b8a352..15f8c73 100644
      snprintf(path, sizeof(path), "%s/steam_settings", api);
      (void)mkdir(path, 0777);
      snprintf(path, sizeof(path), "%s/steam_settings/steam_appid.txt", api);
-@@ -2430,7 +2479,7 @@ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsig
+@@ -2485,7 +2534,7 @@ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsig
      /* DLC: the ones whose files are in the folder (dlc/<prefix><app id>.pak). */
      used = (size_t)snprintf(text, sizeof(text), "[app::dlcs]\nunlock_all=0\n");
      snprintf(path, sizeof(path), "%s/dlc", dir);

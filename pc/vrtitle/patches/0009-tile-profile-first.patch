@@ -45,10 +45,10 @@ index b47ab9a..079bdd8 100644
  const PwGameProfile *pw_wine_library_find(const PwWineLibrary *library, const char *id);
  /* A profile's input: its preset from <root>/input, then its own lines. A
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 330dab2..6321738 100644
+index 926cdd9..100a7ec 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -2712,6 +2712,12 @@ static int open_library(void)
+@@ -3005,6 +3005,12 @@ static int open_library(void)
       * only after open_library as for other titles. */
      (void)pw_title_sandbox_find(title_id, sandbox_probe, NULL, sandbox_app0, sizeof(sandbox_app0));
      tile_setup();

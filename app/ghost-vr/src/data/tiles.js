@@ -31,7 +31,7 @@ import {syncEyes} from './eyes.js';
 import {syncGraphics, unrealLinesOf} from './graphics.js';
 import RELEASE from './runtimes.json';
 import {isOnline, sweepOnline} from './steamonline.js';
-import {lastRunEnd} from './reports.js';
+import {lastRunEnd, lastRunFacts} from './reports.js';
 import {cleanArgs} from './launchfile.js';
 import {refreshQuestStorage} from './queststorage.js';
 import {subscribeMeta} from './meta.js';
@@ -224,7 +224,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '1.4.5-1';
+const FIX = '1.4.6-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 // The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
 // a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
@@ -406,7 +406,12 @@ const CRT_FIXES = ['msvcr110', 'msvcr120', 'concrt140', 'msvcp110', 'msvcp120', 
 const MEDIA_SOURCES = ['mfmp4srcsnk', 'mfasfsrcsnk', 'mfsrcsnk'].map(name => ['x86_64-windows', `${name}.dll`]);
 // Wine's audio resampler (pc/winedmo/dmo): 48 kHz sound keeps its times, or a movie with it fails (Tin Can VR 624). 64-bit,
 // as winedmo.dll is.
-export const PE_FIXES = [['x86_64-windows', 'winedmo.dll'], ['x86_64-windows', 'resampledmo.dll'], ...MEDIA_SOURCES, ...['x86_64-windows', 'i386-windows'].flatMap(arch => ['ntdll.dll', ...CRT_FIXES].map(name => [arch, name]))];
+// Wine's video decoders without Direct3D for a program that calls them itself (pc/wine-kit/patch_d3d_manager.py): its
+// pictures stay in memory, as a decoder's without a graphics card's help on a PC. Handed out in D3D11 textures, a staging
+// copy of one failed in DXVK and Unreal 5's Electra player died with its movie (G-Rebels 686). Media Foundation's own
+// players keep the textures, which D3D12 games need. 64-bit, every kit's (engine/build_kit.sh makes them).
+const DECODERS = [['x86_64-windows', 'winegstreamer.dll']];
+export const PE_FIXES = [['x86_64-windows', 'winedmo.dll'], ['x86_64-windows', 'resampledmo.dll'], ...MEDIA_SOURCES, ...DECODERS, ...['x86_64-windows', 'i386-windows'].flatMap(arch => ['ntdll.dll', ...CRT_FIXES].map(name => [arch, name]))];
 const PE_DIR = 'win/wine/lib/wine';
 
 /** stage/pe/<arch>/<name>/<size>/<name> for the runtime whose own <arch>/<name> has that size, else null. Our own
@@ -607,6 +612,33 @@ export function setOwnGraphics(title, own) {
  * Returnal 374). */
 export function uevrLoaderDirs(game) {
   return (game?.uevr || []).map(home => `${game.dir}${home ? `/${home}` : ''}`).filter(dir => FileSystem.exists(`${dir}/version.dll`));
+}
+
+// Ghostrunner 687: a game that only delay-loads version.dll was handed Wine's own, which Media Foundation's audio device
+// (mmdevapi, loaded from system32 by COM for the intro movie) had loaded first, and UEVR never started. The same loader in
+// the tile prefix's system32 is what either path loads (pc/uevr_loader: it forwards to kernelbase there, starts UEVR
+// once, and only when the game's folder has our loader). A mark says the copy is ours, to take it out when the tile
+// stops being a UEVR one. The prefix's first-start copy only adds missing files, so one laid before it stays.
+const PREFIX_SYSTEM32 = 'drive_c/windows/system32';
+const PREFIX_LOADER_MARK = 'version.dll.ghostvr';
+
+/** Lays the UEVR loader of `dirs` (uevrLoaderDirs) in a UEVR tile's prefix system32, or takes ours out of any other
+ * tile's; true when it laid it. */
+export async function placeUevrLoaderInPrefix(title, dirs) {
+  const text = textOf(`${GAMES}/${title}/entry.ini`);
+  const value = key => new RegExp(`^${key}[ \\t]*=[ \\t]*(.*)$`, 'm').exec(text)?.[1]?.trim() || '';
+  const sys = `${PREFIXES}/${value('profile') || title.toLowerCase()}/${PREFIX_SYSTEM32}`;
+  if (value('method') !== 'uevr' || !dirs.length) {
+    if (FileSystem.exists(`${sys}/${PREFIX_LOADER_MARK}`)) {
+      if (FileSystem.exists(`${sys}/version.dll`)) FileSystem.remove(`${sys}/version.dll`);
+      FileSystem.remove(`${sys}/${PREFIX_LOADER_MARK}`);
+    }
+    return false;
+  }
+  FileSystem.mkdir(sys, {recursive: true});
+  await tool('copy', {from: dirs[0], to: sys, names: 'version.dll'});
+  FileSystem.writeFile(`${sys}/${PREFIX_LOADER_MARK}`, 'Ghost VR\'s UEVR loader (pc/uevr_loader)\n', {sync: true});
+  return true;
 }
 
 // Valve's own openvr_api.dll anywhere in an OpenVR game (a plugin's, a mod's, a copy in a folder install.js
@@ -1150,6 +1182,27 @@ export function refreshWinedebug(titles = gameTitles(), runEnd = lastRunEnd, unr
   return done;
 }
 
+// A console's thread keeps its core until it blocks. Games whose threads wait for one another in a loop can so keep every
+// core from the thread they wait for, for good: Fallout 4 VR after New Game (674, 682, 688). The shell sees that ("the
+// title's loop had no turn", 1.4.5) and since 1.4.6 leaves turns.txt beside entry.ini, which makes the next start's threads
+// take turns, as Windows' do. A freeze under 1.4.5 is only in its log, so its mark is made here.
+export const TURNS = 'turns.txt';
+const STARVED = /the title's loop had no turn for \d+ ms, (\d+)\.\d cores busy meanwhile/;
+export function refreshTurns(titles = gameTitles(), runOf = title => lastRunFacts(title)?.text) {
+  const done = [];
+  for (const title of titles) {
+    const mark = `${GAMES}/${title}/${TURNS}`;
+    if (FileSystem.exists(mark)) continue;
+    let found;
+    try { found = STARVED.exec(runOf(title) || ''); } catch { continue; }
+    if (!found || Number(found[1]) < 10) continue;
+    FileSystem.writeFile(mark, `${found[0]}\n`, {sync: true});
+    done.push(title);
+  }
+  if (done.length) note(`threads take turns: ${done.join(', ')}`);
+  return done;
+}
+
 // Wine 11.17's wininet (the kit012 runtime) changed a handle's list of children from many threads
 // at once with no lock and crashed walking it: Google Earth VR, reports 52, 55, 66, "Unhandled page
 // fault ... at wininet.dll+0x36ef5", inside invalidate_handle, after many refused connections.
@@ -1462,7 +1515,7 @@ async function bringUpToFix() {
   } catch (error) {
     note(`backgrounds: ${error?.message || error}`);
   }
-  for (const [what, step] of [['profiles.lst', () => listTilesInIndex()], ['winedebug', () => refreshWinedebug()], ['dxvk', () => refreshDxvk()], ['textures', () => refreshTextures(gameTitles())],
+  for (const [what, step] of [['profiles.lst', () => listTilesInIndex()], ['winedebug', () => refreshWinedebug()], ['turns', () => refreshTurns()], ['dxvk', () => refreshDxvk()], ['textures', () => refreshTextures(gameTitles())],
     ['overrides', () => refreshOverrides()], ['sound', () => refreshSound()], ['quest rate', () => refreshQuestRate()], ['launch', () => refreshLaunchArgs()], ['settings', () => refreshSettings()], ['program home', () => refreshProgramHome()], ['script extenders', () => refreshExtended()], ['add-on', () => refreshAddon()], ['eyes', () => gameTitles().forEach(syncEyes)], ['graphics', () => gameTitles().forEach(syncGraphics)],
     ['steam online', () => sweepOnline(gameTitles())], ['quest storage', questStorage]]) {
     try {
@@ -1542,6 +1595,7 @@ async function bringUpToFix() {
           await tool('copy', {from: loader, to: dir});
           parts.push('UEVR loader');
         }
+        if (loader && uevrLoaderDirs(game).length && await placeUevrLoaderInPrefix(game.title, uevrLoaderDirs(game))) parts.push('UEVR loader in the prefix');
         FileSystem.writeFile(`${GAMES}/${game.title}/${FIX_MARK}`, FIX, {sync: true});
         return `${game.title} ${parts.join(' + ') || 'nothing to lay'}`;
       });
@@ -1650,6 +1704,7 @@ async function buildTile(game, record, title, progress) {
   if (streaming && !entry.env.includes(STREAM_ENV)) entry.env = [STREAM_ENV, ...entry.env];
   const ini = withPlayersOwn(entryIni(entry), title);
   FileSystem.writeFile(`${home}/entry.ini`, ini, {sync: true});
+  await placeUevrLoaderInPrefix(title, uevrLoaderDirs({dir: record.dir, uevr: uevrHomes(record)}));
   progress(0.1);
 
   const hero = (await loadHero(game))?.hero;

@@ -1,12 +1,8 @@
-Ghost VR: every prefix looks like a PC where SteamVR is the OpenXR runtime (ActiveRuntime ->
-SteamVR's steamxr_win64.json, whose runtime is still wineopenxr), and a 32-bit game finds the 32-bit wineopenxr through
-Wow6432Node (steamxr_win32.json). VR Kanojo 389/440/488/539; Home Sweet Home 515, Qantas VR 394.
-
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 38beaf6..46c7787 100644
+index 802fd65..5ddd53a 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -2311,6 +2311,88 @@ static int tile_reg_ensure(const char *prefix, const char *file, const char *key
+@@ -2587,6 +2587,88 @@ static int tile_reg_ensure(const char *prefix, const char *file, const char *key
   *   {317df618-...} and failed (Space Channel 5 444/456 froze on its tutorial video).
   * - Steam installed and not running, as on a PC with Steam: a program that reads Steam's keys (DAVIGO 473's
   *   loader stopped on "RegOpenKeyExW failed ... 2") finds them. */
@@ -95,7 +91,7 @@ index 38beaf6..46c7787 100644
  static void tile_registry(const char *prefix)
  {
      const int media = tile_reg_ensure(prefix, "user.reg", "Software\\\\Wine\\\\MediaFoundation",
-@@ -2321,8 +2403,9 @@ static void tile_registry(const char *prefix)
+@@ -2597,8 +2679,9 @@ static void tile_registry(const char *prefix)
                                        "\"SteamPath\"=\"c:/program files (x86)/steam\"");
      const int active = tile_reg_ensure(prefix, "user.reg", "Software\\\\Valve\\\\Steam\\\\ActiveProcess",
                                         "\"pid\"=dword:00000000\n\"ActiveUser\"=dword:00000000");

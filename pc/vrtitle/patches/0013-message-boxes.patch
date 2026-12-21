@@ -154,18 +154,18 @@ index 0000000..4a41a9d
 +
 +#endif
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 18521fb..537d841 100644
+index db43db5..2a58721 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -50,6 +50,7 @@
- #include "pw_audio_ps5.h"
+@@ -54,6 +54,7 @@
+ #include "pw_audio_mix.h"
  #include "pw_pad_ps5.h"
  #include "pw_hid_ps5.h"
 +#include "pw_message_box.h"
  #include "pw_osk_ps5.h"
  #include "pw_videoout_ps5.h"
  #include "pw_wine_library.h"
-@@ -713,6 +714,8 @@ static char sink_line[1024];
+@@ -771,6 +772,8 @@ static char sink_line[1024];
  static size_t sink_used;
  static pthread_mutex_t sink_lock = PTHREAD_MUTEX_INITIALIZER;
  static volatile unsigned long sink_calls;
@@ -174,7 +174,7 @@ index 18521fb..537d841 100644
  
  static void wine_output_sink(const char *str, size_t len)
  {
-@@ -722,6 +725,7 @@ static void wine_output_sink(const char *str, size_t len)
+@@ -780,6 +783,7 @@ static void wine_output_sink(const char *str, size_t len)
          if (str[i] == '\n' || sink_used == sizeof(sink_line) - 1) {
              sink_line[sink_used] = 0;
              PS5LOG_LOG("WINE %s", sink_line);
@@ -182,7 +182,7 @@ index 18521fb..537d841 100644
              sink_used = 0;
              if (str[i] == '\n') continue;
          }
-@@ -771,10 +775,11 @@ enum { PW_WINE64_QUIESCE_MS = 500 };
+@@ -829,10 +833,11 @@ enum { PW_WINE64_QUIESCE_MS = 500 };
   * while it is open. In: the sample. Out: what the game gets of it; neutral = the pad untouched. The game's rumble
   * goes along for the headset's motor and the triggers (large, small: what it runs the motors at now, before any
   * strength); motors = 1: they are to run at large and small now, until the game changes its rumble. rumble: the
@@ -196,7 +196,7 @@ index 18521fb..537d841 100644
  } PwVrPad;
  
  /* Wine's dlsym, for the exports of the modules it loaded (libvulkan.prx). */
-@@ -3420,6 +3425,10 @@ int main(int argc, char **argv)
+@@ -3711,6 +3716,10 @@ int main(int argc, char **argv)
      int (*invite_accept)(uint64_t, uint64_t) = NULL;
      static PwInvitePrompt invite_prompt;
      int invite_open = 0;
@@ -207,7 +207,7 @@ index 18521fb..537d841 100644
      static PwPadPs5 game_pad;   /* the pad as the game sees it while the menu has it */
      /* A two-finger touchpad click opens the console's own keyboard over
       * the game, and the menu's "Keyboard input" does too; the accepted
-@@ -4382,6 +4391,35 @@ int main(int argc, char **argv)
+@@ -4791,6 +4800,35 @@ int main(int argc, char **argv)
              }
          }
  #endif
@@ -243,7 +243,7 @@ index 18521fb..537d841 100644
          int pad_read = pad_status == PW_OK && post_input && pw_pad_ps5_read(&pad) == PW_OK;
          /* The [helper]'s program while the game runs: its messages, and a
           * question L3+R3 answers when the title has the pad. */
-@@ -4423,11 +4461,11 @@ int main(int argc, char **argv)
+@@ -4832,11 +4870,11 @@ int main(int argc, char **argv)
              if (vr.motors) (void)pw_pad_ps5_vibrate(&pad, vr.large, vr.small);
          }
          uint32_t pad_rumble = game_input.rumble * vr.rumble / 100u; /* the game's own strength on the profile's */
@@ -257,7 +257,7 @@ index 18521fb..537d841 100644
                  PwInvitePromptView view;
                  /* While the menu is open L3+R3 is the menu's, and closes it;
                   * while the console's keyboard is up the pad is its. The
-@@ -4436,7 +4474,7 @@ int main(int argc, char **argv)
+@@ -4845,7 +4883,7 @@ int main(int argc, char **argv)
                   * question comes first; the game's waits behind it. */
                  uint64_t generation = 0;
                  const uint64_t helper_question = helper_asks ? pw_helper_session_question(&helper_state.helper) : 0;
@@ -266,7 +266,7 @@ index 18521fb..537d841 100644
  
                  if (open != invite_open) {
                      PS5LOG_LOG("PW_WINE64 invite %s", open ? "asked" : "closed");
-@@ -4446,6 +4484,8 @@ int main(int argc, char **argv)
+@@ -4855,6 +4893,8 @@ int main(int argc, char **argv)
                                            &view)) {
                      if (helper_question) {
                          pw_helper_session_accept(&helper_state.helper, &helper_state.config);
@@ -275,7 +275,7 @@ index 18521fb..537d841 100644
                      } else {
                          int accepted = invite_accept(now / 1000000u, generation);
  
-@@ -4484,6 +4524,7 @@ int main(int argc, char **argv)
+@@ -4893,6 +4933,7 @@ int main(int argc, char **argv)
                  game_pad.left_stick.x = vr.lx, game_pad.left_stick.y = vr.ly;
                  game_pad.right_stick.x = vr.rx, game_pad.right_stick.y = vr.ry;
                  game_pad.l2 = vr.l2, game_pad.r2 = vr.r2;

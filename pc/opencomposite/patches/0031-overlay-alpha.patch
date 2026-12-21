@@ -1,0 +1,170 @@
+diff --git a/DrvOpenXR/DrvOpenXR.cpp b/DrvOpenXR/DrvOpenXR.cpp
+index 70231b7..eb91e5e 100644
+--- a/DrvOpenXR/DrvOpenXR.cpp
++++ b/DrvOpenXR/DrvOpenXR.cpp
+@@ -246,6 +246,12 @@ IBackend* DrvOpenXR::CreateOpenXRBackend(const char* startupInfo)
+ 		oc_xr_reattach_action_sets = true;
+ 	}
+ 
++	// Ghost VR: an overlay's colour and alpha, as SteamVR draws it (BaseOverlay.cpp)
++	if (availableExtensions.contains(XR_KHR_COMPOSITION_LAYER_COLOR_SCALE_BIAS_EXTENSION_NAME)) {
++		extensions.push_back(XR_KHR_COMPOSITION_LAYER_COLOR_SCALE_BIAS_EXTENSION_NAME);
++		oc_xr_color_scale_bias = true;
++	}
++
+ 	const char* const layers[] = {
+ #ifdef XR_VALIDATION_LAYER_PATH
+ 		"XR_APILAYER_LUNARG_core_validation",
+diff --git a/DrvOpenXR/XrBackend.cpp b/DrvOpenXR/XrBackend.cpp
+index d6da4ec..d2957e5 100644
+--- a/DrvOpenXR/XrBackend.cpp
++++ b/DrvOpenXR/XrBackend.cpp
+@@ -59,6 +59,7 @@ using namespace vr;
+ 
+ std::mutex inputRestartMutex;
+ bool oc_xr_reattach_action_sets = false;
++bool oc_xr_color_scale_bias = false;
+ std::unique_ptr<TemporaryGraphics> XrBackend::temporaryGraphics = nullptr;
+ XrBackend::XrBackend(bool useVulkanTmpGfx, bool useD3D11TmpGfx)
+ {
+diff --git a/DrvOpenXR/XrBackend.h b/DrvOpenXR/XrBackend.h
+index b88a64a..ea110a9 100644
+--- a/DrvOpenXR/XrBackend.h
++++ b/DrvOpenXR/XrBackend.h
+@@ -22,6 +22,10 @@ class XrGenericTracker;
+ // on a running session replaces the attached sets, so loading inputs needs no session restart (MaybeRestartForInputs)
+ extern bool oc_xr_reattach_action_sets;
+ 
++// Set when the runtime offers XR_KHR_composition_layer_color_scale_bias: an overlay's colour and alpha
++// (IVROverlay::SetOverlayColor/SetOverlayAlpha) go to its quad layer (BaseOverlay.cpp)
++extern bool oc_xr_color_scale_bias;
++
+ class XrBackend : public IBackend {
+ public:
+ 	DECLARE_BACKEND_FUNCS(virtual, override)
+diff --git a/OpenOVR/Reimpl/BaseOverlay.cpp b/OpenOVR/Reimpl/BaseOverlay.cpp
+index 458a657..99edbc8 100644
+--- a/OpenOVR/Reimpl/BaseOverlay.cpp
++++ b/OpenOVR/Reimpl/BaseOverlay.cpp
+@@ -22,7 +22,11 @@ class BaseOverlay::OverlayData {
+ public:
+ 	const string key;
+ 	string name;
+-	HmdColor_t colour;
++	// SteamVR starts an overlay white and opaque. Left unset, the alpha test below hid overlays at random,
++	// which is why it was turned off, and then an overlay a game hides by its alpha stayed in front (683)
++	HmdColor_t colour = { 1.0f, 1.0f, 1.0f, 1.0f };
++	XrCompositionLayerColorScaleBiasKHR colourScale = { XR_TYPE_COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR };
++	int logged = 0; // state lines written for it (the log keeps the first ones)
+ 
+ 	float widthMeters = 1; // default 1 meter
+ 
+@@ -119,10 +123,22 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
+ 			if (!overlay.visible || overlay.texture.handle == nullptr)
+ 				continue;
+ 
+-			// Quick hack to get around Boneworks creating overlays and setting them to an opacity of
+-			// zero to hide them. Leave 1% of margin in case of weird float issues.
+-			// if (overlay.colour.a < 0.01)
+-			//	continue;
++			// SteamVR draws an overlay times its colour and alpha. Stress Level Zero's games (Boneworks, Duck
++			// Season 683) hide theirs by an alpha of 0: those aren't drawn (1% margin for float noise), and
++			// any other colour or alpha scales the quad in the runtime. The quad is premultiplied, so its rgb
++			// takes the alpha too.
++			if (overlay.colour.a < 0.01f)
++				continue;
++			const HmdColor_t& c = overlay.colour;
++			if (oc_xr_color_scale_bias && (c.r != 1.0f || c.g != 1.0f || c.b != 1.0f || c.a < 1.0f)) {
++				const float a = c.a > 1.0f ? 1.0f : c.a;
++				overlay.colourScale.next = nullptr;
++				overlay.colourScale.colorScale = { c.r * a, c.g * a, c.b * a, a };
++				overlay.colourScale.colorBias = { 0.0f, 0.0f, 0.0f, 0.0f };
++				overlay.layerQuad.next = &overlay.colourScale;
++			} else {
++				overlay.layerQuad.next = nullptr;
++			}
+ 
+ 			if ((uint64_t)overlay.layerQuad.subImage.swapchain == 0) {
+ 				continue;
+@@ -140,12 +156,41 @@ int BaseOverlay::_BuildLayers(XrCompositionLayerBaseHeader* sceneLayer, XrCompos
+ 			// ... and use that to set the size of the overlay, as it will appear to the user
+ 			// Note we shouldn't do this when setting the texture, as the user may change the width of
+ 			//  the overlay without changing the texture.
+-			overlay.layerQuad.size.width = overlay.widthMeters * overlay.overlayTransform[0][0];
+-			overlay.layerQuad.size.height = overlay.widthMeters * overlay.overlayTransform[1][1] / aspect;
++			// Ghost VR: the transform's turn too, as SteamVR places an overlay (it was dropped, and a turned one took
++			// a cosine as its width: one turned a quarter had none, one laid flat stood up in front of the player).
++			// overlayTransform[row][col] holds SteamVR's HmdMatrix34_t as it is; a scale in it sizes the quad.
++			const MfMatrix4f& m = overlay.overlayTransform;
++			float scale[3], r[3][3];
++			for (int c = 0; c < 3; c++) {
++				scale[c] = sqrtf(m[0][c] * m[0][c] + m[1][c] * m[1][c] + m[2][c] * m[2][c]);
++				for (int row = 0; row < 3; row++)
++					r[row][c] = scale[c] > 1e-6f ? m[row][c] / scale[c] : (row == c ? 1.0f : 0.0f);
++			}
++			XrQuaternionf q;
++			const float tr = r[0][0] + r[1][1] + r[2][2];
++			if (tr > 0.0f) {
++				const float s = sqrtf(tr + 1.0f) * 2.0f;
++				q = { (r[2][1] - r[1][2]) / s, (r[0][2] - r[2][0]) / s, (r[1][0] - r[0][1]) / s, 0.25f * s };
++			} else if (r[0][0] > r[1][1] && r[0][0] > r[2][2]) {
++				const float s = sqrtf(1.0f + r[0][0] - r[1][1] - r[2][2]) * 2.0f;
++				q = { 0.25f * s, (r[0][1] + r[1][0]) / s, (r[0][2] + r[2][0]) / s, (r[2][1] - r[1][2]) / s };
++			} else if (r[1][1] > r[2][2]) {
++				const float s = sqrtf(1.0f + r[1][1] - r[0][0] - r[2][2]) * 2.0f;
++				q = { (r[0][1] + r[1][0]) / s, 0.25f * s, (r[1][2] + r[2][1]) / s, (r[0][2] - r[2][0]) / s };
++			} else {
++				const float s = sqrtf(1.0f + r[2][2] - r[0][0] - r[1][1]) * 2.0f;
++				q = { (r[0][2] + r[2][0]) / s, (r[1][2] + r[2][1]) / s, 0.25f * s, (r[1][0] - r[0][1]) / s };
++			}
++			const float qn = sqrtf(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
++			if (!(qn > 1e-6f))
++				q = { 0.0f, 0.0f, 0.0f, 1.0f };
++			else
++				q = { q.x / qn, q.y / qn, q.z / qn, q.w / qn };
++			overlay.layerQuad.size.width = overlay.widthMeters * scale[0];
++			overlay.layerQuad.size.height = overlay.widthMeters * scale[1] / aspect;
+ 
+ 			// Finally, add it to the list of layers to be sent to LibOVR
+-			overlay.layerQuad.pose = { { 0.f, 0.f, 0.f, 1.f },
+-				{ overlay.overlayTransform[0][3], overlay.overlayTransform[1][3], overlay.overlayTransform[2][3] } };
++			overlay.layerQuad.pose = { q, { m[0][3], m[1][3], m[2][3] } };
+ 
+ 			layerHeaders.push_back((XrCompositionLayerBaseHeader*)&overlay.layerQuad);
+ 		}
+@@ -189,6 +234,7 @@ EVROverlayError BaseOverlay::CreateOverlay(const char* pchOverlayKey, const char
+ 
+ 	OverlayData* data = new OverlayData(pchOverlayKey, pchOverlayName);
+ 	OVL = data;
++	OOVR_LOGF("Overlay '%s' (%s) made", pchOverlayKey, pchOverlayName ? pchOverlayName : "");
+ 
+ 	overlays[pchOverlayKey] = data;
+ 	validOverlays.insert(data);
+@@ -393,6 +439,9 @@ EVROverlayError BaseOverlay::SetOverlayAlpha(VROverlayHandle_t ulOverlayHandle,
+ {
+ 	USEH();
+ 
++	// the log says when it turns see-through or comes back, not every step of a fade
++	if ((fAlpha < 0.01f) != (overlay->colour.a < 0.01f) && overlay->logged++ < 16)
++		OOVR_LOGF("Overlay '%s': alpha %.2f (%s)", overlay->key.c_str(), fAlpha, fAlpha < 0.01f ? "not drawn" : "drawn");
+ 	overlay->colour.a = fAlpha;
+ 
+ 	return VROverlayError_None;
+@@ -625,12 +674,17 @@ EVROverlayError BaseOverlay::SetOverlayTransformProjection(VROverlayHandle_t ulO
+ EVROverlayError BaseOverlay::ShowOverlay(VROverlayHandle_t ulOverlayHandle)
+ {
+ 	USEH();
++	if (!overlay->visible && overlay->logged++ < 16)
++		OOVR_LOGF("Overlay '%s': shown (alpha %.2f, %.2f m wide, at %.2f %.2f %.2f)", overlay->key.c_str(), overlay->colour.a,
++		    overlay->widthMeters, overlay->overlayTransform[0][3], overlay->overlayTransform[1][3], overlay->overlayTransform[2][3]);
+ 	overlay->visible = true;
+ 	return VROverlayError_None;
+ }
+ EVROverlayError BaseOverlay::HideOverlay(VROverlayHandle_t ulOverlayHandle)
+ {
+ 	USEH();
++	if (overlay->visible && overlay->logged++ < 16)
++		OOVR_LOGF("Overlay '%s': hidden", overlay->key.c_str());
+ 	overlay->visible = false;
+ 	return VROverlayError_None;
+ }

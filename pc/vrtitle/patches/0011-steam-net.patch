@@ -1,8 +1,8 @@
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 6321738..a8be775 100644
+index 3570fc5..03b9fed 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -1480,6 +1480,10 @@ static struct {
+@@ -1756,6 +1756,10 @@ static struct {
      /* Steam online (G3): [game] steam = online, and the [helper] that starts Ghost VR's Steam host beside the game
       * (the app writes both, app/ghost-vr/src/data/entry.js withSteamOnline). */
      char steam[16], helper_program[PW_GAME_HELPER_PATH_CAPACITY], helper_ready[PW_GAME_HELPER_PATH_CAPACITY], helper_wait[8];
@@ -13,7 +13,7 @@ index 6321738..a8be775 100644
  } entry;
  static char tile_kit[PATH_MAX];          /* the entry's runtime folder */
  static char tile_addon_kit[PATH_MAX];    /* its add-on's: rules, mod, files, game, game-defaults */
-@@ -1495,7 +1499,7 @@ static void entry_value(const char *section, const char *key, const char *value)
+@@ -1771,7 +1775,7 @@ static void entry_value(const char *section, const char *key, const char *value)
          ENTRY_KEY("args", entry.args) ENTRY_KEY("winedebug", entry.winedebug)
          ENTRY_KEY("steam_appid", entry.steam_appid) ENTRY_KEY("steam_dir", entry.steam_dir)
          ENTRY_KEY("dlc_prefix", entry.dlc_prefix) ENTRY_KEY("graphics", entry.graphics)
@@ -22,7 +22,7 @@ index 6321738..a8be775 100644
      } else if (!strcmp(section, "helper")) {
          ENTRY_KEY("program", entry.helper_program) ENTRY_KEY("ready", entry.helper_ready)
          ENTRY_KEY("wait", entry.helper_wait)
-@@ -2338,8 +2342,14 @@ static int tile_steam_settings(const char *dir, const char *api, unsigned *dlc)
+@@ -2631,8 +2635,14 @@ static int tile_steam_settings(const char *dir, const char *api, unsigned *dlc)
      snprintf(path, sizeof(path), "%s/steam_settings/configs.main.ini", api);
      /* Logged on, as a PC with Steam running is, but with no network: offline=1 made BLoggedOn()
       * false and Facepunch.Steamworks games quit at "InitClient: Not Logged On" (HARD BULLET). */

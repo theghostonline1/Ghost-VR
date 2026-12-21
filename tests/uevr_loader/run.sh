@@ -9,7 +9,7 @@ set -e
 cd "$(dirname "$0")/../.."
 wine_dir=${GVR_WINE:-$HOME/.local/opt/wine-11.0_1/Wine Stable.app/Contents/Resources/wine}
 out=${UEVR_LOADER_TEST_OUT:-/tmp/gvr-uevr-loader-test}
-rm -rf "$out"; mkdir -p "$out/game/uevr"
+rm -rf "$out"; mkdir -p "$out/game/uevr" "$out/movie/uevr"
 sh pc/uevr_loader/build.sh >/dev/null
 cc=x86_64-w64-mingw32-gcc
 $cc -O1 -municode -mwindows -o "$out/game/game.exe" tests/uevr_loader/game.c -lversion
@@ -65,4 +65,28 @@ if [ -n "${GVR_UEVR_SETTERS:-}" ]; then
     grep -q '^0 failed' "$out/real.txt" || { echo "FAIL UEVR's own setters"; fail=1; }
 fi
 "$out/wine/bin/wineserver" -k 2>/dev/null || true
+
+# Ghostrunner 687: a game that only delay-loads version.dll, after its intro movie made the audio device through COM
+# (mmdevapi from system32, whose import of version.dll came from there): Wine's own was handed to the game and UEVR
+# never started. With the loader in the prefix's system32 too (tiles.js placeUevrLoaderInPrefix) UEVR starts once,
+# whichever loads first; a game with no loader beside it is left alone and its version calls still work.
+$cc -O1 -o "$out/movie/game.exe" tests/uevr_loader/movie.c -luser32 -lole32
+$cc -O1 -shared -o "$out/movie/uevr/UEVRBackend.dll" tests/uevr_loader/count.c
+printf '[uevr_loader]\ndelay_ms=0\nwindow_timeout_ms=300\nwatch_s=0\nruntime=\n' >"$out/movie/uevr_loader.ini"
+sys="$out/prefix/drive_c/windows/system32"
+cp "$sys/version.dll" "$out/wine-version.dll"
+movie() { # what, layout (beside: game folder, both: and system32, system: system32 only), argument, expected line
+    rm -f "$out/movie/version.dll" "$out/movie/uevr_loader.log"; cp "$out/wine-version.dll" "$sys/version.dll"
+    [ "$2" = system ] || cp pc/uevr_loader/out/version.dll "$out/movie/version.dll"
+    [ "$2" = beside ] || cp pc/uevr_loader/out/version.dll "$sys/version.dll"
+    got=$(cd "$out/movie" && "$wine_dir/bin/wine" game.exe $3 2>/dev/null | tr -d '\r' | grep '^RESULT')
+    "$wine_dir/bin/wineserver" -w || true
+    case "$got" in *"$4"*) echo "ok   $1 ($got)" ;; *) echo "FAIL $1 ($got)"; fail=1 ;; esac
+}
+movie '687: loader in both places, the movie first: UEVR starts once' both movie 'backend starts 1, version info of kernel32 '
+movie '687: loader in both places, the game first: UEVR starts once' both '' 'backend starts 1, version info of kernel32 '
+movie '687: in system32 only, no loader beside the game: left alone, version calls work' system movie 'backend starts 0, version info of kernel32 1'
+movie '687: as 1.4.5 (beside the game only), the movie first: UEVR never starts' beside movie 'backend starts 0'
+cp "$out/wine-version.dll" "$sys/version.dll"
+"$wine_dir/bin/wineserver" -k 2>/dev/null || true
 [ $fail = 0 ] && echo "uevr_loader: watch names who replaced UEVR's window hook; off = no watch" || exit 1

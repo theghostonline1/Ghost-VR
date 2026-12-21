@@ -1,13 +1,8 @@
-Ghost VR: gbe_fork gets steam_interfaces.txt from the game's own Steam API kept beside it, so an older game's
-ISteamClient table is the one it was built for (Dreadhalls 549, Operation Warcade 474: STEAMUNIFIEDMESSAGES_INTERFACE_VERSION001
-through GetISteamController, and the emulator ended the game on its box).
-Read in pieces: 64 MB of heap for the whole DLL was never there in a title (about 8 MB), so no console wrote the file (567 568 600 603 626).
-
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 46c7787..77aaf71 100644
+index 5ddd53a..926cdd9 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -2231,6 +2231,112 @@ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsig
+@@ -2507,6 +2507,112 @@ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsig
      return status;
  }
  
@@ -120,7 +115,7 @@ index 46c7787..77aaf71 100644
  /* The emulator's settings beside one copy of it (it reads steam_settings next to its own DLL). */
  static int tile_steam_settings(const char *dir, const char *api, unsigned *dlc)
  {
-@@ -2274,6 +2380,7 @@ static int tile_steam_settings(const char *dir, const char *api, unsigned *dlc)
+@@ -2550,6 +2656,7 @@ static int tile_steam_settings(const char *dir, const char *api, unsigned *dlc)
      }
      snprintf(path, sizeof(path), "%s/steam_settings/configs.app.ini", api);
      if (tile_write_text(path, text, 0) < 0) status = -1;

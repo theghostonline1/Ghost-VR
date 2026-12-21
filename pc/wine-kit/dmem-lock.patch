@@ -1,0 +1,35 @@
+diff --git a/wine/ps5/pw_wine_dmem.c b/wine/ps5/pw_wine_dmem.c
+index e8f3a9f..394fc0e 100644
+--- a/wine/ps5/pw_wine_dmem.c
++++ b/wine/ps5/pw_wine_dmem.c
+@@ -1,18 +1,27 @@
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
+ #include "pw_wine_dmem.h"
+ #include <string.h>
++#include <unistd.h>
+ 
+ enum { READ_WRITE = PW_WINE_DMEM_READ | PW_WINE_DMEM_WRITE };
+ 
++/* The kernel is called with the lock held, and the holder may sleep there. A title's threads are SCHED_FIFO at one
++ * priority, so its core then goes to another thread; waiters that never gave theirs up could take every core and the
++ * holder would never run again. A waiter looks for a few microseconds, then sleeps. */
+ static void lock(PwWineDmem *d)
+ {
++    unsigned looks = 0;
+     while (__atomic_exchange_n(&d->lock, 1, __ATOMIC_ACQUIRE))
+-        while (__atomic_load_n(&d->lock, __ATOMIC_RELAXED))
++        while (__atomic_load_n(&d->lock, __ATOMIC_RELAXED)) {
++            if (++looks >= 200) {
++                (void)usleep(20);
++                looks = 0;
++                continue;
++            }
+ #if defined(__x86_64__) || defined(__i386__)
+             __builtin_ia32_pause();
+-#else
+-            ;
+ #endif
++        }
+ }
+ static void unlock(PwWineDmem *d) { __atomic_store_n(&d->lock, 0, __ATOMIC_RELEASE); }
+ 

@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ghost VR <ghostvr@invalid>
+Date: Mon, 21 Dec 2026 02:00:00 +0000
+Subject: [PATCH] winegstreamer: ps5: No Direct3D for a program that calls a
+ video decoder itself.
+
+Unreal's Electra player calls the decoder from the game's program, gives it a
+D3D11 device manager and reads each texture through a staging copy; DXVK's
+allocation of it failed on the console and the game ended (G-Rebels, /gvr 686:
+program -> winegstreamer -> mf -> mfplat -> d3d11). Such a caller is told the
+decoder isn't D3D aware and its manager is E_NOTIMPL: the player takes the
+pictures in memory. Media Foundation's players call from mf.dll and keep the
+textures, which Direct3D 12 games need there (patch 0486).
+---
+diff --git a/dlls/winegstreamer/video_decoder.c b/dlls/winegstreamer/video_decoder.c
+--- a/dlls/winegstreamer/video_decoder.c
++++ b/dlls/winegstreamer/video_decoder.c
+@@ -520,6 +520,15 @@
+ 
+     *info = decoder->output_info;
+     return S_OK;
++}
++
++/* Whether a call came from the program itself and not from a DLL (Media Foundation's players call from mf.dll). */
++static BOOL called_by_program(const void *from)
++{
++    const char *image = NtCurrentTeb()->Peb->ImageBaseAddress;
++    const IMAGE_NT_HEADERS *nt = RtlImageNtHeader((HMODULE)image);
++
++    return nt && (SIZE_T)((const char *)from - image) < nt->OptionalHeader.SizeOfImage;
+ }
+ 
+ static HRESULT WINAPI transform_GetAttributes(IMFTransform *iface, IMFAttributes **attributes)
+@@ -532,6 +541,13 @@
+         return E_POINTER;
+ 
+     IMFAttributes_AddRef((*attributes = decoder->attributes));
++    /* A program that calls the decoder itself reads its textures through staging copies, which DXVK can't always
++     * allocate on the console: it gets a decoder without Direct3D (and see ProcessMessage). */
++    if (called_by_program(__builtin_return_address(0)))
++    {
++        IMFAttributes_SetUINT32(decoder->attributes, &MF_SA_D3D_AWARE, FALSE);
++        IMFAttributes_SetUINT32(decoder->attributes, &MF_SA_D3D11_AWARE, FALSE);
++    }
+     return S_OK;
+ }
+ 
+@@ -842,7 +858,7 @@
+     {
+     case MFT_MESSAGE_SET_D3D_MANAGER:
+         /* As a decoder that is not D3D-aware does on Windows. */
+-        if (param && media_d3d11_disabled())
++        if (param && (called_by_program(__builtin_return_address(0)) || media_d3d11_disabled()))
+             return E_NOTIMPL;
+         if (FAILED(hr = IMFVideoSampleAllocatorEx_SetDirectXManager(decoder->allocator, (IUnknown *)param)))
+             return hr;

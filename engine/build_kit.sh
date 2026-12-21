@@ -19,7 +19,9 @@ for need in pc/out/shell/eboot.bin pc/opencomposite/out/openvr_api.dll pc/openco
   remote/build/ps5/gv-capture.elf engine/out/gv-tool.elf "${GVR_PE_FIX:-pc/wine-kit/out/pe}/x86_64-windows/winedmo.dll"; do
   [[ -e $need ]] || { echo "build_kit.sh: $need isn't there, nothing was changed" >&2; exit 1; }
 done
-rm -f "${kit:?}"/*.zip
+# every zip this script makes goes first; sfpc.zip (Stream from PC, remote/client/build_ps5.sh) isn't made here and
+# stays (1.4.6's first kit had lost it: engine/release.py's KIT_SOURCES now names it)
+find "${kit:?}" -maxdepth 1 -name '*.zip' ! -name sfpc.zip -delete
 ( cd pc/out/shell && zip -qr9X "$OLDPWD/$kit/shell.zip" . -x '.*' )
 zip -qj9X "$kit/opencomposite.zip" pc/opencomposite/out/openvr_api.dll
 # and its 32-bit build for 32-bit games (OC_ARCH=i686 pc/opencomposite/build.sh; install.js putOpenComposite)
@@ -60,11 +62,15 @@ cp pc/vrtitle/prefix-registry/winegstreamer.reg "$fix/pcvr/prefix-registry/"
 mkdir -p "$fix/capture"
 cp remote/build/ps5/gv-capture.elf "$fix/capture/"
 # Each released runtime's ntdll.prx with the thread table's missing unregister call
-# (pc/vrtitle/patch_ntdll_unregister.py), under its original size: the app lays it only over a file of
-# exactly that size (tiles.js applyRuntimeFix), so a runtime built otherwise keeps its own.
-rel=${GVR_RUNTIME_RELEASE:-$HOME/Developer/theghostonline/releases/ghost-vr/0.9.0-beta}
+# (pc/vrtitle/patch_ntdll_unregister.py) and a wait for the direct memory lock that gives the core up
+# (patch_ntdll_dmemlock.py, Fallout 4 VR 688), under its original size: the app lays it only over a file of
+# exactly that size (tiles.js applyRuntimeFix), so a runtime built otherwise keeps its own. Each runtime's parts are
+# on the newest release that has them (GVR_RUNTIME_RELEASE: one folder for all). The current kit's runtime is
+# staged with both (stage.py), so it needs none here.
+releases=$HOME/Developer/theghostonline/releases/ghost-vr
 tool=${PS5_NATIVE_TOOL:-$HOME/Developer/NuvioPS5/pcvr/refs/boilerplate-3059751/build/host/ps5-native-tool}
-for runtime in kit012 pw020; do
+for runtime in kit012 pw020 kit028; do
+  rel=${GVR_RUNTIME_RELEASE:-$(ls -d "$releases"/*/runtime-$runtime-1.zip 2>/dev/null | sed 's#/runtime-[^/]*$##' | sort -V | tail -1)}
   part=""
   for z in "$rel"/runtime-$runtime-*.zip; do
     [[ $(unzip -Z1 "$z" | grep -cx 'win/wine/lib/wine/x86_64-unix/ntdll.prx') -gt 0 ]] && { part=$z; break; }
@@ -74,6 +80,7 @@ for runtime in kit012 pw020; do
   unzip -q -j "$part" win/wine/lib/wine/x86_64-unix/ntdll.prx -d "$tmp"
   size=$(stat -f %z "$tmp/ntdll.prx")
   python3 pc/vrtitle/patch_ntdll_unregister.py "$tmp/ntdll.prx" "$tool" >/dev/null
+  python3 pc/vrtitle/patch_ntdll_dmemlock.py "$tmp/ntdll.prx" "$tool" >/dev/null
   mkdir -p "$fix/ntdll/$size"
   mv "$tmp/ntdll.prx" "$fix/ntdll/$size/"
   rm -rf "$tmp"
@@ -92,6 +99,15 @@ done
 # Wine's Windows modules we change (pc/wine-kit/build.sh out/<arch>), each under the size of the kit file it
 # replaces (tiles.js peFixFor): GVR_PE_FIX holds that pe/<arch>/<name>/<size>/ tree
 [[ -d ${GVR_PE_FIX:-pc/wine-kit/out/pe} ]] && cp -R "${GVR_PE_FIX:-pc/wine-kit/out/pe}" "$fix/pe"
+# Wine's video decoders without Direct3D for a program that calls them itself (pc/wine-kit/patch_d3d_manager.py, G-Rebels
+# 686), made here from every kit's own 64-bit winegstreamer.dll in pc/dl, so a new kit has it with nothing to remember
+for runtime in pc/dl/playden-kit-*-runtime; do
+  dll=$runtime/lib/wine/x86_64-windows/winegstreamer.dll
+  [[ -f $dll ]] || continue
+  to=$fix/pe/x86_64-windows/winegstreamer.dll/$(stat -f %z "$dll")
+  [[ -f $to/winegstreamer.dll ]] && continue
+  mkdir -p "$to" && python3 pc/wine-kit/patch_d3d_manager.py "$dll" "$to/winegstreamer.dll" >/dev/null
+done
 ( cd "$fix" && zip -qr9X "$OLDPWD/$kit/runtime-fix.zip" win pcvr ntdll capture winebus wineserver wineps5 $([[ -d pe ]] && echo pe) )
 rm -rf "$fix"
 [[ -f engine/out/gv-tool.elf ]] && cp engine/out/gv-tool.elf "$kit/"

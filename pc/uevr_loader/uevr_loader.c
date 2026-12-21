@@ -24,6 +24,13 @@
  *   watch_s=300                    how long the watch below runs; 0 = off
  * The log is uevr_loader.log beside the exe.
  *
+ * The app also puts a copy in the tile prefix's system32 (Ghostrunner 687). A game that only delay-loads version.dll
+ * (Ghostrunner) asks for it after its intro movie has started, and Media Foundation's audio device (mmdevapi, loaded
+ * by COM from system32, so its imports come from there) had already loaded Wine's own: the game was handed that one,
+ * and UEVR never started. With the copy, whichever path asks first gets this loader. The copy in system32 forwards to
+ * kernelbase, where Wine's version.dll sends these calls too; it stays out unless the game's folder has our loader,
+ * and of the two only the first to load starts UEVR.
+ *
  * After loading UEVR the thread watches for what its log can't say: which
  * module owns the game window's procedure when it changes (UEVR hooks it, and
  * a module that subclasses the window later makes UEVR's hook check call that
@@ -65,14 +72,36 @@ VERSION_EXPORTS(DECLARE_REAL)
     }
 VERSION_EXPORTS(DEFINE_PROXY)
 
-static void bind_system_dll(void)
+/* This copy is the one in system32: its own path's folder is the system folder. */
+static BOOL in_system_dir(HINSTANCE self)
+{
+    wchar_t own[MAX_PATH], sys[MAX_PATH];
+    DWORD n = GetModuleFileNameW(self, own, MAX_PATH);
+    UINT s = GetSystemDirectoryW(sys, MAX_PATH);
+    if (!n || n >= MAX_PATH || !s || s >= MAX_PATH)
+        return FALSE;
+    wchar_t *slash = wcsrchr(own, L'\\');
+    if (!slash)
+        return FALSE;
+    *slash = 0;
+    return !_wcsicmp(own, sys);
+}
+
+static void bind_system_dll(BOOL system_copy)
 {
     wchar_t path[MAX_PATH];
-    UINT n = GetSystemDirectoryW(path, MAX_PATH);
-    if (!n || n > MAX_PATH - 16)
-        return;
-    wcscat(path, L"\\version.dll");
-    HMODULE real = LoadLibraryW(path);
+    HMODULE real;
+    if (system_copy) {
+        /* the system's version.dll is this file: Wine's sends these to kernelbase, and so does this one
+         * (VerFindFile, VerInstallFile and GetFileVersionInfoByHandle aren't there: they fail) */
+        real = LoadLibraryW(L"kernelbase.dll");
+    } else {
+        UINT n = GetSystemDirectoryW(path, MAX_PATH);
+        if (!n || n > MAX_PATH - 16)
+            return;
+        wcscat(path, L"\\version.dll");
+        real = LoadLibraryW(path);
+    }
     if (!real)
         return;
 #define BIND(name)                                                             \
@@ -452,12 +481,30 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
     if (reason != DLL_PROCESS_ATTACH)
         return TRUE;
     DisableThreadLibraryCalls(instance);
-    bind_system_dll();
+    const BOOL system_copy = in_system_dir(instance);
+    bind_system_dll(system_copy);
     find_exe();
+    if (system_copy) {
+        /* only for a game whose folder has our loader (a UEVR install): anything else just gets version.dll */
+        wchar_t beside[MAX_PATH];
+        swprintf(beside, MAX_PATH, L"%ls\\version.dll", exe_dir);
+        if (!exe_dir[0] || GetFileAttributesW(beside) == INVALID_FILE_ATTRIBUTES)
+            return TRUE;
+    }
+    /* one start a process: the copy beside the game loads the one in system32 to forward to, or the other way round */
+    wchar_t once[64];
+    swprintf(once, 64, L"Local\\gvr-uevr-loader-%lu", (unsigned long)GetCurrentProcessId());
+    HANDLE mutex = CreateMutexW(NULL, FALSE, once);
+    if (!mutex || GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (mutex)
+            CloseHandle(mutex);
+        return TRUE;
+    }
+    /* the mutex is kept for the process's life */
     wchar_t log_path[MAX_PATH];
     swprintf(log_path, MAX_PATH, L"%ls\\uevr_loader.log", exe_dir);
     log_file = _wfopen(log_path, L"w");
-    log_line("uevr_loader in %ls (%ls)", exe_dir, exe_stem);
+    log_line("uevr_loader in %ls (%ls)%s", exe_dir, exe_stem, system_copy ? ", the copy in system32" : "");
     HANDLE t = CreateThread(NULL, 0, loader_thread, NULL, 0, NULL);
     if (t)
         CloseHandle(t);

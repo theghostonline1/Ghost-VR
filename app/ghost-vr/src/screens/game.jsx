@@ -29,6 +29,7 @@ import {TYPES, WHY, typeOf} from '../theme.js';
 import {installInfo, installedVersion, usesEac} from '../data/console.js';
 import {uevrPack, uevrSetupBehind, uevrSetupLines} from '../data/uevr.js';
 import {enqueue, cancel, getJobs, subscribeJobs} from '../data/jobs.js';
+import {helperProgram} from '../data/detect.js';
 import {launch} from '../data/launch.js';
 import {isFavourite, note, prefs, setPref, toggleFavourite, isSwapped, toggleSwapped, sentReports, rememberReport, forgetReport} from '../data/state.js';
 import {handsOn, setHands, staleLine, writeGameProfiles} from '../data/tgovr.js';
@@ -675,7 +676,9 @@ export function GameScreen({params, hide, covered}) {
   };
   const row = (list, key, props) => list.push(<SettingRow key={key} focusKey={`act-${key}`} color={type.color} {...props} />);
 
-  const behind = tiled && (uevrSetupBehind(uevrPack(game), info) || inPlay(game).some(hasUpdate));
+  // a tile made with a program that only comes with the game (684: Unreal's prerequisites installer, picked by hand):
+  // Update VR makes it again with the game's own
+  const behind = tiled && (uevrSetupBehind(uevrPack(game), info) || inPlay(game).some(hasUpdate) || helperProgram(info?.exe));
   const setUpAgain = () => enqueue(game, 'vr', {path: info.path});
   if (job) {
     main.push(<Button key="cancel" focusKey="act-cancel" icon="close" label="Stop" onPress={() => cancel(job.id)} autoFocus />);

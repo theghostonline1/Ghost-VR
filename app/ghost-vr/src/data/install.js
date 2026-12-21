@@ -12,7 +12,7 @@
 //   expects. A community mod comes from its maker's GitHub releases, placed as its recipe says (mods.js).
 import {Archives, Downloads, FileSystem, Http} from '@ps5-react/core';
 import {DATA_DIR, note} from './state.js';
-import {SHIPPING, chooseSteamDir, detectGame, extendedGame, gamesInside, namedLike, questObbs, scanFolder, scanSummary, vrBuild} from './detect.js';
+import {SHIPPING, chooseSteamDir, detectGame, extendedGame, gamesInside, helperProgram, namedLike, questObbs, scanFolder, scanSummary, vrBuild} from './detect.js';
 import {REAL_VR_DLL, matchRealVr, realVrRules, realVrSection} from './realvr.js';
 import {gameData} from './entry.js';
 import {UEVR_BASE, UEVR_BUILD, UEVR_PROFILE, UEVR_WHOSE, isOwnDownload, isUevrProfile, profileUrl, setupOf, uevrPack, uevrPicked, uploadedAt,
@@ -1241,6 +1241,12 @@ export async function runInstall(job, game, report) {
   // choose again) wins over every rule, and a reinstall or update keeps it.
   let picked = [job.detail.exe, job.detail.exe === '' ? null : earlier?.picked_exe].find(path => path && FileSystem.exists(`${root}/${path}`)) || null;
   if (picked) note(`install ${game.k}: the player's own pick ${picked}`);
+  // ...except a program that only comes with the game (Unreal's prerequisites installer, a crash reporter): the tile
+  // started that and never the game (Crisol 684, UEPrereqSetup_x64.exe). Ghost VR chooses then, as with no pick.
+  if (picked && helperProgram(picked)) {
+    note(`install ${game.k}: ${picked} comes with the game but is never the game (an installer or helper): Ghost VR chooses`);
+    picked = null;
+  }
   // ...except a script extender's loader, which starts the game as a second program (extendedGame): the game goes,
   // and the extender starts inside it.
   const extended = extendedGame(picked);

@@ -32,13 +32,16 @@ const SKIP_DIR = /^(\.|__MACOSX$|uevr$|uevr-profile$)/i;
 const NOT_GAME_DIR = /^(_?redist|_?commonredist|directx|__installer|installers?|drive_c|\$recycle\.bin)$/i;
 const REAL_VR_DIR = /^r\.?e\.?a\.?l\.?[ _-]?vr$/i;
 const REAL_VR_FILE = /^realvr(64)?\.(dll|ini)$/i;
+/** A program that comes with a game but is never it (installers, crash reporters, an anti-cheat's own...): the file
+ * name of a path. Unreal 5's UEPrereqSetup_x64.exe was picked by hand and started instead of the game (Crisol 684). */
+export const helperProgram = path => Boolean(path) && HELPER_EXE.test(String(path).slice(String(path).lastIndexOf('/') + 1));
 export const SHIPPING = /-Win(64|GDK)-Shipping\.exe$/i;
 // An Unreal program not named <Project>-Win64-Shipping.exe (Assetto Corsa Rally's acr/Binaries/Win64/acr.exe,
 // report 439): Unreal's own layout, <Project>/Binaries/Win64 beside the Engine folder, says it all the same.
 // Without it the catalog's UEVR wasn't found and an OpenVR DLL in a mod's folder chose OpenComposite.
 const UNREAL_BIN = /(^|\/)([^/]+)\/Binaries\/Win(64|GDK)$/;
 const unrealProgram = (dir, name) => { const m = UNREAL_BIN.exec(dir); return Boolean(m) && m[2] !== 'Engine' && !HELPER_EXE.test(name); };
-const HELPER_EXE = /^(unins|uninst|setup|install|vc_?redist|dxsetup|dxwebsetup|dotnet|ndp\d|crashpad|crashreport|crashhandler|unitycrashhandler|ue\dprereq|uecrash|easyanticheat|eaanticheat|eac_|steamerrorreporter|steamservice|vrcompositor|reframework|uevrinjector|quicksfv|7z|oalinst|ffmpeg|ffprobe|winedbg|(skse|f4se)\w*_loader)/i;
+const HELPER_EXE = /^(unins|uninst|setup|install|vc_?redist|dxsetup|dxwebsetup|dotnet|ndp\d|crashpad|crashreport|crashhandler|unitycrashhandler|ue\d?prereq|uecrash|easyanticheat|eaanticheat|eac_|steamerrorreporter|steamservice|vrcompositor|reframework|uevrinjector|quicksfv|7z|oalinst|ffmpeg|ffprobe|winedbg|(skse|f4se)\w*_loader)/i;
 // A script extender's loader (SKSEVR, F4SEVR) starts the game as a second program, which a tile can't: Skyrim VR 430
 // had sksevr_loader.exe picked and sat idle. Our openvr_api.dll starts the extender inside the game itself
 // (pc/opencomposite 0011), so the loader stands for the game beside it.

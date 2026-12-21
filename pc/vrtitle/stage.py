@@ -137,6 +137,9 @@ def main():
         # app's runtime-fix only covers the sizes released before (kit012, pw020), so this kit gets it here.
         subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'patch_ntdll_unregister.py'),
                         os.path.join(lib, 'x86_64-unix', 'ntdll.prx'), TOOL], check=True)
+        # A wait for the direct memory lock that gives the core up (patch_ntdll_dmemlock.py, Fallout 4 VR 688).
+        subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'patch_ntdll_dmemlock.py'),
+                        os.path.join(lib, 'x86_64-unix', 'ntdll.prx'), TOOL], check=True)
 
     # The profile.
     os.makedirs(os.path.join(data, 'profiles'), exist_ok=True)

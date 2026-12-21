@@ -1,5 +1,5 @@
 diff --git a/native/pw_helper_child.c b/native/pw_helper_child.c
-index 530badf..14abe97 100644
+index 4f462b2..5568ebf 100644
 --- a/native/pw_helper_child.c
 +++ b/native/pw_helper_child.c
 @@ -249,9 +249,17 @@ __attribute__((visibility("default"))) void _start(void *parameters, void *teard
@@ -20,22 +20,22 @@ index 530badf..14abe97 100644
  
      if (!terminated(mailbox->socket_path, sizeof(mailbox->socket_path)) ||
          !terminated(mailbox->runtime_dir, sizeof(mailbox->runtime_dir)) ||
-@@ -270,6 +278,10 @@ __attribute__((visibility("default"))) void _start(void *parameters, void *teard
-         FILE *out = freopen(mailbox->log_path, "a", stdout);
-         if (err) setvbuf(err, NULL, _IONBF, 0);
-         if (out) setvbuf(out, NULL, _IONBF, 0);
+@@ -279,6 +287,10 @@ __attribute__((visibility("default"))) void _start(void *parameters, void *teard
+             FILE *out = freopen(mailbox->log_path, "a", stdout);
+             if (err) setvbuf(err, NULL, _IONBF, 0);
+             if (out) setvbuf(out, NULL, _IONBF, 0);
 +#ifdef PW_VR_TITLE
-+        /* Wine's messages, no session: readable by the app's problem reports (Ghost VR reports.js). */
-+        (void)chmod(mailbox->log_path, 0644);
++            /* Wine's messages, no session: readable by the app's problem reports (Ghost VR reports.js). */
++            (void)chmod(mailbox->log_path, 0644);
 +#endif
-         log_fd = open(mailbox->log_path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+             log_fd = open(mailbox->log_path, O_WRONLY | O_APPEND | O_NOFOLLOW);
+         }
      }
-     say_number("helper pid", getpid());
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 09d2be6..fae474d 100644
+index 796d9ce..43588c8 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -1477,6 +1477,9 @@ static struct {
+@@ -1753,6 +1753,9 @@ static struct {
      char settings[TILE_SETTINGS_MAX][256];
      unsigned setting_count;
      char addon_dir[128], addon_mark[256], addon_name[64], addon_kit[64];
@@ -45,7 +45,7 @@ index 09d2be6..fae474d 100644
  } entry;
  static char tile_kit[PATH_MAX];          /* the entry's runtime folder */
  static char tile_addon_kit[PATH_MAX];    /* its add-on's: rules, mod, files, game, game-defaults */
-@@ -1492,6 +1495,10 @@ static void entry_value(const char *section, const char *key, const char *value)
+@@ -1768,6 +1771,10 @@ static void entry_value(const char *section, const char *key, const char *value)
          ENTRY_KEY("args", entry.args) ENTRY_KEY("winedebug", entry.winedebug)
          ENTRY_KEY("steam_appid", entry.steam_appid) ENTRY_KEY("steam_dir", entry.steam_dir)
          ENTRY_KEY("dlc_prefix", entry.dlc_prefix) ENTRY_KEY("graphics", entry.graphics)
@@ -56,7 +56,7 @@ index 09d2be6..fae474d 100644
      } else if (!strcmp(section, "addon")) {
          ENTRY_KEY("dir", entry.addon_dir) ENTRY_KEY("mark", entry.addon_mark)
          ENTRY_KEY("name", entry.addon_name) ENTRY_KEY("kit", entry.addon_kit)
-@@ -1907,6 +1914,9 @@ static int tile_addon_setup(const char *dir)
+@@ -2183,6 +2190,9 @@ static int tile_addon_setup(const char *dir)
      return status;
  }
  
@@ -66,7 +66,7 @@ index 09d2be6..fae474d 100644
  /* The profile for the folder found. Returns 1 written, 0 already so, -1 failed. */
  static int tile_write_profile(const char *path, const char *dir)
  {
-@@ -1936,6 +1946,13 @@ static int tile_write_profile(const char *path, const char *dir)
+@@ -2212,6 +2222,13 @@ static int tile_write_profile(const char *path, const char *dir)
          used += (size_t)snprintf(out + used, sizeof(out) - used, "env = %s\n", entry.env[i]);
      if (entry.winedebug[0])
          used += (size_t)snprintf(out + used, sizeof(out) - used, "winedebug = %s\n", entry.winedebug);
@@ -80,7 +80,7 @@ index 09d2be6..fae474d 100644
      if ((f = fopen(path, "r"))) {
          length = fread(old, 1, sizeof(old) - 1, f);
          fclose(f);
-@@ -2101,6 +2118,40 @@ static int tile_has_saves(const char *dir, int depth)
+@@ -2377,6 +2394,40 @@ static int tile_has_saves(const char *dir, int depth)
  
  /* *state: 1 swapped now, 2 already the emulator, 0 the game's own kept (it
   * has saved), -1 no emulator in the app. Returns -1 when a file failed. */
@@ -121,7 +121,7 @@ index 09d2be6..fae474d 100644
  static int tile_steam_api(const char *dir, const char *prefix, int *state, unsigned *dlc)
  {
      char src[PATH_MAX], dll[PATH_MAX], path[PATH_MAX], text[4096];
-@@ -2274,8 +2325,13 @@ static void tile_setup(void)
+@@ -2550,8 +2601,13 @@ static void tile_setup(void)
          unsigned dlc = 0;
          int state;
  
@@ -137,12 +137,12 @@ index 09d2be6..fae474d 100644
      }
      PS5LOG_LOG("PW_WINE64 tile setup: game=%s copied=%u settings=%d prefix_copied=%u profile=%d status=%d", dir,
                 copied, settings, prefix_copied, wrote, status);
-@@ -3766,11 +3822,18 @@ int main(int argc, char **argv)
-         if (game->has_helper) {
+@@ -4167,11 +4223,18 @@ int main(int argc, char **argv)
              void (*set_hook)(void (*)(void)) = (void (*)(void (*)(void)))(uintptr_t)
                  pw_prx_lookup(start.descriptor, "__wine_ps5_set_server_connected_hook");
--            const int granted = !strncmp(ntdll_dir, sandbox_app0, strlen(sandbox_app0));
-+            int granted = !strncmp(ntdll_dir, sandbox_app0, strlen(sandbox_app0));
+             /* The child needs the grant to see any runtime but the title's /app0. */
+-            const int granted = strncmp(ntdll_dir, "/app0/", 6) != 0;
++            int granted = strncmp(ntdll_dir, "/app0/", 6) != 0;
  
              helper_state.wine_dlopen = (void *(*)(const char *, int))(uintptr_t)pw_prx_lookup(start.descriptor, "dlopen");
              snprintf(helper_state.server_module, sizeof(helper_state.server_module), "%s/wineserver.so", ntdll_dir);

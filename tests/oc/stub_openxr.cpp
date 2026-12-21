@@ -201,7 +201,8 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrEnumerateInstanceExtensionProperties(c
 	// OpenGL because wineopenxr offers it since 1.4.2: OpenComposite mustn't take it (run.sh looks; it has its own bridge)
 	// GVR_STUB_REATTACH=1 adds PS5XR's XR_PS5XR_reattach_action_sets (a second attach replaces the sets)
 	static const struct { const char* name; uint32_t ver; } exts[] = { { XR_KHR_D3D11_ENABLE_EXTENSION_NAME, XR_KHR_D3D11_enable_SPEC_VERSION },
-		{ "XR_KHR_vulkan_enable", 8 }, { "XR_KHR_opengl_enable", 10 }, { "XR_PS5XR_reattach_action_sets", 1 } };
+		{ "XR_KHR_vulkan_enable", 8 }, { "XR_KHR_opengl_enable", 10 }, { XR_KHR_COMPOSITION_LAYER_COLOR_SCALE_BIAS_EXTENSION_NAME, 5 },
+		{ "XR_PS5XR_reattach_action_sets", 1 } };
 	const char* re = getenv("GVR_STUB_REATTACH");
 	const uint32_t n = sizeof(exts) / sizeof(exts[0]) - (re && *re == '1' ? 0 : 1);
 	*count = n;
@@ -749,6 +750,17 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrEndFrame(XrSession sess, const XrFrame
 		char what[64];
 		snprintf(what, sizeof(what), "quad %u of %u, swapchain %p", i, info->layerCount, (void*)quad->subImage.swapchain);
 		read_quad(s, (Swapchain*)quad->subImage.swapchain, quad->subImage.imageRect, what);
+		// its colour scale (XR_KHR_composition_layer_color_scale_bias), as PS5XR multiplies it in: the overlay's colour and alpha
+		const XrCompositionLayerColorScaleBiasKHR* cb = nullptr;
+		for (const auto* n = (const XrBaseInStructure*)quad->next; n; n = n->next)
+			if (n->type == XR_TYPE_COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR)
+				cb = (const XrCompositionLayerColorScaleBiasKHR*)n;
+		if (cb)
+			logf("%s: scale %.2f %.2f %.2f %.2f", what, cb->colorScale.r, cb->colorScale.g, cb->colorScale.b, cb->colorScale.a);
+		else
+			logf("%s: scale none", what);
+		const XrQuaternionf& o = quad->pose.orientation;
+		logf("%s: size %.2f x %.2f, turn %.2f %.2f %.2f %.2f", what, quad->size.width, quad->size.height, o.x, o.y, o.z, o.w);
 	}
 	// Every frame in one line, with the colours of a quad that is alone, or has only the pointer's dot with it, now and
 	// then (GVR_STUB_FRAMES: the window and menu clients)

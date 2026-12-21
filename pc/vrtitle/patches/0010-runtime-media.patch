@@ -1,8 +1,8 @@
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 6321738..07563c5 100644
+index 100a7ec..3570fc5 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -2395,6 +2395,89 @@ static int tile_reg_ensure(const char *prefix, const char *file, const char *key
+@@ -2688,6 +2688,89 @@ static int tile_reg_ensure(const char *prefix, const char *file, const char *key
      return fclose(f) == 0 ? 1 : -1;
  }
  
@@ -92,7 +92,7 @@ index 6321738..07563c5 100644
  /* What every game's prefix needs whatever kit made it:
   * - Wine's own media sources (mfsrcsnk, on winedmo.dll, which Ghost VR builds with FFmpeg) instead of
   *   GStreamer, which the console doesn't have: with the default, every Media Foundation movie went to
-@@ -2596,6 +2679,7 @@ static void tile_setup(void)
+@@ -2889,6 +2972,7 @@ static void tile_setup(void)
      snprintf(src, sizeof(src), "%s/pcvr/prefix-update", tile_kit);
      if (stat(src, &st) == 0 && tile_copy_tree(src, dst, 0, &prefix_copied, NULL) != 0) status = -1;
      tile_registry(dst);

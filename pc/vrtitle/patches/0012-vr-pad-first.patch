@@ -1,8 +1,8 @@
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index c664fdd..0190fcb 100644
+index 03b9fed..db43db5 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -442,6 +442,10 @@ static int rumble_drive(PwPadPs5 *pad, PwRumbleHold *hold, uint32_t percent, int
+@@ -451,6 +451,10 @@ static int rumble_drive(PwPadPs5 *pad, PwRumbleHold *hold, uint32_t percent, int
  
      *sent = pw_rumble_hold_step(hold, now_ns() / 1000000u, changed, left, right, peak_left, peak_right, &out_left, &out_right);
      if (!*sent) return PW_OK;
@@ -13,7 +13,7 @@ index c664fdd..0190fcb 100644
      return pw_pad_ps5_vibrate(pad, pw_rumble_motor(pw_wine_rumble_level(out_left, percent)),
                                pw_rumble_motor(pw_wine_rumble_level(out_right, percent)));
  }
-@@ -762,6 +766,17 @@ static int wine_present(void *context, const void *bgra, uint32_t width, uint32_
+@@ -820,6 +824,17 @@ static int wine_present(void *context, const void *bgra, uint32_t width, uint32_
  static int display_request, display_closed;
  enum { PW_WINE64_QUIESCE_MS = 500 };
  
@@ -31,7 +31,7 @@ index c664fdd..0190fcb 100644
  /* Wine's dlsym, for the exports of the modules it loaded (libvulkan.prx). */
  static void *(*wine_dlsym_fn)(void *, const char *);
  
-@@ -4374,10 +4389,26 @@ int main(int argc, char **argv)
+@@ -4800,10 +4815,26 @@ int main(int argc, char **argv)
          const PwPadPs5 *seen = &pad;
          int switch_inputs = 0;
          int others_idle = 0;
@@ -62,7 +62,7 @@ index c664fdd..0190fcb 100644
  
              if (invite_pending || helper_asks) {
                  PwInvitePromptView view;
-@@ -4432,6 +4463,11 @@ int main(int argc, char **argv)
+@@ -4858,6 +4889,11 @@ int main(int argc, char **argv)
              }
              others_idle = neutral;
              game_pad = pad;
@@ -74,7 +74,7 @@ index c664fdd..0190fcb 100644
              if (has_other_input) {
                  /* While the menu or the keyboard has the pad, the touchpad is theirs. */
                  if (neutral) {
-@@ -4604,7 +4640,7 @@ int main(int argc, char **argv)
+@@ -5146,7 +5182,7 @@ int main(int argc, char **argv)
                  uint32_t peak_left = 0, peak_right = 0;
                  int changed = rumble_peak_at ? rumble_peak_at(0, &left, &right, &peak_left, &peak_right)
                                               : rumble(&left, &right);

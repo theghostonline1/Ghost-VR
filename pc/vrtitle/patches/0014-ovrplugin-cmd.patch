@@ -86,10 +86,10 @@ index 0000000..4a07e27
 +}
 +#endif
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 537d841..0a8b398 100644
+index 2a58721..c2ceddb 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -51,6 +51,7 @@
+@@ -55,6 +55,7 @@
  #include "pw_pad_ps5.h"
  #include "pw_hid_ps5.h"
  #include "pw_message_box.h"
@@ -97,7 +97,7 @@ index 537d841..0a8b398 100644
  #include "pw_osk_ps5.h"
  #include "pw_videoout_ps5.h"
  #include "pw_wine_library.h"
-@@ -2743,6 +2744,10 @@ static void tile_setup(void)
+@@ -3019,6 +3020,10 @@ static void tile_setup(void)
              PS5LOG_LOG("PW_WINE64 tile steam: state=%d dlc=%u", state, dlc);
          }
      }

@@ -1,0 +1,74 @@
+diff --git a/native/pw_title_publication_ps5_lock.c b/native/pw_title_publication_ps5_lock.c
+index d168307..58fc070 100644
+--- a/native/pw_title_publication_ps5_lock.c
++++ b/native/pw_title_publication_ps5_lock.c
+@@ -78,3 +78,36 @@ int pw_title_ps5_umask(unsigned mask)
+     }
+     return (int)result.value;
+ }
++
++#ifdef PW_VR_TITLE
++/* The same gateway with a third argument (rdx), for chown: libkernel_sys has it, which titles do not link. */
++__attribute__((naked, noinline)) static struct LockResult syscall3(
++    void *entry, long number, long first, long second, long third)
++{
++    __asm__ volatile(
++        "movq %rdi, %r11\n"
++        "movq %rsi, %rax\n"
++        "movq %rdx, %rdi\n"
++        "movq %rcx, %rsi\n"
++        "movq %r8, %rdx\n"
++        "subq $8, %rsp\n"
++        "call *%r11\n"
++        "setc %dl\n"
++        "movzbl %dl, %edx\n"
++        "addq $8, %rsp\n"
++        "ret\n");
++}
++
++int pw_title_ps5_chown(const char *path, unsigned uid, unsigned gid)
++{
++    uintptr_t gateway;
++    struct LockResult result;
++    if (ensure_gateway(&gateway) != 0) return -1;
++    result = syscall3((void *)gateway, SYS_chown, (long)(uintptr_t)path, (long)uid, (long)gid);
++    if (result.failed) {
++        errno = (int)result.value;
++        return -1;
++    }
++    return 0;
++}
++#endif
+diff --git a/native/pw_title_publication_ps5_lock.h b/native/pw_title_publication_ps5_lock.h
+index 6b4a626..11bd799 100644
+--- a/native/pw_title_publication_ps5_lock.h
++++ b/native/pw_title_publication_ps5_lock.h
+@@ -7,5 +7,9 @@ int pw_title_publication_ps5_lock(void *context, int descriptor);
+ /* Sets the process file-creation mask through the same libkernel gateway;
+  * returns the previous mask, or -1 with errno. */
+ int pw_title_ps5_umask(unsigned mask);
++#ifdef PW_VR_TITLE
++/* chown through the same gateway; gid (unsigned)-1 keeps the group. */
++int pw_title_ps5_chown(const char *path, unsigned uid, unsigned gid);
++#endif
+ 
+ #endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 0a04f0f..06cd60d 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -3007,6 +3007,14 @@ static void tile_setup(void)
+     }
+     snprintf(src, sizeof(src), "%s/pcvr/prefix-update", tile_kit);
+     if (stat(src, &st) == 0 && tile_copy_tree(src, dst, 0, &prefix_copied, NULL) != 0) status = -1;
++    /* Wine's server stops at a prefix another user owns ("... is not owned by you", Ghost VR report 556), and a
++     * PS5 file system keeps no owners that mean anything to a title. The title is root here (it stays root after the
++     * /data grant): the prefix becomes the running user's, on every kit, before Wine starts. */
++    if (stat(dst, &st) == 0 && st.st_uid != getuid()) {
++        const int owned = pw_title_ps5_chown(dst, (unsigned)getuid(), (unsigned)-1);
++        PS5LOG_LOG("PW_WINE64 tile prefix owner: %u -> %u%s", (unsigned)st.st_uid, (unsigned)getuid(),
++                   owned == 0 ? "" : " (refused)");
++    }
+     /* The last run ended in the driver on its saved shaders: made new (native/pw_shader_cache.h). */
+     snprintf(shader_cache_mark, sizeof(shader_cache_mark), TILE_GAMES "/%s/shader-cache.bad", title_id);
+     const int renewed = pw_shader_cache_renew(shader_cache_mark, PW_WINE64_ROOT_DATA "/cache/radv", dir, entry.exe);

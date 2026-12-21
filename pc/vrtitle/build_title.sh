@@ -61,6 +61,11 @@ else
     git -C "$root" apply "$here/patches/0016-unreal-movies.patch"
     # the log writer goes ahead of the game's threads and says when the title's loop gets no turn (Fallout 4 VR 619 674 682)
     git -C "$root" apply "$here/patches/0017-log-first.patch"
+    # the prefix becomes the running user's before Wine starts: a prefix another owner wrote stopped Wine (556), and
+    # kit048's server still checks (our wineserver 1101 was kit028's)
+    git -C "$root" apply "$here/patches/0018-prefix-owner.patch"
+    # a game whose threads once kept every core waiting for one another gets round-robin turns (Fallout 4 VR 688)
+    git -C "$root" apply "$here/patches/0019-take-turns.patch"
     # a patch that is in the folder and not above would be missing from the release without a word
     for p in "$here"/patches/*.patch; do
         n=$(basename "$p")

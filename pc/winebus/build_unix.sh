@@ -57,6 +57,10 @@ prepare() {   # prepare <tree> <with ours: 0/1>
     if [ "$2" = 1 ]; then
         for p in "$here"/patches/*.patch; do (cd "$1" && patch -p1 -s -N < "$p"); done
     fi
+    # kit 0.4x: the bus takes USB controllers (pw_usb_hid) and holds their rumble (pw_rumble), as its build copies them in
+    for extra in wine/ps5/input/pw_usb_hid.h native/pw_rumble.h; do
+        git -C "$pw" cat-file -e "$rev:$extra" 2>/dev/null && git -C "$pw" show "$rev:$extra" > "$1/dlls/winebus.sys/$(basename "$extra")"
+    done
     mkdir -p "$1/build/include"
     printf '%s\n' '/* config.h for winebus'"'"'s Unix side on the PS5: no SDL, udev, hidraw or IOKit, as prospero-win configures Wine */' \
         '#ifndef __WINE_CONFIG_H' '#define __WINE_CONFIG_H' '#define PACKAGE_VERSION "ps5"' '#endif' > "$1/build/include/config.h"
@@ -65,7 +69,7 @@ prepare() {   # prepare <tree> <with ours: 0/1>
 link() {   # link <tree> <output elf>
     local tree=$1 obj=$out/obj
     rm -rf "$obj"; mkdir -p "$obj" "$out/ps5lib"
-    local objects=()
+    local objects=() extras=()
     for unit in bus_iohid bus_ps5 bus_sdl bus_udev hid unixlib; do
         # build_wine_ps5.sh configures Wine with CFLAGS "-g -O2", and Wine adds -fno-strict-aliasing; the
         # kit's paths are /build/prospero-wine/source's (asserts carry them)
@@ -74,6 +78,14 @@ link() {   # link <tree> <output elf>
             -I"$tree/dlls/winebus.sys" -I"$tree/build/include" -I"$tree/include" \
             -c "$tree/dlls/winebus.sys/$unit.c" -o "$obj/$unit.o"
         objects+=("$obj/$unit.o")
+    done
+    # and their sources, compiled as prospero-win's build_wine_ps5.sh does
+    for extra in wine/ps5/input/pw_usb_hid.c native/pw_rumble.c; do
+        git -C "$pw" cat-file -e "$rev:$extra" 2>/dev/null || continue
+        git -C "$pw" show "$rev:$extra" > "$obj/$(basename "$extra")"
+        "${cc[@]}" -std=gnu11 -O2 -Wall -Wextra -Werror -fPIC -I"$tree/dlls/winebus.sys" \
+            -c "$obj/$(basename "$extra")" -o "$obj/$(basename "$extra" .c).o"
+        extras+=("$obj/$(basename "$extra" .c).o")
     done
     python3 "$out/gen_prx_descriptor.py" "$obj/winebus_desc.c" __wine_unix_call_funcs __wine_unix_call_wow64_funcs
     "${cc[@]}" -std=c11 -O2 -fPIC -I"$out/ps5" -include stdint.h -include stddef.h -include pw_wine_prx.h \
@@ -85,7 +97,7 @@ link() {   # link <tree> <output elf>
     done
     "$sdk/bin/prospero-lld" --shared -Bsymbolic -T "$foundation/tooling/native/ps5-pie.ld" -T "$out/ps5/prx_eh_frame.ld" \
         --eh-frame-hdr -soname winebus.prx -z defs --warn-unresolved-symbols -L"$out/ps5lib" -o "$out/winebus.shared.elf" \
-        "${objects[@]}" "$obj/winebus_desc.o" "$out/ntdll.shared.elf" "$sdk/target/lib/libunwind.a" \
+        "${objects[@]}" "$obj/winebus_desc.o" ${extras[@]+"${extras[@]}"} "$out/ntdll.shared.elf" "$sdk/target/lib/libunwind.a" \
         --as-needed "$sdk"/target/lib/*.so > "$out/link.log" 2>&1 || { cat "$out/link.log"; exit 1; }
     if grep -qi "undefined" "$out/link.log"; then cat "$out/link.log" >&2; exit 1; fi
     "$tool" link --module --in "$out/winebus.shared.elf" --out "$2" --stub-dir "$sdk/target/lib" \

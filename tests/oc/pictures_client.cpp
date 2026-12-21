@@ -245,6 +245,29 @@ static int formats()
 	return 0;
 }
 
+// Duck Season 683 (Stress Level Zero, as Boneworks): overlays hidden by an alpha of 0 stayed in front of the player.
+// One at alpha 0, one at half with a colour, one as made: only the last two are sent, the second scaled. A fourth is
+// turned a quarter to the left, 0.5 m to the right: it is sent turned, 1 m wide (it had no width, a cosine of its turn).
+static int alpha()
+{
+	frames(5, kEyes);
+	ID3D11Texture2D* t = texture(DXGI_FORMAT_R8G8B8A8_UNORM);
+	vr::IVROverlay* ov = vr::VROverlay();
+	const vr::VROverlayHandle_t hid = show("hidden", t), half = show("half", t), plain = show("plain", t), turned = show("turned", t);
+	const vr::HmdMatrix34_t quarter = { { { 0, 0, 1, 0.5f }, { 0, 1, 0, 1.2f }, { -1, 0, 0, -1.0f } } };
+	ov->SetOverlayTransformAbsolute(turned, vr::TrackingUniverseStanding, &quarter);
+	ov->SetOverlayAlpha(hid, 0.0f);
+	ov->SetOverlayAlpha(half, 0.5f);
+	ov->SetOverlayColor(half, 1.0f, 0.5f, 1.0f);
+	frames(10, kEyes);
+	printf("SHOWN hidden half plain turned\n");
+	ov->SetOverlayAlpha(hid, 1.0f); // and back: it is drawn again
+	frames(10, kEyes);
+	printf("SHOWN hidden again\n");
+	(void)plain;
+	return 0;
+}
+
 static int model()
 {
 	vr::IVRRenderModels* rm = vr::VRRenderModels();
@@ -435,6 +458,8 @@ int main(int argc, char** argv)
 		none();
 	else if (mode == "model")
 		model();
+	else if (mode == "alpha")
+		alpha();
 	else if (mode == "copies")
 		copies();
 	else if (mode == "state")

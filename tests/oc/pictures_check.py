@@ -45,6 +45,23 @@ elif mode == "formats":
     check(len(names) == len(SEEN) == len(quads), "every format was shown", "%d asked for, %d seen" % (len(names), len(quads)))
     for name, got in zip(names, quads):
         check(same(got, SEEN[name]), name, got)
+elif mode == "alpha":
+    # the order the swapchains were first sent in, with each one's colour scale (hidden, half, plain made in that order)
+    sent = []
+    for chain, scale in re.findall(r"quad \d+ of \d+, swapchain (\S+): scale (.*)", stub):
+        if chain not in [c for c, _ in sent]:
+            sent.append((chain, scale.strip()))
+    layers = re.findall(r"quad \d+ of (\d+), swapchain", stub)
+    check(len(sent) == 4 and sent[0][1] == "0.50 0.25 0.50 0.50" and sent[1][1] == "none", "the half one scaled by its colour times "
+          "its alpha, the plain one as is, the hidden one only after its alpha came back", "; ".join(s for _, s in sent) or "nothing")
+    check(bool(layers) and layers[0] == "4", "the hidden one isn't sent while its alpha is 0", "first frames had %s layers" % (layers[0] if layers else "no"))
+    placed = {}
+    for chain, size in re.findall(r"quad \d+ of \d+, swapchain (\S+): size (.*)", stub):
+        placed.setdefault(chain, size.strip())
+    third = placed.get(sent[2][0]) if len(sent) > 2 else None
+    check(third == "1.00 x 1.00, turn 0.00 0.71 0.00 0.71", "the turned one is sent turned a quarter, 1 m wide", third or "nothing")
+    check(placed.get(sent[1][0]) == "1.00 x 1.00, turn 0.00 0.00 0.00 1.00" if len(sent) > 1 else False, "the plain one faces the player",
+          placed.get(sent[1][0], "nothing") if len(sent) > 1 else "nothing")
 elif mode == "eyes":
     for view, want in (("0", "bc0000"), ("1", "00bc00")):
         seen = re.findall(r"view %s .*centre pixel rgba (\w\w) (\w\w) (\w\w)" % view, stub)

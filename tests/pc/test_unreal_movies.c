@@ -1,9 +1,24 @@
 /* Unreal's movie player told to decode on the processor (pc/vrtitle/patches/0016, native/pw_unreal_movies.h): a game's
  * first start, an Engine.ini with the player's settings in it, the game's own "True", and what must be left alone. */
+#include <errno.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <limits.h>
+/* A sandbox whose mkdir of a folder that is there, above the game's own, doesn't answer EEXIST: one way the console could have
+ * failed every Unreal game's Engine.ini (686, 687). The shell's log line names the failing step now. */
+static char root[PATH_MAX], local[PATH_MAX + 64];
+static int sandboxed;
+static int sandbox_mkdir(const char *path, mode_t mode)
+{
+    struct stat st;
+    if (sandboxed && strncmp(path, root, strlen(root)) && stat(path, &st) == 0) { errno = EPERM; return -1; }
+    return mkdir(path, mode);
+}
+#define mkdir(path, mode) sandbox_mkdir(path, mode)
 #include "pw_unreal_movies.h"
+#undef mkdir
 #include <assert.h>
 
-static char root[PATH_MAX], local[PATH_MAX + 64];
 static int failed;
 static void expect(const char *what, int ok) { printf("%s %s\n", ok ? "ok  " : "FAIL", what); if (!ok) failed++; }
 static void make(const char *path) { char p[PATH_MAX]; snprintf(p, sizeof(p), "%s/%s", root, path); assert(pw_unreal_mkdirs(p) == 0); }
@@ -62,6 +77,19 @@ int main(void)
     char temp[PATH_MAX * 2 + 16];
     snprintf(temp, sizeof(temp), "%s.ghostvr", file("Moth", "Windows"));
     expect("no file half written", !strcmp(get(temp), "(none)"));
+    make("Ghost/Runner/Content/Paks");
+    sandboxed = 1;
+    expect("in the console's sandbox: the folders above that are there don't stop it (686, 687)",
+        run("Ghost", "Runner/Binaries/Win64/Runner-Win64-Shipping.exe") == 2 && !strcmp(get(file("Runner", "Windows")), SECTION "\n" OFF "\n"));
+    sandboxed = 0;
+    make("Rebels/G/Content/Paks"), make("prefix/drive_c/users/prospero/AppData/Local/G/Saved");
+    char config[PATH_MAX * 2];
+    snprintf(config, sizeof(config), "%s/G/Saved/Config", local);
+    put(config, "", 0);   /* a file where the folder goes */
+    expect("what failed, for the log", run("Rebels", "G/Binaries/Win64/G-Win64-Shipping.exe") == -1 &&
+        !strncmp(pw_unreal_why, "mkdir ", 6) && strstr(pw_unreal_why, "/G/Saved/Config") && (printf("     (%s)\n", pw_unreal_why), 1));
+    put(file("Moth", "Windows"), wide, sizeof(wide) - 1);
+    expect("a two-byte file, named", run("Walk", "Moth/Binaries/Win64/Moth-Win64-Shipping.exe") == -1 && !strncmp(pw_unreal_why, "two-byte ", 9));
     printf(failed ? "unreal movies: %d FAILED\n" : "unreal movies: all passed\n", failed);
     return failed != 0;
 }

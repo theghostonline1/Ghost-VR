@@ -2,18 +2,19 @@
  "_": "What the PC runtime is built from. tools/upstream/check.py compares this with Playden's newest release and moves it; build.sh, deps.sh and engine/release.py read it.",
  "prospero_win": {
   "repo": "https://github.com/leolobato/prospero-win.git",
-  "revision": "d9c00befa0056e7231db29ecc1bd5651303ac4b6",
+  "revision": "2692c7db5ccd39f1698cdf112faa1285abafbda8",
   "upstream_repo": "https://github.com/mpereiraesaa/prospero-win.git",
   "upstream_release": "v0.3.0"
  },
  "kit": {
-  "name": "kit028",
-  "playden_release": "v0.11.0",
-  "url": "https://github.com/leolobato/playden-ps5/releases/download/v0.11.0/playden-kit-0.28.zip",
-  "runtime_revision": "bd2da43-kit-0.28"
+  "name": "kit048",
+  "playden_release": "v0.14.0-beta.7",
+  "url": "https://github.com/leolobato/playden-ps5/releases/download/v0.14.0-beta.7/playden-kit-0.48.zip",
+  "runtime_revision": "2692c7d-kit-0.48"
  },
  "keep": {
   "pw020": "REFramework games (entry.js RUNTIME.refw): on kit020 REFramework's dinput8.dll reads its thread-local data on Wine's in-process gamepad driver thread, which has none (console 11-08). Its parts stay on the release they came with; the routine tries REFramework on each new kit and drops this when RE2 runs.",
-  "kit012": "Quest games (entry.js RUNTIME.quest): Venture's 384 GiB guest arena and the wineopenxr Vulkan path were checked on the console in kit012's Wine only (11-08). Its parts stay on v0.9.0-beta; move Quest to the new kit once Open Brush runs there. Venture 0.2.5.1 (12-16) imports nothing kit012's DLLs lack, but was run on the box's Wine only, never on kit012 or the console."
+  "kit012": "Quest games (entry.js RUNTIME.quest): Venture's 384 GiB guest arena and the wineopenxr Vulkan path were checked on the console in kit012's Wine only (11-08). Its parts stay on v0.9.0-beta; move Quest to the new kit once Open Brush runs there. Venture 0.2.5.1 (12-16) imports nothing kit012's DLLs lack, but was run on the box's Wine only, never on kit012 or the console.",
+  "kit028": "Games gamedata.json pins to it (RE2 steam:883710: its own runtime with ntdll 1900, pw020 crashed in RADV, 481/529), and the runtime every tile had up to 1.4.5. Its parts stay on v1.0.5; drop it when no game pins it."
  }
 }

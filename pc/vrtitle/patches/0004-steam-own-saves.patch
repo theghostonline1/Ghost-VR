@@ -1,8 +1,8 @@
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index fae474d..1835ce7 100644
+index 43588c8..8a3a691 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -2092,6 +2092,9 @@ static int tile_has_file(const char *dir, int depth)
+@@ -2368,6 +2368,9 @@ static int tile_has_file(const char *dir, int depth)
  
  /* Saves of the game under dir: a "<app id>/remote" folder with a file in it,
   * which is where Steam emulators keep them. */
@@ -12,7 +12,7 @@ index fae474d..1835ce7 100644
  static int tile_has_saves(const char *dir, int depth)
  {
      char path[PATH_MAX];
-@@ -2103,11 +2106,18 @@ static int tile_has_saves(const char *dir, int depth)
+@@ -2379,11 +2382,18 @@ static int tile_has_saves(const char *dir, int depth)
      if (depth > 8 || !(d = opendir(dir))) return 0;
      while (!found && (item = readdir(d)) != NULL) {
          if (!strcmp(item->d_name, ".") || !strcmp(item->d_name, "..")) continue;
@@ -32,7 +32,7 @@ index fae474d..1835ce7 100644
              snprintf(path, sizeof(path), "%s/%s", dir, item->d_name);
          }
          if (!found) found = tile_has_saves(path, depth + 1);
-@@ -2173,6 +2183,7 @@ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsig
+@@ -2449,6 +2459,7 @@ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsig
      } else {
          snprintf(path, sizeof(path), "%s/drive_c/users", prefix);
          if (tile_has_saves(path, 0)) {

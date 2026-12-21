@@ -1,8 +1,8 @@
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index cd79286..6b8a352 100644
+index 8a3a691..d092f2c 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -2452,6 +2452,51 @@ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsig
+@@ -2507,6 +2507,51 @@ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsig
  /* A UEVR game's community profile, which the app puts beside the program as uevr-profile: UEVR reads
   * only %APPDATA%\UnrealVRMod\<program>, inside the prefix. Copied once per file, so what the player
   * changes in UEVR's menu stays. */
@@ -54,7 +54,7 @@ index cd79286..6b8a352 100644
  static int tile_uevr_profile(const char *dir, const char *prefix, unsigned *copied)
  {
      char src[PATH_MAX], dst[PATH_MAX], home[sizeof(entry.exe)], stem[sizeof(entry.exe)];
-@@ -2549,6 +2594,7 @@ static void tile_setup(void)
+@@ -2604,6 +2649,7 @@ static void tile_setup(void)
      }
      snprintf(src, sizeof(src), "%s/pcvr/prefix-update", tile_kit);
      if (stat(src, &st) == 0 && tile_copy_tree(src, dst, 0, &prefix_copied, NULL) != 0) status = -1;

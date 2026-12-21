@@ -98,10 +98,10 @@ index 0000000..457de39
 +}
 +#endif
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 0a8b398..5964e03 100644
+index c2ceddb..309ea71 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -51,6 +51,7 @@
+@@ -55,6 +55,7 @@
  #include "pw_pad_ps5.h"
  #include "pw_hid_ps5.h"
  #include "pw_message_box.h"
@@ -109,7 +109,7 @@ index 0a8b398..5964e03 100644
  #include "pw_ovrplugin.h"
  #include "pw_osk_ps5.h"
  #include "pw_videoout_ps5.h"
-@@ -717,6 +718,8 @@ static pthread_mutex_t sink_lock = PTHREAD_MUTEX_INITIALIZER;
+@@ -775,6 +776,8 @@ static pthread_mutex_t sink_lock = PTHREAD_MUTEX_INITIALIZER;
  static volatile unsigned long sink_calls;
  /* The message box the game has open, as its trace tells it (native/pw_message_box.h); under sink_lock. */
  static PwMessageBox message_box;
@@ -118,7 +118,7 @@ index 0a8b398..5964e03 100644
  
  static void wine_output_sink(const char *str, size_t len)
  {
-@@ -727,6 +730,7 @@ static void wine_output_sink(const char *str, size_t len)
+@@ -785,6 +788,7 @@ static void wine_output_sink(const char *str, size_t len)
              sink_line[sink_used] = 0;
              PS5LOG_LOG("WINE %s", sink_line);
              (void)pw_message_box_line(&message_box, sink_line, now_ns() / 1000000u);
@@ -126,7 +126,7 @@ index 0a8b398..5964e03 100644
              sink_used = 0;
              if (str[i] == '\n') continue;
          }
-@@ -2726,6 +2730,13 @@ static void tile_setup(void)
+@@ -3002,6 +3006,13 @@ static void tile_setup(void)
      }
      snprintf(src, sizeof(src), "%s/pcvr/prefix-update", tile_kit);
      if (stat(src, &st) == 0 && tile_copy_tree(src, dst, 0, &prefix_copied, NULL) != 0) status = -1;

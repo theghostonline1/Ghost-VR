@@ -1,0 +1,155 @@
+diff --git a/native/pw_diagnostics.c b/native/pw_diagnostics.c
+index 1934019..95f1cf8 100644
+--- a/native/pw_diagnostics.c
++++ b/native/pw_diagnostics.c
+@@ -48,6 +48,8 @@ static int writing, writer_started, writer_refused;
+ static uint64_t last_turn;             /* the loop's last call, 0 before the first */
+ static uint64_t quiet_after_ns = 3000000000ull, quiet_next;
+ static uint64_t turn_cpu_ms;           /* the process's CPU time as of it */
++static char starved_mark[256];         /* made when the loop stops while the game keeps that many busy ("" = not) */
++static uint64_t starved_tenths = 100;  /* 10 of the game's 13 cores */
+ /* Set while the retry thread reconnects: records then skip the network (they
+  * are still saved) instead of waiting for the connect timeout. */
+ static int reconnecting; /* __atomic: written by the retry thread */
+@@ -225,6 +227,22 @@ static void say(const char *text)
+     if (used + 256 < PW_DIAGNOSTICS_PENDING) used += format_record(pending + used, PW_DIAGNOSTICS_PENDING - used, text);
+ }
+ 
++/* Lock held. Threads that wait for one another held every core: the mark tells the tile's next start to let its threads
++ * take turns, as Windows does (native/wine64_main.c, tile_takes_turns). */
++static void mark_starved(const char *text)
++{
++    if (!starved_mark[0]) return;
++    const int file = open(starved_mark, O_WRONLY | O_CREAT | O_EXCL, 0666);
++    if (file >= 0) {
++        (void)!write(file, text, strlen(text));
++        close(file);
++        say("PW_WINE64 from the next start on this game's threads take turns");
++    } else if (errno != EEXIST) {
++        say("PW_WINE64 the mark for threads that take turns can't be made");
++    }
++    starved_mark[0] = 0;
++}
++
+ /* Writer thread, lock held: whether the title's loop still gets its turns. Says it after 3 s, 6 s, 12 s and so on. */
+ static void watch_the_loop(void)
+ {
+@@ -243,6 +261,7 @@ static void watch_the_loop(void)
+     snprintf(text, sizeof(text), "PW_WINE64 the title's loop had no turn for %llu ms, %llu.%llu cores busy meanwhile",
+              (unsigned long long)(quiet / 1000000u), (unsigned long long)(tenths / 10), (unsigned long long)(tenths % 10));
+     say(text);
++    if (tenths >= starved_tenths) mark_starved(text);
+ }
+ 
+ /* Writer thread, lock held: ahead of the game's threads. They run SCHED_FIFO at one priority (700; lower numbers go
+@@ -416,6 +435,12 @@ void pw_diagnostics_log(const char *format, ...)
+     pthread_mutex_unlock(&lock);
+ }
+ 
++void pw_diagnostics_starved_mark(const char *path)
++{
++    pthread_mutex_lock(&lock);
++    if (snprintf(starved_mark, sizeof(starved_mark), "%s", path ? path : "") >= (int)sizeof(starved_mark)) starved_mark[0] = 0;
++    pthread_mutex_unlock(&lock);
++}
+ void pw_diagnostics_tick(uint64_t now)
+ {
+     pthread_mutex_lock(&lock);
+@@ -507,6 +532,7 @@ void pw_diagnostics_emergency(int signal, uintptr_t address, uint64_t pc,
+ 
+ #ifdef PW_DIAGNOSTICS_TESTING
+ void pw_diagnostics_test_quiet(uint64_t ns) { pthread_mutex_lock(&lock); quiet_after_ns = ns; last_turn = 0; quiet_next = 0; pthread_mutex_unlock(&lock); }
++void pw_diagnostics_test_starved(uint64_t tenths) { starved_tenths = tenths; }
+ void pw_diagnostics_test_retry_interval(uint64_t ns) { retry_interval_ns = ns; }
+ void pw_diagnostics_test_refuse_writer(int refuse) { writer_refused = refuse; }
+ void pw_diagnostics_test_settle(void)
+diff --git a/native/pw_diagnostics.h b/native/pw_diagnostics.h
+index 8958cc2..3cdeeb1 100644
+--- a/native/pw_diagnostics.h
++++ b/native/pw_diagnostics.h
+@@ -22,6 +22,8 @@ void pw_diagnostics_log(const char *format, ...);
+ /* The title's loop, on every pass: asks the writer for one, at most every 100 ms, and never waits for it. When the
+  * calls stop for 3 s the writer logs it, with how busy the process was. */
+ void pw_diagnostics_tick(uint64_t now_ns);
++/* A file the writer makes when those calls stop while the game's threads keep every core busy (NULL: none). */
++void pw_diagnostics_starved_mark(const char *path);
+ /* Saves every buffered record before returning. */
+ void pw_diagnostics_close(const char *reason);
+ void pw_diagnostics_resume(void);
+@@ -35,6 +37,8 @@ void pw_diagnostics_emergency(int signal, uintptr_t address, uint64_t pc,
+ void pw_diagnostics_test_retry_interval(uint64_t ns);
+ /* After how long without a pw_diagnostics_tick() the writer says so; forgets the ticks so far. */
+ void pw_diagnostics_test_quiet(uint64_t ns);
++/* How many tenths of a core count as every core. */
++void pw_diagnostics_test_starved(uint64_t tenths);
+ /* Waits until the writer has saved and sent every buffered record. */
+ void pw_diagnostics_test_settle(void);
+ /* While set, a session starts no writer thread, as when its start fails. */
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 06cd60d..19866c5 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2223,6 +2223,21 @@ static int tile_addon_setup(const char *dir)
+ /* Steam online (G3, research/13-steam-host-g3.md): Valve's own client beside the game instead of gbe_fork. */
+ static int tile_steam_is_online(void) { return !strcmp(entry.steam, "online"); }
+ 
++/* A console's thread keeps its core until it blocks, so threads that wait for one another in a loop can keep the one
++ * they wait for from ever running (Fallout 4 VR, /gvr 674 682 688). Windows lets threads of one priority take turns, and
++ * so does Wine's server with [runtime] thread_scheduling (patch 0882). A game that froze that way once has a mark beside
++ * its entry.ini, from the log writer (pw_diagnostics_starved_mark) or from Ghost VR, which finds it in an older log. */
++static int tile_takes_turns(void)
++{
++    char mark[PATH_MAX];
++    struct stat st;
++
++    snprintf(mark, sizeof(mark), TILE_GAMES "/%s/turns.txt", title_id);
++    if (stat(mark, &st) == 0) return 1;
++    pw_diagnostics_starved_mark(mark);
++    return 0;
++}
++
+ /* The profile for the folder found. Returns 1 written, 0 already so, -1 failed. */
+ static int tile_write_profile(const char *path, const char *dir)
+ {
+@@ -2245,9 +2260,10 @@ static int tile_write_profile(const char *path, const char *dir)
+         "; %s: a PS VR2 game through wineopenxr (PS5XR) on prospero-win.\n"
+         "[application]\nid = %s\nname = %s\nexecutable = %s\\%s\nworking_directory = %s\n"
+         "%s%s%sdll_overrides = %s\nprefix = %s\nruntime = wine-wow64\narchitecture = pe64\ngraphics = %s\n\n"
+-        "[display]\ndesktop = 1920x1080\nshow_fps = false\n\n[input]\nmode = xinput\n\n[debug]\n",
++        "[display]\ndesktop = 1920x1080\nshow_fps = false\n\n[input]\nmode = xinput\n\n%s[debug]\n",
+         entry.name, entry.profile, entry.name, windows, exe, windows, entry.args[0] ? "arguments = " : "", entry.args,
+-        entry.args[0] ? "\n" : "", entry.overrides, entry.profile, entry.graphics[0] ? entry.graphics : "dxvk");
++        entry.args[0] ? "\n" : "", entry.overrides, entry.profile, entry.graphics[0] ? entry.graphics : "dxvk",
++        tile_takes_turns() ? "[runtime]\nthread_scheduling = true\n\n" : "");
+     for (unsigned i = 0; i < entry.env_count; i++)
+         used += (size_t)snprintf(out + used, sizeof(out) - used, "env = %s\n", entry.env[i]);
+     if (entry.winedebug[0])
+diff --git a/tests/test_pw_diagnostics.c b/tests/test_pw_diagnostics.c
+index d6b6bf7..7b203be 100644
+--- a/tests/test_pw_diagnostics.c
++++ b/tests/test_pw_diagnostics.c
+@@ -181,6 +181,24 @@ int main(void)
+     }
+     pw_diagnostics_tick(560000000000ull);
+     assert(wait_saved(root, "the title's loop goes on", 1000) < 400);
++    /* A quarter of the cores busy is not a game that takes them all, so its mark isn't made; with all of them it is, once. */
++    {
++        char mark[600]; struct stat made; pthread_t spin[4];
++        snprintf(mark, sizeof(mark), "%s/turns.txt", root);
++        pw_diagnostics_starved_mark(mark);
++        pw_diagnostics_test_starved(25);
++        for (int round = 0; round < 3; round++) {
++            const int n = round ? 4 : 1;
++            pw_diagnostics_tick(561000000000ull + (unsigned)round * 1000000000ull);
++            for (int i = 0; i < n; i++) assert(!pthread_create(&spin[i], NULL, spinner, NULL));
++            for (int i = 0; i < n; i++) pthread_join(spin[i], NULL);
++            pw_diagnostics_test_settle();
++            assert((stat(mark, &made) == 0) == (round == 1));
++            assert(!!session_has(root, "from the next start on this game's threads take turns") == (round >= 1));
++            if (round == 1) assert(made.st_size > 40 && !unlink(mark));   /* and not again in this session */
++        }
++        pw_diagnostics_test_starved(100);
++    }
+     pw_diagnostics_test_quiet(3000000000ull);
+     /* A message longer than a record is cut, and says so. */
+     char longest[3000]; memset(longest, 'x', sizeof(longest) - 1); longest[sizeof(longest) - 1] = 0;

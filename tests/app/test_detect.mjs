@@ -4,7 +4,7 @@
 import {readdirSync, statSync} from 'node:fs';
 import {join, dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {chooseSteamDir, detectGame, extendedGame, questObbs, scanSummary} from '../../app/ghost-vr/src/data/detect.js';
+import {chooseSteamDir, detectGame, extendedGame, helperProgram, questObbs, scanSummary} from '../../app/ghost-vr/src/data/detect.js';
 
 const samples = join(dirname(fileURLToPath(import.meta.url)), 'samples');
 const list = path => readdirSync(path).map(name => {
@@ -251,6 +251,15 @@ for (const [label, hint, spec, exe, obbs] of QUEST) {
   if (!ok) failed += 1;
   console.log(`${ok ? 'ok  ' : 'FAIL'} a script extender's loader stands for its game (${found.exe})`);
 }
-const total = CASES.length + REPORTS.length + 9 + QUEST.length;
+// Crisol 684: Unreal 5's prerequisites installer is a helper (the picker lists it last, a pick of it is dropped), the
+// game's programs aren't
+{
+  const ok = helperProgram('Engine/Extras/Redist/en-us/UEPrereqSetup_x64.exe') && helperProgram('UE4PrereqSetup_x64.exe')
+    && !helperProgram('CRToiPrototype/Binaries/Win64/CRToiPrototype-Win64-Shipping.exe') && !helperProgram('CrisolTheaterOfIdols.exe')
+    && !helperProgram(null) && !helperProgram('');
+  if (!ok) failed += 1;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} Unreal 5's UEPrereqSetup_x64.exe is a helper, the game's programs aren't`);
+}
+const total = CASES.length + REPORTS.length + 10 + QUEST.length;
 console.log(failed ? `${failed} of ${total} failed` : `${total} cases passed`);
 process.exit(failed ? 1 : 0);

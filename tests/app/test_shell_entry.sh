@@ -17,6 +17,8 @@ git -C "$tree" apply "$repo/pc/vrtitle/patches/0001-prospero-win-vr-title.patch"
 [[ ! -f $tree/native/pw_helper_child.c ]] || git -C "$tree" apply "$repo/pc/vrtitle/patches/0003-steam-online.patch"
 # entry.ini steam_net (the emulator's networking for Half-Life: Alyx), on the [game] keys 0003 adds
 [[ ! -f $tree/native/pw_helper_child.c ]] || git -C "$tree" apply "$repo/pc/vrtitle/patches/0011-steam-net.patch"
+# threads that take turns for a game that froze with every core busy (Fallout 4 VR 688): its profile part
+git -C "$tree" apply --include=native/wine64_main.c "$repo/pc/vrtitle/patches/0019-take-turns.patch"
 
 # The block, from its opening #ifdef (the one before "One shell eboot serves every game's Home tile")
 # to the #endif before the helper exchange.
@@ -25,7 +27,7 @@ awk 'prev ~ /^#ifdef PW_VR_SHELL$/ && /^\/\* One shell eboot serves every game/ 
     "$tree/native/wine64_main.c" > "$work/tile_block.inc"
 grep -q 'static void tile_setup' "$work/tile_block.inc"
 root=$work/fs
-cc -std=gnu11 -w -DPW_VR_SHELL=1 -DPW_WINE64_ROOT_DATA="\"$root/prospero-win\"" -DTILE_RUNTIMES="\"$root/runtime\"" \
+cc -std=gnu11 -w -DPW_VR_SHELL=1 '-Dpw_diagnostics_starved_mark(path)=((void)(path))' -DPW_WINE64_ROOT_DATA="\"$root/prospero-win\"" -DTILE_RUNTIMES="\"$root/runtime\"" \
    -DTILE_GAMES="\"$root/games\"" -I"$work" -I"$tree/src" -I"$tree/include" "$here/shell_harness.c" -o "$work/harness"
 # The parser's own sources. pw_result.c and pw_steam_view.c ([steam]
 # install_dir, prospero-win d9c00be on) are only in the revisions that have
@@ -122,6 +124,16 @@ expect "game's DLL kept"               "grep -q ownsteamdll $game/steam_api64.dl
 expect 'app id for the emulator'       grep -q '^418370$' "$game/steam_settings/steam_appid.txt"
 expect 'emulator networking off'      grep -q '^disable_networking=1$' "$game/steam_settings/configs.main.ini"
 expect 'DLC listed from the folder'    grep -q '^1234567=' "$game/steam_settings/configs.app.ini"
+
+expect 'threads as the title runs them' "! grep -q '^\[runtime\]' $p/profiles/re7.profile"
+# A game that froze with every core busy has turns.txt beside its entry: its threads take turns, and prospero-win takes it.
+: > "$root/games/FAKE79000/turns.txt"
+"$work/harness" FAKE79000 "$work/none" > "$work/re7t.log"
+expect 'turns.txt: threads take turns' "grep -A1 '^\[runtime\]' $p/profiles/re7.profile | grep -q '^thread_scheduling = true$'"
+expect 'prospero-win takes that'       "$work/check $p/profiles/re7.profile | grep -q 'turns=1'"
+rm "$root/games/FAKE79000/turns.txt"
+"$work/harness" FAKE79000 "$work/none" > "$work/re7t.log"
+expect 'without it: as before'         "! grep -q '^\[runtime\]' $p/profiles/re7.profile && $work/check $p/profiles/re7.profile | grep -q 'turns=0'"
 
 # A first launch has no REFramework config yet: the setting makes the file.
 rm "$game/re2_fw_config.txt"

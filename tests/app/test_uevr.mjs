@@ -198,6 +198,19 @@ expect('no pack build means the nightly', asked.some(u => u.endsWith('/repos/pra
   expect('a bootstrap with no resource: the rule by name as before', zplain.exe === 'Ziggy/Binaries/Win64/ZiggyGame.exe' && !zplain.boot);
   globalThis.__gvBootTool = null;
   expect('a Shipping program with another under it stays', shippingUnder('X-Win64-Shipping.exe', ['X-Win64-Shipping.exe', 'Y/Binaries/Win64/Y-Win64-Shipping.exe']) === null);
+  // Crisol: Theater of Idols 684: the player picked Unreal 5's prerequisites installer, and the tile started it ("fatal
+  // error") instead of the game: a program that only comes with the game is never the pick, Ghost VR chooses, also on a
+  // reinstall that would keep the old pick
+  const cpath = join(temp, 'games', 'crisol');
+  const prereq = 'Engine/Extras/Redist/en-us/UEPrereqSetup_x64.exe', ship = 'CRToiPrototype/Binaries/Win64/CRToiPrototype-Win64-Shipping.exe';
+  put(cpath, {'CrisolTheaterOfIdols.exe': 'boot', [prereq]: 'setup', [ship]: 'exe', 'CRToiPrototype/Content/Paks/CRToiPrototype-Windows.pak': 'pak',
+    'Engine/Binaries/ThirdParty/Steamworks/Steamv157/Win64/steam_api64.dll': 'dll'});
+  const crisol = {k: 'steam:1790930', n: 'Crisol: Theater of Idols', t: 'uevr', i: {}};
+  const crec = await runInstall({source: 'folder', state: 'running', detail: {path: cpath, exe: prereq}}, crisol, () => {});
+  expect('684: a picked prerequisites installer is dropped, the game\'s Shipping program starts', crec.exe === ship && !crec.picked_exe);
+  writeFileSync(join(cpath, 'ghostvr.json'), JSON.stringify({key: crisol.k, method: 'uevr', exe: prereq, picked_exe: prereq, files: []}));
+  const cagain = await runInstall({source: 'folder', state: 'running', detail: {path: cpath}}, crisol, () => {});
+  expect('684: and a reinstall of a tile made with it starts the game', cagain.exe === ship && !cagain.picked_exe);
 }
 
 // Roboquest VR 41: a native OpenXR game whose record already says openxr still listed UEVR's loader, uevr/ and

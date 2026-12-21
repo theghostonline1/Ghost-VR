@@ -13,10 +13,9 @@ stick in a Flight Simulation Device collection, and any other class as a
 plain joystick. Every step is logged ("winebus: special ...").
 ---
 diff --git a/dlls/winebus.sys/bus_ps5.c b/dlls/winebus.sys/bus_ps5.c
-index cf342b5..2dd1b04 100644
 --- a/dlls/winebus.sys/bus_ps5.c
 +++ b/dlls/winebus.sys/bus_ps5.c
-@@ -240,6 +240,7 @@ struct ps5_device
+@@ -244,6 +244,7 @@
      struct title_pad_extra last_extra;
      UINT64 last_report_ns;
      BYTE report[DS4_INPUT_REPORT_SIZE];
@@ -24,7 +23,7 @@ index cf342b5..2dd1b04 100644
  };
  
  static struct ps5_device *ps5_pad;
-@@ -725,6 +726,674 @@ failed:
+@@ -1070,6 +1071,674 @@
      return NULL;
  }
  
@@ -699,15 +698,15 @@ index cf342b5..2dd1b04 100644
  /* Reads the controllers and makes or removes the other users' devices. Called
   * with ps5_cs. */
  static void ps5_poll(void)
-@@ -769,6 +1438,7 @@ static void ps5_poll(void)
-         }
-     }
- 
+@@ -1117,6 +1786,7 @@
+ #ifdef __PROSPERO__
+     ps5_usb_poll();
+ #endif
 +    special_poll();
      if (title_pad_notify && ps5_notice_first && monotonic_ns() >= ps5_notice_first)
      {
          title_pad_notify();
-@@ -804,6 +1474,7 @@ NTSTATUS ps5_bus_init(void *args)
+@@ -1167,6 +1837,7 @@
          pthread_mutex_unlock(&ps5_cs);
          return STATUS_NO_MEMORY;
      }

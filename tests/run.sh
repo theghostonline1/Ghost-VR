@@ -503,6 +503,10 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out"
 GVR_REG_TOOL="$out/test_reg_ensure" bash tests/winedmo/run.sh "$out" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # Visual C++'s Context::Yield in the DLLs we ship, on a simulated console scheduler (Fallout 4 VR 674)
 bash tests/pc/wineyield/run.sh "" "$out/wineyield" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# Wine's video decoders without a Direct3D manager (pc/wine-kit/patch_d3d_manager.py, G-Rebels 686): the kits' own, under Wine
+bash tests/pc/winedecoder/run.sh "" "$out/winedecoder" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# the lock of Wine's direct memory in every kit's ntdll.prx, on a simulated console scheduler (Fallout 4 VR 688)
+bash tests/pc/dmemlock/run.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # TGOVR's check of Hmd2's buffers before the gen1 rewrite (gen1.c buffer_valid): Blood & Truth 479's zero header
 awk '/^static int buffer_valid\(/,/^}/' ps4/agent/gen1.c > "$out/convert_valid.inc"
 awk '/^static void gen1_dump\(/,/^}/' ps4/agent/gen1.c > "$out/gen1_dump.inc"

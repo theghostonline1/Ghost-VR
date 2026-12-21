@@ -19,6 +19,7 @@ import {typeOf} from '../theme.js';
 import {ON_CONSOLE} from '../data/console.js';
 import {DATA_DIR} from '../data/state.js';
 import {enqueue} from '../data/jobs.js';
+import {helperProgram} from '../data/detect.js';
 import {pollQrSignIn, startQrSignIn, stopQrSignIn} from '../data/steam.js';
 import {signInMeta} from '../data/meta.js';
 import {showToast} from '../app/events.js';
@@ -139,7 +140,8 @@ function folders(path) {
 }
 
 /** Every .exe under `root` (paths relative to it), shallow ones first, for the player's own pick; with `launchers`,
- * the shortcuts and batch files too (launchfile.js reads the program and arguments out of them). */
+ * the shortcuts and batch files too (launchfile.js reads the program and arguments out of them). Programs that only
+ * come with a game (installers, crash reporters) go last: one was picked and started instead of the game (684). */
 function programs(root, launchers = false) {
   const found = [];
   const walk = (dir, depth) => {
@@ -157,7 +159,7 @@ function programs(root, launchers = false) {
   };
   walk('', 0);
   const depth = path => path.split('/').length;
-  return found.sort((a, b) => depth(a) - depth(b) || a.localeCompare(b));
+  return found.sort((a, b) => helperProgram(a) - helperProgram(b) || depth(a) - depth(b) || a.localeCompare(b));
 }
 
 const FolderRow = memo(function FolderRow({name, onPress, autoFocus, index, icon = 'folder'}) {
