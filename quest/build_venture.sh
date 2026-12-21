@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 theghostonline
-# Venture for Ghost VR's Quest games: out/venture-0251, unpacked by the app into
-# /data/ghostvr/runtime/venture-0251 (app data/tiles.js ensureRuntime; engine/release.py venture zips it).
+# Venture for Ghost VR's Quest games: out/<name>, unpacked by the app into /data/ghostvr/runtime/<name>
+# (app data/tiles.js ensureRuntime; engine/release.py venture zips it). quest/upstream.json says which Venture
+# (version, name, build, url, sha256); tools/upstream/venture_check.py --write moves it to a newer one.
 #
-#   Venture 0.2.5.1's Windows build (github.com/Villagers654/Venture, GPL-3.0), pinned by hash, with:
+#   Venture's Windows build (github.com/Villagers654/Venture, GPL-3.0), pinned by hash, with:
 #   - venture-runtime.exe: its guest arena at 384 GiB and the jitmap import (venture_patch.py)
 #   - ghostvr_jitmap.dll: JIT memory from one pool, same-process WriteProcessMemory, a capped log, the
 #     APK conversion in the game's JVM, the portable block cache off (jitmap/jitmap.c, jitmap/convert.c;
@@ -17,15 +18,16 @@
 # Needs curl, unzip, python3, x86_64-w64-mingw32-gcc, a JDK 21 (javac, jar) and about 400 MB free.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-url=https://github.com/Villagers654/Venture/releases/download/v0.2.5.1/Venture-windows64.zip
-zip_sha=${VENTURE_ZIP_SHA256:-4c7c98c61f566c5ec27eafad83d5e4ec5aeae4d6470e020a3208237c5532452a}
+pin() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["venture"][sys.argv[2]])' "$here/upstream.json" "$1"; }
+version=$(pin version) tag=$(pin tag) url=$(pin url) name=$(pin name) build=$(pin build)
+zip_sha=${VENTURE_ZIP_SHA256:-$(pin sha256)}
 jdk=${JAVA_HOME:-/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home}
-out=$here/out/venture-0251
+out=$here/out/$name
 work=${WORK:-$(mktemp -d)}
-build=gv6
 
 mkdir -p "$work"
-[[ -f $work/Venture-windows64.zip ]] || curl -fsSL -o "$work/Venture-windows64.zip" "$url"
+[[ -f $work/Venture-windows64.zip ]] && [[ $(shasum -a 256 "$work/Venture-windows64.zip" | cut -d' ' -f1) == "$zip_sha" ]] ||
+  curl -fsSL -o "$work/Venture-windows64.zip" "$url"
 got=$(shasum -a 256 "$work/Venture-windows64.zip" | cut -d' ' -f1)
 if [[ -n $zip_sha && $got != "$zip_sha" ]]; then echo "Venture zip sha256 $got, expected $zip_sha" >&2; exit 1; fi
 rm -rf "$work/unpacked" && mkdir -p "$work/unpacked"
@@ -71,14 +73,14 @@ cp "$work/ghostvr-quest.jar" "$out/java/"
 cp "$fill/framework.jar" "$out/venture-framework.jar"
 cat > "$out/GHOSTVR-BUILD.txt" <<EOF
 $build
-Venture 0.2.5.1 (github.com/Villagers654/Venture, GPL-3.0) for Ghost VR on the PS5, changed as follows.
+Venture $version (github.com/Villagers654/Venture, GPL-3.0) for Ghost VR on the PS5, changed as follows.
 Source of the changes: quest/ in Ghost VR's repository (theghostonline.dev/theghostonline/Ghost-VR):
 venture_patch.py (venture-runtime.exe: guest arena 384 GiB, an import of ghostvr_jitmap.dll),
 jitmap/ (ghostvr_jitmap.dll, which also turns off the portable block cache: VENTURE_JIT_PTC=0, sets a Quest 3 eye size:
 VENTURE_RESOLUTION=2064x2208 with VENTURE_EYE_SCALE=off, and gives Venture the Ghost VR app's Meta sign-in), java/
 (ghostvr-quest.jar, from Venture's own ApkCache.java) and android/ (venture-framework.jar: the Android classes Venture
 has none of, made from Android's API files, AOSP prebuilts/sdk, Apache-2.0).
-Venture's source for this version: https://github.com/Villagers654/Venture/tree/v0.2.5.1
+Venture's source for this version: https://github.com/Villagers654/Venture/tree/$tag
 Venture-windows64.zip sha256 $got
 EOF
 du -sh "$out"

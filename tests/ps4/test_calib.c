@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * ps4/agent/calib.c against a stand-in game: its code (the instructions that read the calibration's state) and its data in
  * one block of memory. What has to come out: one line when the state is found, a line for each change, nothing more while
- * it stays, no read of memory that went away, and nothing at all for another game. It is a copy
- * beside two empty headers that stand for the agent's (tests/run.sh makes them). */
+ * it stays, no read of memory that went away, and nothing at all for another game. "front": the screen after the
+ * calibration (1.10's instructions), read 20 times a second: a line when it or what its OPTIONS tap waits for changes and when
+ * the game takes OPTIONS pressed, none while it stays. It is a copy beside two empty headers that stand for the agent's
+ * (tests/run.sh makes them). */
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -70,9 +72,82 @@ static void seconds(int n) {
         g_now += 100000, calib_tick();
 }
 
+static void hexput(u32 at, const char *h) {
+    for (; h[0] && h[1]; h += 2, at++)
+        sscanf(h, "%2hhx", &mem[at]);
+}
+static void setf(u8 *at, float v) { memcpy(at, &v, 4); }
+static void looks(int n) { /* the screen is read 20 times a second */
+    for (int i = 0; i < n; i++)
+        g_now += 50000, calib_tick();
+}
+enum { V_FRONT = CODE + 0x200, V_SETTING = CODE + 0x210, V_OWNER = CODE + 0x220, V_ALLOW = CODE + 0x230, V_DONE = CODE + 0x240, V_LIST = CODE + 0x250 };
+
+/* the screen after the calibration, with only its instructions in the code */
+static int front(void) {
+    const u32 c = 0x1ffff8, t = 0x3000, gt = 0x4000, r = 0x5000;
+    hexput(c, "48b80000803f0000803fc5f8100d1e20510048891d7f200001c5fa1105"), rip(c + 21, 0, V_FRONT);
+    hexput(t, "c745c047da4835e887a31fff84c0740b41c7870803000000000000488d7db831f6c745b8d2efe04b4531ede863a31fff84c07435c4c17a108708030000"
+              "c4c17a108f0c0300008a05f787000184c00f847e090000c5f82ec80f97c0803df287000100410f94c54120c5c5fa10458cc4c17a588708030000"
+              "c4c17a118708030000418b871803000048"), rip(t + 93, 1, V_SETTING);
+    hexput(gt, "4584ed0f84810100004183bf18030000070f85730100004180bffd020000000f8465010000e8f9a7d8ff84c00f8458010000488d3d4aadf500e8a5673300"
+               "488b05fea0f5004885c0741280b82001000000752083b81c010000007517803d24edc00000488b0559adf5007407c60580aaf50001488d3d09adf500"
+               "e854673300803d6daaf500010f85fe00000041c78718");
+    rip(gt + 38, 0, r), rip(gt + 65, 0, V_OWNER), rip(gt + 94, 1, V_ALLOW), rip(gt + 110, 1, V_DONE);
+    hexput(r, "554889e54157415641554154534883ec184c8b3d00000000488b3500000000b0014939f70f84"), rip(r + 20, 0, V_LIST), rip(r + 27, 0, V_LIST + 8);
+    strcpy(g_vr.title_id, "CUSA11108"), g_vr.hmd_open_us = 1;
+    looks(6);
+    CHECK(g_lines >= 1 && strstr(g_line[0], "goes into this log") && !strstr(g_line[0], "the screen after it 0x0,"), "not found: %s", g_lines ? g_line[0] : "-");
+    CHECK(g_lines == 2 && strstr(lastline(), "screen: no object"), "%d lines: %s", g_lines, lastline());
+
+    /* the screen after the calibration comes, a tap would move it on */
+    u8 *o = heap;
+    u64 obj = (u64)o, owner = (u64)heap + 0x600;
+    memcpy(mem + V_FRONT, &obj, 8);
+    o[0x2fd] = 1, setf(o + 0x30c, 0.75f), setf(o + 0x308, 0.5f), memcpy(o + 0x318, &(u32){7}, 4), mem[V_ALLOW] = 1;
+    int n = g_lines;
+    looks(1);
+    CHECK(g_lines == n + 1 && strstr(lastline(), "screen 7 (after the calibration); a quick OPTIONS tap (under 0.75 s) moves it on: yes") &&
+          strstr(lastline(), "bytes +0x2f8 00 00 00 00 00 01 00 00") && strstr(lastline(), "waiting list empty (0 bytes); 0.50 s"), "%s", lastline());
+    /* time goes on and nothing else: no line */
+    n = g_lines;
+    for (int i = 0; i < 300; i++)
+        setf(o + 0x308, 0.5f + 0.05f * (float)i), looks(1);
+    CHECK(g_lines == n, "%d lines while it stays", g_lines - n);
+    /* the game takes OPTIONS pressed: its time goes back to 0 */
+    setf(o + 0x308, 0.011f), looks(1);
+    CHECK(g_lines == n + 1 && strstr(lastline(), "the game took OPTIONS pressed") && strstr(lastline(), "0.01 s since"), "%s", lastline());
+    /* what holds a tap, one at a time */
+    memcpy(mem + V_OWNER, &owner, 8), heap[0x600 + 0x120] = 1, looks(1);
+    CHECK(strstr(lastline(), "moves it on: no, the object it waits for is busy") && strstr(lastline(), "object waited for there (busy 1, count 0)"), "%s", lastline());
+    heap[0x600 + 0x120] = 0, looks(1);
+    u64 list[2] = {(u64)heap + 0x900, (u64)heap + 0x910};
+    memcpy(mem + V_LIST, list, 16), looks(1);
+    CHECK(strstr(lastline(), "only if the game's waiting list empties") && strstr(lastline(), "not empty (16 bytes)"), "%s", lastline());
+    memset(mem + V_LIST, 0, 16), o[0x2fd] = 0, looks(1);
+    CHECK(strstr(lastline(), "doesn't take one yet") && strstr(lastline(), "bytes +0x2f8 00 00 00 00 00 00 00 00"), "%s", lastline());
+    o[0x2fd] = 1, mem[V_SETTING] = 1, looks(1);
+    CHECK(strstr(lastline(), "the game's own setting turns it off"), "%s", lastline());
+    mem[V_SETTING] = 0, memcpy(o + 0x318, &(u32){5}, 4), mem[V_DONE] = 1, looks(1);
+    CHECK(strstr(lastline(), "screen 5;") && strstr(lastline(), "not this screen") && strstr(lastline(), "done 1"), "%s", lastline());
+    /* its object goes: nothing of it is read (the sanitizer and this) */
+    heap_there = 0, looks(1);
+    CHECK(strstr(lastline(), "its object can't be read"), "%s", lastline());
+    memset(mem + V_FRONT, 0, 8), looks(1);
+    CHECK(strstr(lastline(), "screen: no object"), "%s", lastline());
+    /* and it never fills the log */
+    heap_there = 1, memcpy(mem + V_FRONT, &obj, 8);
+    for (int i = 0; i < 1000; i++)
+        memcpy(o + 0x318, &(u32){(u32)i & 7}, 4), looks(1);
+    CHECK(g_lines <= 201, "%d lines", g_lines);
+    printf("calib (the screen after it): %d checks, %d failed\n", checks, bad);
+    return bad != 0;
+}
+
 int main(int argc, char **argv) {
-    (void)argv;
     memset(mem, 0xcc, CODE);
+    if (argc > 1 && !strcmp(argv[1], "front"))
+        return front();
     const u32 g = 0x1ffff0, s = 0x3000, f = 0x4000, k = 0x5000; /* the first across the border of two looks */
     put(g, "\x48\x8b\x0d", 3), rip(g + 3, 0, V_HEAD), put(g + 7, "\x48\x85\xc9\x0f\x84\xcb\x00\x00\x00", 9);
     put(g + 0x45, "\x80\x3d", 2), rip(g + 0x47, 1, V_TRACK), mem[g + 0x4b] = 0;

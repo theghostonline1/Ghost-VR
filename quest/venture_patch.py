@@ -22,7 +22,10 @@
 2. The jitmap shim: an import of ghostvr_jitmap.dll, so it is loaded before the
    exe runs (quest/jitmap/add_import.py).
 
-Only Venture 0.2.5.1's exe is accepted (by hash): the offsets are that build's.
+Every Venture version's exe has its own table in BUILDS, keyed by its sha256: the offsets are that build's, and an
+exe with no table is refused. A newer Venture (tools/upstream/venture_check.py) gets a table of its own with the same
+changes found in its code, minus any the new version no longer needs; the older tables stay, so their builds can be
+made again. The tables below SITES and CODE are 0.2.5.1's.
 """
 import hashlib
 import os
@@ -56,15 +59,17 @@ CODE = {
 def main(src, dst):
     data = bytearray(open(src, "rb").read())
     digest = hashlib.sha256(data).hexdigest()
-    if digest != EXPECTED:
-        raise SystemExit(f"{src}: sha256 {digest}, not Venture 0.2.5.1's venture-runtime.exe")
-    for offset, what in SITES.items():
+    if digest not in BUILDS:
+        known = ", ".join(b["version"] for b in BUILDS.values())
+        raise SystemExit(f"{src}: sha256 {digest} is no venture-runtime.exe with a table here ({known}): add one to BUILDS")
+    sites, code = BUILDS[digest]["sites"], BUILDS[digest]["code"]
+    for offset, what in sites.items():
         rex, opcode = data[offset], data[offset + 1]
         imm = struct.unpack_from("<Q", data, offset + 2)[0]
         if rex not in (0x48, 0x49) or not 0xB8 <= opcode <= 0xBF or imm != ARENA:
             raise SystemExit(f"offset {offset:#x} ({what}) is not movabs 1 TiB")
         struct.pack_into("<Q", data, offset + 2, NEW_ARENA)
-    for offset, (old, new, what) in CODE.items():
+    for offset, (old, new, what) in code.items():
         old, new = bytes.fromhex(old), bytes.fromhex(new)
         if data[offset:offset + len(old)] != old:
             raise SystemExit(f"offset {offset:#x} ({what}) is {data[offset:offset + len(old)].hex()}")
@@ -75,11 +80,14 @@ def main(src, dst):
     subprocess.run([sys.executable, os.path.join(here, "jitmap", "add_import.py"), tmp, dst,
                     "ghostvr_jitmap.dll", "ghostvr_jitmap_sections"], check=True)
     os.remove(tmp)
-    print(f"{dst}: arena {NEW_ARENA >> 30} GiB at {len(SITES)} sites, {len(CODE)} code changes, jitmap import added")
+    print(f"{dst}: Venture {BUILDS[digest]['version']}, arena {NEW_ARENA >> 30} GiB at {len(sites)} sites, "
+          f"{len(code)} code changes, jitmap import added")
 
 
-# venture-runtime.exe in Venture-windows64.zip v0.2.5.1 (its release-files.json lists the same hash)
-EXPECTED = "34d08e88317bc7c4f0a2d3204c301ce06fb8804fa01866eaefb2c185b7339bdf"
+# venture-runtime.exe's sha256 (the release's release-files.json lists the same) -> what changes in it
+BUILDS = {
+    "34d08e88317bc7c4f0a2d3204c301ce06fb8804fa01866eaefb2c185b7339bdf": {"version": "0.2.5.1", "sites": SITES, "code": CODE},
+}
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:

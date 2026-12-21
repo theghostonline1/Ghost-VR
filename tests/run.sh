@@ -37,7 +37,7 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -
 mkdir -p "$out/calib" && cp ps4/agent/calib.c "$out/calib/agent_calib.c" &&
 touch "$out/calib/vr2.h" "$out/calib/hooks_decl.h" &&
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out/calib" -Icore -o "$out/test_calib" tests/ps4/test_calib.c &&
-    "$out/test_calib" && "$out/test_calib" other || fail=1
+    "$out/test_calib" && "$out/test_calib" other && "$out/test_calib" front || fail=1
 # who gets the headset's cameras, the controllers or bare hands (sense_use.h; PlayStation VR WORLDS on 11.40, 676)
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_sense_use" tests/core/test_sense_use.c &&
     "$out/test_sense_use" || fail=1

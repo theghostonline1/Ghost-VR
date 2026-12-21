@@ -205,6 +205,13 @@ Games from your own Steam account start without the Steam client: Ghost VR puts 
 place, and knows the launch options Steam would use for over 1,100 VR games (like the `-vr` some need
 to start in VR). Your saves stay yours.
 
+#### DLC
+
+DLC that's in the game's folder is turned on: Resident Evil's `dlc` files, and the DLC a folder downloaded with
+DepotDownloader lists in `.DepotDownloader/depot.config`. A folder copied from a PC's Steam install has no such list.
+Then turn the DLC on yourself in the emulator's `steam_settings/configs.app.ini` next to the game's `steam_api64.dll`.
+Ghost VR keeps a file you changed and doesn't write over it.
+
 #### Another Steam version of a game
 
 A game you got with **From Steam** has **Steam version** on its page. It shows the build you have (`public` is

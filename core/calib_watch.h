@@ -11,13 +11,22 @@
  * and only the game knows which one it stays in. Nothing here changes the game: the addresses come out of the
  * instructions that read them (found in 1.10 and 1.11; 1.00 is compiled another way and is said as such), and
  * ps4/agent/calib.c writes the values into the log.
+ *
+ * Since 1.4.5's lines (689, 695, 698) the calibration itself ends (step 0, the head object good, Recalibrate x3) and
+ * the players stay on the screen after it. That screen is state 7 of one object (1.10: constructor 0x1e10850, which
+ * keeps itself in 0x2e130d8; its refresh 0x1e0a950). It goes on to state 5 only when OPTIONS is released less than
+ * [+0x30c] (0.75 s) after the game took it pressed, byte [+0x2fd] isn't 0, the game's own setting 0x2e131d1 is 0,
+ * 0x1b95710 says yes (at once when its list 0x2e01550..58 is empty), and 0x2d659e0 is 1 (set by the same tap when
+ * 0x2a19c74 isn't 0 and the object at 0x2d65030 is missing or has byte +0x120 and u32 +0x11c at 0). 695 tapped in
+ * 0.226 s and it stayed: which of these held it isn't in its log, so they are found here too, by their instructions.
+ *
  * Freestanding C11; tests/core/test_calib_watch.c. */
 #ifndef GV_CALIB_WATCH_H
 #define GV_CALIB_WATCH_H
 
 #include <stdint.h>
 
-#define CALIB_SPAN 96 /* the longest instruction sequence looked at: pieces of the code overlap by this much */
+#define CALIB_SPAN 144 /* the longest instruction sequence looked at (the screen's refresh, 135 bytes): pieces of the code overlap by this much */
 
 typedef struct {
     uint64_t tracking; /* u8: the headset is there and tracked */
@@ -26,6 +35,18 @@ typedef struct {
     uint64_t step;     /* u32: the calibration's step */
     uint64_t feed;     /* pointer to the camera picture's scene */
     uint64_t kind;     /* s32: 0 Moves, 1 DualShock 4, 2 Aim, 3 none */
+    /* the screen after the calibration */
+    uint64_t front;    /* pointer to its object: set by the object's constructor, 0 again when it goes */
+    uint32_t timer;    /* f32 in the object: seconds since the game took OPTIONS pressed */
+    uint32_t window;   /* f32: a release sooner than this is a tap */
+    uint32_t screen;   /* u32: which screen it shows (7 after the calibration; 5 and 8 the ways on) */
+    uint32_t tap;      /* u8: a tap counts only when this isn't 0 */
+    uint64_t setting;  /* u8: a tap counts only when this is 0 (the game's own setting, kept once) */
+    uint64_t ready;    /* the function asked next: yes at once when its list is empty (calib_ready_list) */
+    uint64_t owner;    /* pointer: when there, its byte +busy and u32 +count have to be 0 */
+    uint32_t busy, count;
+    uint64_t allow;    /* u8: has to be 1 for the tap to set done */
+    uint64_t done;     /* u8: the screen moves on only when this is 1 */
 } calib_where;
 
 /* the address an instruction names relative to the one after it: field = its 4 bytes, after = bytes that follow them */
@@ -65,8 +86,82 @@ static inline void calib_scan(calib_where *w, const uint8_t *p, uint64_t n, uint
             else if (!w->kind && q[1] == 0x0d && calib_same(q + 6, "\xb0\x01\x83\xf9\x01\x74", 6) && calib_same(q + 13, "\x85\xc9\x0f\x85", 4) &&
                      calib_same(q + 21, "\x80\xbf\x00\x02\x00\x00\x00", 7))
                 w->kind = calib_rip(q + 2, va + i + 2, 0);
+        } else if (q[0] == 0x48 && q[1] == 0xb8) {
+            /* the screen's constructor: rax = 1.0f, 1.0f; ...; [rip] = rbx (the object); [rip] = xmm0 */
+            if (!w->front && calib_same(q, "\x48\xb8\x00\x00\x80\x3f\x00\x00\x80\x3f\xc5\xf8\x10\x0d", 14) &&
+                calib_same(q + 18, "\x48\x89\x1d", 3) && calib_same(q + 25, "\xc5\xfa\x11\x05", 4))
+                w->front = calib_rip(q + 21, va + i + 21, 0);
+        } else if (q[0] == 0xc7) {
+            /* its refresh: if (pressed(0x3548da47)) timer = 0; if (released(0x4be0efd2)) tap = window > timer && !setting;
+             * timer += dt; switch (screen) */
+            uint32_t t, t2, s;
+            __builtin_memcpy(&t, q + 19, 4), __builtin_memcpy(&t2, q + 57, 4), __builtin_memcpy(&s, q + 131, 4);
+            if (!w->screen && calib_same(q, "\xc7\x45\xc0\x47\xda\x48\x35\xe8", 8) && calib_same(q + 12, "\x84\xc0\x74\x0b\x41\xc7\x87", 7) &&
+                calib_same(q + 23, "\x00\x00\x00\x00\x48\x8d\x7d\xb8\x31\xf6\xc7\x45\xb8\xd2\xef\xe0\x4b\x45\x31\xed\xe8", 21) &&
+                calib_same(q + 48, "\x84\xc0\x74", 3) && calib_same(q + 52, "\xc4\xc1\x7a\x10\x87", 5) && t2 == t &&
+                calib_same(q + 61, "\xc4\xc1\x7a\x10\x8f", 5) && calib_same(q + 84, "\xc5\xf8\x2e\xc8\x0f\x97\xc0\x80\x3d", 9) &&
+                q[97] == 0 && calib_same(q + 98, "\x41\x0f\x94\xc5", 4) && calib_same(q + 128, "\x41\x8b\x87", 3) && t < 0x10000 && s < 0x10000) {
+                w->timer = t, w->screen = s;
+                __builtin_memcpy(&w->window, q + 66, 4);
+                w->setting = calib_rip(q + 93, va + i + 93, 1);
+            }
+        } else if (q[0] == 0x45 && q[1] == 0x84) {
+            /* after it: if (tap && screen == 7 && [+tap] && ready() && done) screen = 5, with done set on the way */
+            if (!w->done && calib_same(q, "\x45\x84\xed\x0f\x84", 5) && calib_same(q + 9, "\x41\x83\xbf", 3) && q[16] == 7 &&
+                calib_same(q + 17, "\x0f\x85", 2) && calib_same(q + 23, "\x41\x80\xbf", 3) && q[30] == 0 && calib_same(q + 31, "\x0f\x84", 2) &&
+                q[37] == 0xe8 && calib_same(q + 42, "\x84\xc0\x0f\x84", 4) && calib_same(q + 50, "\x48\x8d\x3d", 3) && q[57] == 0xe8 &&
+                calib_same(q + 62, "\x48\x8b\x05", 3) && calib_same(q + 69, "\x48\x85\xc0\x74", 4) && calib_same(q + 74, "\x80\xb8", 2) &&
+                q[80] == 0 && q[81] == 0x75 && calib_same(q + 83, "\x83\xb8", 2) && q[89] == 0 && q[90] == 0x75 && calib_same(q + 92, "\x80\x3d", 2) &&
+                q[98] == 0 && calib_same(q + 99, "\x48\x8b\x05", 3) && q[106] == 0x74 && calib_same(q + 108, "\xc6\x05", 2) && q[114] == 1) {
+                __builtin_memcpy(&w->tap, q + 26, 4), __builtin_memcpy(&w->busy, q + 76, 4), __builtin_memcpy(&w->count, q + 85, 4);
+                w->ready = calib_rip(q + 38, va + i + 38, 0);
+                w->owner = calib_rip(q + 65, va + i + 65, 0);
+                w->allow = calib_rip(q + 94, va + i + 94, 1);
+                w->done = calib_rip(q + 110, va + i + 110, 1);
+            }
         }
     }
+}
+
+/* the list the function at w->ready looks through, out of its first CALIB_READY bytes (p, at va): it says yes at once when
+ * [begin] == [end] */
+#define CALIB_READY 36
+static inline int calib_ready_list(const uint8_t *p, uint64_t va, uint64_t *begin, uint64_t *end)
+{
+    if (!calib_same(p, "\x55\x48\x89\xe5\x41\x57\x41\x56\x41\x55\x41\x54\x53\x48\x83\xec", 16) || !calib_same(p + 17, "\x4c\x8b\x3d", 3) ||
+        !calib_same(p + 24, "\x48\x8b\x35", 3) || !calib_same(p + 31, "\xb0\x01\x49\x39\xf7", 5))
+        return 0;
+    *begin = calib_rip(p + 20, va + 20, 0), *end = calib_rip(p + 27, va + 27, 0);
+    return 1;
+}
+
+/* everything the screen's tap is decided by */
+static inline int calib_front_found(const calib_where *w)
+{
+    return w->front && w->timer && w->window && w->screen && w->tap && w->setting && w->done && w->allow && w->owner && w->ready;
+}
+
+/* what the screen and its tap stand at, as read */
+typedef struct {
+    uint32_t screen;
+    uint8_t tap, setting, done, allow;
+    uint8_t owner, busy; /* owner: its object is there */
+    uint32_t count;
+    uint8_t list; /* the ready function's list: 0 empty, 1 not, 2 not read */
+} calib_front;
+
+/* whether a quick tap of OPTIONS (under the window) moves screen 7 on, by the game's own checks, in their order */
+static inline const char *calib_tap_says(const calib_front *f)
+{
+    if (f->screen != 7)
+        return "not this screen";
+    if (f->setting)
+        return "no, the game's own setting turns it off";
+    if (!f->tap)
+        return "no, the screen doesn't take one yet";
+    if (!f->done && !(f->allow && (!f->owner || (!f->busy && !f->count))))
+        return !f->allow ? "no, the game doesn't allow it yet" : "no, the object it waits for is busy";
+    return f->list == 1 ? "only if the game's waiting list empties" : f->list == 2 ? "yes, unless its waiting list holds it" : "yes";
 }
 
 /* enough to say where the calibration stands */

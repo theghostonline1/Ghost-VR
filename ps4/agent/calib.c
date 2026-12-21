@@ -1,5 +1,6 @@
 /* Blood & Truth's calibration in the log (core/calib_watch.h): reads the game's own state once a second and says it when
- * it changes, and once a minute. It reads and changes nothing.
+ * it changes, and once a minute; the screen after it 20 times a second, said when it changes and when the game takes OPTIONS
+ * pressed (695 tapped in 0.226 s and nothing in its log said why the screen stayed). It reads and changes nothing.
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "vr2.h"
 #include "hooks_decl.h"
@@ -48,6 +49,60 @@ struct calib_now {
   u8 picture;
 };
 
+/* the screen after the calibration and what its tap waits for, 20 times a second */
+static void front_tick(const calib_where *w) {
+  static int first = 1, list, there_was; /* list: 0 not looked, 1 found, 2 not this function */
+  static u64 obj_was, list_at[2];
+  static float timer_was;
+  static calib_front last;
+  static u8 flags_was[8];
+  static u32 lines;
+  static u64 next;
+  if (!w->front || lines >= 200 || now_us() < next)
+    return;
+  next = now_us() + 50000; /* 20 looks a second: a tap is 0.2 s and more (695), and each look asks the kernel about 10 times */
+  if (!list) {
+    u8 b[CALIB_READY];
+    list = w->ready && get(w->ready, b, sizeof b) && calib_ready_list(b, w->ready, &list_at[0], &list_at[1]) ? 1 : 2;
+  }
+  calib_front f;
+  memset(&f, 0, sizeof f);
+  u64 obj = 0, o = 0;
+  u8 flags[8], b[64];
+  float timer = 0, window = 0;
+  memset(flags, 0, sizeof flags);
+  u32 lo = w->tap & ~7u, hi = w->screen > w->window ? w->screen : w->window;
+  hi = (hi > w->timer ? hi : w->timer) + 4;
+  int there = get(w->front, &obj, 8) && obj && lo < hi && hi - lo <= sizeof b && w->tap - lo < 8 && get(obj + lo, b, hi - lo);
+  if (there) {
+    memcpy(&f.screen, b + (w->screen - lo), 4), memcpy(&timer, b + (w->timer - lo), 4), memcpy(&window, b + (w->window - lo), 4);
+    memcpy(flags, b, sizeof flags), f.tap = b[w->tap - lo];
+  }
+  get(w->setting, &f.setting, 1), get(w->done, &f.done, 1), get(w->allow, &f.allow, 1);
+  if (get(w->owner, &o, 8) && o)
+    f.owner = 1, get(o + w->busy, &f.busy, 1), get(o + w->count, &f.count, 4);
+  u64 be[2] = {0, 0};
+  f.list = 2;
+  if (list == 1 && get(list_at[0], &be[0], 8) && get(list_at[1], &be[1], 8))
+    f.list = be[0] != be[1];
+  /* the game sets the time to 0 when it takes OPTIONS pressed, and adds each frame's time after */
+  int took = there && there_was && obj == obj_was && timer < timer_was;
+  int changed = first || obj != obj_was || there != there_was || memcmp(&f, &last, sizeof f) || memcmp(flags, flags_was, sizeof flags);
+  obj_was = obj, there_was = there, timer_was = timer;
+  if (!changed && !took)
+    return;
+  first = 0, last = f, memcpy(flags_was, flags, sizeof flags), lines++;
+  if (!there) {
+    LOG("calibration: screen: %s", obj ? "its object can't be read" : "no object (the game shows none of these screens)");
+    return;
+  }
+  LOG("calibration: screen %u%s%s; a quick OPTIONS tap (under %.2f s) moves it on: %s; bytes +0x%x %02x %02x %02x %02x %02x %02x %02x %02x; "
+      "setting %u, done %u, allow %u, object waited for %s (busy %u, count %u), waiting list %s (%lu bytes); %.2f s since the last press",
+      f.screen, f.screen == 7 ? " (after the calibration)" : "", took ? ", the game took OPTIONS pressed" : "", window, calib_tap_says(&f), lo,
+      flags[0], flags[1], flags[2], flags[3], flags[4], flags[5], flags[6], flags[7], f.setting, f.done, f.allow,
+      f.owner ? "there" : "none", f.busy, f.count, f.list == 2 ? "not read" : f.list ? "not empty" : "empty", be[1] - be[0], timer);
+}
+
 void calib_tick(void) {
   static int state; /* 0 not looked yet, 1 looking through the code, 2 found, 3 nothing to do */
   static u64 at, end, next, said_at;
@@ -68,14 +123,20 @@ void calib_tick(void) {
     if (n >= CALIB_SPAN)
       calib_scan(&w, (const u8 *)at, n, at);
     at += PIECE;
-    if (at < end && !(calib_found(&w) && w.feed && w.kind))
+    if (at < end && !(calib_found(&w) && w.feed && w.kind && calib_front_found(&w)))
       return;
-    state = calib_found(&w) ? 2 : 3;
-    LOG("calibration: %s (step 0x%lx, tracking 0x%lx, status 0x%lx, head 0x%lx, camera picture 0x%lx, controllers 0x%lx)",
+    state = calib_found(&w) || calib_front_found(&w) ? 2 : 3;
+    if (!calib_front_found(&w))
+      w.front = 0;
+    LOG("calibration: %s (step 0x%lx, tracking 0x%lx, status 0x%lx, head 0x%lx, camera picture 0x%lx, controllers 0x%lx; "
+        "the screen after it 0x%lx, its tap 0x%lx/0x%lx/0x%lx/0x%lx/0x%lx)",
         state == 2 ? "the game's own state goes into this log" : "this version of the game keeps its state elsewhere: not logged", w.step,
-        w.tracking, w.status, w.head, w.feed, w.kind);
+        w.tracking, w.status, w.head, w.feed, w.kind, w.front, w.setting, w.ready, w.owner, w.allow, w.done);
     return;
   }
+  front_tick(&w);
+  if (!calib_found(&w))
+    return;
   u64 now = now_us();
   if (now < next)
     return;
