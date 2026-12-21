@@ -98,6 +98,14 @@ void vr_move_pose(int side, u64 time, struct tracked *out) { /* vr.c's, as far a
 void vr_device_pose(u32 type, s32 h, u64 t, struct tracked *out) { vr_move_pose(1, t, out); }
 int sense_pad_pose(u64 time, struct tracked *out) { vr_move_pose(1, time, out), out->pose.rot[0] = 0.5f; return 1; }
 int player_pad_handle(s32 h) { return h == 0x100; }
+/* vr.c's: a held Options resets the view (test_bt_reset.c has the real one); what move.c hands it, per controller */
+static int g_held[3], g_held_reads[3];
+int vr_options_held(int who, int down, const char *what) {
+  (void)what;
+  if (who >= 0 && who < 3)
+    g_held[who] = down, g_held_reads[who] += down;
+  return 0;
+}
 /* the console's own pad calls, which the Aim asks for a wheel on the special port (aim.c real_on) */
 int agent_request(u32 cmd) { return 0; }
 int (*scePadGetControllerInformation)(s32, void *);
@@ -199,6 +207,12 @@ int main(int argc, char **argv) {
   C.pull[1] = 140, moves(0);
   EXPECT("the trigger as far as it is pulled", g_mv_now[RIGHT].trigger == 140 && g_mv_now[RIGHT].buttons == MOVE_BTN_T && g_mv_now[LEFT].trigger == 0);
   C.pull[1] = 0, moves(0);
+  /* Options held on a Sense controller is a Move's START held, which reset the view on a PS4 (Blood & Truth 702) */
+  EXPECT("the right Sense's Options: START to the game, and held as Options", press(1, 0x8) == MOVE_BTN_START && g_held[2] && !g_held[1] && !g_held[0]);
+  EXPECT("let go", !press(1, 0) && !g_held[2]);
+  memset(g_held_reads, 0, sizeof g_held_reads);
+  EXPECT("a stick press is START too, but not a held Options", press(1, 0x4) == MOVE_BTN_START && !g_held_reads[2] && !press(1, 0));
+  EXPECT("nor is the left's Create", press(0, 0x1) == MOVE_BTN_SELECT && !g_held_reads[1] && !g_held_reads[2] && !press(0, 0));
 
   /* the map, with two Moves: a button made into another stays in its hand */
   map("cross = circle\nl1 = r2\nsquare = r1 stays\nshift = l3\nshift+circle = options\n");

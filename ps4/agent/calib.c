@@ -49,7 +49,7 @@ struct calib_now {
   u8 picture;
 };
 
-/* the screen after the calibration and what its tap waits for, 20 times a second */
+/* the game's own state (GameInterface) and what a quick OPTIONS tap (a pause) waits for, 20 times a second */
 static void front_tick(const calib_where *w) {
   static int first = 1, list, there_was; /* list: 0 not looked, 1 found, 2 not this function */
   static u64 obj_was, list_at[2];
@@ -96,9 +96,9 @@ static void front_tick(const calib_where *w) {
     LOG("calibration: screen: %s", obj ? "its object can't be read" : "no object (the game shows none of these screens)");
     return;
   }
-  LOG("calibration: screen %u%s%s; a quick OPTIONS tap (under %.2f s) moves it on: %s; bytes +0x%x %02x %02x %02x %02x %02x %02x %02x %02x; "
+  LOG("calibration: screen %u%s%s; a quick OPTIONS tap (under %.2f s) pauses: %s; bytes +0x%x %02x %02x %02x %02x %02x %02x %02x %02x; "
       "setting %u, done %u, allow %u, object waited for %s (busy %u, count %u), waiting list %s (%lu bytes); %.2f s since the last press",
-      f.screen, f.screen == 7 ? " (after the calibration)" : "", took ? ", the game took OPTIONS pressed" : "", window, calib_tap_says(&f), lo,
+      f.screen, f.screen == 7 ? " (playing; the calibration screen goes on at a held Options)" : "", took ? ", the game took OPTIONS pressed" : "", window, calib_tap_says(&f), lo,
       flags[0], flags[1], flags[2], flags[3], flags[4], flags[5], flags[6], flags[7], f.setting, f.done, f.allow,
       f.owner ? "there" : "none", f.busy, f.count, f.list == 2 ? "not read" : f.list ? "not empty" : "empty", be[1] - be[0], timer);
 }

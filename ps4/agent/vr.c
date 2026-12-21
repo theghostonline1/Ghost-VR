@@ -596,13 +596,49 @@ static void move_own_place(float dx, float dy, float dz) {
 #define PAD_TAKEN (PAD_UP | PAD_RIGHT | PAD_DOWN | PAD_LEFT | PAD_TRIANGLE | PAD_CIRCLE | PAD_SQUARE)
 
 static struct {
-  u32 prev, cross_seen, options_fired, turn_ready, held_back;
-  u64 options_since;
+  u32 prev, cross_seen, turn_ready, held_back;
 } g_btn;
+
+/* Holding OPTIONS for a second resets the view, as a PS4's system did for PS VR: OPTIONS on a
+ * DualShock 4 and START on a Move (both "hold to reset your VR position"), and the system then
+ * sent the game ResetVrPosition (above). A PS5 keeps the Sense controller's own Options hold to
+ * itself, so this is the PS4's: the Sense controller's Options is the Move's START (move.c).
+ * Games wait for that event: Blood & Truth's calibration screen goes on only at it (the
+ * system-event poll at 1.10 0x100e9d0 sends 0x1ec53f42, its GameInterface fires "Calibrate was
+ * pressed"); report 702 held START 1.8 s on the Moves and before this nothing reset. One hold,
+ * one reset, whichever controller the game reads it from (a game reading the pad and the Moves
+ * sees the same press twice). who: 0 the pad, 1 the left Move, 2 the right. */
+#define OPTIONS_HOLD_US 1000000
+static struct {
+  u64 since[3], last;
+  u32 fired[3];
+} g_hold;
+
+int vr_options_held(int who, int down, const char *what) {
+  if (who < 0 || who > 2)
+    return 0;
+  u64 now = now_us();
+  if (!down) {
+    g_hold.since[who] = 0;
+    return 0;
+  }
+  if (!g_hold.since[who]) {
+    g_hold.since[who] = now, g_hold.fired[who] = 0;
+    return 0;
+  }
+  if (g_hold.fired[who] || now - g_hold.since[who] < OPTIONS_HOLD_US ||
+      __atomic_exchange_n(&g_hold.fired[who], 1, __ATOMIC_ACQ_REL))
+    return 0;
+  /* the same press seen through another controller the game reads */
+  if (g_hold.last && now - g_hold.last < 2 * OPTIONS_HOLD_US)
+    return 0;
+  g_hold.last = now;
+  vr_request_recenter(what);
+  return 1;
+}
 
 void vr_pad_read(u8 *d) {
   u32 b = *(u32 *)d;
-  u64 now = now_us();
   if (d[0x4c]) {
     memcpy(g_pad.q, d + 0x0c, 16);
     memcpy(g_pad.w, d + 0x28, 12);
@@ -614,13 +650,8 @@ void vr_pad_read(u8 *d) {
     g_btn.cross_seen = 1;
     vr_request_recenter("first press of X");
   }
-  if (!(b & PAD_OPTIONS))
-    g_btn.options_since = 0;
-  else if (!g_btn.options_since)
-    g_btn.options_since = now, g_btn.options_fired = 0;
-  else if (!g_btn.options_fired && now - g_btn.options_since >= 1000000) {
-    g_btn.options_fired = g_btn.cross_seen = 1;
-    vr_request_recenter("OPTIONS held");
+  if (vr_options_held(0, (b & PAD_OPTIONS) != 0, "OPTIONS held")) {
+    g_btn.cross_seen = 1;
     g_pad.realign = 1;
   }
   if ((b & PAD_L1) && (vr_profile() & PROFILE_L1_COMBOS)) {

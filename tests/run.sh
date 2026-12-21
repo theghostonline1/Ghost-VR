@@ -322,6 +322,26 @@ for m in PREV LATE NEW; do
         "$out/bt_$m/$t" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
   done
 done
+# Blood & Truth's calibration screen (695 698 701 702): it goes on at the game's "Calibrate was pressed", fired only from a
+# ResetVrPosition, which a PS4 sent when START was held on a Move. The real vr.c and move.c (OLD = 1.4.8's, fe22672: the
+# hold sends nothing, reproduced), TGOVR's two system hooks and the game's own event poll and GameInterface (GVR_BT_110/111)
+for m in OLD NEW; do
+  d="$out/bt_reset_$m"; mkdir -p "$d"
+  if [ $m = OLD ]; then git show fe22672:ps4/agent/vr.c > "$d/vr.c"; git show fe22672:ps4/agent/move.c > "$d/move.c"; else cp $a/vr.c $a/move.c "$d/"; fi
+  { awk '/^s32 h_sceSystemServiceGetStatus\(/,/^}/' $a/system.c; awk '/^#define SYSTEM_EVENT_RESET_VR_POSITION/,/^}/' $a/system.c; } > "$d/bt_reset_src.inc"
+  cc -arch x86_64 -std=gnu11 -O1 -g -w -D$m -I"$d" -I$a -Icore -Itests/ps4 -o "$d/test_bt_reset" tests/ps4/test_bt_reset.c && \
+      "$d/test_bt_reset" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+done
+# Blood & Truth's "look at the square" screen (212 335 695 698 701 702): its HeadsetPositionInCameraCalibration says the
+# head is in the square only from the headset's lights in the PS Camera's picture, which 1.4.8's sceVrTrackerGetResult
+# never gave (OLD = fe22672's vrtracker.c: never in, reproduced). The real vrtracker.c and the game's own result copy and
+# square check (GVR_BT_110/111)
+for m in OLD NEW; do
+  d="$out/bt_camera_$m"; mkdir -p "$d"
+  if [ $m = OLD ]; then git show fe22672:ps4/agent/vrtracker.c > "$d/vrtracker.c"; else cp $a/vrtracker.c "$d/"; fi
+  cc -arch x86_64 -std=gnu11 -O1 -g -w -D$m -I"$d" -I$a -Icore -Itests/ps4 -o "$d/test_bt_camera" tests/ps4/test_bt_camera.c && \
+      "$d/test_bt_camera" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+done
 # TGOVR's decoder queues (video.c) when the game loads Videodec2 after VR started (222/280): 0.9.17 called
 # the unresolved agent import (address 0, reproduced), now the game's own function or an error
 awk '/^typedef int \(\*vq_alloc_fn\)/,/^\/\* vr2.c, before the PS5 libraries load/' $a/video.c | sed '$d' > "$out/video_new.inc"

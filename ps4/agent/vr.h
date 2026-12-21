@@ -135,6 +135,7 @@ void vr_recenter(void);
 void vr_request_recenter(const char *why);
 int vr_reset_event(int take); /* a ResetVrPosition owed to the game (take: and hand it over) */
 void vr_pad_read(u8 *sample); /* one 0x78-byte scePadRead sample; may hold back buttons */
+int vr_options_held(int who, int down, const char *what); /* OPTIONS/START held 1 s resets the view (who: 0 pad, 1 left Move, 2 right) */
 void vr_game_to_tracker(const struct pose *g, float pos[3], float rot[4]);
 void vr_tracker_to_game(const float pos[3], const float rot[4], struct pose *out);
 int vr_seat_ok(void);

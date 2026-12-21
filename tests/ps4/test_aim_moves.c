@@ -41,6 +41,7 @@ void hand_wanted(void) {}
 void vr_move_imu_frame(const float r[4], float out[4]) { memcpy(out, r, 16); }
 void vr_world_to_local(const float q[4], const float v[3], float out[3]) { memcpy(out, v, 12); }
 void vr_move_pose(int side, u64 time, struct tracked *out) { memset(out, 0, sizeof *out), out->pose.rot[3] = 1; }
+int vr_options_held(int who, int down, const char *what) { return 0; } /* vr.c's: test_bt_reset.c */
 void vr_device_pose(u32 type, s32 h, u64 t, struct tracked *out) { vr_move_pose(1, t, out); }
 int sense_pad_pose(u64 time, struct tracked *out) { vr_move_pose(1, time, out); return 1; }
 int player_pad_handle(s32 h) { return h == 0x100; }

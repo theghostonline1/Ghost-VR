@@ -195,6 +195,9 @@ static int read_one(s32 handle, struct move_data *d) {
     o |= MOVE_BTN_SELECT;
   if (b & (L3 | R3))
     o |= side ? MOVE_BTN_START : MOVE_BTN_SELECT;
+  /* a PS4 reset the view when START was held on a Move (vr.c vr_options_held): only the Sense
+   * controller's own Options, not a stick press that also reads as START */
+  vr_options_held(1 + (side & 1), (b & OPT) != 0, side ? "Options held on the right Move" : "Options held on the left Move");
   const u32 own = o;
   static u32 stuck[MAX_MOVES];
   stuck[i] = setting(VRSET_MOVESTICK) != 0 ? 0 : stick_button(s.stick[0], s.stick[1], stuck[i]);

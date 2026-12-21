@@ -83,7 +83,7 @@ static void looks(int n) { /* the screen is read 20 times a second */
 }
 enum { V_FRONT = CODE + 0x200, V_SETTING = CODE + 0x210, V_OWNER = CODE + 0x220, V_ALLOW = CODE + 0x230, V_DONE = CODE + 0x240, V_LIST = CODE + 0x250 };
 
-/* the screen after the calibration, with only its instructions in the code */
+/* the game's GameInterface state, with only its instructions in the code */
 static int front(void) {
     const u32 c = 0x1ffff8, t = 0x3000, gt = 0x4000, r = 0x5000;
     hexput(c, "48b80000803f0000803fc5f8100d1e20510048891d7f200001c5fa1105"), rip(c + 21, 0, V_FRONT);
@@ -100,14 +100,14 @@ static int front(void) {
     CHECK(g_lines >= 1 && strstr(g_line[0], "goes into this log") && !strstr(g_line[0], "the screen after it 0x0,"), "not found: %s", g_lines ? g_line[0] : "-");
     CHECK(g_lines == 2 && strstr(lastline(), "screen: no object"), "%d lines: %s", g_lines, lastline());
 
-    /* the screen after the calibration comes, a tap would move it on */
+    /* the game plays (state 7), a tap would pause it */
     u8 *o = heap;
     u64 obj = (u64)o, owner = (u64)heap + 0x600;
     memcpy(mem + V_FRONT, &obj, 8);
     o[0x2fd] = 1, setf(o + 0x30c, 0.75f), setf(o + 0x308, 0.5f), memcpy(o + 0x318, &(u32){7}, 4), mem[V_ALLOW] = 1;
     int n = g_lines;
     looks(1);
-    CHECK(g_lines == n + 1 && strstr(lastline(), "screen 7 (after the calibration); a quick OPTIONS tap (under 0.75 s) moves it on: yes") &&
+    CHECK(g_lines == n + 1 && strstr(lastline(), "screen 7 (playing; the calibration screen goes on at a held Options); a quick OPTIONS tap (under 0.75 s) pauses: yes") &&
           strstr(lastline(), "bytes +0x2f8 00 00 00 00 00 01 00 00") && strstr(lastline(), "waiting list empty (0 bytes); 0.50 s"), "%s", lastline());
     /* time goes on and nothing else: no line */
     n = g_lines;
@@ -119,13 +119,13 @@ static int front(void) {
     CHECK(g_lines == n + 1 && strstr(lastline(), "the game took OPTIONS pressed") && strstr(lastline(), "0.01 s since"), "%s", lastline());
     /* what holds a tap, one at a time */
     memcpy(mem + V_OWNER, &owner, 8), heap[0x600 + 0x120] = 1, looks(1);
-    CHECK(strstr(lastline(), "moves it on: no, the object it waits for is busy") && strstr(lastline(), "object waited for there (busy 1, count 0)"), "%s", lastline());
+    CHECK(strstr(lastline(), "pauses: no, the object it waits for is busy") && strstr(lastline(), "object waited for there (busy 1, count 0)"), "%s", lastline());
     heap[0x600 + 0x120] = 0, looks(1);
     u64 list[2] = {(u64)heap + 0x900, (u64)heap + 0x910};
     memcpy(mem + V_LIST, list, 16), looks(1);
     CHECK(strstr(lastline(), "only if the game's waiting list empties") && strstr(lastline(), "not empty (16 bytes)"), "%s", lastline());
     memset(mem + V_LIST, 0, 16), o[0x2fd] = 0, looks(1);
-    CHECK(strstr(lastline(), "doesn't take one yet") && strstr(lastline(), "bytes +0x2f8 00 00 00 00 00 00 00 00"), "%s", lastline());
+    CHECK(strstr(lastline(), "doesn't allow a pause now") && strstr(lastline(), "bytes +0x2f8 00 00 00 00 00 00 00 00"), "%s", lastline());
     o[0x2fd] = 1, mem[V_SETTING] = 1, looks(1);
     CHECK(strstr(lastline(), "the game's own setting turns it off"), "%s", lastline());
     mem[V_SETTING] = 0, memcpy(o + 0x318, &(u32){5}, 4), mem[V_DONE] = 1, looks(1);

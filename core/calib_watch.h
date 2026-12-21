@@ -13,12 +13,15 @@
  * ps4/agent/calib.c writes the values into the log.
  *
  * Since 1.4.5's lines (689, 695, 698) the calibration itself ends (step 0, the head object good, Recalibrate x3) and
- * the players stay on the screen after it. That screen is state 7 of one object (1.10: constructor 0x1e10850, which
- * keeps itself in 0x2e130d8; its refresh 0x1e0a950). It goes on to state 5 only when OPTIONS is released less than
- * [+0x30c] (0.75 s) after the game took it pressed, byte [+0x2fd] isn't 0, the game's own setting 0x2e131d1 is 0,
- * 0x1b95710 says yes (at once when its list 0x2e01550..58 is empty), and 0x2d659e0 is 1 (set by the same tap when
- * 0x2a19c74 isn't 0 and the object at 0x2d65030 is missing or has byte +0x120 and u32 +0x11c at 0). 695 tapped in
- * 0.226 s and it stayed: which of these held it isn't in its log, so they are found here too, by their instructions.
+ * the players stay on the "look at the square" screen after it. That screen waits on the game's
+ * HeadsetPositionInCameraCalibration (1.10 0x1d7c400, 1.11 0x1d7b240): the head is in the square only when the
+ * headset's lights in the PS Camera's picture are inside the script's box, and TGOVR gave no lights until
+ * vrtracker.c hmd_lights (tests/ps4/test_bt_camera.c). The object logged as "screen" below is the game's
+ * GameInterface (1.10: constructor 0x1e10850, kept in 0x2e130d8; its refresh 0x1e0a950): its state 7 is the game
+ * playing, and a quick OPTIONS tap there pauses it (state 5) when released less than [+0x30c] (0.75 s) after the
+ * game took it pressed, byte [+0x2fd] isn't 0, the game's own setting 0x2e131d1 is 0, 0x1b95710 says yes (at once
+ * when its list 0x2e01550..58 is empty), and 0x2d659e0 is 1 (set by the same tap when 0x2a19c74 isn't 0 and the
+ * object at 0x2d65030 is missing or has byte +0x120 and u32 +0x11c at 0).
  *
  * Freestanding C11; tests/core/test_calib_watch.c. */
 #ifndef GV_CALIB_WATCH_H
@@ -35,12 +38,14 @@ typedef struct {
     uint64_t step;     /* u32: the calibration's step */
     uint64_t feed;     /* pointer to the camera picture's scene */
     uint64_t kind;     /* s32: 0 Moves, 1 DualShock 4, 2 Aim, 3 none */
-    /* the screen after the calibration */
+    /* the game's GameInterface (vr_game component; read 12-21 from its registered names): its state, and what lets
+     * a quick OPTIONS tap pause ("Pause the game"). The calibration screen isn't one of its states: the game's script
+     * shows it and goes on at "Calibrate was pressed", which it fires only from a ResetVrPosition (report 702). */
     uint64_t front;    /* pointer to its object: set by the object's constructor, 0 again when it goes */
     uint32_t timer;    /* f32 in the object: seconds since the game took OPTIONS pressed */
     uint32_t window;   /* f32: a release sooner than this is a tap */
-    uint32_t screen;   /* u32: which screen it shows (7 after the calibration; 5 and 8 the ways on) */
-    uint32_t tap;      /* u8: a tap counts only when this isn't 0 */
+    uint32_t screen;   /* u32: its state (1 starting, 2 loading, 7 playing; 5 paused, 8 stopped) */
+    uint32_t tap;      /* u8: "Are we allowed to pause the game if playing", set by the game's script */
     uint64_t setting;  /* u8: a tap counts only when this is 0 (the game's own setting, kept once) */
     uint64_t ready;    /* the function asked next: yes at once when its list is empty (calib_ready_list) */
     uint64_t owner;    /* pointer: when there, its byte +busy and u32 +count have to be 0 */
@@ -150,7 +155,7 @@ typedef struct {
     uint8_t list; /* the ready function's list: 0 empty, 1 not, 2 not read */
 } calib_front;
 
-/* whether a quick tap of OPTIONS (under the window) moves screen 7 on, by the game's own checks, in their order */
+/* whether a quick tap of OPTIONS (under the window) pauses the game in state 7, by its own checks, in their order */
 static inline const char *calib_tap_says(const calib_front *f)
 {
     if (f->screen != 7)
@@ -158,7 +163,7 @@ static inline const char *calib_tap_says(const calib_front *f)
     if (f->setting)
         return "no, the game's own setting turns it off";
     if (!f->tap)
-        return "no, the screen doesn't take one yet";
+        return "no, the game doesn't allow a pause now";
     if (!f->done && !(f->allow && (!f->owner || (!f->busy && !f->count))))
         return !f->allow ? "no, the game doesn't allow it yet" : "no, the object it waits for is busy";
     return f->list == 1 ? "only if the game's waiting list empties" : f->list == 2 ? "yes, unless its waiting list holds it" : "yes";

@@ -185,6 +185,37 @@ static void play_area_at(const float p[3], struct play_area *a) {
   a->horizontal = h < 0 ? 0 : h;
 }
 
+/* Where the PS Camera saw the headset's lights, which every result of Sony's tracker carries while it
+ * tracks the headset: per camera picture (left, right) how many it found (+0x1d8) and where each one is
+ * (+0x1f0, x/y and rx/ry, 0..1 across and down the picture). TGOVR gave none, as if the camera never saw
+ * the headset. Blood & Truth's calibration screen waits on that: its HeadsetPositionInCameraCalibration
+ * (1.10 eboot 0x1d7c400, 1.11 0x1d7b240) reads the lights its tracker poll copied (0x100bee0 reads rx/ry,
+ * +0x1f8) and says the head is in place only when there is at least one and all are inside the box its
+ * script set; with none it never did and the screen stayed (reports 212, 335, 695, 698, 701, 702).
+ * PS VR2 sees no lights, so the headset's centre stands for them, where Sony's camera would picture it:
+ * level at the origin, looking along +z, the view of play_area_at (PA_TAN_H across, PA_TAN_V up and down),
+ * mirrored as the player sees the camera's picture. Out of the picture, or the headset not tracked: none,
+ * as Sony's. */
+static int hmd_lights_at(const float p[3], float *u, float *v) {
+  float x = p[0], y = p[1], z = p[2];
+  if (!(z > 0.1f) || !(x == x) || !(y == y))
+    return 0;
+  *u = (float)(0.5 + x / (2.0 * z * PA_TAN_H));
+  *v = 0.5f - y / (2.0f * z * PA_TAN_V);
+  return *u >= 0 && *u <= 1 && *v >= 0 && *v <= 1;
+}
+static void hmd_lights(struct vrt_result *r, const float p[3], u64 now) {
+  float u, v;
+  if (!hmd_lights_at(p, &u, &v))
+    return;
+  r->timestamp_of_led_result = now;
+  for (int c = 0; c < 2; c++) {
+    r->number_of_led_result[c] = 1;
+    r->led[c][0].x = r->led[c][0].rx = u;
+    r->led[c][0].y = r->led[c][0].ry = v;
+  }
+}
+
 s32 h_sceVrTrackerGetPlayAreaWarningInfo(struct vrt_play_area_warning *w) {
   if (!w)
     return VRT_ERR_ARGUMENT_INVALID;
@@ -311,13 +342,25 @@ s32 h_sceVrTrackerGetResult(const struct vrt_get_result_param *param, struct vrt
     write_pose(&r->hmd.right_eye_pose, &dev.eye[1]);
     r->hmd.rear_tracking_status = 1;
     r->hmd.sensor_read_system_timestamp = now;
+    if (r->status == VRT_STATUS_TRACKING)
+      hmd_lights(r, dev.pose.pos, now);
+    static s32 lit = -1;
+    static u32 lit_said;
+    if (r->number_of_led_result[0] != lit && lit_said < 16) {
+      lit_said++;
+      LOG("vrt: the PS Camera's picture %s the headset's light%s (head %.2f %.2f %.2f, status %u)",
+          r->number_of_led_result[0] ? "has" : "lost", r->number_of_led_result[0] ? "" : " (out of its view or not tracked)",
+          dev.pose.pos[0], dev.pose.pos[1], dev.pose.pos[2], r->status);
+    }
+    lit = r->number_of_led_result[0];
   } else {
     write_pose(&r->pad.device_pose, &dev.pose);
   }
   LOG_FIRST(n, 8, "vrt: GetResult(type %u handle 0x%x, result %u, pred %lu, orient %u, usage %u) "
-                  "pos %f %f %f status %u",
+                  "pos %f %f %f status %u, lights in the camera's picture %d at %.3f %.3f",
             type, handle, param->result_type, param->prediction_time, param->orientation_type,
-            param->usage_type, dev.pose.pos[0], dev.pose.pos[1], dev.pose.pos[2], r->status);
+            param->usage_type, dev.pose.pos[0], dev.pose.pos[1], dev.pose.pos[2], r->status,
+            r->number_of_led_result[0], r->led[0][0].rx, r->led[0][0].ry);
   if (type != VRT_DEVICE_HMD) {
     /* what a controller game is told, which the headset's first lines above never show (Beat Saber 338) */
     static u32 hands;

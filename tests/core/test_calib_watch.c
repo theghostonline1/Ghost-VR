@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * calib_watch.h: the addresses of the calibration's state out of made-up code with the same instructions, across the
- * border of two pieces, with look-alikes beside them; the same for the screen after the calibration and what its OPTIONS tap
+ * border of two pieces, with look-alikes beside them; the same for the game's GameInterface state and what its OPTIONS tap (a pause)
  * waits for (the bytes are 1.10's). With BT_EBOOT=<a decrypted eboot.bin of the game, 1.10 or 1.11> the real one is looked
  * through the way the agent does it. */
 #include <stdio.h>
@@ -41,7 +41,7 @@ static void kind(uint32_t at, uint32_t v) {
     put(at + 6, "\xb0\x01\x83\xf9\x01\x74\x56\x85\xc9\x0f\x85\x9f\x00\x00\x00\x80\xbf\x00\x02\x00\x00\x00", 22);
 }
 
-/* the screen after the calibration, as 1.10 has it (its rip fields set by the callers) */
+/* the GameInterface state, as 1.10 has it (its rip fields set by the callers) */
 static uint8_t hexb(const char *h, uint8_t *out) {
     uint8_t n = 0;
     for (; h[0] && h[1]; h += 2)
@@ -154,7 +154,7 @@ int main(void) {
     fr.done = 0, fr.owner = 0, fr.allow = 0;
     CHECK(strstr(calib_tap_says(&fr), "doesn't allow"), "%s", calib_tap_says(&fr));
     fr.allow = 1, fr.tap = 0;
-    CHECK(strstr(calib_tap_says(&fr), "doesn't take one"), "%s", calib_tap_says(&fr));
+    CHECK(strstr(calib_tap_says(&fr), "doesn't allow a pause"), "%s", calib_tap_says(&fr));
     fr.tap = 1, fr.setting = 1;
     CHECK(strstr(calib_tap_says(&fr), "setting"), "%s", calib_tap_says(&fr));
     fr.screen = 5;
