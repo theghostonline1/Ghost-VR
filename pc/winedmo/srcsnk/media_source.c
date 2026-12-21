@@ -244,6 +244,7 @@ struct media_stream
     struct list tokens;
 
     BOOL active;
+    BOOL bottom_up; /* Ghost VR: the last row first, since the last Start */
     BOOL eos;
     BOOL thin;
     BOOL pending_thin;
@@ -279,6 +280,8 @@ struct media_source
 
     UINT *stream_map;
     struct media_stream **streams;
+    WCHAR asked_by[64]; /* Ghost VR: the module that asked for the streams last, for the log */
+    BOOL told;
 
     enum
     {
@@ -435,10 +438,51 @@ static void media_stream_start(struct media_stream *stream, UINT index, const PR
     }
 }
 
+/* Ghost VR: which way up the pictures go. A program that asks the source itself for its streams plays them in a media
+ * session of its own (media_source_CreatePresentationDescriptor marks what it gets), and in one of those Windows gives
+ * RGB32 in memory as a bitmap has it, the bottom row first. Unreal 4's WmfMedia counts on that without a look at the stride
+ * (its format is "Windows bitmap (like CharBGRA, but flipped vertically)"), so our pictures, top row first, were upside down
+ * (Gal*Gun 2 692). The type stays as it was: Wine connects a session only when the type the program names agrees with it.
+ * Everybody else wants the top row first: the source reader gives it to its caller with a positive stride, and the media
+ * engine and the video renderer (evr.dll, a window) copy the rows without a look at the stride. */
+DEFINE_GUID(GVR_PD_PROGRAM, 0x6a1f7c52, 0x0d5b, 0x4c0e, 0x9b, 0x61, 0x47, 0x56, 0x52, 0x06, 0x92, 0x01);
+
+static BOOL media_source_rows_bottom_up(IMFPresentationDescriptor *descriptor)
+{
+    UINT32 program = 0;
+    return SUCCEEDED(IMFPresentationDescriptor_GetUINT32(descriptor, &GVR_PD_PROGRAM, &program)) && program
+            && !GetModuleHandleW(L"evr.dll");
+}
+
+/* one line for a report: who plays the movie, and which way up it got the pictures */
+static void media_source_tell(struct media_source *source, IMFStreamDescriptor *descriptor, BOOL bottom_up)
+{
+    IMFMediaTypeHandler *handler;
+    IMFMediaType *media_type;
+    UINT64 size;
+    GUID major;
+
+    if (source->told || FAILED(IMFStreamDescriptor_GetMediaTypeHandler(descriptor, &handler)))
+        return;
+    if (SUCCEEDED(IMFMediaTypeHandler_GetCurrentMediaType(handler, &media_type)))
+    {
+        if (SUCCEEDED(IMFMediaType_GetMajorType(media_type, &major)) && IsEqualGUID(&major, &MFMediaType_Video)
+                && SUCCEEDED(IMFMediaType_GetUINT64(media_type, &MF_MT_FRAME_SIZE, &size)))
+        {
+            source->told = TRUE;
+            fprintf(stderr, "winedmo: movie: %ux%u, streams asked for by %s, %s row first\n", (UINT)(size >> 32), (UINT)size,
+                    debugstr_w(source->asked_by), bottom_up ? "bottom" : "top");
+        }
+        IMFMediaType_Release(media_type);
+    }
+    IMFMediaTypeHandler_Release(handler);
+}
+
 static HRESULT media_source_start(struct media_source *source, IMFPresentationDescriptor *descriptor,
         GUID *format, PROPVARIANT *position)
 {
     BOOL starting = source->state == SOURCE_STOPPED, seeking = !starting && position->vt != VT_EMPTY;
+    BOOL bottom_up = media_source_rows_bottom_up(descriptor);
     NTSTATUS status;
     DWORD i, count;
     HRESULT hr;
@@ -484,6 +528,8 @@ static HRESULT media_source_start(struct media_source *source, IMFPresentationDe
         {
             struct media_stream *stream = source->streams[id - 1];
             stream->active = selected;
+            stream->bottom_up = bottom_up;
+            if (selected) media_source_tell(source, stream_descriptor, bottom_up);
         }
 
         IMFStreamDescriptor_Release(stream_descriptor);
@@ -704,7 +750,7 @@ static BOOL media_source_wanted_stream(struct media_source *source, UINT *wanted
         waiting = stream;
         index = source->stream_map[i];
     }
-    if (waiting) *wanted = index < 256 ? WINEDMO_WANT(index, others) : 0;
+    if (waiting) *wanted = index < 256 ? WINEDMO_WANT(index, others) | (waiting->bottom_up ? WINEDMO_BOTTOM_UP : 0) : 0;
     return !!waiting;
 }
 
@@ -1362,9 +1408,25 @@ static HRESULT media_source_create_presentation_descriptor(struct media_source *
     return hr;
 }
 
+/* Ghost VR: whether the program asks, or Media Foundation's own code (mfreadwrite.dll, mfmediaengine.dll, mfplay.dll) */
+static BOOL media_source_asked_by_program(struct media_source *source, void *address)
+{
+    WCHAR path[MAX_PATH], system[MAX_PATH], *name;
+    UINT len = GetSystemDirectoryW(system, ARRAY_SIZE(system));
+    void *module;
+
+    if (!RtlPcToFileHeader(address, &module) || !GetModuleFileNameW(module, path, ARRAY_SIZE(path)))
+        wcscpy(path, L"?");
+    path[ARRAY_SIZE(path) - 1] = 0;
+    name = wcsrchr(path, '\\');
+    lstrcpynW(source->asked_by, name ? name + 1 : path, ARRAY_SIZE(source->asked_by));
+    return _wcsnicmp(path, system, len) || path[len] != '\\';
+}
+
 static HRESULT WINAPI media_source_CreatePresentationDescriptor(IMFMediaSource *iface, IMFPresentationDescriptor **descriptor)
 {
     struct media_source *source = media_source_from_IMFMediaSource(iface);
+    void *caller = __builtin_return_address(0);
     HRESULT hr;
     UINT i;
 
@@ -1382,6 +1444,9 @@ static HRESULT WINAPI media_source_CreatePresentationDescriptor(IMFMediaSource *
             WARN("Failed to set presentation descriptor MF_PD_TOTAL_FILE_SIZE, hr %#lx\n", hr);
         if (FAILED(hr = IMFPresentationDescriptor_SetUINT64(*descriptor, &MF_PD_DURATION, source->duration)))
             WARN("Failed to set presentation descriptor MF_PD_DURATION, hr %#lx\n", hr);
+        if (media_source_asked_by_program(source, caller)
+                && FAILED(hr = IMFPresentationDescriptor_SetUINT32(*descriptor, &GVR_PD_PROGRAM, 1)))
+            WARN("Failed to mark the program's presentation descriptor, hr %#lx\n", hr);
 
         for (i = 0; i < source->stream_count; ++i)
         {

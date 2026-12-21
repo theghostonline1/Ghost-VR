@@ -489,6 +489,14 @@ files.set('/data/ghostvr/runtime/kit012/win/wine/lib/wine/x86_64-windows/winedmo
 expect('winedmo: our earlier build gets the kit\'s file too', peFixFor(stage, '/data/ghostvr/runtime/kit012', 'x86_64-windows', 'winedmo.dll') ===
   `${stage}/pe/x86_64-windows/winedmo.dll/3`);
 files.delete('/data/ghostvr/runtime/kit012/win/wine/lib/wine/x86_64-windows/winedmo.dll');
+// 1.4.2 to 1.4.6 laid our mfmp4srcsnk.dll (105472 bytes there) over the kit's: a newer one replaces it (Gal*Gun 2 692)
+files.set('/data/ghostvr/runtime/kit028/win/wine/lib/wine/x86_64-windows/mfmp4srcsnk.dll', 'o'.repeat(8));
+files.set(`${stage}/pe/x86_64-windows/mfmp4srcsnk.dll/5/mfmp4srcsnk.dll`, 'bottom row first');
+expect('media sources: without a size list an earlier build of ours would stay', peFixFor(stage, '/data/ghostvr/runtime/kit028', 'x86_64-windows', 'mfmp4srcsnk.dll') === null);
+files.set(`${stage}/pe/x86_64-windows/mfmp4srcsnk.dll/same.txt`, '8 5\n');
+expect('media sources: with it (pc/winedmo/pe_tree.py) it is replaced', peFixFor(stage, '/data/ghostvr/runtime/kit028', 'x86_64-windows', 'mfmp4srcsnk.dll') ===
+  `${stage}/pe/x86_64-windows/mfmp4srcsnk.dll/5`);
+files.delete('/data/ghostvr/runtime/kit028/win/wine/lib/wine/x86_64-windows/mfmp4srcsnk.dll');
 expect('the media sources go with it', ['mfmp4srcsnk', 'mfasfsrcsnk', 'mfsrcsnk'].every(name => PE_FIXES.some(([, n]) => n === `${name}.dll`)));
 expect('ntdll: pw020 keeps its own', peFixFor(stage, '/data/ghostvr/runtime/pw020', 'x86_64-windows', 'ntdll.dll') === null);
 expect('no file there, nothing', peFixFor(stage, '/data/ghostvr/runtime/kit012', 'i386-windows', 'ntdll.dll') === null);

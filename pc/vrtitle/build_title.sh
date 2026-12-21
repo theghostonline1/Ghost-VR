@@ -66,6 +66,9 @@ else
     git -C "$root" apply "$here/patches/0018-prefix-owner.patch"
     # a game whose threads once kept every core waiting for one another gets round-robin turns (Fallout 4 VR 688)
     git -C "$root" apply "$here/patches/0019-take-turns.patch"
+    # the emulator turns on the DLC installed in the folder (DepotDownloader's depot list too) and keeps a
+    # configs.app.ini the player changed (Gal*Gun 2 692)
+    git -C "$root" apply "$here/patches/0020-steam-dlc-installed.patch"
     # a patch that is in the folder and not above would be missing from the release without a word
     for p in "$here"/patches/*.patch; do
         n=$(basename "$p")

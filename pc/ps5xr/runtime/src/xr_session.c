@@ -342,6 +342,65 @@ static xpose rot_x(float deg)
  * back (Boxing Underdog 680, Ancient Dungeon 306 453 503). SteamVR games read the grip through OpenComposite. */
 static const xpose TOUCH_AIM = {{-0.5f, 0, 0, 0.8660254f}, {0, -0.0672724f, -0.0734808f}};
 
+/* A hand's grip (kind 0) or aim (kind 1) pose as the game gets it, in tracker space. */
+static xpose hand_pose(const ps5xr_session *s, int hand, int kind, const psvr2_controller *c)
+{
+    xpose p = pose_of(kind == 1 && c->source == 4 ? &c->aim : &c->pose);
+    if (c->source == 1) {
+        /* A Sense controller's tracked pose, turned into the grip pose a Touch controller has in the same hand, and from
+         * there into its aim pose (each tunable in ps5xr.ini). */
+        p = xp_mul(p, rot_x(kind == 1 ? s->aim_pitch_deg : s->grip_pitch_deg));
+        xpose off = {{0, 0, 0, 1}, {s->grip_offset[0] * (buttons_side(hand) ? 1.0f : -1.0f), s->grip_offset[1], s->grip_offset[2]}};
+        p = xp_mul(p, off);
+        if (kind == 1)
+            p = xp_mul(p, TOUCH_AIM);
+    }
+    return p;
+}
+
+/* Where a pose points from the head: degrees to its right and up. */
+static void from_head(xpose head, xpose p, float deg[2], float at[3])
+{
+    static const float ahead[3] = {0, 0, -1};
+    const xpose r = xp_mul(xp_inv(head), p);
+    float f[3];
+    xq_rot(r.q, ahead, f);
+    deg[0] = atan2f(f[0], -f[2]) * 57.29578f;
+    deg[1] = asinf(fmaxf(-1, fminf(1, f[1]))) * 57.29578f;
+    if (at)
+        memcpy(at, r.p, 12);
+}
+
+/* When a trigger is pulled: where the hand's poses point from where the player looks, and which of them the game reads.
+ * A player shoots at what they look at: a crosshair beside its place with the hand straight ahead is drawn wrong by the
+ * game, one with the hand turned by the same angle comes from the pose (Borderlands 2 VR 690, "20 deg off to the right":
+ * nothing in its log told the two apart). Forty lines a hand, two seconds apart. */
+void sess_trigger_told(ps5xr_session *s, XrTime time)
+{
+    for (int hand = 0; hand < 2; hand++) {
+        const psvr2_controller *own = &s->ctl[buttons_side(hand)]; /* s->ctl is by controller, `hand` the game's */
+        const bool held = own->connected && own->trigger > 0.5f;
+        const bool pulled = held && !s->told_held[hand];
+        s->told_held[hand] = held;
+        if (!pulled || s->told[hand] >= 40 || (s->told[hand] && time - s->told_at[hand] < 2000000000))
+            continue;
+        psvr2_controller c;
+        buttons_controller(hand, xr_to_us(time), &c);
+        const head_sample *h = sess_head(s, time);
+        if (!c.connected || !(c.tracked || c.source == 2) || !h->tracked)
+            continue;
+        s->told[hand]++;
+        s->told_at[hand] = time;
+        float grip[2], aim[2], at[3];
+        from_head(pose_of(&h->device), hand_pose(s, hand, 0, &c), grip, at);
+        from_head(pose_of(&h->device), hand_pose(s, hand, 1, &c), aim, NULL);
+        XRLOG("hands: %s trigger pulled: from where the head looks the grip pose points %+.0f right %+.0f up, the aim pose "
+              "%+.0f right %+.0f up; the hand is %+.2f right %+.2f up %+.2f ahead; the game read the grip %u times, the aim %u",
+              hand ? "right" : "left", (double)grip[0], (double)grip[1], (double)aim[0], (double)aim[1], (double)at[0],
+              (double)at[1], (double)-at[2], s->pose_asks[hand][0], s->pose_asks[hand][1]);
+    }
+}
+
 /* A space's pose in tracker space at `time`. */
 bool sess_space_pose(ps5xr_session *s, ps5xr_space *sp, XrTime time, xpose *out, bool *tracked,
                      float lin_vel[3], float ang_vel[3])
@@ -396,17 +455,8 @@ bool sess_space_pose(ps5xr_session *s, ps5xr_space *sp, XrTime time, xpose *out,
     buttons_controller(hand, xr_to_us(time) > psvr2_now_us() + 40000 ? psvr2_now_us() + 40000 : xr_to_us(time), &c);
     if (!c.connected || !(c.tracked || c.source == 2))
         return false;
-    xpose p = pose_of(kind == 1 && c.source == 4 ? &c.aim : &c.pose);
-    if (c.source == 1) {
-        /* A Sense controller's tracked pose, turned into the grip pose a Touch controller has in the same hand, and from
-         * there into its aim pose (each tunable in ps5xr.ini). */
-        p = xp_mul(p, rot_x(kind == 1 ? s->aim_pitch_deg : s->grip_pitch_deg));
-        xpose off = {{0, 0, 0, 1}, {s->grip_offset[0] * (buttons_side(hand) ? 1.0f : -1.0f), s->grip_offset[1], s->grip_offset[2]}};
-        p = xp_mul(p, off);
-        if (kind == 1)
-            p = xp_mul(p, TOUCH_AIM);
-    }
-    *out = xp_mul(p, sp->offset);
+    s->pose_asks[hand][kind == 1]++;
+    *out = xp_mul(hand_pose(s, hand, kind, &c), sp->offset);
     if (tracked)
         *tracked = c.tracked != 0;
     if (lin_vel)
@@ -998,6 +1048,35 @@ int32_t sess_upscale(gvr_upscale *a)
     return 0;
 }
 
+/* Once a session, when the head is tracked: how far apart the two eyes the game draws from are, beside the headset's
+ * IPD, and where their middle is in the space the game asks in. A world drawn from eyes set wider than the player's
+ * looks smaller and nearer, and a menu a game puts a set way from where it thinks the head is moves with that place
+ * (Gal*Gun 2 692: "some menus shows too much closer to the player"; its log had the headset's IPD, not this). */
+static void sess_views_told(ps5xr_session *s, const ps5xr_space *sp, int tracked, const XrView *views)
+{
+    if (s->views_told || !tracked)
+        return;
+    s->views_told = true;
+    psvr2_info hi;
+    psvr2_get_info(&hi);
+    const XrVector3f *a = &views[0].pose.position, *b = &views[1].pose.position;
+    const float dx = b->x - a->x, dy = b->y - a->y, dz = b->z - a->z;
+    const XrQuaternionf *qa = &views[0].pose.orientation, *qb = &views[1].pose.orientation;
+    float dot = fabsf(qa->x * qb->x + qa->y * qb->y + qa->z * qb->z + qa->w * qb->w);
+    dot = dot > 1.0f ? 1.0f : dot;
+    const char *in = sp->kind == SPACE_ACTION                          ? "a hand's"
+                     : sp->ref == XR_REFERENCE_SPACE_TYPE_STAGE          ? "stage"
+                     : sp->ref == XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR_EXT ? "local floor"
+                     : sp->ref == XR_REFERENCE_SPACE_TYPE_LOCAL          ? "local"
+                     : sp->ref == XR_REFERENCE_SPACE_TYPE_VIEW           ? "view"
+                                                                          : "another";
+    XRLOG("views: the game's eyes are %.1f mm apart (the headset's IPD %.1f mm), turned %.1f degrees from each other; "
+          "their middle is %+.2f m right, %+.2f m up, %+.2f m back in the %s space it asks in",
+          (double)(sqrtf(dx * dx + dy * dy + dz * dz) * 1000.0f), (double)(hi.ipd * 1000.0f),
+          (double)(2.0f * acosf(dot) * 57.29578f), (double)((a->x + b->x) / 2), (double)((a->y + b->y) / 2),
+          (double)((a->z + b->z) / 2), in);
+}
+
 static XrResult XRAPI_CALL x_LocateViews(XrSession session, const XrViewLocateInfo *info, XrViewState *state,
                                          uint32_t cap, uint32_t *count, XrView *views)
 {
@@ -1042,6 +1121,7 @@ static XrResult XRAPI_CALL x_LocateViews(XrSession session, const XrViewLocateIn
     state->viewStateFlags = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
     if (h->tracked)
         state->viewStateFlags |= XR_VIEW_STATE_ORIENTATION_TRACKED_BIT | XR_VIEW_STATE_POSITION_TRACKED_BIT;
+    sess_views_told(s, sp, h->tracked, views);
     return XR_SUCCESS;
 }
 

@@ -52,7 +52,8 @@ def unnamed(people, message, notes):
 
 
 def page(data):
-    people = '\n'.join(f'- **{f"[{p["name"]}]({p["url"]})" if p.get("url") else p["name"]}**: {p["for"]}' for p in data['people'])
+    name = lambda p: '[%s](%s)' % (p['name'], p['url']) if p.get('url') else p['name']
+    people = '\n'.join(f'- **{name(p)}**: {p["for"]}' for p in data['people'])
     code = '\n'.join(f'- **{c["name"]}** ({c["licence"]}): {c["for"]}' for c in data.get('code', []))
     files = '\n'.join(f'| {fw} | {", ".join(names)} |' for fw, names in sorted(data['firmware'].items(), key=lambda kv: [int(n) for n in kv[0].split('.')], reverse=True))
     return f"""# Contributors

@@ -56,6 +56,7 @@ struct stream
     UINT untimed;     /* frames FFmpeg gave no time */
     struct held *held, **held_tail; /* packets read past while another stream was asked for (demuxer_read_wanted) */
     UINT held_count;
+    BOOL bottom_up;   /* the reader wants the last row first (WINEDMO_BOTTOM_UP) */
 #endif
 };
 
@@ -244,7 +245,8 @@ static void demuxer_queue_output( struct demuxer *demuxer, struct output *output
     demuxer->outputs_tail = &output->next;
 }
 
-/* One decoded frame, converted to what stream_type said (top-down RGB32, or interleaved 16-bit PCM). */
+/* One decoded frame, converted to what stream_type said (RGB32, the top row first unless the reader wants it the other way
+ * up, or interleaved 16-bit PCM). */
 static void stream_output_frame( struct demuxer *demuxer, UINT index, AVFrame *frame )
 {
     struct stream *stream = demuxer->streams + index;
@@ -263,6 +265,11 @@ static void stream_output_frame( struct demuxer *demuxer, UINT index, AVFrame *f
         if (!(output = malloc( sizeof(*output) + (size_t)stride * stream->out_height ))) return;
         output->size = (size_t)stride * stream->out_height;
         planes[0] = output->data;
+        if (stream->bottom_up)
+        {
+            planes[0] += (size_t)stride * (stream->out_height - 1);
+            strides[0] = -stride;
+        }
         sws_scale( stream->scale, (const uint8_t *const *)frame->data, frame->linesize, 0, frame->height, planes, strides );
         output->duration = frame->duration > 0 ? get_stream_time( av, frame->duration )
                          : av->avg_frame_rate.num ? 10000000LL * av->avg_frame_rate.den / av->avg_frame_rate.num : INT64_MIN;
@@ -685,7 +692,10 @@ NTSTATUS demuxer_read( void *arg )
 
 #ifdef WINEDMO_PE
     if (WINEDMO_IS_WANT( params->stream ) && WINEDMO_WANT_INDEX( params->stream ) < demuxer->ctx->nb_streams)
+    {
+        demuxer->streams[WINEDMO_WANT_INDEX( params->stream )].bottom_up = !!(params->stream & WINEDMO_BOTTOM_UP);
         return demuxer_read_wanted( demuxer, params, WINEDMO_WANT_INDEX( params->stream ), WINEDMO_WANT_OTHERS( params->stream ) );
+    }
     for (;;)
     {
         struct output **output = demuxer_find_output( demuxer, UINT_MAX );

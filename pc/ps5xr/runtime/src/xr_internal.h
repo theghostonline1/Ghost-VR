@@ -448,6 +448,11 @@ typedef struct ps5xr_session {
     XrPath profile[2];         /* current interaction profile per hand */
     bool options_menu;         /* Options is the left hand's menu button too (xr_input.c one_menu_button) */
     psvr2_controller ctl[2];   /* synced at xrSyncActions */
+    uint32_t pose_asks[2][2];  /* how often the game read each hand's grip and aim pose (sess_trigger_told) */
+    uint32_t told[2];
+    bool told_held[2];
+    XrTime told_at[2];
+    bool views_told;           /* the eyes the game draws from were logged (sess_views_told) */
     XrTime ctl_time;
     /* controller pose tuning (degrees / metres, from /app0/ps5xr.ini) */
     float grip_pitch_deg, aim_pitch_deg;
@@ -477,6 +482,7 @@ XrPath path_get(ps5xr_instance *inst, const char *str);   /* existing or new, 0 
 
 /* tracking */
 const head_sample *sess_head(ps5xr_session *s, XrTime time);
+void sess_trigger_told(ps5xr_session *s, XrTime time);
 bool sess_space_pose(ps5xr_session *s, ps5xr_space *sp, XrTime time, xpose *out, bool *tracked,
                      float lin_vel[3], float ang_vel[3]);
 /* The compositor's view of a frame: a space handle's tracker-space pose at `time` (false for a

@@ -7,6 +7,8 @@
  *   the grip     32 degrees above the tracked pose, where it has been since Half-Life: Alyx was measured
  *   the aim      60 degrees below that grip, at the offset Meta's runtime has, on both hands
  *   Hand angle   the app's setting (PW_PS5XR_GRIP_PITCH and PW_PS5XR_AIM_PITCH, equal) turns both by the same angle
+ *   the log      a pulled trigger says where the hand points from where the head looks, and which pose the game reads
+ *                (Borderlands 2 VR 690: "crosshair 20 deg off to the right", and nothing said whether the hand was)
  *   the rest     a remote headset's aim pose and the DualSense's hand stay as they are
  */
 #define main reattach_main
@@ -133,12 +135,57 @@ static void check_sense(const char *what, float want)
     }
 }
 
+static unsigned told(const char *want)
+{
+    static char log[65536];
+    ps5xr_log_tail(log, sizeof log);
+    unsigned n = 0;
+    for (const char *p = log; (p = strstr(p, want)); p++)
+        n++;
+    return n;
+}
+
+/* the hand turned `hand_right` degrees to its right and the head `head_right`: pull and let go */
+static void pull(int h, float hand_right, float head_right)
+{
+    hold(h, 1, 0);
+    psvr2_controller *c = &g_null.ctl[h];
+    c->pose.quat[1] = -sinf(hand_right / 57.29578f / 2), c->pose.quat[3] = cosf(hand_right / 57.29578f / 2);
+    const psvr2_pose was = g_null.head;
+    g_null.head.quat[0] = g_null.head.quat[2] = 0;
+    g_null.head.quat[1] = -sinf(head_right / 57.29578f / 2), g_null.head.quat[3] = cosf(head_right / 57.29578f / 2);
+    sync();
+    c->trigger = 1;
+    sync();
+    sync(); /* held: still one pull */
+    c->trigger = 0;
+    sync();
+    g_null.head = was;
+}
+
+static void check_told(void)
+{
+    CHECK(!told("trigger pulled"), "no trigger was pulled yet");
+    for (int i = 0; i < 3; i++)
+        at(gs[1], local, NULL);
+    pull(1, 20, 0);
+    CHECK(told("hands: right trigger pulled: from where the head looks the grip pose points +20 right +32 up, the aim pose "
+               "+20 right -28 up;") == 1, "a hand 20 degrees to the right is told once");
+    CHECK(told("the game read the grip 0 times, the aim 0") == 0, "the game's own reads are counted");
+    pull(0, 0, 20);
+    CHECK(told("hands: left trigger pulled: from where the head looks the grip pose points -20 right +") == 1,
+          "a head turned past the hand is told as the hand's angle from it");
+    pull(1, 0, 0);
+    CHECK(told("trigger pulled") == 2, "a second pull within two seconds isn't told");
+}
+
 int main(void)
 {
     vk_init();
     poses_open();
     sync();
     check_sense("as it is", 32);
+    check_told();
     for (int h = 0; h < 2; h++) {
         float g, a;
         hold(h, 4, 10);

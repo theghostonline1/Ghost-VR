@@ -7,9 +7,14 @@
 //   window    Gal*Gun 2 593: no VR frames for five seconds while the game's window shows a movie, then VR again
 //   still     the same silence with a window that draws nothing: the headset is left alone
 //   copies    618: two copies of openvr_api.dll, VR started in one and asked for in the other
+//   asks      690: a game that draws both eyes in one texture and asks about the eyes and the hands, as Borderlands 2 VR
+//             might (its crosshair 20 degrees to the right); OpenComposite's log has to say what it asked and was told
+//   placed    692: overlays on the head (Unreal 4's face-locked stereo layers), on a hand and in the other universe, each
+//             drawn where SteamVR draws it, and their places in OpenComposite's log (Gal*Gun 2: "menus too close")
 // Prints CHECK lines and CLIENT PASS / CLIENT FAIL (n). The overlays' pixels are read by the stub runtime (GVR_STUB_QUADS).
 #include <windows.h>
 #include <d3d11.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -268,6 +273,49 @@ static int alpha()
 	return 0;
 }
 
+// Gal*Gun 2 692 ("some menus shows too much closer to the player"): Unreal 4 puts its face-locked stereo layers on the head,
+// SetOverlayTransformTrackedDeviceRelative on device 0, and OpenComposite drew them still, 1.01 m in front of the tracking
+// space's middle. One on the head 2.5 m ahead and 0.3 m down, one in the seated universe 1.5 m ahead while the game's views
+// are standing, and one on the right hand 0.1 m ahead of it.
+static int placed()
+{
+	frames(5, kEyes);
+	vr::VRControllerState_t st{}; // the game reads its controllers, and they come up
+	vr::VRSystem()->GetControllerState(1, &st, sizeof(st));
+	frames(5, kEyes);
+	ID3D11Texture2D* t = texture(DXGI_FORMAT_R8G8B8A8_UNORM);
+	vr::IVROverlay* ov = vr::VROverlay();
+	const vr::VROverlayHandle_t head = show("head", t), seated = show("seated", t), hand = show("hand", t);
+	const vr::HmdMatrix34_t ahead = { { { 1, 0, 0, 0 }, { 0, 1, 0, -0.3f }, { 0, 0, 1, -2.5f } } };
+	const vr::HmdMatrix34_t there = { { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, -1.5f } } };
+	const vr::HmdMatrix34_t tip = { { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, -0.1f } } };
+	check(ov->SetOverlayTransformTrackedDeviceRelative(head, vr::k_unTrackedDeviceIndex_Hmd, &ahead) == vr::VROverlayError_None, "on the head");
+	ov->SetOverlayTransformAbsolute(seated, vr::TrackingUniverseSeated, &there);
+	const vr::TrackedDeviceIndex_t right = vr::VRSystem()->GetTrackedDeviceIndexForControllerRole(vr::TrackedControllerRole_RightHand);
+	ov->SetOverlayTransformTrackedDeviceRelative(hand, right, &tip);
+	vr::TrackedDeviceIndex_t dev = 99;
+	vr::HmdMatrix34_t got{};
+	const int back = ov->GetOverlayTransformTrackedDeviceRelative(head, &dev, &got);
+	char buf[96];
+	snprintf(buf, sizeof(buf), "answered %d, device %u, at %.2f %.2f", back, dev, got.m[1][3], got.m[2][3]);
+	check(back == vr::VROverlayError_None && dev == vr::k_unTrackedDeviceIndex_Hmd && fabsf(got.m[1][3] + 0.3f) < 1e-4f && fabsf(got.m[2][3] + 2.5f) < 1e-4f,
+	    "the head one's place reads back", buf);
+	vr::ETrackingUniverseOrigin origin = vr::TrackingUniverseRawAndUncalibrated;
+	ov->GetOverlayTransformAbsolute(seated, &origin, &got);
+	check(origin == vr::TrackingUniverseSeated, "the seated one's universe reads back");
+	printf("CLIENT right hand is device %u\n", right);
+	frames(10, kEyes);
+	// where the hand one belongs: 0.1 m ahead of the hand's pose, as the game reads that pose
+	vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount] = {};
+	vr::VRSystem()->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseStanding, 0, poses, vr::k_unMaxTrackedDeviceCount);
+	if (right < vr::k_unMaxTrackedDeviceCount && poses[right].bPoseIsValid) {
+		const vr::HmdMatrix34_t& h = poses[right].mDeviceToAbsoluteTracking;
+		printf("CLIENT the hand one belongs at %.2f %.2f %.2f\n", h.m[0][3] - 0.1f * h.m[0][2], h.m[1][3] - 0.1f * h.m[1][2],
+		    h.m[2][3] - 0.1f * h.m[2][2]);
+	}
+	return 0;
+}
+
 static int model()
 {
 	vr::IVRRenderModels* rm = vr::VRRenderModels();
@@ -425,6 +473,67 @@ static int window(bool draws)
 	return 0;
 }
 
+// The struct-returning methods, called as an MSVC-built game calls them (the struct's pointer after `this`; i386: thiscall)
+#ifdef __i386__
+#define MSVC_MEMBER __thiscall
+#else
+#define MSVC_MEMBER __cdecl
+#endif
+typedef vr::HmdMatrix44_t*(MSVC_MEMBER* MsvcProj)(void* self, vr::HmdMatrix44_t* ret, vr::EVREye, float, float);
+typedef vr::HmdMatrix34_t*(MSVC_MEMBER* MsvcEyeToHead)(void* self, vr::HmdMatrix34_t* ret, vr::EVREye);
+template <typename T>
+static int slot_of(T mfp)
+{
+	// GCC's pointer to a virtual member: 1 + the byte offset in the table
+	ptrdiff_t raw;
+	memcpy(&raw, &mfp, sizeof(raw));
+	return (int)((raw - 1) / (ptrdiff_t)sizeof(void*));
+}
+static void* vslot(void* obj, int slot) { return (*(void***)obj)[slot]; }
+
+// Both eyes side by side in one texture, 310 pictures; each picture the game asks what OpenVR games ask for their view and hands
+static void asks(vr::IVRSystem* sys)
+{
+	D3D11_TEXTURE2D_DESC d{};
+	d.Width = 1024, d.Height = 512, d.MipLevels = d.ArraySize = 1, d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+	d.SampleDesc.Count = 1, d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+	ID3D11Texture2D* both = nullptr;
+	ID3D11RenderTargetView* view = nullptr;
+	dev->CreateTexture2D(&d, nullptr, &both);
+	dev->CreateRenderTargetView(both, nullptr, &view);
+	uint32_t w = 0, h = 0;
+	sys->GetRecommendedRenderTargetSize(&w, &h);
+	float l = 0, r = 0, t = 0, b = 0;
+	sys->GetProjectionRaw(vr::Eye_Left, &l, &r, &t, &b);
+	char buf[160];
+	snprintf(buf, sizeof(buf), "left %.4f right %.4f top %.4f bottom %.4f", l, r, t, b);
+	check(l < -1.8f && r > 0.9f && r < 1.0f, "the left eye's edges are PS VR2's", buf);
+	for (int f = 0; f < 310; f++) {
+		vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount];
+		vr::VRCompositor()->WaitGetPoses(poses, vr::k_unMaxTrackedDeviceCount, nullptr, 0);
+		for (int e = 0; e < 2; e++) {
+			vr::HmdMatrix44_t proj;
+			vr::HmdMatrix34_t at;
+			((MsvcProj)vslot(sys, slot_of(&vr::IVRSystem::GetProjectionMatrix)))(sys, &proj, (vr::EVREye)e, 0.1f, 1000.0f);
+			((MsvcEyeToHead)vslot(sys, slot_of(&vr::IVRSystem::GetEyeToHeadTransform)))(sys, &at, (vr::EVREye)e);
+		}
+		vr::TrackedDevicePose_t ahead[vr::k_unMaxTrackedDeviceCount];
+		sys->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseStanding, 0.02f, ahead, vr::k_unMaxTrackedDeviceCount);
+		vr::RenderModel_ComponentState_t tip{};
+		vr::RenderModel_ControllerMode_State_t mode{};
+		vr::VRRenderModels()->GetComponentState("oculus_quest2_controller_right", "tip", nullptr, &mode, &tip);
+		const float colour[4] = { (float)(f & 1), 0, 1, 1 };
+		ctx->ClearRenderTargetView(view, colour);
+		vr::Texture_t tex = { both, vr::TextureType_DirectX, vr::ColorSpace_Auto };
+		const vr::VRTextureBounds_t half[2] = { { 0, 0, .5f, 1 }, { .5f, 0, 1, 1 } };
+		for (int e = 0; e < 2; e++)
+			if (vr::VRCompositor()->Submit((vr::EVREye)e, &tex, &half[e]) != vr::VRCompositorError_None && !f)
+				check(false, "Submit with bounds");
+		vr::VRCompositor()->PostPresentHandoff();
+	}
+	check(true, "310 pictures of both eyes in one texture");
+}
+
 int main(int argc, char** argv)
 {
 	setvbuf(stdout, nullptr, _IONBF, 0);
@@ -458,12 +567,16 @@ int main(int argc, char** argv)
 		none();
 	else if (mode == "model")
 		model();
+	else if (mode == "placed")
+		placed();
 	else if (mode == "alpha")
 		alpha();
 	else if (mode == "copies")
 		copies();
 	else if (mode == "state")
 		state();
+	else if (mode == "asks")
+		asks(sys);
 	else if (mode == "window" || mode == "still")
 		window(mode == "window");
 	else {

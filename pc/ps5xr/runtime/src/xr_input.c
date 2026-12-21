@@ -793,6 +793,7 @@ static XrResult XRAPI_CALL u_SyncActions(XrSession session, const XrActionsSyncI
     }
     const XrTime now = xr_now();
     input_sync_controllers(s, s->frame_display ? s->frame_display : now);
+    sess_trigger_told(s, s->frame_display ? s->frame_display : now);
     for (uint32_t i = 0; i < info->countActiveActionSets; i++) {
         ps5xr_actionset *set = set_get(info->activeActionSets[i].actionSet);
         for (ps5xr_action *a = set->actions; a; a = a->next) {

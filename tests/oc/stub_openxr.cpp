@@ -92,6 +92,7 @@ struct Space {
 	bool view;
 	XrAction action = XR_NULL_HANDLE; // an action space's
 	XrPath hand = XR_NULL_PATH;
+	XrReferenceSpaceType ref = (XrReferenceSpaceType)0; // a reference space's type (0: an action space)
 };
 struct ActionSet {
 	Instance* inst;
@@ -509,7 +510,9 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrEnumerateReferenceSpaces(XrSession, ui
 
 static XRAPI_ATTR XrResult XRAPI_CALL s_xrCreateReferenceSpace(XrSession sess, const XrReferenceSpaceCreateInfo* info, XrSpace* out)
 {
-	*out = (XrSpace) new Space{ (Session*)sess, info->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_VIEW };
+	Space* sp = new Space{ (Session*)sess, info->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_VIEW };
+	sp->ref = info->referenceSpaceType;
+	*out = (XrSpace)sp;
 	return XR_SUCCESS;
 }
 
@@ -552,6 +555,13 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrLocateSpace(XrSpace sp, XrSpace base, 
 		g_aim_asked = true;
 		loc->pose = aim_pose(hand);
 	}
+	// GVR_STUB_HEAD="x,y,z,yaw": the head (the view space) is there in every other space, turned yaw degrees to the left
+	static float head[4];
+	static const bool moved = getenv("GVR_STUB_HEAD") && sscanf(getenv("GVR_STUB_HEAD"), "%f,%f,%f,%f", head, head + 1, head + 2, head + 3) == 4;
+	if (moved && ((Space*)sp)->view && !((Space*)base)->view) {
+		const float half = head[3] / 57.29578f / 2;
+		loc->pose = { { 0, sinf(half), 0, cosf(half) }, { head[0], head[1], head[2] } };
+	}
 	return XR_SUCCESS;
 }
 
@@ -573,10 +583,15 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrLocateViews(XrSession, const XrViewLoc
 	st->viewStateFlags = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT
 	    | XR_VIEW_STATE_ORIENTATION_TRACKED_BIT | XR_VIEW_STATE_POSITION_TRACKED_BIT;
 	const float a = 0.785398f; // 45 degrees each way
+	// GVR_STUB_FOV=out,in,top,bottom: the tangents PS VR2 gives (psvr2: FOV ... in the console's log), each eye wider outwards
+	static float t[4];
+	static const bool ps = getenv("GVR_STUB_FOV") && sscanf(getenv("GVR_STUB_FOV"), "%f,%f,%f,%f", t, t + 1, t + 2, t + 3) == 4;
 	for (int i = 0; i < 2; i++) {
 		v[i].pose.orientation = { 0, 0, 0, 1 };
 		v[i].pose.position = { i == 0 ? -0.032f : 0.032f, 0, 0 };
 		v[i].fov = { -a, a, a, -a };
+		if (ps)
+			v[i].fov = { -atanf(t[i == 0 ? 0 : 1]), atanf(t[i == 0 ? 1 : 0]), atanf(t[2]), -atanf(t[3]) };
 	}
 	return XR_SUCCESS;
 }
@@ -761,6 +776,12 @@ static XRAPI_ATTR XrResult XRAPI_CALL s_xrEndFrame(XrSession sess, const XrFrame
 			logf("%s: scale none", what);
 		const XrQuaternionf& o = quad->pose.orientation;
 		logf("%s: size %.2f x %.2f, turn %.2f %.2f %.2f %.2f", what, quad->size.width, quad->size.height, o.x, o.y, o.z, o.w);
+		// the space it is in and where in it (Gal*Gun 2 692: a menu on the head was drawn still, a metre from the space's middle)
+		const XrReferenceSpaceType ref = quad->space ? ((const Space*)quad->space)->ref : (XrReferenceSpaceType)0;
+		const char* in = ref == XR_REFERENCE_SPACE_TYPE_VIEW ? "view" : ref == XR_REFERENCE_SPACE_TYPE_LOCAL ? "local"
+		    : ref == XR_REFERENCE_SPACE_TYPE_STAGE ? "stage" : ref ? "another" : "action";
+		const XrVector3f& at = quad->pose.position;
+		logf("%s: in the %s space at %.2f %.2f %.2f", what, in, at.x, at.y, at.z);
 	}
 	// Every frame in one line, with the colours of a quad that is alone, or has only the pointer's dot with it, now and
 	// then (GVR_STUB_FRAMES: the window and menu clients)

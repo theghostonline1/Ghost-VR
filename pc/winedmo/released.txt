@@ -1,0 +1,7 @@
+# The DLLs of pc/winedmo that went out in runtime-fix.zip: name, the kit's own size (the same in every kit so far), then the
+# size of every build of ours a console may have in its place. The app picks a file by the size of the one that is there
+# (tiles.js peFixFor), so a build missing here would never be replaced. pe_tree.py adds a new build's size: commit it.
+winedmo.dll 30208 8373248 8373760 8374784 8375296
+mfmp4srcsnk.dll 131584 105472 105984
+mfasfsrcsnk.dll 128000 101888 102400
+mfsrcsnk.dll 145920 118272 120320

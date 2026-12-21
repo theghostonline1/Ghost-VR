@@ -54,6 +54,7 @@ u64 gen1_refresh_us(void) { return g_refresh_at; }
 void waitprof_stalls(u64 us, const char *why) { (void)us, (void)why; }
 void vr2_say_where(const char *why) { (void)why; }
 void defaults_report(void) {}
+void calib_tick(void) {} /* calib.c: Blood & Truth only */
 static int g_half;
 int vr2_half_rate(void) { return g_half; }
 

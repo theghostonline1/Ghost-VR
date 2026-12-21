@@ -99,6 +99,14 @@ done
 # Wine's Windows modules we change (pc/wine-kit/build.sh out/<arch>), each under the size of the kit file it
 # replaces (tiles.js peFixFor): GVR_PE_FIX holds that pe/<arch>/<name>/<size>/ tree
 [[ -d ${GVR_PE_FIX:-pc/wine-kit/out/pe} ]] && cp -R "${GVR_PE_FIX:-pc/wine-kit/out/pe}" "$fix/pe"
+# Media Foundation movies (pc/winedmo): winedmo.dll and the media sources, built here from the source and laid over whatever
+# build of ours a console has (released.txt has their sizes; until 1.4.6 the media sources had no such list, so a console
+# with the old ones would have kept them: Gal*Gun 2 692)
+movies=$(mktemp -d)
+bash pc/winedmo/build.sh "$movies" >/dev/null
+bash pc/winedmo/srcsnk/build.sh "$movies" "$movies" >/dev/null
+python3 pc/winedmo/pe_tree.py "$movies" "$fix/pe/x86_64-windows"
+rm -rf "$movies"
 # Wine's video decoders without Direct3D for a program that calls them itself (pc/wine-kit/patch_d3d_manager.py, G-Rebels
 # 686), made here from every kit's own 64-bit winegstreamer.dll in pc/dl, so a new kit has it with nothing to remember
 for runtime in pc/dl/playden-kit-*-runtime; do

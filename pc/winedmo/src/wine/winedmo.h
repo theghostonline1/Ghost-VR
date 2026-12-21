@@ -45,9 +45,11 @@ struct winedmo_demuxer { UINT64 handle; };
 /* Ghost VR: what a caller may put in winedmo_demuxer_read's *stream: the one stream it wants a sample of, and a bit for
  * each of the first 8 streams it reads at all (later ones count as read). Only that stream is then handed out, the others
  * wait packed, and STATUS_END_OF_FILE is for that stream alone, with WINEDMO_WANT(index, 0) back in *stream. Wine's own
- * winedmo leaves such a value unread and sets *stream as ever; a caller that says nothing gets the file's order. */
+ * winedmo leaves such a value unread and sets *stream as ever; a caller that says nothing gets the file's order.
+ * With WINEDMO_BOTTOM_UP the picture's last row comes first, as in a Windows bitmap. */
 #define WINEDMO_WANT(index, others) (0x47560000u | ((others) & 0xff) << 8 | ((index) & 0xff))
-#define WINEDMO_IS_WANT(stream) (((stream) & 0xffff0000u) == 0x47560000u)
+#define WINEDMO_BOTTOM_UP 0x00010000u
+#define WINEDMO_IS_WANT(stream) (((stream) & 0xfffe0000u) == 0x47560000u)
 #define WINEDMO_WANT_INDEX(stream) ((stream) & 0xff)
 #define WINEDMO_WANT_OTHERS(stream) (((stream) >> 8) & 0xff)
 

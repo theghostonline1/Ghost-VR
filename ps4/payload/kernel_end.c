@@ -178,25 +178,30 @@ static void say_line(const char *line, void *ctx) {
     *(int *)ctx = 1;
 }
 
+char *kernel_log(size_t *length) {
+  *length = 0;
+  if (sysctlbyname("kern.msgbuf", NULL, length, NULL, 0) != 0 || !*length)
+    return NULL;
+  char *text = malloc(*length + 1);
+  if (!text || sysctlbyname("kern.msgbuf", text, length, NULL, 0) != 0) {
+    free(text);
+    return NULL;
+  }
+  text[*length] = 0;
+  return text;
+}
+
 int kernel_end_say(long pid, const char *title) { return kernel_end_say_crash(pid, title, NULL); }
 
 int kernel_end_say_crash(long pid, const char *title, int *crashed) {
   if (crashed)
     *crashed = 0;
-  size_t length = 0;
-  if (sysctlbyname("kern.msgbuf", NULL, &length, NULL, 0) != 0 || !length) {
+  size_t length;
+  char *text = kernel_log(&length);
+  if (!text) {
     say("kernel: the kernel log can't be read here");
     return -1;
   }
-  char *text = malloc(length + 1);
-  if (!text)
-    return -1;
-  if (sysctlbyname("kern.msgbuf", text, &length, NULL, 0) != 0) {
-    free(text);
-    say("kernel: the kernel log can't be read here");
-    return -1;
-  }
-  text[length] = 0;
   int said = kernel_end_lines(text, length, pid, title, 300, say_line, crashed);
   free(text);
   if (!said)
@@ -206,17 +211,10 @@ int kernel_end_say_crash(long pid, const char *title, int *crashed) {
 
 int kernel_sisr_say(long pid, unsigned long long *base) {
   *base = 0;
-  size_t length = 0;
-  if (sysctlbyname("kern.msgbuf", NULL, &length, NULL, 0) != 0 || !length)
-    return -1;
-  char *text = malloc(length + 1);
+  size_t length;
+  char *text = kernel_log(&length);
   if (!text)
     return -1;
-  if (sysctlbyname("kern.msgbuf", text, &length, NULL, 0) != 0) {
-    free(text);
-    return -1;
-  }
-  text[length] = 0;
   int found = kernel_sisr_lines(text, length, pid, base, 8, say_line, NULL);
   free(text);
   if (!found)

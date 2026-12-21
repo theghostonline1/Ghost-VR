@@ -447,6 +447,10 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ips4/pa
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ips4/payload \
     -o "$out/test_kernel_end" tests/ps4/test_kernel_end.c ps4/payload/kernel_end.c &&
     "$out/test_kernel_end" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# TGOVR's look at a crashed game's memory (ps4/payload/crash_look.c), in a game that stops itself as 691 did
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ips4/payload \
+    -o "$out/test_crash_look" tests/ps4/test_crash_look.c ps4/payload/crash_look.c &&
+    "$out/test_crash_look" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # The tile shell's registry step: keys a prefix lacks are added in Wine's format (pc/vrtitle/patches/0005)
 sed -n '/^+static int tile_reg_ensure/,/^+}/p' pc/vrtitle/patches/0005-prefix-registry.patch | sed 's/^+//' > "$out/reg_ensure.inc"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_reg_ensure" tests/pc/test_reg_ensure.c &&
@@ -474,8 +478,14 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out"
 awk '/^\+\+\+ b\/native\/pw_unreal_movies.h/{p=1;next} /^diff /{p=0} p&&/^\+/{print substr($0,2)}' pc/vrtitle/patches/0016-unreal-movies.patch > "$out/pw_unreal_movies.h"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_unreal_movies" tests/pc/test_unreal_movies.c &&
     "$out/test_unreal_movies" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# The DLC installed in a game's folder for the Steam emulator, DepotDownloader's depot.config read back (pc/vrtitle 0020, Gal*Gun 2 692)
+awk '/^\+\+\+ b\/native\/pw_steam_dlc.h/{p=1;next} /^diff /{p=0} p&&/^\+/{print substr($0,2)}' pc/vrtitle/patches/0020-steam-dlc-installed.patch > "$out/pw_steam_dlc.h"
+rm -rf "$out/steam_dlc" && mkdir -p "$out/steam_dlc" && python3 -I tests/pc/steam_dlc_cases.py "$out/steam_dlc" &&
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_steam_dlc" tests/pc/test_steam_dlc.c &&
+    "$out/test_steam_dlc" "$out/steam_dlc" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # The tile shell's swap of every steam_api64.dll in a game's folder (pc/vrtitle/patches/0006, RoboCop 483)
-sed -n '/^+static int tile_steam_api_copies(/,/^+}/p' pc/vrtitle/patches/0006-steam-api-every-copy.patch | grep '^+' | sed 's/^+//' > "$out/steam_copies.inc"
+# the function as patched: added and context lines (1baefb3's refresh of 0006 made its opening brace a context line)
+sed -n '/^+static int tile_steam_api_copies(/,/^+}/p' pc/vrtitle/patches/0006-steam-api-every-copy.patch | grep -v '^-' | sed 's/^[+ ]//' > "$out/steam_copies.inc"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_steam_copies" tests/pc/test_steam_copies.c &&
     "$out/test_steam_copies" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # Syscall User Dispatch round-trip (Galactic Racer syscall 63 / RE Requiem syscall 196): the shipped kstuff
@@ -814,8 +824,11 @@ tests/app/test_tool_titles.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 tests/app/test_tool_shots.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_evidence.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 [ -e pc/prospero-win ] && { tests/app/test_shell_entry.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1; }
+# the DLC installed in a game's folder and the player's own configs.app.ini, through every patch build_title.sh applies (Gal*Gun 2 692)
+[ -e pc/prospero-win ] && { tests/app/test_shell_dlc.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1; }
 # M7: the firmware tables against the decrypted libraries on this Mac (GVR_FW_DUMPS), and gv-tool's NIDs.
 python3 -I tests/fw/test_firmware.py | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # Playden's Steam tests on the port (engine/playden). GV_STEAM_LIVE=1 also talks to the real Steam.
 tests/steam/run.sh | tail -6; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+[ -e tests/gvrauto ] && { python3 tests/gvrauto/test_run.py | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1; }
 exit $fail

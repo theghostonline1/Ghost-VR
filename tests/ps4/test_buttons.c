@@ -106,6 +106,7 @@ int (*scePadRead)(s32, void *, s32);
 static u32 g_tracks, g_tracked; /* what the game had VrTracker follow (vrtracker.c; test_aim_moves.c has the real one) */
 int vrt_tracks(u32 type) { return (g_tracks >> type) & 1; }
 int vrt_tracked(u32 type) { return (g_tracked >> type) & 1; }
+int vr2_tracker_says(void) { return 0; } /* this tracker never says how good its answer is: a place is a place */
 #define H(name) void *orig_##name;
 #include "hooks.inc"
 #undef H

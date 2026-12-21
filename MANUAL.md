@@ -117,6 +117,8 @@ PS VR2. The game thinks it's talking to a PS VR.
 
 > **Missing a face button?.** Each Sense controller only has two face buttons, but a Move has four. Push the stick the way the button sits on a Move and it presses that button.
 
+> **The stick presses things in a menu?.** A Move has no stick, so in a Move game the stick is buttons. If the game also takes a DualShock 4, turn on **Sense as gamepad** in its **VR settings > Buttons**: both Sense controllers are then its DualShock 4, with real sticks. **Create** is the touch pad's click there.
+
 ### Your seat
 
 TGOVR places you where the headset is when VR starts. It re-seats you on its own when the headset's
@@ -141,6 +143,8 @@ mtp's AstroBotVR2 work for **ASTRO BOT Rescue Mission 1.00** (CUSA12392). Open A
   touchpad, L2 pull the catapult back and R1 swipe forward.
 - **Headset vibration** when something hits your head.
 - **Texture filtering**, **Detail distance** and **Shadows** are off until you pick them.
+
+TGOVR has all of this built in. If you still load AstroBotVR2 on its own, take it out of Payload Manager.
 
 Any other copy of Astro Bot runs the same as before. The game stays at 60 fps reprojected to 120 Hz.
 
@@ -189,6 +193,12 @@ Some games need an argument to start in VR or to run properly, like `-vr` or `-f
 installed PC game's page, **Launch arguments** opens the keyboard: type them and they go after the ones
 Ghost VR already uses. They stay when you reinstall or update the game. Clear the text to take them off.
 
+### The menu button
+
+Most PC VR games have their menu on the left controller, which is **Create** on PS VR2. **Options** on the right one
+opens it too, unless the game has its own use for it. Hold either for a second to recentre. With a racing wheel, hold
+its **Options** button.
+
 ### Steam
 
 Games from your own Steam account start without the Steam client: Ghost VR puts a Steam emulator in
@@ -228,6 +238,9 @@ The page of a PC game has **Hand angle**. Ghost VR turns the Sense controllers i
 expects at one angle that suits most games. If a game's hands or laser sit too high or too low, press it to go
 through 4° steps down or up, then start the game. **Hand angle: as it is** goes back to Ghost VR's own.
 
+Up to 1.4.4 some games with OpenXR of their own had hands or lasers far too high. If you set an angle for one of those,
+put it back to **as it is** first.
+
 ### Microphone
 
 PC games get the console's microphone, the one built into PS VR2 or a headset you've plugged in, the way a PC
@@ -238,6 +251,12 @@ commands, voice chat) hear you, and nothing is recorded otherwise.
 
 Some Unity games only switch to VR when something on a PC tells them to. Ghost VR reads how the game is set up
 and starts it with Unity's own VR switch when it needs one, so it opens straight into the headset.
+
+### Games that ask something in a window first
+
+Some PC games start in an ordinary desktop window and wait there for a choice, such as VR or desktop. When a game
+has shown nothing in VR for a few seconds, Ghost VR puts that window on a screen in front of you in the headset. Point
+a Sense controller at it and pull the trigger to click. The screen goes away when the game starts to draw in VR.
 
 ### 32-bit games
 
@@ -415,6 +434,11 @@ your **height**, **playing seated** in a standing game, and **look further** for
 - **What each button does**: give any button another job, make it stay on, or use one as a shift key for a second set.
 - **Left-handed** swaps the hands, the sticks and the rumble.
 - **Grips** and **Aim** can be press on, press off instead of held.
+- **Sense as gamepad** makes the two Sense controllers one gamepad. **auto** does it by itself for a game that only takes a gamepad. Turn it
+  **on** in a game that has motion controls but plays better with sticks. For the **D-pad**, hold **Create** and push the right stick,
+  or hold **Options** and push the left one.
+- **Stick on a Move** (PS4 games): the stick presses the two face buttons a Sense controller doesn't have. Choose **a stick** if it
+  presses things while you push it.
 - **Crouch** on a stick click, a **dead zone** for a drifting stick, and how quickly the sticks respond.
 
 ### Rumble and triggers
@@ -551,6 +575,17 @@ Meta's Quest store games are in the library (**Library > Quest**), over 6,500 of
 4. **Find the game** in Ghost VR (Library > Quest) and use **Add from a folder**.
 5. **Close Ghost VR** so its tile appears on Home, then start it from the tile.
 
+### Files a game looks for on the headset
+
+Some Quest games read files from the headset's own storage, like the `Download` folder. Put that folder next to the
+game's APK, with the name the game wants, and the game finds it there. Port0r's arcade games, for example, look for the
+zip of the original game in `Download`. Use your own copy of the original.
+
+### The menu button
+
+Quest games have their menu on the left controller, which is **Create** on PS VR2. **Options** on the right one opens it
+too. Hold either for a second to recentre.
+
 ### Signing in to Meta
 
 The sign-in doesn't download games. Ghost VR can't take them from Meta's store, so you always add your
@@ -572,11 +607,16 @@ still stop at Meta's ownership check, as it would on a Quest. Sign out from the 
 
 > **Why not a QR code.** Meta finishes a sign-in by sending the browser to an address only a Quest or PC app can open. Ghost VR picks that address up from the PS5's own browser. A phone can't pass it on, and Meta's code-based login doesn't accept Venture, so the sign-in has to happen in the PS5's browser.
 
-> **The first start takes a while.** The first time, the game's Java is turned into a form the PS5 can run, and Venture translates the game's code as it goes, so it starts slowly and speeds up after a minute or two. A big game also has its data files copied once, because the PS5 can't link them the way Venture wants: 26 GB took about half an hour for Arkham Shadow, so the drive needs room for the game twice. After that it starts straight away, and signing in or out doesn't copy it again. The first Quest game also downloads Venture (about 70 MB) and, if it isn't there yet, the Wine runtime Quest games use.
+> **The first start takes a while.** The first time, the game's Java is turned into a form the PS5 can run, and Venture translates the game's code as it goes, so it starts slowly and speeds up after a minute or two. Big games used to copy all their data first, too. Since 1.4.2 they use the files where they are, once you've opened Ghost VR after adding or updating the game. The first Quest game also downloads Venture (about 70 MB) and, if it isn't there yet, the Wine runtime Quest games use.
 
 ### If a game goes back to Home
 
-Send a report from the game's page. A Quest game's report carries the emulator's own log, which says what
+The game's page says why it closed when the emulator's log has the reason: your Meta account doesn't own it, you
+aren't signed in, it wants proof of a real Quest, or a file next to its APK is missing.
+
+If it's slow or stops when it runs out of memory, set **Picture size** lower on its page.
+
+Otherwise send a report from there. A Quest game's report carries the emulator's own log, which says what
 the game asked for and didn't get, with your Meta account's name and sign-in taken out.
 
 ### If apps stop opening after a Quest game
@@ -659,6 +699,8 @@ pairing until the game starts again.
 - **"the PS5's screen capture didn't start"** on the TV: the PS5 refused its video encoder three times
   and stopped trying until the headset connects again. Send **Report** from the game's page,
   the report carries the reason.
+- **"something else is using the PS5's screen recorder"** on the TV: stop Remote Play, Ghost Stream,
+  Share Screen, a broadcast or a recording. The picture starts by itself.
 - **"typed a wrong PIN" or "isn't paired"** on the TV: check the PIN under Settings > Streaming > Stream to headset,
   or open **Pair another headset** for a second Quest.
 - **"no picture yet ... needs Payload Manager"** on the TV: load Payload Manager. The picture starts by
@@ -740,8 +782,9 @@ headset lists the WiVRn servers it finds on the network instead.
   stays open on every game page until you close it.
 - **Picture**, **Playing** and **This copy** hold its settings: sharpness and colours, graphics, frame rate, comfort, buttons and
   rumble. See [Picture, comfort and buttons](https://theghostonline.dev/manual/ghost-vr/game-settings.html).
-- **Picture size** (PC games) is Ghost VR's pick until you set a smaller size per eye for a heavy
-  game. It takes effect from the game's next start.
+- **Picture size** (PC and Quest games) is Ghost VR's pick until you set a smaller size per eye for a heavy
+  game. A Quest game gets the size a Quest 3 gives it, and a light one can go up to 125%. It takes effect from the
+  game's next start.
 - **It works** tells everyone the game runs for you. It goes to the shared list other players see.
 - **Report** sends what Ghost VR logged about the game's last run. See
   [Sending a report](https://theghostonline.dev/manual/ghost-vr/reports.html).
@@ -854,6 +897,7 @@ Settings has its sections down the left. Move onto one and its options show on t
 | "The TGOVR that's running isn't the one that came with this Ghost VR" | Restart the console so Payload Manager loads the new TGOVR. If you load it another way, use the tgovr.elf from the newest release |
 | A PC game's first start stays black, then a message says it ran out of graphics memory | Close it and start it again. Ghost VR learns a size that fits for that game |
 | A PC game closes right away and its page says Steam's DRM | That copy needs the Steam client, which can't run beside the game. A copy from your own Steam account through the app works |
+| A PC game says something in a PS5 notification and waits | That's the game's own message box. **L3 + R3** answers it, and one that only says something goes away by itself after 20 seconds |
 | A PC game can't hear you | Check your microphone isn't muted on the console (the mute button on PS VR2), then start the game again |
 | A heavily modded PC game goes white or says it has too many files open | Open Ghost VR once so it updates the runtime, then start the game again |
 | A notice says PS VR2 didn't start, with a code | Check the headset is connected and turned on, then start the game again. If the notice says to, send a report from the game's page |
@@ -862,6 +906,7 @@ Settings has its sections down the left. Move onto one and its options show on t
 | No sound from a PC game on the TV | Turn on **Settings > PC GAMES > Game sound on the TV too** |
 | Every PC game stops at once with "Something went wrong" or `mount flag / attribute error` on `ntdll.prx` | Update to 0.9.12 or newer and open the app once. 0.9.10 and 0.9.11 unpacked the shared Wine files without the permission a game needs to load them, and the app now fixes that when it starts |
 | A PC game's page says the console refused to open another file for it | Send a report from that game's page. The page says how many files the console let it open, which is what I need to see |
+| Blood & Truth stays on the square screen after the calibration | **Tap** Options on the right Sense controller: press it and let go right away, in under a second. Holding it doesn't count |
 | A PS4 game ends and you don't know why | Send a report from its page right away. TGOVR now keeps what the console itself said about the game's end (a crash, the game quitting, or the console closing it) |
 
 > **Cracked copies.** If a game is cracked, the crack may be why it doesn't work. A legit copy may work.
@@ -1291,7 +1336,7 @@ So every light-based device had to be rebuilt from what PS VR2 sees.
 | **Move controllers** | The Sense controllers. The tracked point moves to where a Move's sphere would be, and the motion sensors are turned into the Move's own axes (measured on the console) |
 | **Move speed** | PS VR2's tracker gives the Sense controllers no speed at all, so TGOVR works it out from their positions. That's why Iron Man's punches didn't land at first |
 | **Aim controller** | Both Sense controllers, as one gun: the right hand is the trigger grip, the left the front grip, and the barrel runs between them |
-| **DualShock 4 light bar** | Hand tracking from the headset's cameras (Settings > PS VR games > Hand tracking, off by default: a few games crash the console with it). Firmware 10.60, 11.60, 12.20 and 8.60 and older have no hand tracking yet, and 9.00 to 11.40 need Ghost VR 1.0.28 or newer |
+| **DualShock 4 light bar** | Hand tracking from the headset's cameras (Settings > PS VR games > Hand tracking, off by default: a few games crash the console with it). Firmware 10.60, 11.60, 12.20 and 8.60 and older have no hand tracking yet, and 9.00 to 11.40 need Ghost VR 1.0.28 or newer. The cameras can't follow hands and Sense controllers at once: while you use the Sense controllers they follow those, and your hands again a few seconds after you put them down |
 | **The PS Camera itself** | Games that read the camera's pictures to find the Moves (Dreams) get a camera that draws lit spheres where your Sense controllers are |
 | **Buttons, rumble, triggers** | The Sense controllers. Rumble is only allowed from a PS5 process, so TGOVR sends it as one |
 
@@ -1348,7 +1393,7 @@ Wine like a PC game and PS5XR answers. Getting it to run on a PS5 took a layer o
 | **Apps keep opening** | Venture's code cache filled the console's file cache and pushed out the page where ShadowMount+ keeps its app-launch hook. With the cache off, folder apps keep opening, at the same frame rate |
 | **A Quest 3's eye size** | Venture hands a game the headset's recommended size, which on PS VR2 is 2.6 times a Quest 3's pixels. Ghost VR gives Quest games a Quest 3's 2064x2208 per eye, which they were made for (Open Brush went from 40 to about 54 frames a second) |
 | **Your Meta account in every game** | Store games need Meta's platform signed in. Ghost VR reads Meta's sign-in from the PS5's browser and puts it in each Quest game's Venture data as it starts |
-| **One copy of the data** | The PS5 can't link files, so Venture copies a game's data files once per account. Ghost VR moves that copy to whichever account is in use, so signing in doesn't copy 26 GB again |
+| **No copy of the data** | The PS5 can't link files, so Venture copied a game's data files before the first start, 27 GB for Arkham Shadow. Ghost VR shows it the files where they are instead, for whichever account is in use. Only small files are still copied |
 
 
 ## Resolution
@@ -1361,7 +1406,7 @@ PS VR API sets it, so TGOVR finds where the two most common engines keep it:
 
 | Engine | Known PS VR games | What TGOVR does |
 |---|---|---|
-| **Unity** | 73 | Patches the game's own render-scale function so it asks for 1.5x. Beat Saber goes from 1344x1512 to 2016x2268 an eye. Unity checks the memory first, so it's safe |
+| **Unity** | 73 | Asks for 1.5x through the game's own render-scale function: Beat Saber goes from 1344x1512 to 2016x2268 an eye. The first start runs at the game's own size while TGOVR looks at how it draws; games that draw each eye into its own picture get the sharper size from the second start, the others keep their own, because it made them crash |
 | **Unreal Engine 4** | 67 | Can keep the game's screen percentage up, but Unreal doesn't check memory first and Moss ran out of it, so you pick it yourself: Graphics > Picture size on the game's page. If the game crashes with it, it's off at the next start |
 
 ### PC games

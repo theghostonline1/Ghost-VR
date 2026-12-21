@@ -56,6 +56,7 @@
 #include "prepare.h"
 #include "eboot_keep.h"
 #include "kernel_end.h"
+#include "crash_look.h"
 #include "tile_ends.h"
 
 static const struct fw_profile *g_fw; /* this console's firmware profile (core/fw/firmware.h) */
@@ -727,6 +728,8 @@ static struct {
   int unity, unity_eyes; /* Unity's SetRenderScale is in the game; how it draws its eyes (UL_EYES_*, 0: not seen yet) */
   struct engine_in in; /* for the agent (engine.c): the engine's frame rate and settings (core/engine_rate.h) */
 } g_engine;
+static int g_looked;        /* this game's crash has been looked at (crash_tick) */
+static uint64_t g_quiet_ms; /* mono_ms() when the agent's log last grew */
 static uint64_t g_vr_start_ms; /* mono_ms() when the agent's log said the first VR frame went out (0: not yet) */
 #define VRF_SAY(...) say(__VA_ARGS__)
 #include "../../core/vrset_file.h"
@@ -1763,6 +1766,8 @@ static void reset_game_state(void) {
   g_set_at = g_set_ask_at = g_perf_at = g_perf_want_at = 0;
   g_vr_start_ms = 0;
   g_dmem_marked = 0;
+  g_looked = 0;
+  g_quiet_ms = 0;
   free(g_mirror);
   g_mirror = NULL;
   free(g_slots);
@@ -2971,6 +2976,108 @@ static void dmem_learn(void) {
            "again: its memory is now laid out to leave PS VR2 room.");
 }
 
+/* ---- a crashed game's memory (crash_look.c) ----
+ * Every report's crash so far had the kernel's registers and nothing they point at. The game's process stays for a
+ * while after the kernel's block: as the agent's log stops growing, the kernel log is read for one about this game,
+ * 150 ms into the silence and then five times a second (once a second after 5 s: some games just say little). */
+#define LOOK_MS 700 /* the look's own time: most games went 1 to 3 s after their last line */
+static uint64_t g_look_at, g_look_until;
+
+struct look_ctx {
+  pid_t pid;
+  intptr_t proc;
+  unsigned asked;
+};
+/* A page at a time: where the SDK's kernel_proc_copyout goes by the page tables, a read over a page's end writes
+ * past the buffer (its second piece is cut to the whole length, not to what is left; crt/kernel_procio.c). */
+static int look_read(void *ctx, uint64_t at, void *out, size_t n) {
+  const pid_t pid = ((struct look_ctx *)ctx)->pid;
+  for (size_t done = 0; done < n;) {
+    size_t k = 0x1000 - ((at + done) & 0xfff);
+    if (k > n - done)
+      k = n - done;
+    if (kernel_proc_copyout(pid, (intptr_t)(at + done), (uint8_t *)out + done, k) != 0)
+      return -1;
+    done += k;
+  }
+  return 0;
+}
+static void look_emit(void *ctx, const char *line) {
+  (void)ctx;
+  say("%s", line);
+}
+static int look_late(void *ctx) {
+  struct look_ctx *c = ctx;
+  if (mono_ms() >= g_look_until || kill(c->pid, 0) != 0)
+    return 1;
+  if (c->asked++ % 32 == 0 && !game_alive(c->pid, c->proc)) /* a walk over the processes: not every time */
+    g_look_until = 0;
+  return !g_look_until;
+}
+
+static CrashMap *look_maps(pid_t pid, int *count) {
+  *count = 0;
+  int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_VMMAP, pid};
+  size_t size = 0;
+  if (sysctl(mib, 4, NULL, &size, NULL, 0) != 0 || !size)
+    return NULL;
+  size = size * 4 / 3;
+  uint8_t *buf = malloc(size);
+  if (!buf || sysctl(mib, 4, buf, &size, NULL, 0) != 0) {
+    free(buf);
+    return NULL;
+  }
+  int n = 0;
+  for (uint8_t *p = buf; p < buf + size && ((struct kinfo_vmentry *)p)->kve_structsize > 0;
+       p += ((struct kinfo_vmentry *)p)->kve_structsize)
+    n++;
+  CrashMap *maps = malloc((size_t)(n ? n : 1) * sizeof *maps);
+  uint8_t *p = buf;
+  for (int i = 0; maps && i < n; i++) {
+    const struct kinfo_vmentry *e = (const struct kinfo_vmentry *)p;
+    maps[i] = (CrashMap){e->kve_start, e->kve_end, (e->kve_protection & KVME_PROT_EXEC) != 0};
+    p += e->kve_structsize;
+  }
+  free(buf);
+  if (maps)
+    *count = n;
+  return maps;
+}
+
+static void crash_tick(pid_t pid, intptr_t proc, int grew) {
+  const uint64_t now = mono_ms();
+  if (grew || !g_quiet_ms) {
+    g_quiet_ms = now;
+    g_look_at = now + 150;
+    return;
+  }
+  if (g_looked || now < g_look_at)
+    return;
+  g_look_at = now + (now - g_quiet_ms < 5000 ? 200 : 1000);
+  size_t length;
+  char *text = kernel_log(&length);
+  if (!text)
+    return;
+  CrashRegs regs;
+  const int crashed = crash_regs(text, length, pid, &regs);
+  free(text);
+  if (!crashed)
+    return;
+  g_looked = 1;
+  step("a look at the crashed game");
+  const uint64_t from = mono_ms();
+  g_look_until = from + LOOK_MS;
+  struct look_ctx ctx = {pid, proc, 0};
+  int nmaps;
+  CrashMap *maps = look_maps(pid, &nmaps);
+  say("look: signal %d in the game's thread %s, %lu ms after its last line; what its memory holds (%d mappings):",
+      regs.signal, regs.thread, (unsigned long)(now - g_quiet_ms), nmaps);
+  const CrashSource source = {look_read, look_emit, look_late, &ctx, maps, nmaps};
+  const int lines = maps ? crash_look(&regs, &source) : 0;
+  say("look: %d lines in %lu ms", lines, (unsigned long)(mono_ms() - from));
+  free(maps);
+}
+
 /* Relay the agent's log and serve its requests until the game ends (0) or a newer injector
  * asks this one to leave (1). */
 static void vr_settings_tick(pid_t pid);
@@ -2989,6 +3096,7 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
       say("game gone");
       return 0;
     }
+    crash_tick(pid, proc, sh.log_wpos != rpos);
     if (sh.log_wpos != rpos) {
       if (sh.log_wpos - rpos > LOG_SIZE)
         rpos = sh.log_wpos - LOG_SIZE;
@@ -3214,6 +3322,9 @@ int main(void) {
       int crashed = 0;
       usleep(500000);
       kernel_end_say_crash(pid, g_title, &crashed);
+      if (crashed && !g_looked)
+        say("look: the game's memory was gone before it could be read (%lu ms after its last line)",
+            (unsigned long)(gone_ms - g_quiet_ms));
       unity_learn(crashed, gone_ms);
       vrf_over(&g_set, crashed);
     }

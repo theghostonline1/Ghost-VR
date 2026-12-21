@@ -13,6 +13,7 @@
 #include "test_layers.c"
 #undef main
 #include "quads.h"
+#include "xr_log.h"
 #include "xr_set.h"
 
 static ps5xr_session *S;
@@ -267,6 +268,25 @@ static void geometry(void)
     CHECK(quads_px(3400, 0.4f) == 1360 && quads_px(2000, 0.33f) == 656 && quads_px(10, 0.5f) == 64, "sizes");
 }
 
+/* The eyes the game draws from, told once a session: how far apart, beside the headset's IPD, and where their middle is
+ * in the space it asked in (Gal*Gun 2 692: "some menus shows too much closer to the player", and its log didn't say) */
+static void views_told(void)
+{
+    static char log[65536];
+    const char *want = "views: the game's eyes are 63.0 mm apart (the headset's IPD 63.0 mm), turned 0.0 degrees from each other; "
+                       "their middle is +0.00 m right, +1.60 m up, +0.00 m back in the stage space it asks in";
+    frame(NULL);
+    ps5xr_log_tail(log, sizeof log);
+    unsigned n = 0, all = 0;
+    for (const char *p = log; (p = strstr(p, want)); p++)
+        n++;
+    for (const char *p = log; (p = strstr(p, "views: the game's eyes")); p++)
+        all++;
+    const char *line = strstr(log, "views: the game");
+    CHECK(n == 1 && all == 1, "the game's eyes told once, 63 mm apart, 1.6 m above the stage floor: %u of %u lines (%.*s)", n, all,
+          line ? (int)strcspn(line, "\n") : 4, line ? line : "none");
+}
+
 static int run(const char *dir, const char *how)
 {
     const bool off = !strcmp(how, "off"), eyes = !strcmp(how, "eyes");
@@ -324,6 +344,7 @@ static int run(const char *dir, const char *how)
     CHECK(in > outside + (eyes ? 8 : 6) && in > 30, "the sharp part: %.1f dB inside, %.1f outside", in, outside);
     CHECK(abs((int)S->app_w - (int)W) < 24 && abs((int)S->app_h - (int)H) < 24, "the game's size reads %ux%u", S->app_w, S->app_h);
     CHECK(S->perf.comp_gpu_ms >= 0, "no GPU time");
+    views_told();
     flat_ = true; /* the same colour in both pictures: no trace of where they meet */
     out = frame(NULL);
     for (uint32_t i = 0; i < 2 * eye_w * eye_h; i++)

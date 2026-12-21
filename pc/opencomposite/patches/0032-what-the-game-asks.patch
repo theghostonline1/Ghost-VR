@@ -1,0 +1,297 @@
+diff --git a/OpenOVR/Misc/gv_asks.h b/OpenOVR/Misc/gv_asks.h
+new file mode 100644
+index 0000000..5b28fb8
+--- /dev/null
++++ b/OpenOVR/Misc/gv_asks.h
+@@ -0,0 +1,122 @@
++// What a game asks about its picture and its hands, what it was told, and which part of its picture each eye gets.
++//
++// A crosshair or a laser beside its place ("crosshair 20 deg off to the right", Borderlands 2 VR 690) is drawn either by the
++// middle of the picture or by a hand's pose. On PS VR2 the middle of an eye's picture is 24 degrees beside straight ahead
++// (61.5 degrees outwards, 43.4 inwards), and the log said neither that, nor which of these calls the game makes, nor the
++// bounds of its two pictures.
++#pragma once
++
++#include "Drivers/Backend.h"
++#include "logging.h"
++
++#include <atomic>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <string>
++
++namespace gv_asks {
++
++enum Call {
++	RENDER_SIZE,
++	PROJECTION_MATRIX,
++	PROJECTION_EDGES,
++	EYE_TO_HEAD,
++	POSES_WAITED, // WaitGetPoses, which goes through GetLastPoses here
++	POSES_LAST,
++	POSE_OF_DEVICE, // GetLastPoseForTrackedDeviceIndex
++	POSES_PREDICTED, // GetDeviceToAbsoluteTrackingPose
++	STATE_WITH_POSE,
++	COMPONENT_PLACE,
++	ACTION_POSE,
++	CALLS
++};
++inline std::atomic<uint32_t> asked[CALLS];
++inline std::atomic<float> predicted_ms{ 0 };
++
++inline void Asked(Call call)
++{
++	asked[call].fetch_add(1, std::memory_order_relaxed);
++}
++
++// The first time a game asks for a named place on a controller ("tip"), or for an action's pose
++inline void AskedNamed(Call call, const char* what, const std::string& name)
++{
++	static std::atomic<uint32_t> told[8]{};
++	Asked(call);
++	uint32_t hash = 2166136261u;
++	for (const char* p = what; *p; p++)
++		hash = (hash ^ (uint8_t)*p) * 16777619u;
++	for (const char c : name)
++		hash = (hash ^ (uint8_t)c) * 16777619u;
++	hash |= 1;
++	for (std::atomic<uint32_t>& slot : told) {
++		uint32_t was = 0;
++		if (slot.compare_exchange_strong(was, hash)) {
++			OOVR_LOGF("The game asks for %s %s", what, name.c_str());
++			return;
++		}
++		if (was == hash)
++			return;
++	}
++}
++
++// The part of the game's texture an eye gets, whenever that changes (the first eight times)
++inline void EyeGets(int eye, int textureType, const vr::VRTextureBounds_t* bounds, int flags)
++{
++	static vr::VRTextureBounds_t last[2] = { { -9, -9, -9, -9 }, { -9, -9, -9, -9 } };
++	static int lines = 0; // Submit is one thread's at a time
++	if (eye < 0 || eye > 1 || lines >= 8)
++		return;
++	const vr::VRTextureBounds_t b = bounds ? *bounds : vr::VRTextureBounds_t{ 0, 0, 1, 1 };
++	vr::VRTextureBounds_t& l = last[eye];
++	if (b.uMin == l.uMin && b.uMax == l.uMax && b.vMin == l.vMin && b.vMax == l.vMax)
++		return;
++	l = b;
++	lines++;
++	OOVR_LOGF("The %s eye gets %.3f to %.3f across and %.3f to %.3f down of the game's texture (%s, type %d, flags 0x%x)",
++	    eye ? "right" : "left", b.uMin, b.uMax, b.vMin, b.vMax, bounds ? "bounds given" : "no bounds", textureType, flags);
++}
++
++// After the game's 300th, 3000th and 30000th picture: what it had asked by then, when that is more than the last time
++inline void PictureSent(int trackingSpace)
++{
++	static uint32_t sent = 0, said = 0;
++	sent++;
++	if (sent != 300 && sent != 3000 && sent != 30000)
++		return;
++	uint32_t n[CALLS], used = 0;
++	for (int i = 0; i < CALLS; i++) {
++		n[i] = asked[i].load(std::memory_order_relaxed);
++		if (i == POSES_LAST)
++			n[i] = n[i] > n[POSES_WAITED] ? n[i] - n[POSES_WAITED] : 0;
++		used |= n[i] ? 1u << i : 0;
++	}
++	if (used == said)
++		return;
++	if (!said) {
++		for (int eye = 0; eye < 2; eye++) {
++			float l = 0, r = 0, t = 0, b = 0;
++			std::shared_ptr<IHMD> hmd = BackendManager::Instance().GetPrimaryHMD();
++			hmd->GetProjectionRaw((vr::EVREye)eye, &l, &r, &t, &b);
++			if (r - l < 0.01f)
++				continue;
++			const vr::HmdMatrix34_t at = hmd->GetEyeToHeadTransform((vr::EVREye)eye);
++			const float deg = 57.29578f, mid = atanf((l + r) / 2) * deg;
++			const float turned = fabsf(atan2f(-at.m[0][2], at.m[2][2]) * deg) < 0.05f ? 0.0f : atan2f(-at.m[0][2], at.m[2][2]) * deg;
++			OOVR_LOGF("The %s eye sees %.1f degrees left, %.1f right, %.1f up, %.1f down: straight ahead is at %.3f of its "
++			          "picture's width, the middle is %.1f degrees %s of straight ahead; it sits %.1f mm %s of the head's middle, turned %.1f degrees",
++			    eye ? "right" : "left", atanf(-l) * deg, atanf(r) * deg, atanf(b) * deg, atanf(-t) * deg, -l / (r - l), fabsf(mid),
++			    mid < 0 ? "left" : "right", fabsf(at.m[0][3]) * 1000, at.m[0][3] < 0 ? "left" : "right", turned);
++		}
++	}
++	said = used;
++	OOVR_LOGF("The game asked, in %u pictures: render size %u, projection matrix %u, projection edges %u, eye to head %u; poses: "
++	          "WaitGetPoses %u, last poses %u, one device's %u, predicted %u (%.1f ms ahead), with buttons %u, a controller's places %u, "
++	          "actions %u; tracking space %s",
++	    sent, n[RENDER_SIZE], n[PROJECTION_MATRIX], n[PROJECTION_EDGES], n[EYE_TO_HEAD], n[POSES_WAITED], n[POSES_LAST], n[POSE_OF_DEVICE],
++	    n[POSES_PREDICTED], predicted_ms.load(), n[STATE_WITH_POSE], n[COMPONENT_PLACE], n[ACTION_POSE],
++	    trackingSpace == 0 ? "seated" : trackingSpace == 1 ? "standing" : "raw");
++}
++
++} // namespace gv_asks
+diff --git a/OpenOVR/Reimpl/BaseCompositor.cpp b/OpenOVR/Reimpl/BaseCompositor.cpp
+index 7d49b9f..7d07ebf 100644
+--- a/OpenOVR/Reimpl/BaseCompositor.cpp
++++ b/OpenOVR/Reimpl/BaseCompositor.cpp
+@@ -18,6 +18,7 @@ using glm::vec4;
+ 
+ #include "BaseCompositor.h"
+ #include "BaseOverlay.h"
++#include "Misc/gv_asks.h"
+ 
+ // For the left and right hand constants - TODO move them to their own file
+ #include "BaseSystem.h"
+@@ -163,6 +164,7 @@ ovr_enum_t BaseCompositor::WaitGetPoses(TrackedDevicePose_t* renderPoseArray, ui
+ 
+ 	BackendManager::Instance().WaitForTrackingData();
+ 
++	gv_asks::Asked(gv_asks::POSES_WAITED);
+ 	return GetLastPoses(renderPoseArray, renderPoseArrayCount, gamePoseArray, gamePoseArrayCount);
+ }
+ 
+@@ -211,6 +213,7 @@ mat4 BaseCompositor::GetTrackerTransform()
+ ovr_enum_t BaseCompositor::GetLastPoses(TrackedDevicePose_t* renderPoseArray, uint32_t renderPoseArrayCount,
+     TrackedDevicePose_t* gamePoseArray, uint32_t gamePoseArrayCount)
+ {
++	gv_asks::Asked(gv_asks::POSES_LAST);
+ 
+ 	ETrackingUniverseOrigin origin = GetTrackingSpace();
+ 
+@@ -245,6 +248,7 @@ ovr_enum_t BaseCompositor::GetLastPoses(TrackedDevicePose_t* renderPoseArray, ui
+ ovr_enum_t BaseCompositor::GetLastPoseForTrackedDeviceIndex(TrackedDeviceIndex_t unDeviceIndex, TrackedDevicePose_t* pOutputPose,
+     TrackedDevicePose_t* pOutputGamePose)
+ {
++	gv_asks::Asked(gv_asks::POSE_OF_DEVICE);
+ 
+ 	if (unDeviceIndex >= k_unMaxTrackedDeviceCount) {
+ 		return VRCompositorError_IndexOutOfRange;
+@@ -390,6 +394,10 @@ ovr_enum_t BaseCompositor::Submit(EVREye eye, const Texture_t* texture, const VR
+ 		isNullRender = textureNull = true;
+ 	}
+ 
++	bool pictureSent = false;
++	if (!textureNull)
++		gv_asks::EyeGets(eye, texture->eType, bounds, submitFlags);
++
+ 	{
+ 		// Turns out games (Beat Saber in particular) really do not like the session being restarted
+ 		// while they're in the middle of submitting a frame.
+@@ -401,11 +409,14 @@ ovr_enum_t BaseCompositor::Submit(EVREye eye, const Texture_t* texture, const VR
+ 		if (leftEyeSubmitted && rightEyeSubmitted) {
+ 			if (!isNullRender)
+ 				BackendManager::Instance().SubmitFrames(isInSkybox, false);
++			pictureSent = !isNullRender;
+ 
+ 			leftEyeSubmitted = false;
+ 			rightEyeSubmitted = false;
+ 		}
+ 	}
++	if (pictureSent)
++		gv_asks::PictureSent(GetTrackingSpace());
+ 
+ 	return VRCompositorError_None;
+ }
+diff --git a/OpenOVR/Reimpl/BaseInput.cpp b/OpenOVR/Reimpl/BaseInput.cpp
+index ccb9aa1..51b6681 100644
+--- a/OpenOVR/Reimpl/BaseInput.cpp
++++ b/OpenOVR/Reimpl/BaseInput.cpp
+@@ -29,6 +29,7 @@
+ #include <set>
+ #include <utility>
+ 
++#include "Misc/gv_asks.h"
+ #include "Misc/xrmoreutils.h"
+ 
+ // Use RenderModels for the pose offsets, which are the same as component positions
+@@ -1966,6 +1967,8 @@ EVRInputError BaseInput::GetPoseActionData(VRActionHandle_t action, ETrackingUni
+ 		return vr::VRInputError_None;
+ 	}
+ 
++	gv_asks::AskedNamed(gv_asks::ACTION_POSE, "the pose of action", act->fullName);
++
+ 	if (act->type != ActionType::Pose)
+ 		OOVR_ABORTF("Invalid action type %d for action %s", static_cast<int>(act->type), act->fullName.c_str());
+ 
+diff --git a/OpenOVR/Reimpl/BaseRenderModels.cpp b/OpenOVR/Reimpl/BaseRenderModels.cpp
+index 68f3940..7d9ebf7 100644
+--- a/OpenOVR/Reimpl/BaseRenderModels.cpp
++++ b/OpenOVR/Reimpl/BaseRenderModels.cpp
+@@ -16,6 +16,7 @@
+ #include "BaseInput.h"
+ #include "BaseSystem.h"
+ #include "Misc/Input/InteractionProfile.h"
++#include "Misc/gv_asks.h"
+ 
+ #include <sstream>
+ #include <string>
+@@ -569,6 +570,7 @@ bool BaseRenderModels::GetComponentState(const char* pchRenderModelName, const c
+ 	}
+ 
+ 	// See if we can get it properly
++	gv_asks::AskedNamed(gv_asks::COMPONENT_PLACE, "a controller's", componentName);
+ 	bool success = TryGetComponentState(hand, componentName, pComponentState);
+ 	if (success)
+ 		return true;
+diff --git a/OpenOVR/Reimpl/BaseSystem.cpp b/OpenOVR/Reimpl/BaseSystem.cpp
+index 2c571d5..26dfba5 100644
+--- a/OpenOVR/Reimpl/BaseSystem.cpp
++++ b/OpenOVR/Reimpl/BaseSystem.cpp
+@@ -4,6 +4,7 @@
+ #define BASE_IMPL
+ #include "BaseCompositor.h"
+ #include "BaseInput.h"
++#include "Misc/gv_asks.h"
+ #include "BaseOverlay.h"
+ #include "BaseSystem.h"
+ #include "Drivers/Backend.h"
+@@ -101,16 +102,19 @@ BaseSystem::BaseSystem()
+ 
+ void BaseSystem::GetRecommendedRenderTargetSize(uint32_t* width, uint32_t* height)
+ {
++	gv_asks::Asked(gv_asks::RENDER_SIZE);
+ 	BackendManager::Instance().GetPrimaryHMD()->GetRecommendedRenderTargetSize(width, height);
+ }
+ 
+ HmdMatrix44_t BaseSystem::GetProjectionMatrix(EVREye eye, float znear, float zfar)
+ {
++	gv_asks::Asked(gv_asks::PROJECTION_MATRIX);
+ 	return BackendManager::Instance().GetPrimaryHMD()->GetProjectionMatrix(eye, znear, zfar);
+ }
+ 
+ void BaseSystem::GetProjectionRaw(EVREye eye, float* pfLeft, float* pfRight, float* pfTop, float* pfBottom)
+ {
++	gv_asks::Asked(gv_asks::PROJECTION_EDGES);
+ 	return BackendManager::Instance().GetPrimaryHMD()->GetProjectionRaw(eye, pfLeft, pfRight, pfTop, pfBottom);
+ }
+ 
+@@ -121,6 +125,7 @@ bool BaseSystem::ComputeDistortion(EVREye eEye, float fU, float fV, DistortionCo
+ 
+ HmdMatrix34_t BaseSystem::GetEyeToHeadTransform(EVREye ovr_eye)
+ {
++	gv_asks::Asked(gv_asks::EYE_TO_HEAD);
+ 	return BackendManager::Instance().GetPrimaryHMD()->GetEyeToHeadTransform(ovr_eye);
+ }
+ 
+@@ -224,6 +229,8 @@ void BaseSystem::GetDeviceToAbsoluteTrackingPose(ETrackingUniverseOrigin toOrigi
+     TrackedDevicePose_t* poseArray, uint32_t poseArrayCount)
+ {
+ 
++	gv_asks::Asked(gv_asks::POSES_PREDICTED);
++	gv_asks::predicted_ms = predictedSecondsToPhotonsFromNow * 1000;
+ 	BackendManager::Instance().GetDeviceToAbsoluteTrackingPose(toOrigin, predictedSecondsToPhotonsFromNow, poseArray, poseArrayCount);
+ }
+ 
+@@ -738,7 +745,7 @@ bool BaseSystem::ReadControllerState(vr::TrackedDeviceIndex_t controllerDeviceIn
+ bool BaseSystem::GetControllerStateWithPose(ETrackingUniverseOrigin eOrigin, vr::TrackedDeviceIndex_t unControllerDeviceIndex,
+     vr::VRControllerState_t* pControllerState, uint32_t unControllerStateSize, TrackedDevicePose_t* pTrackedDevicePose)
+ {
+-
++	gv_asks::Asked(gv_asks::STATE_WITH_POSE);
+ 	BackendManager::Instance().GetSinglePose(eOrigin, unControllerDeviceIndex, pTrackedDevicePose, ETrackingStateType::TrackingStateType_Now);
+ 
+ 	return GetControllerState(unControllerDeviceIndex, pControllerState, unControllerStateSize);
+@@ -875,6 +882,7 @@ DistortionCoordinates_t BaseSystem::ComputeDistortion(EVREye eEye, float fU, flo
+ 
+ HmdMatrix44_t BaseSystem::GetProjectionMatrix(EVREye eye, float znear, float zfar, EGraphicsAPIConvention convention)
+ {
++	gv_asks::Asked(gv_asks::PROJECTION_MATRIX);
+ 	return BackendManager::Instance().GetPrimaryHMD()->GetProjectionMatrix(eye, znear, zfar, convention);
+ }
+ 

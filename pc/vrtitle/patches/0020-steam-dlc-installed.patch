@@ -1,0 +1,429 @@
+diff --git a/native/pw_steam_dlc.h b/native/pw_steam_dlc.h
+new file mode 100644
+index 0000000..c9779d9
+--- /dev/null
++++ b/native/pw_steam_dlc.h
+@@ -0,0 +1,341 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* The DLC the Steam emulator turns on: the ones installed in the game's folder. gbe_fork reads them from
++ * steam_settings/configs.app.ini, and with unlock_all=0 a DLC that isn't listed there isn't owned. The shell listed only
++ * RE Engine's dlc/<prefix><app id>.pak, so every other game had none: Gal*Gun 2 (692), a DepotDownloader folder with
++ * its GalGun2/DLCPaks/, logged "tile steam: state=2 dlc=0" and its player turned the DLC on by hand.
++ * DepotDownloader keeps the depots it downloaded with the player's account in .DepotDownloader/depot.config, and a
++ * DLC's depot has the DLC's app id ("Unlike the base game, the DLC uses the app ID as the depot ID", Steamworks DLC
++ * docs), so those are the DLC installed. A depot of the game itself in the list is never asked for.
++ * The player's own configs.app.ini stays: the shell wrote it again at every start, and on 692's read-only copy that
++ * failed with "Permission denied" and a notice at every start. */
++#ifndef PW_STEAM_DLC_H
++#define PW_STEAM_DLC_H
++#include <dirent.h>
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define PW_DLC_HEADER "[app::dlcs]\nunlock_all=0\n"
++#define PW_DLC_MAX 512
++
++/* Raw deflate (RFC 1951), as .NET's DeflateStream writes it, after Mark Adler's puff. */
++struct pw_dlc_bits {
++    const unsigned char *in;
++    size_t size, at;
++    unsigned long buf;
++    int count, short_input;
++};
++
++static unsigned pw_dlc_bits(struct pw_dlc_bits *s, int need)
++{
++    unsigned long value = s->buf;
++
++    while (s->count < need) {
++        if (s->at >= s->size) {
++            s->short_input = 1;
++            return 0;
++        }
++        value |= (unsigned long)s->in[s->at++] << s->count;
++        s->count += 8;
++    }
++    s->buf = value >> need;
++    s->count -= need;
++    return (unsigned)(value & ((1UL << need) - 1));
++}
++
++struct pw_dlc_huff {
++    short count[16], symbol[288];
++};
++
++static int pw_dlc_decode(struct pw_dlc_bits *s, const struct pw_dlc_huff *h)
++{
++    int code = 0, first = 0, index = 0;
++
++    for (int len = 1; len < 16; len++) {
++        code |= (int)pw_dlc_bits(s, 1);
++        const int count = h->count[len];
++        if (code - count < first) return h->symbol[index + (code - first)];
++        index += count;
++        first = (first + count) << 1;
++        code <<= 1;
++    }
++    return -1;
++}
++
++/* 0 a complete code, above 0 an incomplete one, below 0 too many codes. */
++static int pw_dlc_build(struct pw_dlc_huff *h, const short *length, int n)
++{
++    short offs[16];
++    int left = 1;
++
++    memset(h->count, 0, sizeof(h->count));
++    for (int i = 0; i < n; i++) h->count[length[i]]++;
++    if (h->count[0] == n) return 0;
++    for (int len = 1; len < 16; len++) {
++        left = (left << 1) - h->count[len];
++        if (left < 0) return left;
++    }
++    offs[1] = 0;
++    for (int len = 1; len < 15; len++) offs[len + 1] = (short)(offs[len] + h->count[len]);
++    for (int i = 0; i < n; i++)
++        if (length[i]) h->symbol[offs[length[i]]++] = (short)i;
++    return left;
++}
++
++static int pw_dlc_codes(struct pw_dlc_bits *s, const struct pw_dlc_huff *lens, const struct pw_dlc_huff *dists,
++                        unsigned char *out, size_t cap, size_t *at)
++{
++    static const unsigned short base[29] = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59,
++                                             67, 83, 99, 115, 131, 163, 195, 227, 258 };
++    static const unsigned char extra[29] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4,
++                                             5, 5, 5, 5, 0 };
++    static const unsigned short dbase[30] = { 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385,
++                                              513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577 };
++    static const unsigned char dextra[30] = { 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10,
++                                              10, 11, 11, 12, 12, 13, 13 };
++    int symbol;
++
++    do {
++        symbol = pw_dlc_decode(s, lens);
++        if (symbol < 0 || s->short_input) return -1;
++        if (symbol < 256) {
++            if (*at >= cap) return -1;
++            out[(*at)++] = (unsigned char)symbol;
++        } else if (symbol > 256) {
++            if ((symbol -= 257) >= 29) return -1;
++            size_t len = base[symbol] + pw_dlc_bits(s, extra[symbol]);
++            const int d = pw_dlc_decode(s, dists);
++            if (d < 0 || d >= 30) return -1;
++            const size_t dist = dbase[d] + pw_dlc_bits(s, dextra[d]);
++            if (s->short_input || dist > *at || len > cap - *at) return -1;
++            for (; len; len--, (*at)++) out[*at] = out[*at - dist];
++        }
++    } while (symbol != 256);
++    return 0;
++}
++
++/* The bytes written to out, or -1 for a stream that isn't whole, isn't deflate or doesn't fit. */
++static long pw_dlc_inflate(const unsigned char *in, size_t size, unsigned char *out, size_t cap)
++{
++    static const unsigned char order[19] = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
++    struct pw_dlc_bits s = { in, size, 0, 0, 0, 0 };
++    struct pw_dlc_huff lens, dists;
++    short length[320];
++    size_t at = 0;
++    unsigned last;
++
++    do {
++        last = pw_dlc_bits(&s, 1);
++        const unsigned type = pw_dlc_bits(&s, 2);
++        if (s.short_input) return -1;
++        if (type == 0) {
++            s.buf = 0;
++            s.count = 0;
++            if (s.size - s.at < 4) return -1;
++            const unsigned n = s.in[s.at] | (unsigned)s.in[s.at + 1] << 8;
++            if ((s.in[s.at + 2] | (unsigned)s.in[s.at + 3] << 8) != (~n & 0xffffu)) return -1;
++            s.at += 4;
++            if (n > s.size - s.at || n > cap - at) return -1;
++            memcpy(out + at, s.in + s.at, n);
++            s.at += n;
++            at += n;
++        } else if (type == 1) {
++            int i = 0;
++            for (; i < 144; i++) length[i] = 8;
++            for (; i < 256; i++) length[i] = 9;
++            for (; i < 280; i++) length[i] = 7;
++            for (; i < 288; i++) length[i] = 8;
++            pw_dlc_build(&lens, length, 288);
++            for (i = 0; i < 30; i++) length[i] = 5;
++            pw_dlc_build(&dists, length, 30);
++            if (pw_dlc_codes(&s, &lens, &dists, out, cap, &at) != 0) return -1;
++        } else if (type == 2) {
++            const int nlen = (int)pw_dlc_bits(&s, 5) + 257, ndist = (int)pw_dlc_bits(&s, 5) + 1,
++                      ncode = (int)pw_dlc_bits(&s, 4) + 4;
++            int i = 0, err;
++            if (nlen > 286 || ndist > 30) return -1;
++            for (; i < ncode; i++) length[order[i]] = (short)pw_dlc_bits(&s, 3);
++            for (; i < 19; i++) length[order[i]] = 0;
++            if (s.short_input || pw_dlc_build(&lens, length, 19) != 0) return -1;
++            for (i = 0; i < nlen + ndist;) {
++                const int symbol = pw_dlc_decode(&s, &lens);
++                short value = 0;
++                int repeat;
++                if (symbol < 0 || s.short_input) return -1;
++                if (symbol < 16) {
++                    length[i++] = (short)symbol;
++                    continue;
++                }
++                if (symbol == 16) {
++                    if (!i) return -1;
++                    value = length[i - 1];
++                    repeat = 3 + (int)pw_dlc_bits(&s, 2);
++                } else if (symbol == 17) {
++                    repeat = 3 + (int)pw_dlc_bits(&s, 3);
++                } else {
++                    repeat = 11 + (int)pw_dlc_bits(&s, 7);
++                }
++                if (s.short_input || i + repeat > nlen + ndist) return -1;
++                while (repeat--) length[i++] = value;
++            }
++            if (length[256] == 0) return -1;
++            err = pw_dlc_build(&lens, length, nlen);
++            if (err < 0 || (err > 0 && nlen != lens.count[0] + lens.count[1])) return -1;
++            err = pw_dlc_build(&dists, length + nlen, ndist);
++            if (err < 0 || (err > 0 && ndist != dists.count[0] + dists.count[1])) return -1;
++            if (pw_dlc_codes(&s, &lens, &dists, out, cap, &at) != 0) return -1;
++        } else {
++            return -1;
++        }
++    } while (!last);
++    return (long)at;
++}
++
++static int pw_dlc_varint(const unsigned char *p, size_t size, size_t *at, unsigned long long *value)
++{
++    *value = 0;
++    for (int shift = 0; shift < 64 && *at < size; shift += 7) {
++        const unsigned char byte = p[(*at)++];
++        *value |= (unsigned long long)(byte & 0x7f) << shift;
++        if (!(byte & 0x80)) return 0;
++    }
++    return -1;
++}
++
++/* Past one protobuf field of the given wire type; -1 when it runs past the end. */
++static int pw_dlc_skip(const unsigned char *p, size_t size, size_t *at, unsigned wire)
++{
++    unsigned long long n;
++
++    if (wire == 0) return pw_dlc_varint(p, size, at, &n);
++    if (wire == 1) n = 8;
++    else if (wire == 5) n = 4;
++    else if (wire == 2) {
++        if (pw_dlc_varint(p, size, at, &n) != 0) return -1;
++    } else return -1;
++    if (n > size - *at) return -1;
++    *at += (size_t)n;
++    return 0;
++}
++
++/* The depot ids in DepotDownloader's depot.config (DepotConfigStore.cs): .NET's DeflateStream around protobuf-net's
++ * DepotConfigStore, whose InstalledManifestIDs (field 1) maps depot id to manifest id, one {1: depot, 2: manifest}
++ * entry per depot. The count put in ids, 0 with no file, -1 for a file that isn't one. */
++static int pw_dlc_depots(const char *path, unsigned *ids, int max)
++{
++    enum { in_cap = 64 * 1024, out_cap = 1024 * 1024 };
++    unsigned char *in = NULL, *out = NULL;
++    size_t at = 0, n;
++    long size;
++    int found = 0;
++    FILE *f;
++
++    if (!(f = fopen(path, "rb"))) return 0;
++    if ((in = malloc(in_cap)) == NULL || (out = malloc(out_cap)) == NULL) {
++        fclose(f);
++        free(in);
++        return -1;
++    }
++    n = fread(in, 1, in_cap, f);
++    fclose(f);
++    size = n == in_cap ? -1 : pw_dlc_inflate(in, n, out, out_cap);
++    while (size >= 0 && at < (size_t)size) {
++        unsigned long long tag, length, value;
++        if (pw_dlc_varint(out, (size_t)size, &at, &tag) != 0) { found = -1; break; }
++        if ((tag & 7) != 2 || tag >> 3 != 1) {
++            if (pw_dlc_skip(out, (size_t)size, &at, (unsigned)(tag & 7)) != 0) { found = -1; break; }
++            continue;
++        }
++        if (pw_dlc_varint(out, (size_t)size, &at, &length) != 0 || length > (size_t)size - at) { found = -1; break; }
++        const size_t end = at + (size_t)length;
++        while (found >= 0 && at < end) {
++            if (pw_dlc_varint(out, end, &at, &tag) != 0) found = -1;
++            else if (tag == 0x08) {
++                if (pw_dlc_varint(out, end, &at, &value) != 0) found = -1;
++                else if (value && value <= 0xffffffffu && found < max) ids[found++] = (unsigned)value;
++            } else if (pw_dlc_skip(out, end, &at, (unsigned)(tag & 7)) != 0) found = -1;
++        }
++        if (found < 0) break;
++        at = end;
++    }
++    if (size < 0) found = -1;
++    free(in);
++    free(out);
++    return found;
++}
++
++/* configs.app.ini as the shell writes it: "[app::dlcs]", "unlock_all=0" and "<id>=DLC <id>" lines, nothing else.
++ * 1 for that, an empty file or none, 0 for one the player has changed. */
++static int pw_dlc_ini_ours(const char *path)
++{
++    char line[256];
++    int lines = 0, ours = 1;
++    FILE *f;
++
++    if (!(f = fopen(path, "r"))) return 1;
++    while (ours && fgets(line, sizeof(line), f)) {
++        unsigned a, b;
++        char more;
++        line[strcspn(line, "\r\n")] = 0;
++        if (lines == 0) ours = !strcmp(line, "[app::dlcs]");
++        else if (lines == 1) ours = !strcmp(line, "unlock_all=0");
++        else ours = line[0] >= '1' && line[0] <= '9' && sscanf(line, "%u=DLC %u%c", &a, &b, &more) == 2 && a == b;
++        lines++;
++    }
++    fclose(f);
++    return ours;
++}
++
++static void pw_dlc_add(unsigned *ids, unsigned *count, unsigned id)
++{
++    for (unsigned i = 0; i < *count; i++)
++        if (ids[i] == id) return;
++    if (*count < PW_DLC_MAX) ids[(*count)++] = id;
++}
++
++/* The [app::dlcs] for every DLC installed in dir: RE Engine's dlc/<prefix><app id>.pak (prefix from entry.ini) and
++ * the depots DepotDownloader installed there, but the game's own app id. The DLC listed; *files and *depots say how
++ * many came from each, and *depot_file is -1 when depot.config is there and couldn't be read. */
++static unsigned pw_dlc_list(const char *dir, const char *prefix, unsigned app, char *text, size_t size,
++                            unsigned *files, unsigned *depots, int *depot_file)
++{
++    char path[PATH_MAX];
++    unsigned ids[PW_DLC_MAX], count = 0, listed = 0;
++    struct dirent *item;
++    size_t used;
++    DIR *d;
++    int n;
++
++    *files = *depots = 0;
++    snprintf(path, sizeof(path), "%s/dlc", dir);
++    if (prefix[0] && (d = opendir(path))) {
++        const size_t p = strlen(prefix);
++        while ((item = readdir(d)) != NULL) {
++            const size_t length = strlen(item->d_name);
++            char *end;
++            if (strncmp(item->d_name, prefix, p) != 0 || length < p + 5 || strcmp(item->d_name + length - 4, ".pak") != 0)
++                continue;
++            const unsigned long id = strtoul(item->d_name + p, &end, 10);
++            if (end != item->d_name + length - 4 || !id || id > 0xffffffffu) continue;
++            pw_dlc_add(ids, &count, (unsigned)id);
++        }
++        closedir(d);
++        *files = count;
++    }
++    unsigned found[PW_DLC_MAX];
++    snprintf(path, sizeof(path), "%s/.DepotDownloader/depot.config", dir);
++    n = pw_dlc_depots(path, found, PW_DLC_MAX);
++    *depot_file = n < 0 ? -1 : n > 0;
++    for (int i = 0; i < n; i++) {
++        if (found[i] == app) continue;
++        const unsigned before = count;
++        pw_dlc_add(ids, &count, found[i]);
++        if (count > before) (*depots)++;
++    }
++    used = (size_t)snprintf(text, size, PW_DLC_HEADER);
++    for (unsigned i = 0; i < count && used + 32 < size; i++, listed++)
++        used += (size_t)snprintf(text + used, size - used, "%u=DLC %u\n", ids[i], ids[i]);
++    return listed;
++}
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 19866c5..a083b1b 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -58,6 +58,7 @@
+ #include "pw_shader_cache.h"
+ #include "pw_unreal_movies.h"
+ #include "pw_ovrplugin.h"
++#include "pw_steam_dlc.h"
+ #include "pw_osk_ps5.h"
+ #include "pw_videoout_ps5.h"
+ #include "pw_wine_library.h"
+@@ -2485,6 +2486,9 @@ static int tile_steam_online(const char *dir, int *state)
+ }
+ 
+ static int tile_steam_settings(const char *dir, const char *api, unsigned *dlc);
++/* The [app::dlcs] beside every copy of the emulator in the game's folder, made once per start (native/pw_steam_dlc.h). */
++static char tile_dlc_text[4096];
++static unsigned tile_dlc_count;
+ 
+ /* Every steam_api64.dll under root (down to 8 levels) but the one in skip: renamed .orig and replaced by ours,
+  * with the emulator's settings beside it. A copy that already is ours is left as it is. */
+@@ -2543,6 +2547,13 @@ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsig
+         if (tile_copy_file(src, dll, 0) < 0) return -1;
+         *state = 1;
+     }
++    unsigned files, depots;
++    int depot_file;
++    tile_dlc_count = pw_dlc_list(dir, entry.dlc_prefix, (unsigned)strtoul(entry.steam_appid, NULL, 10), tile_dlc_text,
++                                 sizeof(tile_dlc_text), &files, &depots, &depot_file);
++    if (files || depot_file)
++        PS5LOG_LOG("PW_WINE64 tile steam: DLC installed: %u from dlc/%s*.pak, %u from DepotDownloader's depot.config%s",
++                   files, entry.dlc_prefix, depots, depot_file < 0 ? " (not readable)" : "");
+     status = tile_steam_settings(dir, api, dlc);
+     /* Every other copy of the Steam API in the game's folder: Unreal loads its own from
+      * Engine/Binaries/ThirdParty/Steamworks/Steamv<N>/Win64 by path, so RoboCop: Rogue City (483) ran Valve's
+@@ -2663,12 +2674,9 @@ static int tile_steam_interfaces(const char *api)
+ static int tile_steam_settings(const char *dir, const char *api, unsigned *dlc)
+ {
+     char path[PATH_MAX], text[4096];
+-    struct dirent *item;
+-    size_t used;
+-    unsigned id;
+     int status = 0;
+-    DIR *d;
+ 
++    (void)dir;
+     snprintf(path, sizeof(path), "%s/steam_settings", api);
+     (void)mkdir(path, 0777);
+     snprintf(path, sizeof(path), "%s/steam_settings/steam_appid.txt", api);
+@@ -2689,25 +2697,13 @@ static int tile_steam_settings(const char *dir, const char *api, unsigned *dlc)
+     snprintf(text, sizeof(text), "[user::general]\naccount_name=Player\nlanguage=%s\n", tile_steam_language());
+     snprintf(path, sizeof(path), "%s/steam_settings/configs.user.ini", api);
+     if (tile_write_text(path, text, 1) < 0) status = -1;
+-    /* DLC: the ones whose files are in the folder (dlc/<prefix><app id>.pak). */
+-    used = (size_t)snprintf(text, sizeof(text), "[app::dlcs]\nunlock_all=0\n");
+-    snprintf(path, sizeof(path), "%s/dlc", dir);
+-    if (entry.dlc_prefix[0] && dlc && (d = opendir(path))) {
+-        while ((item = readdir(d)) != NULL && used + 32 < sizeof(text)) {
+-            const size_t p = strlen(entry.dlc_prefix), length = strlen(item->d_name);
+-            char *end;
+-
+-            if (strncmp(item->d_name, entry.dlc_prefix, p) != 0 || length < p + 5 ||
+-                strcmp(item->d_name + length - 4, ".pak") != 0) continue;
+-            id = (unsigned)strtoul(item->d_name + p, &end, 10);
+-            if (end != item->d_name + length - 4 || !id) continue;
+-            used += (size_t)snprintf(text + used, sizeof(text) - used, "%u=DLC %u\n", id, id);
+-            (*dlc)++;
+-        }
+-        closedir(d);
+-    }
++    /* DLC: the ones installed in the game's folder (tile_steam_api). A file the player has changed stays: the shell
++     * wrote it again at every start, and on Gal*Gun 2's (692) read-only one that failed ("Permission denied") with a
++     * notice at every start. */
+     snprintf(path, sizeof(path), "%s/steam_settings/configs.app.ini", api);
+-    if (tile_write_text(path, text, 0) < 0) status = -1;
++    if (!pw_dlc_ini_ours(path)) PS5LOG_LOG("PW_WINE64 tile steam: the player's own configs.app.ini kept in %s", api);
++    else if (tile_write_text(path, tile_dlc_text[0] ? tile_dlc_text : PW_DLC_HEADER, 0) < 0) status = -1;
++    if (dlc) *dlc = tile_dlc_count;
+     if (tile_steam_interfaces(api) < 0) status = -1;
+     return status;
+ }

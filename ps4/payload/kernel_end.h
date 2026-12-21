@@ -27,3 +27,6 @@ int kernel_sisr_lines(char *text, size_t size, long pid, unsigned long long *bas
 
 /* On the console: the same from kern.msgbuf, into say("kernel: ..."). 1 found, 0 not in the log, -1 unreadable. */
 int kernel_sisr_say(long pid, unsigned long long *base);
+
+/* The kernel log's text as it is now (a 0 after it), or NULL when it can't be read. The caller frees it. */
+char *kernel_log(size_t *length);

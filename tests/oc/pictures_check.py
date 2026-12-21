@@ -87,6 +87,52 @@ elif mode in ("window", "still"):
         place = re.findall(r"window ([\d.]+) x ([\d.]+) m at (\S+) (\S+) (\S+), flags (\d+)", stub)
         ok = bool(place) and len(set(place)) == 1 and abs(float(place[0][0]) / float(place[0][1]) - 640 / 360) < .02 and place[0][5] == "0"
         check(ok, "one place, the window's own shape, not see-through", " ".join(place[0]) if place else "none")
+elif mode == "asks":
+    # OpenComposite's own log (run_pictures.sh gives each mode its LOCALAPPDATA, beside the stub's log)
+    import os
+    log = os.path.join(os.path.dirname(sys.argv[3]), "OpenComposite", "logs", "opencomposite.log")
+    oc = open(log, errors="replace").read() if os.path.exists(log) else ""
+    for eye, want in (("left", "0.000 to 0.500 across"), ("right", "0.500 to 1.000 across")):
+        got = re.findall(r"The %s eye gets ([^(]*)\(" % eye, oc)
+        check(len(got) == 1 and want in got[0], "the %s eye's half of the texture is in the log" % eye, got[0] if got else "none")
+    eyes = re.findall(r"The (left|right) eye sees ([\d.]+) degrees left, ([\d.]+) right.*?the middle is ([\d.]+) degrees (\w+)", oc)
+    want = [("left", "61.5", "43.4", "24.1", "left"), ("right", "43.4", "61.5", "24.1", "right")]
+    check(eyes == want, "each eye's edges and how far its middle is from straight ahead", "; ".join(" ".join(e) for e in eyes) or "none")
+    asked = re.findall(r"The game asked, in (\d+) pictures: (.*)", oc)
+    first = asked[0][1] if asked else ""
+    check(asked and asked[0][0] == "300" and all(s in first for s in (
+        "render size 1,", "projection matrix 600, projection edges 1, eye to head 600", "WaitGetPoses 300, last poses 0,",
+        "predicted 300 (20.0 ms ahead)", "a controller's places 300", "tracking space standing")),
+        "what the game asked, after 300 pictures", first or "none")
+    check(len(asked) == 1, "and only once while that stays the same", "%d lines" % len(asked))
+    check(oc.count("The game asks for a controller's tip") == 1, "the named place it asks for, once", "")
+    head = re.findall(r"The head is (.*)", oc)
+    check(head == ["0.10 m right, 1.60 m up and 0.30 m back from the middle of the standing space, turned 30 degrees left"],
+          "where the head is in the game's space, once (GVR_STUB_HEAD)", "; ".join(head) or "none")
+elif mode == "placed":
+    import os
+    log = os.path.join(os.path.dirname(sys.argv[3]), "OpenComposite", "logs", "opencomposite.log")
+    oc = open(log, errors="replace").read() if os.path.exists(log) else ""
+    at = {}
+    for chain, where in re.findall(r"quad \d+ of \d+, swapchain (\S+): in the (.*)", stub):
+        at.setdefault(chain, where.strip())
+    places = sorted(at.values())
+    belongs = re.search(r"CLIENT the hand one belongs at (.*)", client)
+    for what, want in (("the head one moves with the head, 2.5 m ahead and 0.3 m down", "view space at 0.00 -0.30 -2.50"),
+                       ("the seated one is in the seated universe the game named", "local space at 0.00 0.00 -1.50"),
+                       ("the hand one is 0.1 m ahead of the hand's pose, as the game reads it",
+                        "stage space at " + (belongs.group(1).strip() if belongs else "(the hand has no pose)"))):
+        check(want in places, what, "; ".join(places) or "nothing")
+    check(not any("-1.01" in p for p in places), "none stands at the default, 1.01 m in front of the space's middle", "; ".join(places))
+    hand = re.search(r"CLIENT right hand is device (\d+)", client)
+    for what, want in (("the head one's place is in the log", "Overlay 'head': placed on the head: 2.50 m ahead, 0.00 right, -0.30 up "
+                        "(2.52 m from it), moving with it"),
+                       ("the seated one's, with the game's universe and how far it is from the head",
+                        "Overlay 'seated': placed in the seated space at 0.00 0.00 -1.50, the game's views are in the standing space, "
+                        "2.19 m from the head"),
+                       ("the hand one's", "Overlay 'hand': placed on device %s: 0.10 m ahead, 0.00 right, 0.00 up (0.10 m from it), "
+                        "moving with it" % (hand.group(1) if hand else "?"))):
+        check(want in oc, what, (re.findall(r"Overlay '%s': placed .*" % want.split("'")[1], oc) or ["nothing"])[0])
 elif mode.startswith("menu"):
     kinds = re.findall(r"at \d+ ms: (\w+)", stub)
     n = kinds.count("window")

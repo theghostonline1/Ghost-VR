@@ -42,6 +42,10 @@ one() { # arch mode: the client with its own log folder, then what the runtime s
     case $mode in
         window|still) export GVR_STUB_FRAMES=1 ;;
         # the hand points at 0.7, 0.3 of a window 2.8 m wide, 2.2 m away; the first pull is the click, the second the game's
+        # PS VR2's tangents from a console log (Borderlands 2 VR 690)
+        asks) export GVR_STUB_FOV=1.8418,0.9472,1.3290,1.3290 GVR_STUB_HEAD=0.1,1.6,0.3,30 ;;
+        # the head 1.6 m above the middle of the space (Gal*Gun 2 692, overlays on the head, a hand and the seated universe)
+        placed) export GVR_STUB_HEAD=0,1.6,0,0 GVR_STUB_PROFILE=1 ;;
         menu*) exe=menu.exe; export GVR_STUB_FRAMES=1 GVR_STUB_PROFILE=1 GVR_STUB_AIM=0.2,-0.3,-0.1,0.56,0.315,-2.2
                export GVR_STUB_PRESS="$r/trigger/value@3500-3900,$r/trigger/value@8000-8500" ;;
     esac
@@ -55,7 +59,7 @@ one() { # arch mode: the client with its own log folder, then what the runtime s
     } > "$run/result.txt" 2>&1
 }
 export GVR_STUB_REATTACH=${GVR_STUB_REATTACH:-1} # PS5XR takes a second attach: no session restart for the inputs
-modes=${OC_PICTURES:-skybox formats eyes model none copies state alpha window still menu menu-legacy menu-actions}
+modes=${OC_PICTURES:-skybox formats eyes model none copies state alpha placed window still asks menu menu-legacy menu-actions}
 archs=x86_64
 build x86_64 "$dll" "$dxvk" 'HKLM\Software\Khronos\OpenXR\1'
 if [ -f "$dll32" ] && [ -f "$(dirname "$dxvk")/x32/d3d11.dll" ]; then
