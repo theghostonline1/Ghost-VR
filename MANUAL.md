@@ -248,6 +248,15 @@ through 4° steps down or up, then start the game. **Hand angle: as it is** goes
 Up to 1.4.4 some games with OpenXR of their own had hands or lasers far too high. If you set an angle for one of those,
 put it back to **as it is** first.
 
+### Picture width
+
+A few PC games put their crosshair or HUD in the wrong place in headsets with a wide view. Borderlands 2 VR does it on
+Quest headsets too, where its crosshair sits to the right of where the gun shoots. **Picture width** on the game's page
+draws a little less at the sides, like Virtual Desktop's Horizontal FOV Tangent.
+
+Try 88% first, then go a step up or down until the crosshair is where you shoot. It takes effect from the game's next
+start. **full** is the whole width of the headset.
+
 ### Microphone
 
 PC games get the console's microphone, the one built into PS VR2 or a headset you've plugged in, the way a PC
@@ -463,11 +472,12 @@ and the temperatures. **Controller turned over** shows it only while you hold a 
 ## PS5 games with VR mods
 
 Some PS5 games made for the TV get a VR mode from a community mod. Some of these mods run next to the game as a
-payload, and others change the game's files. Ghost VR installs both from their maker's page and keeps them up to date.
+payload, some change the game's files, and some are a game of their own. Ghost VR installs each from its maker's page and keeps it up to date.
 
 | Game | Mod | Made by |
 |---|---|---|
 | **Grand Theft Auto VI** | [VIVR](https://github.com/thenayr/vivr) | thenayr |
+| **Minecraft: Java Edition** | [MCVR](https://github.com/Shadow1363/MCVR) | Shadow1363 |
 
 New ones show up in the app's **Mods** tab as their makers add them. Made one yourself? See [Add your VR mod](https://theghostonline.dev/manual/ghost-vr/make-mods.html).
 
@@ -492,6 +502,23 @@ version it has **Update**, and **Remove** takes VIVR off again. Restart the cons
 running ends. VIVR's own settings stay in /data/vivr.
 
 > **Problems with VIVR.** A notification that says "no VR this time" means the game lost its PS VR2 mark: press **Reinstall** on VIVR's page and start the game again. For anything else, press **Report**. VIVR is thenayr's, so you can also ask on [its page](https://github.com/thenayr/vivr/issues) or its Discord.
+
+### Minecraft: Java Edition with MCVR
+
+MCVR is Minecraft's Java Edition on the PS5, in your PS VR2 or on the TV, alone, online or with friends on the same
+screen. It isn't a mod for a game you have: it's an app of its own, with its own tile on your Home screen. It's
+Shadow1363's, not part of Ghost VR.
+
+It needs your own Minecraft: Java Edition account. You sign in to it in MCVR.
+
+1. **Install MCVR.** Open Minecraft: Java Edition in Ghost VR, or MCVR in the Mods tab, and press **Install MCVR**. Ghost VR gets its newest release and puts it on your Home screen. If it isn't there yet, it shows up once Ghost VR closes.
+2. **Headset on.** Turn the PS VR2 and both Sense controllers on before you start MCVR.
+3. **Play in VR.** Sign in, then add an instance with the Fabric MCVR loader. Press Square until it says PS VR2, then Play. In Minecraft, choose PS VR2 (MCVR) and turn VR on.
+
+MCVR's page in the Mods tab has **Play**, **Update** when there's a new version, and **Remove**. Your worlds are in
+/data/MCVR, and an update or Remove leaves them there. Back them up before a big update anyway, as its maker asks.
+
+> **Problems with MCVR.** If MCVR stops while it's starting, press L3 + R3 in it, then Play. For anything else, press **Report a problem** on its page, or ask on [MCVR's page](https://github.com/Shadow1363/MCVR/issues).
 
 ### Mods that change the game's files
 
@@ -792,6 +819,8 @@ headset lists the WiVRn servers it finds on the network instead.
 - **Picture size** (PC and Quest games) is Ghost VR's pick until you set a smaller size per eye for a heavy
   game. A Quest game gets the size a Quest 3 gives it, and a light one can go up to 125%. It takes effect from the
   game's next start.
+- **Picture width** (PC games) lines up a crosshair or HUD that sits beside its place. See
+  [Picture width](pc-games.html#picture-width).
 - **It works** tells everyone the game runs for you. It goes to the shared list other players see.
 - **Report** sends what Ghost VR logged about the game's last run. See
   [Sending a report](https://theghostonline.dev/manual/ghost-vr/reports.html).

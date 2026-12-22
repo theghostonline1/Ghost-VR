@@ -37,7 +37,7 @@ globalThis.__gv = {
 const files = {
   'core.mjs': "export const FileSystem = globalThis.__gv.fs, Platform = {OS: 'ps5'};",
   'catalog.mjs': `export const VERSIONS = globalThis.__gv.versions, isPs4 = game => game.t === 'psvr',
-    gameByPs4 = id => globalThis.__gv.byPs4.get(id) || null, gameByPs5 = () => null,
+    gameByPs4 = id => globalThis.__gv.byPs4.get(id) || null, gameByPs5 = id => globalThis.__gv.versions.find(game => game.i?.ps5?.includes(id)) || null,
     gameByKey = key => globalThis.__gv.versions.find(game => game.k === key) || null,
     familyOf = game => [game], hasFlag = () => false, isConsoleGame = () => true;`,
   'engine.mjs': 'export const tool = (...args) => globalThis.__gv.tool(...args);',
@@ -49,7 +49,8 @@ const code = readFileSync(join(app, 'data/console.js'), 'utf8')
   .replace("'@ps5-react/core'", `'${url('core.mjs')}'`)
   .replace("'../catalog/index.js'", `'${url('catalog.mjs')}'`)
   .replace("'./engine.js'", `'${url('engine.mjs')}'`)
-  .replace("'./state.js'", `'${url('state.mjs')}'`);
+  .replace("'./state.js'", `'${url('state.mjs')}'`)
+  .replace("import APPS from './apps.json';", `import APPS from '${pathToFileURL(join(app, 'data/apps.json')).href}' with {type: 'json'};`);
 writeFileSync(join(stubs, 'console.mjs'), code);
 const {refreshInstalled} = await import(url('console.mjs'));
 
@@ -67,5 +68,13 @@ expect('names are kept, so gv-tool isn\'t asked again', globalThis.__gv.calls.le
   && JSON.parse(readFileSync(at('/data/ghostvr/titles.json'), 'utf8')).CUSA88888 === 'Some Flat Game');
 
 rmSync(temp, {recursive: true, force: true});
+
+// A mod's own app (data/apps.js) put in just now: in /data/homebrew and not on Home yet, as ShadowMount adds it once Ghost VR closes.
+mkdirSync(at('/data/homebrew/PPSA73642/sce_sys'), {recursive: true});
+writeFileSync(at('/data/homebrew/PPSA73642/sce_sys/param.json'), '{"titleId": "PPSA73642"}');
+const fresh = refreshInstalled().get('ps5:PPSA73642');
+expect('an app Ghost VR just put in counts as here, waiting for Home', fresh?.id === 'PPSA73642' && fresh.kind === 'ps5' && fresh.fresh === true);
+mkdirSync(at('/user/app/PPSA73642'), {recursive: true});
+expect('and once Home has it, as any PS5 game', refreshInstalled().get('ps5:PPSA73642')?.fresh === undefined);
 console.log(failed ? `console: ${failed} failed` : 'console: all passed');
 process.exit(failed ? 1 : 0);

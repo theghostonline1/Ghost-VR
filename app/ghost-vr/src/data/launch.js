@@ -42,7 +42,8 @@ async function start(game, say) {
     }
     markPlayed(game.k);
     if (online) note(`launch ${title}: ${online}`);
-    await tool('launch', {title, wait: APP_TITLE}, {onReady: () => BackHandler.exitApp()});
+    // an app put in just now gets its place on Home when this one closes: gv-tool waits for that
+    await tool('launch', {title, wait: APP_TITLE, ...(info.fresh ? {fresh: 1} : {})}, {onReady: () => BackHandler.exitApp()});
     return online;
   }
   markPlayed(game.k);

@@ -3,7 +3,7 @@
 // Share my fix: a game that plays properly because of something its player changed on its page. The change goes to
 // theghostonline.dev as settings, never as files or text that runs, a reviewer looks at it, and then it's in the
 // community feed (modfeed.js, kind "settings") for everyone with that game: one press to use, one to undo.
-//   What a fix can hold: launch arguments, the program, Steam's version, the picture size and the hand angle of a PC
+//   What a fix can hold: launch arguments, the program, Steam's version, the picture's size and width and the hand angle of a PC
 // game, the options changed in UEVR, or a PS4 game's settings for TGOVR. fixFields says what each may be, here and on
 // the site (tools/gvr_desk.py fix_fields; tests/app/test_sharefix.mjs holds the two against each other).
 //   Using one keeps what was there before, so undoing it brings back that and not a default.
@@ -11,6 +11,7 @@ import {FileSystem, Http} from '@ps5-react/core';
 import {customArgsOf, setCustomArgs, uevrHomes, uevrPersistentDir} from './tiles.js';
 import {HAND_OFFSETS, handOffset, handOffsetWords, withHandOffset} from './handangle.js';
 import {PICTURE_SIZES, pictureScale, withPictureScale} from './picture.js';
+import {PICTURE_WIDTHS, pictureWidth, withPictureWidth} from './picturewidth.js';
 import {ASTRO_EXTRAS, ASTRO_ID, ASTRO_OPTIONS, HAND_ANGLE, SHARPEN, SMOOTH, setTitleSetting, titleSetting} from './titlesettings.js';
 import {steamVersions} from './install.js';
 import {UEVR_DEFAULTS, UEVR_PROFILE, sameValue, uevrOptions, withUevrOptions} from './uevr.js';
@@ -48,10 +49,10 @@ function uevrFiles(tile) {
 
 // --- what a fix may hold --------------------------------------------------------------------------
 
-const SCALES = PICTURE_SIZES.filter(Boolean), ANGLES = HAND_OFFSETS.filter(Boolean);
+const SCALES = PICTURE_SIZES.filter(Boolean), WIDTHS = PICTURE_WIDTHS.filter(Boolean), ANGLES = HAND_OFFSETS.filter(Boolean);
 const ANY_PS4 = [SHARPEN, SMOOTH, HAND_ANGLE], ONLY_ASTRO = [ASTRO_EXTRAS, ...ASTRO_OPTIONS];
 const TITLE = Object.fromEntries([...ANY_PS4, ...ONLY_ASTRO].map(setting => [setting.file, setting]));
-const FIELDS = ['args', 'exe', 'branch', 'scale', 'hands', 'title', 'uevr'];
+const FIELDS = ['args', 'exe', 'branch', 'scale', 'width', 'hands', 'title', 'uevr'];
 const text = (value, shape) => typeof value === 'string' && shape.test(value);
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
@@ -67,7 +68,8 @@ export function fixFields(fix, games) {
     && (!('args' in fix) || (text(fix.args, /^[\x20-\x7e]{1,500}$/) && fix.args === fix.args.trim().replace(/ {2,}/g, ' ')))
     && (!('exe' in fix) || (text(fix.exe, /^[\w .()+&'-]+(\/[\w .()+&'-]+)*\.exe$/i) && !fix.exe.split('/').includes('..') && fix.exe.length <= 240))
     && (!('branch' in fix) || text(fix.branch, /^[\w.-]{1,64}$/))
-    && (!('scale' in fix) || SCALES.includes(fix.scale)) && (!('hands' in fix) || ANGLES.includes(fix.hands))
+    && (!('scale' in fix) || SCALES.includes(fix.scale)) && (!('width' in fix) || WIDTHS.includes(fix.width))
+    && (!('hands' in fix) || ANGLES.includes(fix.hands))
     && (!('uevr' in fix) || (isObject(fix.uevr) && Object.keys(fix.uevr).length > 0 && Object.keys(fix.uevr).length <= 60
     && Object.entries(fix.uevr).every(([key, value]) => /^(VR|UI|UObjectHook)_\w{1,70}$/.test(key) && text(value, /^-?[\w.]{1,40}$/))));
 }
@@ -82,6 +84,7 @@ export function fixLines(fix) {
   if (fix.exe) out.push(['Program', fix.exe]);
   if (fix.branch) out.push(['Steam version', fix.branch]);
   if (fix.scale) out.push(['Picture size', `${Math.round(fix.scale * 100)}%`]);
+  if (fix.width) out.push(['Picture width', `${Math.round(fix.width * 100)}%`]);
   if (fix.hands) out.push(['Hand angle', handOffsetWords(fix.hands)]);
   for (const [file, value] of Object.entries(fix.title || {})) out.push([TITLE[file].label, TITLE[file].words[value]]);
   for (const [key, value] of Object.entries(fix.uevr || {})) out.push([`UEVR: ${spaced(key)}`, UEVR_WORDS[key]?.[Number(value)] || short(value)]);
@@ -103,6 +106,7 @@ function nowFor(fix, info) {
   if ('exe' in fix) now.exe = recordOf(info.tile)?.picked_exe || null;
   if ('branch' in fix) now.branch = info.source === 'steam' ? steamVersions(info.path).branch : null;
   if ('scale' in fix) now.scale = pictureScale(info.tile);
+  if ('width' in fix) now.width = pictureWidth(info.tile);
   if ('hands' in fix) now.hands = handOffset(info.tile);
   if (fix.title) now.title = Object.fromEntries(Object.keys(fix.title).map(file => [file, titleSetting(info.id, TITLE[file])]));
   if (fix.uevr) {
@@ -137,7 +141,7 @@ export function changesOf(game, info) {
     }
     if (Object.keys(set).length) fix.title = set;
   } else {
-    const all = nowFor({args: 1, exe: 1, branch: 1, scale: 1, hands: 1}, info);
+    const all = nowFor({args: 1, exe: 1, branch: 1, scale: 1, width: 1, hands: 1}, info);
     if (all.branch === 'public') delete all.branch;
     for (const [name, value] of Object.entries(all)) if (value !== null) fix[name] = value;
     const files = info.method === 'uevr' ? uevrFiles(info.tile) : null;
@@ -184,7 +188,7 @@ export function fixBlocker(fix, game, info) {
 function write(values, info, fresh) {
   // Looked at first, so a game is never left with half of it.
   const path = `${GAMES}/${info.tile}/entry.ini`;
-  const inIni = 'scale' in values || 'hands' in values;
+  const inIni = 'scale' in values || 'width' in values || 'hands' in values;
   const files = values.uevr ? uevrFiles(info.tile) : null;
   let ini = inIni ? textOf(path) : '';
   if (('args' in values && !recordOf(info.tile)) || (inIni && !ini)) throw new Error('This game’s tile isn’t finished yet. Press Reinstall VR first.');
@@ -197,6 +201,7 @@ function write(values, info, fresh) {
   }
   if (inIni) {
     if ('scale' in values) ini = withPictureScale(ini, values.scale);
+    if ('width' in values) ini = withPictureWidth(ini, values.width);
     if ('hands' in values) ini = withHandOffset(ini, values.hands);
     FileSystem.writeFile(path, ini, {sync: true});
   }

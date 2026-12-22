@@ -22,6 +22,7 @@ import {enqueue, getJobs, subscribeJobs} from '../data/jobs.js';
 import {launch} from '../data/launch.js';
 import {uevrPack, uevrSetupBehind, uevrSetupLines} from '../data/uevr.js';
 import {PM_MISSING, firmwareMismatch, lastSession, lookNewest, modStatus, newerThan, pmState, supports} from '../data/payloadmods.js';
+import {appStatus} from '../data/apps.js';
 import {NO_SHADOWMOUNT, closesFor, fileModBlocker, fileModIn, gameFiles} from '../data/ps5files.js';
 import {modSetFor, removeMods, setIn, setMods} from '../data/titlemods.js';
 import {qrOf} from '../data/qr.js';
@@ -77,7 +78,7 @@ export function useMod(mod, {look = false} = {}) {
   const [busy, setBusy] = useState(false);
   const [tick, setTick] = useState(0);
   const [newest, setNewest] = useState(null);
-  const recipe = mod?.kind === 'payload' ? mod.install : null;
+  const recipe = mod?.kind === 'payload' || mod?.kind === 'app' ? mod.install : null;
   useEffect(() => {
     setNewest(null);
     if (!recipe || !look) return undefined;
@@ -124,7 +125,19 @@ export function useMod(mod, {look = false} = {}) {
   const installLabel = replaces ? `Use instead of ${titleOf(replaces) === game.n ? 'the UEVR profile' : titleOf(replaces)}` : 'Install';
   if (replaces) lines.push([`${titleOf(replaces) === game.n ? `${replaces.by}’s UEVR profile` : titleOf(replaces)} is in now and comes out first.`, 'warn']);
 
-  if (!here) {
+  if (mod.kind === 'app') {   // it doesn't go in a game: it is the game
+    const install = () => enqueue(game, 'appmod', {mod: mod.id});
+    const has = appStatus(recipe), update = newerThan(has, newest);
+    if (!here) {
+      primary = {key: 'install', icon: 'download', label: 'Install', onPress: install};
+      if (recipe.needs) lines.push([recipe.needs, 'soft']);
+    } else {
+      primary = playButton;
+      if (has.installed) others.push({key: 'update', icon: update ? 'download' : 'refresh', label: update ? `Update to ${update.tag}` : 'Reinstall', lit: update ? color : null, onPress: install});
+      if (has.ours) others.push({key: 'remove', icon: 'close', label: 'Remove', sure: true, onPress: () => enqueue(game, 'appmod-remove', {mod: mod.id, fresh: here.fresh, done: `${mod.name} is removed.`})});
+      lines.push([`${mod.name}${has.tag ? ` ${has.tag}` : ''} is installed.`, 'lit']);
+    }
+  } else if (!here) {
     const pc = !isConsoleGame(game), fix = mod.kind === 'settings';
     primary = {key: 'game', icon: pc ? 'download' : 'info', label: pc ? `Get ${title === game.n ? 'the game' : game.n}` : 'See the game',
       onPress: () => { pick(); nav.push('game', {key: game.k}); }};
@@ -315,7 +328,7 @@ export const GameMods = memo(function GameMods({game}) {
 
 // A fix's row is what its player said it puts right, cut so there's room for whose it is.
 const shorter = text => (text.length > 36 ? `${text.slice(0, 35).trimEnd()}…` : text);
-const ROW_ICON = {payload: 'vr2', ps5files: 'layers', ps4files: 'layers', pcfiles: 'vr2', uevr: 'vr2', settings: 'sliders'};
+const ROW_ICON = {payload: 'vr2', app: 'vr2', ps5files: 'layers', ps4files: 'layers', pcfiles: 'vr2', uevr: 'vr2', settings: 'sliders'};
 const ModRow = memo(function ModRow({mod, choice, onPress}) {
   const color = typeOf(mod.game).color;
   const {state} = stateOf(mod);

@@ -925,6 +925,22 @@ static void eye_fov(int eye, XrFovf *fov)
     }
 }
 
+/* An eye as a game with two views gets it: the headset's, or the middle share of its width (view_width). */
+static void game_fov(const ps5xr_instance *inst, int eye, XrFovf *fov)
+{
+    eye_fov(eye, fov);
+    if (inst->view_width < 1.0f) {
+        fov->angleLeft = atanf(tanf(fov->angleLeft) * inst->view_width);
+        fov->angleRight = atanf(tanf(fov->angleRight) * inst->view_width);
+    }
+}
+
+/* ... and its picture's width in pixels, even */
+uint32_t view_px(const ps5xr_instance *inst, uint32_t w)
+{
+    return inst->view_width < 1.0f ? ((uint32_t)((float)w * inst->view_width) + 1u) & ~1u : w;
+}
+
 bool sess_locate_handle(ps5xr_session *s, XrSpace space, XrTime time, xpose *out)
 {
     ps5xr_space was;
@@ -1036,11 +1052,16 @@ int32_t sess_upscale(gvr_upscale *a)
         look[0] = g.at[0] * on, look[1] = g.at[1] * on;
     }
     render_size_asked(s ? s->inst->app_name : "", hmd.render_w, hmd.render_h, &w, &h);
+    const ps5xr_instance *const narrow = s && !s->quad ? s->inst : NULL;
+    if (narrow)
+        w = view_px(narrow, w);
+    XrFovf fov[2];
+    for (int eye = 0; eye < 2; eye++)
+        narrow ? game_fov(narrow, eye, &fov[eye]) : eye_fov(eye, &fov[eye]);
     pthread_mutex_unlock(&upscale_mu);
     a->aspect = h ? (float)w / (float)h : 1.0f;
     for (int eye = 0; eye < 2; eye++) {
-        XrFovf f;
-        eye_fov(eye, &f);
+        const XrFovf f = fov[eye];
         const float l = tanf(-f.angleLeft), r = tanf(f.angleRight), u = tanf(f.angleUp), d = tanf(-f.angleDown);
         a->at[eye][0] = fminf(fmaxf((l + look[0]) / (l + r), 0.0f), 1.0f);
         a->at[eye][1] = fminf(fmaxf((u - look[1]) / (u + d), 0.0f), 1.0f);
@@ -1110,7 +1131,10 @@ static XrResult XRAPI_CALL x_LocateViews(XrSession session, const XrViewLocateIn
     for (int i = 0; i < 2; i++) {
         xpose eye = pose_of(&h->eyes[i]);
         xp_to_xr(xp_mul(binv, eye), &views[i].pose);
-        eye_fov(i, &views[i].fov);
+        if (!quad)
+            game_fov(s->inst, i, &views[i].fov);
+        else
+            eye_fov(i, &views[i].fov);
         if (quad) {
             float t[4];
             sess_quad_part(s, h, i, t);

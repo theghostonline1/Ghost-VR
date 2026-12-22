@@ -39,14 +39,16 @@ STATS_PER_HOUR = 40
 KIND_OF = {'payloadmods': 'payload', 'titlemods': 'ps4files', 'modrecipes': 'pcfiles', 'uevrpacks': 'uevr'}
 FILE_OF = {kind: name for name, kind in KIND_OF.items()}
 KINDS = {'payload': ('PS5 mod', 'Runs beside the PS5 game as a payload, through Payload Manager.'),
+         'app': ('PS5 app', 'It goes on your Home screen as an app of its own.'),
          'ps5files': ('PS5 mod', 'Its files lie over the game’s own. The game itself isn’t changed.'),
          'ps4files': ('PS4 mod', 'TGOVR gives the game these files while it runs. The game itself isn’t changed.'),
          'pcfiles': ('PC VR mod', 'Goes beside the PC game when Ghost VR sets it up.'),
          'uevr': ('UEVR profile', 'Comes with the game when Ghost VR sets it up with UEVR.'),
          'settings': ('Fix', 'Settings only. It adds no files.')}
-COLOUR = {'payload': '#ffffff', 'ps5files': '#ffffff', 'ps4files': '#3d7dff', 'pcfiles': '#c6e03a', 'uevr': '#ff8a1f', 'settings': '#8466ff'}
-WEIGHT = {'payload': 5, 'ps5files': 5, 'ps4files': 4, 'pcfiles': 3, 'settings': 1, 'uevr': 0}
+COLOUR = {'payload': '#ffffff', 'app': '#ffffff', 'ps5files': '#ffffff', 'ps4files': '#3d7dff', 'pcfiles': '#c6e03a', 'uevr': '#ff8a1f', 'settings': '#8466ff'}
+WEIGHT = {'payload': 5, 'app': 4, 'ps5files': 5, 'ps4files': 4, 'pcfiles': 3, 'settings': 1, 'uevr': 0}
 REPO = re.compile(r'[\w.-]+/[\w.-]+', re.A)
+NEW_DAYS = 45   # how long a mod that joined is news, as in the app (community.js)
 
 
 def slug(text):
@@ -190,6 +192,9 @@ class Mods:
                                  'links': {'source': recipe.get('page', '')}, 'firmware': recipe.get('firmware', []),
                                  'versions': [recipe['version']] if recipe.get('version') else [], 'game': recipe.get('game', ''),
                                  'install': recipe})
+        for key, recipe in (extra.get('apps') or {}).items():
+            add('app', key, {'id': slug(recipe['mod']), 'name': recipe['mod'], 'by': recipe['by'], 'repo': recipe['repo'],
+                             'links': {'source': recipe['page']}, 'game': recipe['game'], 'install': recipe})
         for name, recipe in (data.get('titlemods') or {}).items():
             key = next((key for key in (f'ps4:{title}' for title in recipe.get('titles', [])) if key in self.listed), None)
             if key and name in about:   # a set says no more than its files
@@ -268,6 +273,12 @@ class Mods:
         out.sort(key=lambda mod: (-(mod['pop'] + 10 * mod['works']), -WEIGHT[mod['kind']], -played.get(mod['games'][0], 0), mod['name'].lower()))
         return out
 
+    def newcomer(self):
+        """The mod that joined last, while that's news, or None: the page opens on it, as the app's Mods tab does."""
+        since = time.strftime('%Y-%m-%d', time.gmtime(time.time() - NEW_DAYS * 86400))
+        late = [mod for mod in self.all() if mod['kind'] != 'settings' and (mod.get('added') or '') >= since]
+        return max(late, key=lambda mod: mod['added'], default=None)
+
     def repos(self):
         return [mod['repo'] for mod in self.all() if mod['repo']]
 
@@ -329,18 +340,20 @@ class Mods:
         raw = pics.get('wide_raw') or pics.get('cover_raw')
         return (self.art.sized(raw, width), raw) if raw else ('', '')
 
-    def card(self, mod):
+    def card(self, mod, new=False):
         url, raw = self.picture(mod, 480)
         title = mod['game'] if mod['kind'] == 'uevr' and mod['name'] == 'VR profile' else mod['name']
         under = '' if title == mod['game'] else f'<span>{esc(mod["game"])}</span>'
         img = f'<img src="{esc(url)}" data-raw="{esc(raw)}" alt="" loading="lazy" decoding="async">' if url else ''
+        pill = '<i class="new">New</i>' if new else ''   # outside the f-string: the server's tests run on Python 3.9 too
         return (f'<a class="mod" href="/gvr/mods/{esc(mod["id"])}" data-kind="{mod["kind"]}" data-name="{esc((title + " " + mod["game"] + " " + mod["by"]).lower())}" '
-                f'style="--c:{COLOUR[mod["kind"]]}"><span class="pic">{img}</span><span class="say"><b>{esc(title)}</b>'
+                f'style="--c:{COLOUR[mod["kind"]]}"><span class="pic">{img}{pill}</span><span class="say"><b>{esc(title)}</b>'
                 f'<em>{esc(KINDS[mod["kind"]][0])} by {esc(mod["by"])}</em>{under}</span></a>')
 
     def page(self):
         mods = self.all()
-        whole = [mod for mod in mods if mod['kind'] != 'uevr']
+        late = self.newcomer()
+        whole = [*([late] if late and late['kind'] != 'uevr' else []), *(mod for mod in mods if mod['kind'] != 'uevr' and mod is not late)]
         profiles = [mod for mod in mods if mod['kind'] == 'uevr']
         makers = len({mod['maker'] for mod in mods})
         top = whole[0] if whole else None
@@ -350,7 +363,7 @@ class Mods:
                 '<div class="actions"><a class="btn gvr" href="/theghostonline/Ghost-VR">Get Ghost VR</a>'
                 '<a class="btn" href="/gvr/mods/submit">Add your mod</a></div></div></header><main class="wrap">'
                 '<div class="bar"><input id="q" type="search" placeholder="Search a game, a mod or a maker" aria-label="Search the mods"></div>'
-                f'<section><h2>Mods <small>{len(whole)}</small></h2><div class="grid">{"".join(map(self.card, whole))}</div></section>'
+                f'<section><h2>Mods <small>{len(whole)}</small></h2><div class="grid">{"".join(self.card(mod, mod is late) for mod in whole)}</div></section>'
                 f'<section><h2>UEVR profiles <small>{len(profiles)}</small></h2><div class="grid small">{"".join(map(self.card, profiles))}</div></section></main>'
                 + SEARCH)
         return shell('Community VR mods for Ghost VR', text, f'{len(mods):,} VR mods by {makers:,} people, installed by Ghost VR on a PS5 with PS VR2.', wide)
@@ -474,7 +487,8 @@ a:focus-visible,input:focus-visible,button:focus-visible,textarea:focus-visible{
 .grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(min(100%,272px),1fr))}.grid.small{grid-template-columns:repeat(auto-fill,minmax(min(100%,210px),1fr))}
 .mod{display:block;text-decoration:none;border-radius:14px;overflow:hidden;background:var(--panel);box-shadow:0 0 0 1px var(--line);transition:box-shadow .15s}
 .mod:hover,.mod:focus-visible{box-shadow:0 0 0 2px var(--c)}
-.pic{display:block;aspect-ratio:16/9;background:color-mix(in srgb,var(--c) 16%,var(--panel))}.pic img{width:100%;height:100%;object-fit:cover;display:block}
+.pic{display:block;position:relative;aspect-ratio:16/9;background:color-mix(in srgb,var(--c) 16%,var(--panel))}.pic img{width:100%;height:100%;object-fit:cover;display:block}
+.new{position:absolute;left:10px;top:10px;padding:3px 10px;border-radius:99px;background:#0b8f9a;color:#fff;font:800 12px/1.5 inherit;font-style:normal;letter-spacing:.08em;text-transform:uppercase}
 .say{display:grid;gap:1px;padding:11px 14px 13px}.say b{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .say em,.say span{font-style:normal;font-size:.87rem;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .two{display:grid;gap:10px 48px;grid-template-columns:minmax(0,1fr) minmax(220px,300px)}@media (max-width:760px){.two{grid-template-columns:1fr}}

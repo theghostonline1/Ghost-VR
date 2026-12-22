@@ -58,8 +58,8 @@ export const supports = (recipe, id) => Boolean(recipe && id && recipe.titles.in
 /** Where Payload Manager keeps a payload file (its own upload puts <name>.elf in local/<name>/), and its autoload line. */
 export const folderOf = asset => `${PM_PAYLOADS}/local/${stem(asset)}`;
 export const entryOf = asset => `local/${stem(asset)}`;
-/** The release files a recipe installs: the one-time payload when there is one, and the resident one. */
-const filesOf = recipe => [recipe.once?.asset, recipe.resident.asset].filter(Boolean);
+/** The release files a recipe installs: the one-time payload when there is one, and the resident one; an app's zip (apps.js). */
+const filesOf = recipe => (recipe.asset ? [recipe.asset] : [recipe.once?.asset, recipe.resident.asset].filter(Boolean));
 const elfOf = asset => `${folderOf(asset)}/${asset}`;
 
 /** "13.60" from "13.60", "13.600.000" or "13.600.001"; null for anything else. */
@@ -233,6 +233,9 @@ export async function lookNewest(recipe, fresh = false) {
   looked.set(recipe.repo, release);
   return release;
 }
+
+/** The release that was just installed, so the page doesn't offer it as an update. */
+export const seenRelease = (recipe, release) => { looked.set(recipe.repo, release); };
 
 /** How the game's last session with the mod ended, from the resident payload's log ("frame generation ran"). */
 export function lastSession(recipe) {

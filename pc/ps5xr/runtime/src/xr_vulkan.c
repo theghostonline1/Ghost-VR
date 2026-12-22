@@ -306,6 +306,33 @@ int vk_device_local_budget(uint64_t *used, uint64_t *budget)
     return found;
 }
 
+/* Every heap's use and budget as the driver says them, "0: 118 of 4096 MB, 1: 11472 of 8192 MB (device local)"
+ * (the direct memory census, G-Rebels 693); "unknown" without VK_EXT_memory_budget. */
+void vk_heaps_text(char *out, size_t cap)
+{
+    if (!cap)
+        return;
+    out[0] = 0;
+    if (!vk_budget.get) {
+        snprintf(out, cap, "unknown");
+        return;
+    }
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT b = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 p = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+    p.pNext = &b;
+    vk_budget.get(vk_budget.phys, &p);
+    size_t at = 0;
+    for (uint32_t i = 0; i < p.memoryProperties.memoryHeapCount && at < cap; i++) {
+        const int n = snprintf(out + at, cap - at, "%s%u: %llu of %llu MB%s", i ? ", " : "", i,
+                               (unsigned long long)(b.heapUsage[i] >> 20), (unsigned long long)(b.heapBudget[i] >> 20),
+                               (p.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) ? " (device local)"
+                                                                                                            : "");
+        if (n < 0)
+            break;
+        at += (size_t)n;
+    }
+}
+
 void vk_frame_begin(ps5xr_session *s)
 {
     if (!s->ts_pool || !s->out_started)

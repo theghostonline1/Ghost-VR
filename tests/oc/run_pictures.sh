@@ -43,7 +43,9 @@ one() { # arch mode: the client with its own log folder, then what the runtime s
         window|still) export GVR_STUB_FRAMES=1 ;;
         # the hand points at 0.7, 0.3 of a window 2.8 m wide, 2.2 m away; the first pull is the click, the second the game's
         # PS VR2's tangents from a console log (Borderlands 2 VR 690)
-        asks) export GVR_STUB_FOV=1.8418,0.9472,1.3290,1.3290 GVR_STUB_HEAD=0.1,1.6,0.3,30 ;;
+        # and its hands: the right stick held to the left as in 699's log, then two pulls within two seconds
+        asks) export GVR_STUB_FOV=1.8418,0.9472,1.3290,1.3290 GVR_STUB_HEAD=0.1,1.6,0.3,30 GVR_STUB_PROFILE=1
+              export GVR_STUB_PRESS="$r/thumbstick/x=-0.76@600-1100,$r/trigger/value@1300-1500,$r/trigger/value@1700-1900" ;;
         # the head 1.6 m above the middle of the space (Gal*Gun 2 692, overlays on the head, a hand and the seated universe)
         placed) export GVR_STUB_HEAD=0,1.6,0,0 GVR_STUB_PROFILE=1 ;;
         menu*) exe=menu.exe; export GVR_STUB_FRAMES=1 GVR_STUB_PROFILE=1 GVR_STUB_AIM=0.2,-0.3,-0.1,0.56,0.315,-2.2

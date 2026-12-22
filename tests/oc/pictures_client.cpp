@@ -508,6 +508,7 @@ static void asks(vr::IVRSystem* sys)
 	char buf[160];
 	snprintf(buf, sizeof(buf), "left %.4f right %.4f top %.4f bottom %.4f", l, r, t, b);
 	check(l < -1.8f && r > 0.9f && r < 1.0f, "the left eye's edges are PS VR2's", buf);
+	float side = 0;
 	for (int f = 0; f < 310; f++) {
 		vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount];
 		vr::VRCompositor()->WaitGetPoses(poses, vr::k_unMaxTrackedDeviceCount, nullptr, 0);
@@ -522,6 +523,16 @@ static void asks(vr::IVRSystem* sys)
 		vr::RenderModel_ComponentState_t tip{};
 		vr::RenderModel_ControllerMode_State_t mode{};
 		vr::VRRenderModels()->GetComponentState("oculus_quest2_controller_right", "tip", nullptr, &mode, &tip);
+		// ... and its hands, as 699's game reads them: what they are, their sticks and triggers (GVR_STUB_PRESS)
+		for (uint32_t hand = 1; hand <= 2; hand++) {
+			vr::VRControllerState_t state{};
+			sys->GetControllerState(hand, &state, sizeof(state));
+			if (state.rAxis[0].x < side)
+				side = state.rAxis[0].x;
+			char name[64] = "";
+			sys->GetStringTrackedDeviceProperty(hand, vr::Prop_ModelNumber_String, name, sizeof(name));
+			sys->GetInt32TrackedDeviceProperty(hand, vr::Prop_Axis0Type_Int32);
+		}
 		const float colour[4] = { (float)(f & 1), 0, 1, 1 };
 		ctx->ClearRenderTargetView(view, colour);
 		vr::Texture_t tex = { both, vr::TextureType_DirectX, vr::ColorSpace_Auto };
@@ -532,6 +543,8 @@ static void asks(vr::IVRSystem* sys)
 		vr::VRCompositor()->PostPresentHandoff();
 	}
 	check(true, "310 pictures of both eyes in one texture");
+	snprintf(buf, sizeof(buf), "%.2f", side);
+	check(side > -0.77f && side < -0.75f, "the game gets the right stick as far as it is pushed", buf);
 }
 
 int main(int argc, char** argv)

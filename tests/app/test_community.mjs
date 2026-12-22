@@ -32,7 +32,7 @@ for (const rel of ['theme.js', 'catalog/index.js', ...readdirSync(join(src, 'dat
   write(rel, readFileSync(join(src, rel), 'utf8').replace(/'@ps5-react\/core'/g, `'${up.startsWith('.') ? up : `./${up}`}'`)
     .replace(/(import \w+ from '[^']+\.json')/g, "$1 with {type: 'json'}"));
 }
-for (const name of ['payloadmods', 'modrecipes', 'uevrpacks', 'titlemods', 'uevrcredits', 'modabout', 'nexusrecipes']) write(`data/${name}.json`, readFileSync(join(src, `data/${name}.json`)));
+for (const name of ['payloadmods', 'apps', 'modrecipes', 'uevrpacks', 'titlemods', 'uevrcredits', 'modabout', 'nexusrecipes']) write(`data/${name}.json`, readFileSync(join(src, `data/${name}.json`)));
 write('catalog/catalog.json', readFileSync(join(src, 'catalog/catalog.json')));
 
 const files = new Map();
@@ -54,13 +54,13 @@ const {modRecipe} = await load('data/mods.js');
 const {uevrPack} = await load('data/uevr.js');
 const {modSetFor} = await load('data/titlemods.js');
 const json = name => JSON.parse(readFileSync(join(src, `data/${name}.json`), 'utf8'));
-const PAYLOADS = json('payloadmods'), RECIPES = json('modrecipes'), PACKS = json('uevrpacks'), SETS = json('titlemods');
+const PAYLOADS = json('payloadmods'), APPS = json('apps'), RECIPES = json('modrecipes'), PACKS = json('uevrpacks'), SETS = json('titlemods');
 
 // --- what the app already installs -----------------------------------------------------------------
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const all = c.allMods();
 const inCatalog = keys => keys.filter(catalog.gameByKey);
-const want = inCatalog(Object.keys(PAYLOADS)).length + inCatalog(Object.keys(RECIPES)).length + inCatalog(Object.keys(PACKS)).length + Object.keys(SETS).length;
+const want = inCatalog(Object.keys(PAYLOADS)).length + inCatalog(Object.keys(APPS)).length + inCatalog(Object.keys(RECIPES)).length + inCatalog(Object.keys(PACKS)).length + Object.keys(SETS).length;
 const FOUND = JSON.parse(readFileSync(join(src, 'data/nexusrecipes.json')));
 const sent = () => feed.feedMods().filter(mod => !mod.found);   // the site's, without the app's own finds
 expect(`every mod the app installs is listed once (${all.length})`, all.length === want + Object.keys(FOUND).length && new Set(all.map(m => m.id)).size === all.length);

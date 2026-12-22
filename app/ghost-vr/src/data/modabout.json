@@ -1,6 +1,9 @@
 {
  "vivr": {"summary": "The whole game in stereo 3D, with head tracking and a menu in the headset.", "license": "GPL-3.0",
   "links": {"discord": "https://discord.gg/VaUjGK9N9A", "donate": "https://buymeacoffee.com/thenayr"}},
+ "mcvr": {"summary": "Minecraft’s Java Edition in VR, alone, online or with friends on the TV.", "maker": "shadow1363", "license": "GPL-3.0", "added": "2026-12-21", "updated": "2026-12-21",
+  "credits": [{"name": "mateo-cogeanu", "for": "ProsperoCraft and the PS5’s Java, which it’s built on", "url": "https://github.com/mateo-cogeanu/ProsperoCraft"},
+   {"name": "Vivecraft", "for": "Minecraft in VR", "url": "https://github.com/Vivecraft/VivecraftMod"}, {"name": "Zortos", "for": "Couchcraft, the split screen", "url": "https://github.com/zortos293/Couchcraft"}]},
  "astrobot-dualsense": {"name": "DualSense for ASTRO BOT", "by": "theghostonline", "license": "CC BY 4.0",
   "summary": "The PS5’s DualSense in your hands instead of the DualShock 4.",
   "links": {"source": "https://theghostonline.dev/theghostonline/AstroBotVR2"},

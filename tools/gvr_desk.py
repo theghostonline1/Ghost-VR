@@ -117,6 +117,7 @@ def verify(key, signature, message):
 # --- a player's fix: settings only -----------------------------------------------------------------------------------------
 # The values are the app's own (picture.js, handangle.js, titlesettings.js); sharefix.js checks the same on the console.
 SCALES = (1, 0.85, 0.72, 0.5882, 0.5)
+WIDTHS = (0.96, 0.94, 0.92, 0.9, 0.88, 0.86, 0.84, 0.82, 0.8, 0.75)
 HANDS = (-16, -12, -8, -4, 4, 8, 12)
 TITLE_FILES = {'sharpen.txt': ('0.25', '0.5', '0.75', '1'), 'fxaa.txt': ('0.5', '1', '2'), 'handangle.txt': ('4', '8', '12', '16', '20', '-4', '-8', '-12'),
                'extras.txt': ('on',), 'resolution.txt': ('2000', '1728', 'off'), 'triggerpad.txt': ('0',), 'triggers.txt': ('0',), 'headbuzz.txt': ('off',),
@@ -131,7 +132,7 @@ UEVR_KEY, UEVR_VALUE = re.compile(r'(?:VR|UI|UObjectHook)_\w{1,70}', re.A), re.c
 
 def fix_fields(key, fix, astro=''):
     """Whether `fix` is a set of settings the app may put on this game, and nothing else. `astro` is Astro Bot's key in the list."""
-    if not isinstance(fix, dict) or not fix or set(fix) - {'args', 'exe', 'branch', 'scale', 'hands', 'title', 'uevr'}:
+    if not isinstance(fix, dict) or not fix or set(fix) - {'args', 'exe', 'branch', 'scale', 'width', 'hands', 'title', 'uevr'}:
         return False
     number = lambda value: isinstance(value, (int, float)) and not isinstance(value, bool)
     text = lambda value, shape: isinstance(value, str) and bool(shape.fullmatch(value))
@@ -143,6 +144,7 @@ def fix_fields(key, fix, astro=''):
     return (not key.startswith(('ps4:', 'ps5:')) and ('args' not in fix or (text(fix['args'], ARGS) and fix['args'] == ' '.join(fix['args'].split())))
             and ('exe' not in fix or (text(fix['exe'], EXE) and '..' not in fix['exe'].split('/') and len(fix['exe']) <= 240))
             and ('branch' not in fix or text(fix['branch'], BRANCH)) and ('scale' not in fix or (number(fix['scale']) and fix['scale'] in SCALES))
+            and ('width' not in fix or (number(fix['width']) and fix['width'] in WIDTHS))
             and ('hands' not in fix or (number(fix['hands']) and fix['hands'] in HANDS))
             and ('uevr' not in fix or (isinstance(pairs, dict) and 0 < len(pairs) <= 60 and all(text(k, UEVR_KEY) and text(v, UEVR_VALUE) for k, v in pairs.items()))))
 
@@ -151,6 +153,7 @@ def fix_words(fix):
     """A fix as lines a reviewer reads."""
     out = [f'{label}: `{fix[field]}`' for field, label in (('args', 'Launch arguments'), ('exe', 'Program'), ('branch', 'Steam version')) if field in fix]
     out += [f'Picture size: {round(fix["scale"] * 100)}%'] if 'scale' in fix else []
+    out += [f'Picture width: {round(fix["width"] * 100)}%'] if 'width' in fix else []
     out += [f'Hand angle: {abs(fix["hands"])}° {"up" if fix["hands"] > 0 else "down"}'] if 'hands' in fix else []
     out += [f'{name}: {value}' for name, value in (fix.get('title') or {}).items()]
     return out + [f'UEVR {name} = {value}' for name, value in (fix.get('uevr') or {}).items()]
@@ -949,7 +952,7 @@ class Desk:
                     continue
                 if self.tags is None:
                     self.tags = {tag['name']: tag['id'] for tag in self.call('GET', f'/channels/{forum}').get('available_tags') or []}
-                kind = {'payload': 'PS5', 'ps5files': 'PS5', 'ps4files': 'PS4 PS VR', 'pcfiles': 'PC VR', 'uevr': 'UEVR'}[mod['kind']]
+                kind = {'payload': 'PS5', 'app': 'PS5', 'ps5files': 'PS5', 'ps4files': 'PS4 PS VR', 'pcfiles': 'PC VR', 'uevr': 'UEVR'}[mod['kind']]
                 ping = (self.conf.get('roles') or {}).get('VR Releases') if not mod.get('own') else None
                 first = {**body, 'content': f'{body["content"]}\n<@&{ping}>', 'allowed_mentions': {'roles': [ping]}} if ping else body
                 thread = self.call('POST', f'/channels/{forum}/threads', {'name': f'{mod["name"]} · {mod["game"]}'[:100], 'auto_archive_duration': 10080,

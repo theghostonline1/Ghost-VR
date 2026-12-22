@@ -108,6 +108,8 @@ int sceKernelMapDirectMemory(void **va, size_t size, int prot, int flags, int64_
 }
 int sceKernelAvailableDirectMemorySize(int64_t a, int64_t b, size_t c, int64_t *d, size_t *e) { (void)a; (void)b; (void)c; *d = 0; *e = 1u << 30; return 0; }
 int sceKernelDirectMemoryQuery(int64_t a, int b, void *c, size_t d) { (void)a; (void)b; (void)c; (void)d; return -1; }
+/* psvr2.c walks the mappings too (core/dmem_holders.h, 84d15d1): no answer on the host */
+int sceKernelVirtualQuery(const void *a, int b, void *c, size_t d) { (void)a; (void)b; (void)c; (void)d; return -1; }
 size_t sceKernelGetDirectMemorySize(void) { return (size_t)12 << 30; }
 int sceKernelGetAppInfo(int pid, void *info) { (void)pid; (void)info; return -1; }
 uint64_t sceKernelGetProcessTime(void)

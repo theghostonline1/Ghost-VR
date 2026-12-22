@@ -1,0 +1,23 @@
+{
+ "ps5:PPSA73642": {
+  "game": "Minecraft: Java Edition",
+  "title": "PPSA73642",
+  "art": "=ps4:CUSA00744",
+  "mod": "MCVR",
+  "by": "Shadow1363",
+  "page": "https://github.com/Shadow1363/MCVR",
+  "repo": "Shadow1363/MCVR",
+  "asset": "PPSA73642.zip",
+  "needs": "Needs your own Minecraft: Java Edition account.",
+  "play": [
+   "Turn the PS VR2 and both Sense controllers on before you start MCVR.",
+   "Sign in, then add an instance with the Fabric MCVR loader. Press Square until it says PS VR2, then Play.",
+   "In Minecraft, choose PS VR2 (MCVR) and turn VR on."
+  ],
+  "fix": [
+   "MCVR stopped while it was starting: press L3 + R3 in it, then Play.",
+   "Your worlds are in /data/MCVR. An update or Remove leaves them there."
+  ],
+  "checked": "2026-12-21, v0.9 (PPSA73642.zip, SHA-256 70dc904b…f03d4 as GitHub lists it): one folder, PPSA73642, 998 files, 258 MB, param.json titleId PPSA73642, contentVersion 00.008.079. Its program keeps everything it writes in /data/MCVR. v0.9.1 (SHA-256 12cb66f6…f3d4 as GitHub lists it, contentVersion 00.008.092, same layout) put in and taken out again by the Mac preview from the real zip. Guide lines from its README. Not run on a console here"
+ }
+}

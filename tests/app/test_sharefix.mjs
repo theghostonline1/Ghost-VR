@@ -103,7 +103,7 @@ const keys = ['steam:1013140', 'steam:450390', saber.k, astro.k, 'ps5:PPSA38500'
 const junk = [null, true, false, 0, 1, 3, -8, 0.72, '', ' ', 'a', '1', '-vr', '-vr  x', ' -vr', '-vr\n', 'é', 'a\u0000', '../x.exe', 'bin/x.exe', '/bin/x.exe', 'bin/../x.exe', 'C:\\x.exe', 'x.EXE', 'a/b c/(d)+e&f\'s.exe', 'x.dll', 'previous_release', 'a b', 'x'.repeat(64),
   'x'.repeat(65), 'x'.repeat(500), 'x'.repeat(501), `${'y'.repeat(236)}.exe`, `${'y'.repeat(237)}.exe`, [], {}, ['a'], {VR_WorldScale: '1.0'}, {VR_WorldScale: 1}, {VR_WorldScale: '-0.5'}, {VR_WorldScale: 'a b'}, {Frontend_RequestedRuntime: 'x'}, {'sharpen.txt': '0.5'}, {'sharpen.txt': 0.5},
   {'sharpen.txt': null}, {'extras.txt': 'on'}, {'../x': '1'}, {toString: '1'}, {UI_Size: '1'.repeat(40)}, {UI_Size: '1'.repeat(41)}, {UI_Size: '1\n'}, Object.fromEntries(Array.from({length: 60}, (_, i) => [`VR_K${i}`, '1'])), Object.fromEntries(Array.from({length: 61}, (_, i) => [`VR_K${i}`, '1']))];
-const okay = {args: ['-vr', '-a -b'], exe: ['bin/x.exe', 'x.exe'], branch: ['previous_release', 'beta-1.2'], scale: [1, 0.85, 0.72, 0.5882, 0.5], hands: [-16, -12, -8, -4, 4, 8, 12], title: [{'sharpen.txt': '0.5'}, {'handangle.txt': '-8', 'fxaa.txt': '1'}, {'extras.txt': 'on', 'lod.txt': '1.5'}], uevr: [{VR_WorldScale: '0.9'}]};
+const okay = {args: ['-vr', '-a -b'], exe: ['bin/x.exe', 'x.exe'], branch: ['previous_release', 'beta-1.2'], scale: [1, 0.85, 0.72, 0.5882, 0.5], width: [0.96, 0.94, 0.92, 0.9, 0.88, 0.86, 0.84, 0.82, 0.8, 0.75], hands: [-16, -12, -8, -4, 4, 8, 12], title: [{'sharpen.txt': '0.5'}, {'handangle.txt': '-8', 'fxaa.txt': '1'}, {'extras.txt': 'on', 'lod.txt': '1.5'}], uevr: [{VR_WorldScale: '0.9'}]};
 const cases = [[keys[0], null], [keys[0], []], [keys[0], {}], [keys[0], 'x'], [keys[0], {args: '-vr', run: 'x'}], [keys[0], all], [saber.k, mine(saber)], [astro.k, mine(astro)]];
 for (const key of keys) for (const name of Object.keys(okay)) for (const value of [...junk, ...okay[name]]) cases.push([key, {[name]: value}]);
 for (let n = 0; n < 20000; n++) {
@@ -150,7 +150,7 @@ expect('it can be taken back', asked.at(-1).method === 'DELETE' && asked.at(-1).
 
 // --- someone else's fix ------------------------------------------------------------------------------
 const entry = (games, install, by = 'Fixer') => ({name: 'Fix', by, kind: 'settings', games: [games], summary: 'It plays', install, works: 4});
-const A = {args: '-dx11', scale: 0.5, hands: 8, uevr: {VR_AimMethod: '1', VR_WorldScale: '1.1', VR_NativeStereoFix: 'true'}};
+const A = {args: '-dx11', scale: 0.5, width: 0.88, hands: 8, uevr: {VR_AimMethod: '1', VR_WorldScale: '1.1', VR_NativeStereoFix: 'true'}};
 const B = {branch: 'previous', uevr: {VR_AimMethod: '3'}};
 answer = url => (url.endsWith('mods.json') ? {schema: 1, version: 'v1', mods: {'fix-a': entry(racer.k, A), 'fix-b': entry(racer.k, B), 'fix-mix': entry(racer.k, {args: '-mix', hands: 4}), 'fix-lab': entry(lab.k, {exe: 'bin/lab64.exe', args: '-vr'}), 'fix-gone': entry(lab.k, {exe: 'nowhere/x.exe'}),
   'fix-saber': entry(saber.k, {title: {'sharpen.txt': '1', 'handangle.txt': '8'}}), 'fix-bad': entry(racer.k, {run: 'x'})}, results: {'fix-a': [{fw: '13.60', works: 3, fails: 1}], vivr: [{fw: '13.60', works: 9, fails: 0}]}} : {ok: true});
@@ -163,11 +163,11 @@ const mod = id => community.modById(id);
 const on = id => community.stateOf(mod(id)).state === 'on';
 expect('neither is on', !on('fix-a') && !on('fix-b') && !community.inPlay(racer).some(one => one.kind === 'settings'));
 expect('settings go on at once, with no install', fixes.applyFix(mod('fix-a'), racer, here(racer)) === null && on('fix-a') && community.goesIn(mod('fix-a')), files());
-expect('in the files the game and UEVR read', /^args = -nosplash -dx11$/m.test(files().ini) && files().ini.includes('PW_PS5XR_RENDER_SCALE=0.5\n') && files().ini.includes('PW_PS5XR_AIM_PITCH=40\n') && /^VR_AimMethod=1$/m.test(files().used) && /^VR_NativeStereoFix=true$/m.test(files().used) && files().laid === PACKED
+expect('in the files the game and UEVR read', /^args = -nosplash -dx11$/m.test(files().ini) && files().ini.includes('PW_PS5XR_RENDER_SCALE=0.5\n') && files().ini.includes('PW_PS5XR_AIM_PITCH=40\n') && files().ini.includes('PW_PS5XR_VIEW_WIDTH=0.88\n') && /^VR_AimMethod=1$/m.test(files().used) && /^VR_NativeStereoFix=true$/m.test(files().used) && files().laid === PACKED
   && files().used.includes('VR_SnapTurn=false') && files().used.includes('FontSize=30'), files());
 expect('someone else’s fix isn’t this player’s to share', mine(racer) === null, mine(racer));
 put(USED, read(USED).replace('VR_AimMethod=1', 'VR_AimMethod=5'));
-expect('a change on top of it is, with all it takes', same(mine(racer), {args: '-dx11', scale: 0.5, hands: 8, uevr: {VR_AimMethod: '5', VR_WorldScale: '1.1', VR_NativeStereoFix: 'true'}}) || mine(racer)?.uevr?.VR_AimMethod === '5', mine(racer));
+expect('a change on top of it is, with all it takes', same(mine(racer), {args: '-dx11', scale: 0.5, width: 0.88, hands: 8, uevr: {VR_AimMethod: '5', VR_WorldScale: '1.1', VR_NativeStereoFix: 'true'}}) || mine(racer)?.uevr?.VR_AimMethod === '5', mine(racer));
 expect('and then the fix isn’t wholly on', !on('fix-a'));
 put(USED, read(USED).replace('VR_AimMethod=5', 'VR_AimMethod=1'));
 const job = fixes.applyFix(mod('fix-b'), racer, here(racer));

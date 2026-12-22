@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
 // The Mods tab: every VR mod Ghost VR installs, as a wall of wide pictures. The top is a banner for the mod that was
-// highlighted last (the most popular one to begin with): its art across the right, what it is, whose it is, and its
+// highlighted last (to begin with the one that just joined, else the most popular): its art across the right, what it is, whose it is, and its
 // Install or Play. Below it the rows: the mods for this console's games, popular ones, new ones, each kind, and the
 // people who make them. A row shows its best and ends with a card to the Library's list of every game with a mod.
 // Last, the games on this console Ghost VR puts Nexus Mods' mods in, and a card to all of them.
 import {memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {View, Text, FocusScope, ScrollView, VirtualList} from '@ps5-react/core';
-import {CONTENT_X, SectionTitle, px} from '../ui/kit.jsx';
+import {CONTENT_X, SectionTitle, TypePill, px} from '../ui/kit.jsx';
 import {StoreBadge, TypeBadge} from '../ui/badges.jsx';
 import {MoreCard} from '../ui/card.jsx';
 import {NEXUS_COLOR, NexusGameCard, fit, plural} from '../ui/nexus.jsx';
@@ -17,7 +17,7 @@ import {ambient, lightFor} from '../ui/backdrop.jsx';
 import {openList, useNav} from '../ui/nav.jsx';
 import {focusKey} from '../ui/focus.jsx';
 import {Hints} from '../../ui.jsx';
-import {iconHere, makers, modRows, titleOf} from '../data/community.js';
+import {iconHere, makers, modRows, newcomer, titleOf} from '../data/community.js';
 import {nexusGames, nexusModsIn} from '../data/nexusmods.js';
 import {installInfo} from '../data/console.js';
 import {toggleFavourite} from '../data/state.js';
@@ -32,6 +32,7 @@ const SHELF_MAX = 24;
 const SETTLE_MS = 140;
 // A row's colour: its kind's, as the Library's lists have them.
 const ROW_COLOR = {yours: '#4cc38a', popular: '#ffcb45', new: '#18c6d0', fixes: '#4cc38a', ps5: '#ffffff', ps4: '#3d7dff', pc: '#c6e03a', uevr: '#ff8a1f', makers: '#a77bff', nexus: NEXUS_COLOR};
+const NEW_COLOR = '#0b8f9a';   // the New row's, dark enough for white words
 
 function createStore(initial) {
   let value = initial;
@@ -89,6 +90,7 @@ const ModBanner = memo(function ModBanner({mod}) {
         <TypeBadge game={mod.game} />
         <StoreBadge game={mod.game} />
         <ModMarks mod={mod} />
+        {mod.id === newcomer()?.id ? <TypePill label="NEW" color={NEW_COLOR} solid /> : null}
       </View>
       <Text numberOfLines={title.length > 34 ? 2 : 1} className={title.length > 34 ? 'font-heavy text-[30px] leading-[35px] text-snow tracking-[-0.5px]'
         : 'font-heavy text-[46px] leading-[52px] text-snow tracking-[-0.5px]'}>{title}</Text>
@@ -154,7 +156,7 @@ export function ModsScreen({hide, covered}) {
     const games = all.filter(({game}) => installInfo(game)?.kind === 'pc').map(({game}) => ({game, count: nexusModsIn(game).length}));
     return [...modRows(), {key: 'makers', title: 'Makers', makers: makers()}, {key: 'nexus', title: 'Nexus Mods for your games', games, all: all.length}];   // new objects, so the shelves redraw
   }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
-  spot.current ??= createStore((rows.find(row => row.key === 'popular') || rows[0]).mods?.[0] || null);
+  spot.current ??= createStore(newcomer() || (rows.find(row => row.key === 'popular') || rows[0]).mods?.[0] || null);
   const timer = useRef(null);
   const focused = useRef(spot.current.get());
   // Leaving the tab hands the backdrop back without the art.

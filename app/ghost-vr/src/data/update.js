@@ -69,7 +69,7 @@ const contentOf = dir => {
   return entries.length === 1 && entries[0].isDirectory ? contentOf(`${dir}/${entries[0].name}`) : dir;
 };
 
-function openUp(path) {
+export function openUp(path) {
   FileSystem.chmod(path, 0o777);
   for (const entry of FileSystem.readDir(path)) {
     if (entry.isDirectory) openUp(`${path}/${entry.name}`);
@@ -94,7 +94,7 @@ function appFolder() {
 }
 
 // Renames keep the running app's files alive until it closes; on any failure everything moved goes back.
-function swapInto(staged, target, backup) {
+export function swapInto(staged, target, backup) {
   FileSystem.mkdir(backup, {recursive: true});
   const done = [];
   try {

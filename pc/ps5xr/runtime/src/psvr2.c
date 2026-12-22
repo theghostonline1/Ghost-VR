@@ -10,6 +10,7 @@
  * BeginFrame, SetParam (viewports, FOV tangents, the render pose, the
  * predicted display time) and a flip on the VR VideoOut port (bus 32).
  */
+#include "dmem_holders.h" /* core/: the direct memory census's walks */
 #include "gaze.h"
 #include "gvr_stats.h"
 #include "psvr2.h"
@@ -2144,6 +2145,41 @@ int psvr2_libc_heap(uint64_t *in_use, uint64_t *most, uint64_t *system)
     *in_use = m.current_inuse;
     *most = m.max_inuse;
     *system = m.current_system;
+    return 0;
+}
+
+/* The direct memory census's walks (core/dmem_holders.h, G-Rebels 693): this process's allocations and its mappings.
+ * Not psvr2_* names: psvr2.c answers for every backend (the WiVRn one runs in the same process). */
+typedef struct {
+    uintptr_t start, end;
+    int64_t offset;
+    int32_t protection, memory_type;
+    uint8_t flags; /* bit 0 flexible, 1 direct, 2 stack, 3 pooled, 4 committed */
+    char name[32];
+} vq_info;
+int sceKernelVirtualQuery(const void *address, int flags, void *info, size_t size);
+
+int dh_ps5_next_block(void *ctx, int64_t at, dh_block *out)
+{
+    (void)ctx;
+    dmem_query_info q;
+    memset(&q, 0, sizeof q);
+    if (sceKernelDirectMemoryQuery(at, 1 /* the next allocation */, &q, sizeof q) != 0)
+        return -1;
+    out->start = q.start, out->end = q.end, out->type = q.type;
+    return 0;
+}
+
+int dh_ps5_next_map(void *ctx, uint64_t at, dh_map *out)
+{
+    (void)ctx;
+    vq_info v;
+    memset(&v, 0, sizeof v);
+    if (sceKernelVirtualQuery((const void *)(uintptr_t)at, 1 /* the next mapping */, &v, sizeof v) != 0)
+        return -1;
+    out->start = v.start, out->end = v.end, out->offset = v.offset;
+    out->prot = v.protection, out->type = v.memory_type, out->flags = v.flags;
+    memcpy(out->name, v.name, sizeof out->name);
     return 0;
 }
 

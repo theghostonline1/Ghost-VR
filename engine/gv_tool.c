@@ -795,9 +795,19 @@ static int do_exports(void) {
   return 0;
 }
 
+// A tile Ghost VR made, or an app it put in for a mod (app/ghost-vr/src/data/apps.js keeps a record of each): never a game
+// the player installed.
+static int is_ours(const char *title) {
+  char record[64];
+  if (!valid_title(title)) return 0;
+  if (strncmp(title, "FAKE79", 6) == 0) return 1;
+  snprintf(record, sizeof record, "/data/ghostvr/apps/%s.json", title);
+  return access(record, F_OK) == 0;
+}
+
 static int do_remove(void) {
   const char *title = arg("title");
-  if (!valid_title(title) || strncmp(title, "FAKE79", 6)) return fail("remove: only Ghost VR's own titles");
+  if (!is_ours(title)) return fail("remove: only Ghost VR's own titles");
   // In this order: the library first, then the installer's id.
   int code = sceAppInstUtilInitialize();
   if (code) return fail("remove: the install service refused to start (0x%08x)", (unsigned)code);
@@ -839,11 +849,12 @@ static int do_launch(void) {
   if (valid_title(wait) && !title_closed(wait)) return fail("launch: %s did not close", wait);
   // A tile added just now isn't installed: ShadowMount doesn't scan while a title runs, so it only
   // starts when the app has closed, and it installs the tile twice in a row (LESSONS). Only Ghost
-  // VR's own tiles wait; a PS5 game is installed already, often with no mount.lnk or on the M.2.
+  // VR's own tiles wait, and an app it just put in (`fresh`, data/launch.js); a PS5 game is installed
+  // already, often with no mount.lnk or on the M.2.
   char mount_link[PATH_MAX];
   struct stat info;
   snprintf(mount_link, sizeof mount_link, "/user/app/%s/mount.lnk", title);
-  if (strncmp(title, "FAKE79", 6) == 0 && lstat(mount_link, &info) != 0) {
+  if ((strncmp(title, "FAKE79", 6) == 0 || arg("fresh")[0]) && lstat(mount_link, &info) != 0) {
     for (int waited = 0; lstat(mount_link, &info) != 0; waited += POLL_MS) {
       if (waited >= INSTALL_TIMEOUT_MS) return fail("launch: %s isn't installed yet", title);
       usleep(POLL_MS * 1000);

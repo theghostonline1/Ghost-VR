@@ -37,6 +37,19 @@ typedef struct {
 } null_hmd;
 
 extern null_hmd g_null;
+
+/* The Mac's stand-in for the process's direct memory, for the census (core/dmem_holders.h): allocations and
+ * mappings, each list in address order. Empty = the walks find nothing. */
+#include "dmem_holders.h"
+#define NULL_DMEM_MAX 2048
+typedef struct {
+    pthread_mutex_t lock;
+    dh_block blocks[NULL_DMEM_MAX];
+    unsigned nblocks;
+    dh_map maps[NULL_DMEM_MAX];
+    unsigned nmaps;
+} null_dmem;
+extern null_dmem g_null_dmem;
 /* this thread's timers on time, and a thread started that way (pthread_create's shape) */
 void exact_timers(void);
 int exact_thread(pthread_t *t, const pthread_attr_t *at, void *(*run)(void *), void *with);

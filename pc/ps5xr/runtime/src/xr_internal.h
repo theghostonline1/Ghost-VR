@@ -102,6 +102,7 @@ typedef struct ps5xr_instance {
             hand_tracking, depth_layer, visibility_mask, reattach_sets, quad_views, quad_gaze;
     } ext;
     int quads, quad_detail;      /* quad views on offer to this game (quads.h QUADS_*; fixed at its start) */
+    float view_width;            /* the share of the headset's width the game draws (view_width, 1 = all of it) */
     /* paths */
     char *paths[MAX_PATHS];
     uint32_t path_count;
@@ -543,6 +544,7 @@ float output_next(float scale, double app_ms, double comp_ms, double frame_ms, d
 float warp_strength(void);
 void render_size(const char *app, uint32_t *w, uint32_t *h);
 void render_size_asked(const char *game, uint32_t ask_w, uint32_t ask_h, uint32_t *w, uint32_t *h);
+uint32_t view_px(const ps5xr_instance *inst, uint32_t w); /* xr_session.c: a picture's width at the game's view_width */
 void render_probe_frame(uint64_t frames);
 /* the app's frame-loop calls (in = 0 on entry, 1 on return with rc), for the line when its frames stop */
 /* the app's calls the frame-stop line reports (render_probe_call); the swapchain ones because Batman: Arkham VR
@@ -573,6 +575,7 @@ int pic_luma(VkFormat f, const uint8_t *px);
 uint32_t pic_bytes(VkFormat f);
 const char *cfg_str(const char *key, const char *def);
 int vk_device_local_budget(uint64_t *used, uint64_t *budget);
+void vk_heaps_text(char *out, size_t cap);
 
 /* debug server */
 void debug_start(void);

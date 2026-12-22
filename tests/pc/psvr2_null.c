@@ -268,6 +268,38 @@ int psvr2_libc_heap(uint64_t *in_use, uint64_t *most, uint64_t *system)
     return 0;
 }
 
+null_dmem g_null_dmem = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+int dh_ps5_next_block(void *ctx, int64_t at, dh_block *out)
+{
+    (void)ctx;
+    int rc = -1;
+    pthread_mutex_lock(&g_null_dmem.lock);
+    for (unsigned i = 0; i < g_null_dmem.nblocks; i++)
+        if (g_null_dmem.blocks[i].end > at) {
+            *out = g_null_dmem.blocks[i];
+            rc = 0;
+            break;
+        }
+    pthread_mutex_unlock(&g_null_dmem.lock);
+    return rc;
+}
+
+int dh_ps5_next_map(void *ctx, uint64_t at, dh_map *out)
+{
+    (void)ctx;
+    int rc = -1;
+    pthread_mutex_lock(&g_null_dmem.lock);
+    for (unsigned i = 0; i < g_null_dmem.nmaps; i++)
+        if (g_null_dmem.maps[i].end > at) {
+            *out = g_null_dmem.maps[i];
+            rc = 0;
+            break;
+        }
+    pthread_mutex_unlock(&g_null_dmem.lock);
+    return rc;
+}
+
 uint64_t psvr2_direct_largest_free(void)
 {
     return g_null.dmem_largest ? g_null.dmem_largest : UINT64_MAX;

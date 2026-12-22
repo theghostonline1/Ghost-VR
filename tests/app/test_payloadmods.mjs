@@ -182,8 +182,9 @@ expect('the catalog has GTA VI as a PS VR2 game with VIVR as its way in, credite
   && entry.a === recipe.art.join('|'));
 expect('every PS5 ID of the game finds it', recipe.ids.every(id => catalog.gameByPs5(id) === entry));
 expect('it is in the PS VR2 list and the VR mods list', catalog.gamesOfType('ps5vr').includes(entry) && catalog.gamesOfType('mod').includes(entry));
-expect('the VR mods list still has every PC mod game, and nothing else new',
-  catalog.gamesOfType('mod').filter(item => item !== entry).every(item => item.t === 'mod') && catalog.gamesOfType('mod').length === 6);
+expect('the VR mods list still has every PC mod game, the PS5 games a mod brings, and nothing else new',
+  catalog.gamesOfType('mod').filter(item => item.t !== 'ps5vr').every(item => item.t === 'mod') && catalog.gamesOfType('mod').length === 7
+  && catalog.gamesOfType('mod').filter(item => item.t === 'ps5vr').map(item => item.k).sort().join() === 'ps5:PPSA38500,ps5:PPSA73642');
 // Home's shelf and the Library's list "UEVR and VR mods" (Discord suggestion 12-12): every UEVR game and every VR mod,
 // once each, in library order; the other lists are their type's own.
 {

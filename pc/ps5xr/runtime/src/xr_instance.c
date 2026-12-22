@@ -6,6 +6,7 @@
 #include "xr_frames.h"
 #include "xr_set.h"
 #include "ps5xr_host.h"
+#include "dmem_holders.h" /* core/: what holds the direct memory, for the log */
 
 #include <openxr/openxr_reflection.h>
 
@@ -523,6 +524,15 @@ static XrResult XRAPI_CALL x_CreateInstance(const XrInstanceCreateInfo *info, Xr
             XRLOG("quad views: on offer (%s, detail %d)", inst->quads == QUADS_EYES ? "where the player looks" : "the middle",
                   inst->quad_detail);
     }
+    /* view_width: how much of the headset's width the game draws, as Virtual Desktop's Horizontal FOV Tangent has it: both
+     * sides' tangents and the picture's width by the same share, so straight ahead stays where it was in the picture and
+     * a pixel as sharp. Some games put their crosshair and HUD by the size of the picture and not by the view: Borderlands
+     * 2 VR's crosshair sits right of where the gun shoots (690, 699), on a Quest too, where its players line it up with that
+     * setting at 88%, or 90% with a picture 130% the size. The player sets it per game. */
+    const float width = cfg_float("view_width", 1.0f);
+    inst->view_width = width >= 0.6f && width < 1.0f ? width : 1.0f;
+    if (inst->view_width < 1.0f)
+        XRLOG("view width: the game draws %.0f%% of the headset's width (view_width)", (double)(inst->view_width * 100.0f));
     /* Core in OpenXR 1.1: an app can use LOCAL_FLOOR without enabling the extension (Unity does) */
     if (XR_VERSION_MINOR(info->applicationInfo.apiVersion) >= 1)
         inst->ext.local_floor = true;
@@ -1364,6 +1374,69 @@ bool probe_loop_alive(uint64_t now, uint64_t last_end_out)
     return last_end_out && (last_end_out > now || now - last_end_out < 2000000u);
 }
 
+/* What holds the process's direct memory (core/dmem_holders.h): two lines at the session's start, then each time the
+ * largest free block falls another step, falls under 256 MB, or the learner below finds memory run out. G-Rebels 693:
+ * the block went 2358 MB to 0 in 22 s while Unreal's movie player started three movies, Wine's own direct memory
+ * steady at 2.7 GB, and nothing said which allocations took it. probe_watch's thread only; `reset` and `forced` are
+ * set under probe.lock. */
+static struct {
+    dh_trigger trig;
+    dh_census census[2];
+    dh_holders holders[2];
+    unsigned cur;
+    bool have, reset, forced;
+    uint64_t at_us;
+} dmem_watch = {.reset = true};
+
+/* The walks find nothing where no backend answers them (the WiVRn Mac builds link no psvr2.c): psvr2.c on the console
+ * and the tests' psvr2_null.c define them for real, and their definitions win. */
+__attribute__((weak)) int dh_ps5_next_block(void *ctx, int64_t at, dh_block *out)
+{
+    (void)ctx, (void)at, (void)out;
+    return -1;
+}
+__attribute__((weak)) int dh_ps5_next_map(void *ctx, uint64_t at, dh_map *out)
+{
+    (void)ctx, (void)at, (void)out;
+    return -1;
+}
+
+static void dmem_census_line(int why, uint64_t largest, uint64_t now)
+{
+    dh_census *c = &dmem_watch.census[dmem_watch.cur];
+    dh_holders *h = &dmem_watch.holders[dmem_watch.cur];
+    const dh_census *was = dmem_watch.have ? &dmem_watch.census[dmem_watch.cur ^ 1u] : NULL;
+    const dh_holders *hwas = dmem_watch.have ? &dmem_watch.holders[dmem_watch.cur ^ 1u] : NULL;
+    dh_census_walk(c, (uint64_t)INT64_MAX, dh_ps5_next_block, NULL);
+    dh_holders_walk(h, dh_ps5_next_map, NULL);
+    dh_change top[DH_TOP];
+    const unsigned n = dh_census_diff(was, c, top, DH_TOP);
+    char changes[560], heaps[200], free_text[32], since[48];
+    dh_changes_text(changes, sizeof changes, top, n);
+    vk_heaps_text(heaps, sizeof heaps);
+    if (largest == UINT64_MAX)
+        snprintf(free_text, sizeof free_text, "unknown");
+    else
+        snprintf(free_text, sizeof free_text, "%llu MB", (unsigned long long)(largest >> 20));
+    if (was)
+        snprintf(since, sizeof since, "since the last line (%.1f s)", (double)(now - dmem_watch.at_us) / 1e6);
+    else
+        snprintf(since, sizeof since, "the most");
+    XRLOG("memory: %s: direct %llu MB allocated in %u blocks, largest free %s, mapped here %llu MB, allocated but "
+          "not mapped here %llu MB; graphics heaps %s; %s: %s",
+          dh_why(why), (unsigned long long)(c->allocated >> 20), c->blocks, free_text,
+          (unsigned long long)(h->mapped >> 20),
+          (unsigned long long)((c->allocated > h->mapped ? c->allocated - h->mapped : 0) >> 20), heaps, since,
+          n ? changes : "nothing");
+    char holders[900];
+    dh_holders_text(holders, sizeof holders, hwas, h, 8);
+    XRLOG("memory holders (mapped direct memory by name, protection and type): %s%s", h->n ? holders : "none",
+          h->other ? " and more" : "");
+    dmem_watch.cur ^= 1u;
+    dmem_watch.have = true;
+    dmem_watch.at_us = now;
+}
+
 /* Frames that stop for 20 s with the headset worn at any point of the launch, or none in the first 60 s
  * of the session, while the app has stopped ending frames: this size failed
  * (the game hangs; the player closes it, and the next launch tries smaller). */
@@ -1407,6 +1480,7 @@ static void *probe_watch(void *arg)
             r.pending = 0;
             r.mem = 1;
             probe_write(probe.app, &r);
+            dmem_watch.forced = true;
             XRLOG("render: \"%s\" ran %s out at %ux%u (largest free block %llu MB; graphics heap %llu of %llu MB; "
                   "frame %lu): the next launch tries smaller",
                   probe.app, probe.mem_low_s >= 2 ? "the console's direct memory" : "its graphics memory budget", probe.w,
@@ -1475,7 +1549,17 @@ static void *probe_watch(void *arg)
             probe_tell("This game stopped sending pictures to the headset. Close it and start it again: Ghost VR "
                        "tries a smaller picture size for it next time.");
         }
+        const bool reset = dmem_watch.reset, forced = dmem_watch.forced;
+        dmem_watch.reset = dmem_watch.forced = false;
         pthread_mutex_unlock(&probe.lock);
+        /* outside the lock: the walks take a few milliseconds, and the frame loop takes the lock every frame */
+        if (reset) {
+            memset(&dmem_watch.trig, 0, sizeof dmem_watch.trig);
+            dmem_watch.have = false;
+        }
+        const int why = dh_due(&dmem_watch.trig, largest, forced);
+        if (why != DH_NO)
+            dmem_census_line(why, largest, now);
     }
     return NULL;
 }
@@ -1490,6 +1574,7 @@ void render_probe_start(void)
     probe.frames_at = probe.frames;
     probe.at_us = psvr2_now_us();
     probe.stop = false;
+    dmem_watch.reset = true; /* each session starts with a census of its own */
     if (start && pthread_create(&probe.thread, NULL, probe_watch, NULL) != 0)
         probe.watching = false;
     pthread_mutex_unlock(&probe.lock);
@@ -1535,7 +1620,7 @@ static XrResult XRAPI_CALL x_EnumerateViewConfigurationViews(XrInstance instance
     const quads_plan plan = quads_for(inst->quads, inst->quad_detail);
     for (uint32_t i = 0; i < n; i++) {
         const float share = n == 2 ? 1.0f : i < 2 ? plan.wide : plan.part;
-        views[i].recommendedImageRectWidth = n == 2 ? w : quads_px(w, share);
+        views[i].recommendedImageRectWidth = n == 2 ? view_px(inst, w) : quads_px(w, share);
         views[i].recommendedImageRectHeight = n == 2 ? h : quads_px(h, share);
         views[i].maxImageRectWidth = PS5XR_MAX_SWAPCHAIN_SIZE;
         views[i].maxImageRectHeight = PS5XR_MAX_SWAPCHAIN_SIZE;

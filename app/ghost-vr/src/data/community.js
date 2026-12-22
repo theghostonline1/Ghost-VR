@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
 // Every mod Ghost VR installs as one kind of thing, whoever made it and however it goes in: the app's own recipes
-// (payloadmods, modrecipes, uevrpacks and titlemods) and the community's (modfeed.js). The Mods tab, a mod's page, its
+// (payloadmods, apps, modrecipes, uevrpacks and titlemods) and the community's (modfeed.js). The Mods tab, a mod's page, its
 // maker's page and a game's Mods row all read this list, so each shows the same name, the same credit and the same state.
 import {GAMES, VERSIONS, familyOf, gameByKey, gameByPs4, statusOf, worksNow} from '../catalog/index.js';
 import {worksVersion} from './works.js';
@@ -14,6 +14,7 @@ import {modState, setIn} from './titlemods.js';
 import {setupOf, uevrPack, uevrSetupBehind} from './uevr.js';
 import {fixIsOn} from './sharefix.js';
 import PAYLOADS from './payloadmods.json';
+import APPS from './apps.json';
 import RECIPES from './modrecipes.json';
 import PACKS from './uevrpacks.json';
 import SETS from './titlemods.json';
@@ -23,6 +24,7 @@ import ABOUT from './modabout.json';   // what each of the app's own mods is, fr
 /** What each kind is called and how it gets in, for a mod's page. */
 export const KIND = {
   payload: {label: 'PS5 mod', how: 'Runs as a payload, through Payload Manager.'},
+  app: {label: 'PS5 app', how: 'Goes on your Home screen as an app of its own.'},
   ps5files: {label: 'PS5 mod', how: 'Goes over the game while it runs. The game isn’t changed.'},
   ps4files: {label: 'PS4 mod', how: 'TGOVR adds it while the game runs. The game isn’t changed.'},
   pcfiles: {label: 'PC VR mod', how: 'Goes in with the game’s VR files.'},
@@ -54,6 +56,9 @@ function ownMods(taken) {
   for (const [key, recipe] of Object.entries({...PAYLOADS, ...appFixes('payloadmods')})) {
     add('payload', key, {id: slugOf(recipe.mod), name: recipe.mod, by: recipe.by, repo: recipe.repo, links: {source: recipe.page},
       firmware: recipe.firmware || [], versions: recipe.version ? [recipe.version] : [], install: recipe});
+  }
+  for (const [key, recipe] of Object.entries(APPS)) {
+    add('app', key, {id: slugOf(recipe.mod), name: recipe.mod, by: recipe.by, repo: recipe.repo, links: {source: recipe.page}, install: recipe});
   }
   for (const [name, set] of Object.entries({...SETS, ...appFixes('titlemods')})) {
     const game = set.titles.map(gameByPs4).find(Boolean);
@@ -116,7 +121,7 @@ export function modsFor(game) {
 // --- order --------------------------------------------------------------------------------------
 
 // Before the site has counted anything, a mod for a whole game comes before one of 489 profiles.
-const WEIGHT = {payload: 5, ps5files: 5, ps4files: 4, pcfiles: 3, settings: 1, uevr: 0};
+const WEIGHT = {payload: 5, app: 4, ps5files: 5, ps4files: 4, pcfiles: 3, settings: 1, uevr: 0};
 const standing = mod => mod.pop + 10 * mod.works;
 export function byPopular(a, b) {
   return (standing(b) - standing(a)) || (WEIGHT[b.kind] - WEIGHT[a.kind])
@@ -124,6 +129,14 @@ export function byPopular(a, b) {
 }
 const byNewest = (a, b) => b.updated.localeCompare(a.updated) || byPopular(a, b);
 const NEW_DAYS = 45;
+const daysBefore = (now, days) => new Date(now.getTime() - days * 86400e3).toISOString().slice(0, 10);
+
+/** The mod that joined the list last, while that's news, or null. The Mods tab opens on it and marks it as new. */
+export function newcomer(now = new Date()) {
+  const since = daysBefore(now, NEW_DAYS), today = daysBefore(now, 0);
+  return allMods().filter(mod => mod.kind !== 'settings' && mod.added >= since && mod.added <= today)
+    .sort((a, b) => b.added.localeCompare(a.added) || byPopular(a, b))[0] || null;
+}
 
 /** The version of a mod's game that's on this console, or its first game. */
 export const gameHere = mod => mod.games.map(gameByKey).find(game => installInfo(game)) || mod.game;
@@ -134,11 +147,11 @@ export function modRows(now = new Date()) {
   const real = mods.filter(mod => mod.kind !== 'settings');
   const ps5 = real.filter(mod => mod.game.t === 'ps5vr'), ps4 = real.filter(mod => mod.game.t === 'psvr');
   const here = new Set(installedGames().map(game => game.k));
-  const since = new Date(now.getTime() - NEW_DAYS * 86400e3).toISOString().slice(0, 10);
+  const since = daysBefore(now, NEW_DAYS), today = daysBefore(now, 0), latest = newcomer(now);
   const rows = [
     ['yours', 'For your games', [...pulledHere(), ...mods.filter(mod => mod.games.some(key => here.has(key))).sort((a, b) => Number(hasUpdate(b)) - Number(hasUpdate(a)) || byPopular(a, b))]],
     ['popular', 'Popular', [...real].sort(byPopular).slice(0, 24)],
-    ['new', 'New and updated', real.filter(mod => mod.updated >= since).sort(byNewest)],
+    ['new', 'New and updated', [...(latest ? [latest] : []), ...real.filter(mod => mod !== latest && mod.updated >= since && mod.updated <= today).sort(byNewest)]],
     ['fixes', 'Community fixes', mods.filter(mod => mod.kind === 'settings').sort(byNewest)],
     ...(Math.min(ps5.length, ps4.length) < 3 ? [['ps5', 'PS5 and PS4', [...ps5, ...ps4].sort(byPopular)]]   // a row each once there are enough
       : [['ps5', 'PS5', ps5.sort(byPopular)], ['ps4', 'PS4 PS VR', ps4.sort(byPopular)]]),
@@ -179,6 +192,7 @@ export function stateOf(mod) {
   if (!here) return none;
   try {
     if (mod.kind === 'payload') return {...none, state: modStatus(mod.install).installed ? 'on' : 'none'};
+    if (mod.kind === 'app') return {...none, state: 'on'};   // the mod is the game that's here
     if (mod.kind === 'ps4files') return {...none, state: setIn(here.id)?.name === mod.id ? modState(here.id) : 'none'};
     if (mod.kind === 'ps5files') {
       const put = fileModIn(here.id);   // 'off' for one that was cut off on its way in: there, and not whole

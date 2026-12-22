@@ -42,6 +42,7 @@
  */
 #include <windows.h>
 #include <wincrypt.h>
+#include <string.h>
 
 #define SLOTS 2048
 #define POOL_ALIGN ((SIZE_T)64 << 10)
@@ -675,6 +676,66 @@ static BOOL WINAPI hook_WriteProcessMemory(HANDLE process, LPVOID to, LPCVOID fr
 #define LOG_CAP ((LONG64)64 << 20)
 static BOOL (WINAPI *real_WriteFile)(HANDLE, LPCVOID, DWORD, LPDWORD, LPOVERLAPPED);
 static volatile LONG64 log_bytes;
+static HANDLE venture_log_file;       /* the file of Venture's --log, once it writes there */
+void jitmap_watch(const char *text, DWORD n);
+BOOL WINAPI hook_K32QueryWorkingSet(HANDLE process, PVOID buffer, DWORD size);
+extern BOOL (WINAPI *real_K32QueryWorkingSet)(HANDLE, PVOID, DWORD);
+
+/* Is this append-mode write to the file Venture was told to log to (--log "<path>")? Its name decides, once. */
+static int is_venture_log(HANDLE file)
+{
+    static HANDLE checked;
+    static WCHAR name[MAX_PATH];
+    WCHAR path[1024];
+    const WCHAR *line, *at, *base;
+    DWORD got;
+    int n = 0, length;
+
+    if (file == venture_log_file) return 1;
+    if (venture_log_file || file == checked) return 0;
+    checked = file;
+    if (!name[0]) {
+        line = GetCommandLineW();
+        if (!line || !(at = wcsstr(line, L"--log"))) return 0;
+        for (at += 5; *at == L' ' || *at == L'='; at++) {}
+        if (*at == L'"') for (at++; *at && *at != L'"' && n < MAX_PATH - 1; at++) name[n++] = *at;
+        else for (; *at && *at != L' ' && n < MAX_PATH - 1; at++) name[n++] = *at;
+        name[n] = 0;
+        for (base = name, at = name; *at; at++) if (*at == L'\\' || *at == L'/') base = at + 1;
+        if (base != name) MoveMemory(name, base, (lstrlenW(base) + 1) * sizeof(WCHAR));
+    }
+    got = GetFinalPathNameByHandleW(file, path, 1024, 0);
+    length = lstrlenW(name);
+    if (!length || !got || got >= 1024 || (int)got < length || lstrcmpiW(path + got - length, name) ||
+        (got > (DWORD)length && path[got - length - 1] != L'\\' && path[got - length - 1] != L'/'))
+        return 0;
+    venture_log_file = file;
+    return 1;
+}
+
+/* A line of ours in Venture's log, beside the lines it answers (jitmap.log when Venture's log isn't known yet) */
+void venture_log(const char *text)
+{
+    static const char head[] = "ghostvr_jitmap: ";
+    char line[LOG_LINE + 32];
+    int n = lstrlenA(text);
+    OVERLAPPED end = { 0 };
+    DWORD put;
+
+    if (!strncmp(text, "jitmap: ", 8)) text += 8, n -= 8;
+    if (!venture_log_file || !real_WriteFile) {
+        log_line(text);
+        return;
+    }
+    if (n > LOG_LINE) n = LOG_LINE;
+    CopyMemory(line, head, sizeof(head) - 1);
+    CopyMemory(line + sizeof(head) - 1, text, n);
+    n += sizeof(head) - 1;
+    line[n++] = '\n';
+    if (InterlockedExchangeAdd64(&log_bytes, n) >= LOG_CAP) return;
+    end.Offset = end.OffsetHigh = MAXDWORD;
+    real_WriteFile(venture_log_file, line, n, &put, &end);
+}
 
 static BOOL WINAPI hook_WriteFile(HANDLE file, LPCVOID data, DWORD bytes, LPDWORD written, LPOVERLAPPED overlapped)
 {
@@ -698,15 +759,23 @@ static BOOL WINAPI hook_WriteFile(HANDLE file, LPCVOID data, DWORD bytes, LPDWOR
             return TRUE;
         }
     }
+    if (log_file) log_file = 1 + is_venture_log(file);   /* 2: Venture's own log */
     if (bytes > LOG_LINE) {
         DWORD n;
         CopyMemory(line, data, LOG_LINE);
         CopyMemory(line + LOG_LINE, cut, sizeof(cut) - 1);
         if (!real_WriteFile(file, line, LOG_LINE + sizeof(cut) - 1, &n, overlapped)) return FALSE;
         if (written) *written = bytes;
+        if (log_file == 2) jitmap_watch(data, LOG_LINE);
         return TRUE;
     }
-    return real_WriteFile(file, data, bytes, written, overlapped);
+    {
+        BOOL ok = real_WriteFile(file, data, bytes, written, overlapped);
+        DWORD error = GetLastError();
+        if (log_file == 2) jitmap_watch(data, bytes);
+        SetLastError(error);
+        return ok;
+    }
 }
 
 /* A game's expansion and asset files. Venture gives each to the game as a hard link, which a PS5 title can't make, and
@@ -973,11 +1042,13 @@ static const struct {
     { "CryptUnprotectData", hook_CryptUnprotectData, (void **)&real_CryptUnprotectData },
     { "CreateHardLinkW", hook_CreateHardLinkW, (void **)&real_CreateHardLinkW },
     { "_wopen", hook_wopen, (void **)&real_wopen },
+    { "K32QueryWorkingSet", hook_K32QueryWorkingSet, (void **)&real_K32QueryWorkingSet },
 };
 #define HOOKS (sizeof(hooks) / sizeof(*hooks))
 
 void *convert_hook(const char *name, void ***real);
 void convert_defaults(void);
+void obbview_start(void);
 
 /* Point the exe's imports of the hooked functions here. Its import table is
  * resolved before any DllMain runs; its own code runs after. */
@@ -1103,6 +1174,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
      * for 1.3x means 1.3x of it: told less, it would draw fewer pixels than on a Quest. */
     if (!GetEnvironmentVariableA("VENTURE_EYE_SCALE", text, sizeof text)) SetEnvironmentVariableA("VENTURE_EYE_SCALE", "off");
     meta_sync();
+    obbview_start();
     wsprintfA(text, "jitmap: %u imports patched, %u hooked functions not imported", patched, missing);
     log_line(text);
     return TRUE;

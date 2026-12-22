@@ -10,7 +10,9 @@
 #   - ghostvr_jitmap.dll: JIT memory from one pool, same-process WriteProcessMemory, a capped log, the
 #     APK conversion in the game's JVM, the portable block cache off (jitmap/jitmap.c, jitmap/convert.c;
 #     cache off: research/09-smp-launch-hook.md), a Quest 3 eye size (VENTURE_RESOLUTION), and the
-#     app's Meta sign-in copied into each tile's Venture accounts (app data/meta.js)
+#     app's Meta sign-in copied into each tile's Venture accounts (app data/meta.js), a working-set answer Wine lacks
+#     (workingset.c), Android/obb for Java code where Venture's link can't be made (obbview.c), and the Java side of a
+#     start with no first frame in the log (stall.c)
 #   - java/ghostvr-quest.jar: Venture's converter steps run in-process (java/com/venture/dex)
 #   - venture-framework.jar: the Android classes Venture has no version of, from Android's own API files, so a
 #     game that names one starts instead of stopping on NoClassDefFoundError (android/FillAndroid.java)
@@ -48,7 +50,7 @@ android_api 32 a7a6e062b68acdb0a9faa09045bd06c38ca6f7ecb3a3c9aa6697394f51433355
 
 # the shim and the converter jar
 (cd "$here/jitmap" && x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Wno-unused-parameter -Wno-cast-function-type \
-  -Iinclude -I"$jdk/include" -s -shared -o ghostvr_jitmap.dll jitmap.c convert.c)
+  -Iinclude -I"$jdk/include" -s -shared -o ghostvr_jitmap.dll jitmap.c convert.c workingset.c obbview.c stall.c)
 classes=$work/gvq && rm -rf "$classes" && mkdir -p "$classes"
 "$jdk/bin/javac" --release 21 -nowarn -cp "$src/java/dex/classes:$src/java/asm/asm.jar" -d "$classes" \
   "$here"/java/com/venture/dex/*.java
@@ -77,7 +79,8 @@ Venture $version (github.com/Villagers654/Venture, GPL-3.0) for Ghost VR on the 
 Source of the changes: quest/ in Ghost VR's repository (theghostonline.dev/theghostonline/Ghost-VR):
 venture_patch.py (venture-runtime.exe: guest arena 384 GiB, an import of ghostvr_jitmap.dll),
 jitmap/ (ghostvr_jitmap.dll, which also turns off the portable block cache: VENTURE_JIT_PTC=0, sets a Quest 3 eye size:
-VENTURE_RESOLUTION=2064x2208 with VENTURE_EYE_SCALE=off, and gives Venture the Ghost VR app's Meta sign-in), java/
+VENTURE_RESOLUTION=2064x2208 with VENTURE_EYE_SCALE=off, gives Venture the Ghost VR app's Meta sign-in, answers the
+working-set query Wine lacks, gives Java code Android/obb where Venture can't link it, and logs the Java side of a stall), java/
 (ghostvr-quest.jar, from Venture's own ApkCache.java) and android/ (venture-framework.jar: the Android classes Venture
 has none of, made from Android's API files, AOSP prebuilts/sdk, Apache-2.0).
 Venture's source for this version: https://github.com/Villagers654/Venture/tree/$tag

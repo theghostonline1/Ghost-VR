@@ -10,6 +10,7 @@ import {ON_CONSOLE, addPreviewInstall, installInfo, refreshInstalled} from './co
 import {folderFor, runInstall, runRemove} from './install.js';
 import {installPayloadMod, removePayloadMod} from './payloadmods.js';
 import {installFileMod, removeFileMod} from './ps5files.js';
+import {installApp, removeApp} from './apps.js';
 import {DATA_DIR, note, setCustomType} from './state.js';
 import {downloadApp} from './steam.js';
 import {drives, preferredDrive} from './drives.js';
@@ -30,6 +31,9 @@ export const STEPS = {
   // A PS5 game's file mod (ps5files.js).
   filemod: ['download', 'unpack', 'files'],
   'filemod-remove': ['remove'],
+  // A mod that's an app of its own (apps.js).
+  appmod: ['download', 'unpack', 'files', 'tile'],
+  'appmod-remove': ['remove'],
   // A mod from Nexus Mods in a PC game here (nexusmods.js). A game can have several waiting.
   nexusmod: ['download', 'unpack', 'files'],
   'nexusmod-remove': ['remove'],
@@ -59,7 +63,7 @@ export const modJob = (key, id, list = jobs) => {
   return mine.find(live) || mine.at(-1) || null;
 };
 
-/** Queues a job: source is steam | link | folder | vr | remove | payloadmod | filemod | nexusmod, the last three also with -remove; detail carries the link,
+/** Queues a job: source is steam | link | folder | vr | remove | payloadmod | filemod | appmod | nexusmod, the last four also with -remove; detail carries the link,
  * folder path, (payload and file mods) the game's title ID on this console or a Nexus mod ({nexus: {id, gid, domain, name, by}, file}), and `undo` to call when it fails or is stopped. */
 export function enqueue(game, source, detail = {}) {
   const existing = detail.nexus
@@ -133,6 +137,8 @@ function runReal(job) {
   if (job.source === 'payloadmod-remove') return removePayloadMod(job, gameByKey(job.key), reporter(job));
   if (job.source === 'filemod') return installFileMod(job, gameByKey(job.key), reporter(job));
   if (job.source === 'filemod-remove') return removeFileMod(job, gameByKey(job.key), reporter(job));
+  if (job.source === 'appmod') return installApp(job, gameByKey(job.key), reporter(job));
+  if (job.source === 'appmod-remove') return removeApp(job, gameByKey(job.key), reporter(job));
   if (job.source === 'nexusmod') return installNexusMod(job, gameByKey(job.key), reporter(job));
   if (job.source === 'nexusmod-remove') return removeNexusMod(job, gameByKey(job.key), reporter(job));
   if (job.source === 'upscaler') return installUpscaler(job, gameByKey(job.key), reporter(job));

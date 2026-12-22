@@ -109,6 +109,16 @@ elif mode == "asks":
     head = re.findall(r"The head is (.*)", oc)
     check(head == ["0.10 m right, 1.60 m up and 0.30 m back from the middle of the standing space, turned 30 degrees left"],
           "where the head is in the game's space, once (GVR_STUB_HEAD)", "; ".join(head) or "none")
+    # what the game reads from its hands (Borderlands 2 VR 699): a Touch controller's grip turned 20.6 degrees down, from a
+    # head turned 30 degrees left; which hand it is, by the profile's own device order
+    push = re.findall(r"The game reads device (\d+)'s stick pushed: (.*)", oc)
+    check(push == [("2", "-0.76 right, 0.00 up (its button not pressed)")], "a held stick is told once", "; ".join(" ".join(p) for p in push) or "none")
+    pull = re.findall(r"Trigger pulled: the hand the game gets for device (\d+) points (\S+) right (\S+) up", oc)
+    check(pull == [("2", "+30", "-21")], "a pulled trigger tells the game's own hand, not again within two seconds", "; ".join(" ".join(p) for p in pull) or "none")
+    known = sorted(re.findall(r"The game asks device (\d+) for property (\d+): (.*)", oc))
+    check(known == [(d, p, v) for d, side in (("1", "Left"), ("2", "Right")) for p, v in (("1001", "Oculus Quest (%s Controller)" % side), ("3002", "2"))],
+          "what the game was told the controllers are, once",
+          "; ".join(" ".join(k) for k in known) or "none")
 elif mode == "placed":
     import os
     log = os.path.join(os.path.dirname(sys.argv[3]), "OpenComposite", "logs", "opencomposite.log")

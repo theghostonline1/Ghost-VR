@@ -14,7 +14,7 @@ import {gameByKey} from '../catalog/index.js';
 import {typeOf} from '../theme.js';
 import {STEP_LABEL, cancel, clearFinished, getJobs, subscribeJobs} from '../data/jobs.js';
 
-const SOURCE = {steam: 'Steam', link: 'Link', folder: 'Folder', vr: 'VR build', nexusmod: 'Nexus Mods', 'nexusmod-remove': 'Nexus Mods', upscaler: 'AI upscaling', 'upscaler-remove': 'AI upscaling'};
+const SOURCE = {steam: 'Steam', link: 'Link', folder: 'Folder', vr: 'VR build', appmod: 'PS5 app', 'appmod-remove': 'PS5 app', nexusmod: 'Nexus Mods', 'nexusmod-remove': 'Nexus Mods', upscaler: 'AI upscaling', 'upscaler-remove': 'AI upscaling'};
 
 function remaining(job) {
   if (job.state !== 'running' || job.steps[job.step] !== 'download' || !job.total || !job.bytes || !job.startedAt) return '';

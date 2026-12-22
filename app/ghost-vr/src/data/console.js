@@ -8,6 +8,7 @@
 // on any drive. The desktop preview has no console, so it also shows the games the test console holds.
 import {FileSystem, Platform} from '@ps5-react/core';
 import {VERSIONS, familyOf, gameByKey, gameByPs4, gameByPs5, hasFlag, isConsoleGame, isPs4} from '../catalog/index.js';
+import APPS from './apps.json';
 import {tool} from './engine.js';
 import {DATA_DIR, note} from './state.js';
 
@@ -15,6 +16,7 @@ export const ON_CONSOLE = Platform.OS === 'ps5';
 
 const GAMES = `${DATA_DIR}/games`;
 const TITLES = `${DATA_DIR}/titles.json`;   // installed PS4 games' names by ID, from gv-tool titles
+const HOMEBREW = `${ON_CONSOLE ? '/data' : DATA_DIR}/homebrew`;   // as in tiles.js
 const APP_FOLDERS = ['/user/app', '/mnt/ext0/user/app', '/mnt/ext1/user/app'];
 
 // The test console's PS VR games (10-31), for the desktop preview, and PS VR2 games it doesn't have
@@ -27,7 +29,7 @@ const PREVIEW = {
   pc: [],
 };
 
-let installed = new Map();   // game key -> {kind: 'ps4' | 'ps5' | 'pc', id, path, vr, source, tile}
+let installed = new Map();   // game key -> {kind: 'ps4' | 'ps5' | 'pc', id, path, vr, source, tile, fresh}
 let scanned = false;
 const listeners = new Set();
 
@@ -84,6 +86,10 @@ function scanConsole(found) {
     const [kind, game] = /^CUSA\d{5}$/.test(id) ? ['ps4', gameByPs4(id)] : /^PPSA\d{5}$/.test(id) ? ['ps5', gameByPs5(id)] : [];
     if (game && !found.has(game.k)) found.set(game.k, {kind, id});
     if (!game && kind === 'ps4') unknown.push(id);
+  }
+  // An app put in just now (data/apps.js) isn't on Home yet: ShadowMount adds it once Ghost VR has closed (`fresh`).
+  for (const [key, {title}] of Object.entries(APPS)) {
+    if (!found.has(key) && gameByKey(key) && FileSystem.exists(`${HOMEBREW}/${title}/sce_sys/param.json`)) found.set(key, {kind: 'ps5', id: title, fresh: true});
   }
   const titles = readTitles();
   for (const id of unknown) {

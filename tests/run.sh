@@ -589,6 +589,15 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     ASAN_OPTIONS=detect_leaks=0 "$out/test_hand_pose" 2>"$out/test_hand_pose.log" || { tail -5 "$out/test_hand_pose.log"; fail=1; }
+    # the app's Picture width: the eyes and the picture's size a game gets (test_view_width.c; Borderlands 2 VR 690, 699)
+    rm -f "$out/test_view_width"
+    cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-unused-function -Werror \
+        -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
+        -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_view_width" \
+        tests/pc/test_view_width.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_input.c \
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        grep -v 'ld: warning' || true
+    ASAN_OPTIONS=detect_leaks=0 "$out/test_view_width" 2>"$out/test_view_width.log" || { tail -5 "$out/test_view_width.log"; fail=1; }
     # the render size when the console's direct memory runs out (test_mem_learn.c: below 2000x2040, counted at once)
     rm -f "$out/test_mem_learn"
     cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Werror \
@@ -598,6 +607,15 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     ASAN_OPTIONS=detect_leaks=0 "$out/test_mem_learn" 2>"$out/test_mem_learn.log" || { tail -5 "$out/test_mem_learn.log"; fail=1; }
+    # what holds the direct memory, in the log (test_dmem_holders.c, core/dmem_holders.h; G-Rebels 693)
+    rm -f "$out/test_dmem_holders"
+    cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Werror \
+        -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
+        -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_dmem_holders" \
+        tests/pc/test_dmem_holders.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_input.c \
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        grep -v 'ld: warning' || true
+    ASAN_OPTIONS=detect_leaks=0 "$out/test_dmem_holders" || fail=1
     # the same haptics inside PS5XR: a game, its controllers and the host's pad played by the test (xr_feel.c)
     cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Werror -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Icore \
         -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_feel" tests/pc/test_feel.c $rt/xr_feel.c &&
@@ -649,6 +667,10 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
     ASAN_OPTIONS=detect_leaks=0 "$out/pc_layers" >"$out/pc_layers_warp.txt" 2>"$out/pc_layers_warp.log" &&
         echo "pc_layers (warp): $(tail -1 "$out/pc_layers_warp.txt")" ||
         { grep -E 'FAIL|wrong' "$out/pc_layers_warp.txt" | head -20; tail -5 "$out/pc_layers_warp.log"; fail=1; }
+    # ... and a game that draws 88% of the headset's width (the app's Picture width, view_width): the same places in the world
+    PW_PS5XR_VIEW_WIDTH=0.88 PW_PS5XR_OUTPUT_SCALE=0.5 ASAN_OPTIONS=detect_leaks=0 "$out/pc_layers" >"$out/pc_layers_width.txt" 2>"$out/pc_layers_width.log" &&
+        echo "pc_layers (88% wide): $(tail -1 "$out/pc_layers_width.txt")" ||
+        { grep -E 'FAIL|wrong' "$out/pc_layers_width.txt" | head -20; tail -5 "$out/pc_layers_width.log"; fail=1; }
     # A game's picture settings (xr_set.c, filter.comp, layer.comp; test_picture.c): nothing set is today's picture to
     # the bit, each setting gives what TGOVR's own GPU code (ps4/gpu, built for the Mac) gives, 10-bit output, and the
     # bad-launch guard over real starts: what a game died with right after it came on stays off until it's changed.
@@ -719,6 +741,10 @@ if [ -f pc/opencomposite/out/openvr_api.dll ] && [ -x "$oc_wine/bin/wine" ]; the
 else
     echo "oc: skipped (no pc/opencomposite/out/openvr_api.dll or no Wine at $oc_wine)"
 fi
+# ghostvr_jitmap.dll's parts for Quest games under Wine (tests/quest): the working set Wine lacks, Android/obb for Java
+# code where Venture can't link it (Robo Recall: Unplugged 696), the StatFs and stall lines, with a real JVM when the
+# Venture package's JDK is on the Mac
+bash tests/quest/run.sh "$out/quest" || fail=1
 # The upscaler for DLSS, FSR and XeSS games (pc/upscale) under Wine on the Mac's GPU, with a game, stand-in AI back ends, and
 # the real FSR 3.1 and OptiScaler if their packages are here (tests/win/run.sh)
 bash tests/win/run.sh "$out/upscale" || fail=1
@@ -796,6 +822,8 @@ node --no-warnings tests/app/test_sharefix.mjs | tail -1; [ "${PIPESTATUS[0]}" =
 node --no-warnings tests/app/test_jobs.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_steamversions.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_handangle.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# how much of the headset's width a PC game draws: Borderlands 2 VR's crosshair (690, 699)
+node --no-warnings tests/app/test_picturewidth.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_textures.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_console.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_fixes.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
@@ -810,6 +838,8 @@ python3 -I tests/app/test_gvmod.py | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail
 # The kit for mod makers (tools/make_kit.py): builds on its own, its sample draws what the null headset sees
 python3 tests/test_kit.py || fail=1
 node --no-warnings tests/app/test_ps5files.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# A mod that is an app of its own (MCVR): install, update in place, Remove, its banner (data/apps.js, the real gv-tool)
+node --no-warnings tests/app/test_apps.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # What makers send in: checks, review cards, who may tick what, updates, a player's fix (tools/gvr_desk.py)
 python3 -I tests/app/test_gvr_desk.py | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # Everyone whose commits are in a release is named by it (tools/contributors.py)

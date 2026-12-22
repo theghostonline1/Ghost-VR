@@ -67,6 +67,7 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {STREAM_ENV, streams, streamingGames} from './remote.js';", "const STREAM_ENV = 'PW_GV_REMOTE=1', streams = () => false, streamingGames = () => globalThis.__gv.streaming;")
   .replace("import {pictureScale, withPictureScale} from './picture.js';", 'const pictureScale = () => null, withPictureScale = x => x;')
   .replace("import {handOffset, withHandOffset} from './handangle.js';", 'const handOffset = () => null, withHandOffset = x => x;')
+  .replace("import {pictureWidth, withPictureWidth} from './picturewidth.js';", 'const pictureWidth = () => null, withPictureWidth = x => x;')
   .replace("import {refreshTextures, withPlayersTextures} from './textures.js';", 'const refreshTextures = () => [], withPlayersTextures = x => x;')
   .replace("'./unityvr.js'", "'./unityvr.mjs'")
   .replace("import {upscalingOf} from './upscalerstate.js';", 'const upscalingOf = () => ({on: false});')

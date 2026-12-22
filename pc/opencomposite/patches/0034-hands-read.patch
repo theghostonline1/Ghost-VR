@@ -1,0 +1,118 @@
+diff --git a/OpenOVR/Misc/gv_asks.h b/OpenOVR/Misc/gv_asks.h
+index 2c05641..478f14c 100644
+--- a/OpenOVR/Misc/gv_asks.h
++++ b/OpenOVR/Misc/gv_asks.h
+@@ -10,6 +10,7 @@
+ #include "logging.h"
+ 
+ #include <atomic>
++#include <chrono>
+ #include <cmath>
+ #include <cstdint>
+ #include <cstdio>
+@@ -78,6 +79,75 @@ inline void EyeGets(int eye, int textureType, const vr::VRTextureBounds_t* bound
+ 	    eye ? "right" : "left", b.uMin, b.uMax, b.vMin, b.vMax, bounds ? "bounds given" : "no bounds", textureType, flags);
+ }
+ 
++// How a game knows the controllers: the first times it asks a hand for its names or what its sticks are, with the answer.
++// Turning by the right stick wants a stick in one game and a clicked touchpad in another, by what it was told here
++// (Borderlands 2 VR 699 "vr controlers not turning").
++inline void HandIs(uint32_t device, int prop, const std::string& answer)
++{
++	static std::atomic<uint32_t> told[24]{};
++	const uint32_t key = device << 16 | (uint32_t)prop;
++	if (device < 1 || device > 2)
++		return;
++	for (std::atomic<uint32_t>& slot : told) {
++		uint32_t was = 0;
++		if (slot.compare_exchange_strong(was, key)) {
++			OOVR_LOGF("The game asks device %u for property %d: %s", device, prop, answer.c_str());
++			return;
++		}
++		if (was == key)
++			return;
++	}
++}
++
++// What the game reads from a hand (GetControllerState), beside the buttons: each push of its stick, and on a pull of the
++// trigger where the pose the game gets for that hand points from where the head looks. A game with OpenVR's poses gets
++// neither of the two PS5XR logs: its hand is the grip turned 20.6 degrees down, as SteamVR has a Touch controller's (699).
++inline void HandRead(uint32_t device, const vr::VRControllerState_t& state)
++{
++	struct Told {
++		std::atomic<bool> pushed{ false }, pulled{ false };
++		std::atomic<int64_t> at{ 0 };
++	};
++	static Told told[3];
++	static std::atomic<int> pushes{ 0 }, pulls{ 0 };
++	if (device < 1 || device > 2)
++		return;
++	Told& mine = told[device];
++	const float x = state.rAxis[0].x, y = state.rAxis[0].y, pushed = sqrtf(x * x + y * y);
++	if (pushed < 0.3f) {
++		mine.pushed = false;
++	} else if (pushed >= 0.5f && !mine.pushed.exchange(true) && pushes < 30) {
++		pushes++;
++		OOVR_LOGF("The game reads device %u's stick pushed: %.2f right, %.2f up (its button %s)", device, x, y,
++		    state.ulButtonPressed >> vr::k_EButton_SteamVR_Touchpad & 1 ? "pressed" : "not pressed");
++	}
++	if (state.rAxis[1].x < 0.5f) {
++		mine.pulled = false;
++		return;
++	}
++	const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
++	if (mine.pulled.exchange(true) || pulls >= 30 || (mine.at && now - mine.at < 2000))
++		return;
++	vr::TrackedDevicePose_t head{}, hand{};
++	BackendManager::Instance().GetSinglePose(vr::TrackingUniverseStanding, 0, &head, ETrackingStateType::TrackingStateType_Now);
++	BackendManager::Instance().GetSinglePose(vr::TrackingUniverseStanding, device, &hand, ETrackingStateType::TrackingStateType_Now);
++	if (!head.bPoseIsValid || !hand.bPoseIsValid)
++		return;
++	pulls++;
++	mine.at = now;
++	const auto& h = head.mDeviceToAbsoluteTracking.m;
++	const auto& c = hand.mDeviceToAbsoluteTracking.m;
++	float ahead[3], at[3]; // the hand's -z and its place, in the head's axes
++	for (int i = 0; i < 3; i++) {
++		ahead[i] = -(h[0][i] * c[0][2] + h[1][i] * c[1][2] + h[2][i] * c[2][2]);
++		at[i] = h[0][i] * (c[0][3] - h[0][3]) + h[1][i] * (c[1][3] - h[1][3]) + h[2][i] * (c[2][3] - h[2][3]);
++	}
++	const float deg = 57.29578f, up = ahead[1] < -1 ? -1 : ahead[1] > 1 ? 1 : ahead[1];
++	OOVR_LOGF("Trigger pulled: the hand the game gets for device %u points %+.0f right %+.0f up from where the head looks, "
++	          "%+.2f right %+.2f up %+.2f ahead of it",
++	    device, atan2f(ahead[0], -ahead[2]) * deg, asinf(up) * deg, at[0], at[1], -at[2]);
++}
++
+ // After the game's 300th, 3000th and 30000th picture: what it had asked by then, when that is more than the last time
+ inline void PictureSent(int trackingSpace)
+ {
+diff --git a/OpenOVR/Reimpl/BaseSystem.cpp b/OpenOVR/Reimpl/BaseSystem.cpp
+index 26dfba5..4462b30 100644
+--- a/OpenOVR/Reimpl/BaseSystem.cpp
++++ b/OpenOVR/Reimpl/BaseSystem.cpp
+@@ -394,6 +394,7 @@ int32_t BaseSystem::GetInt32TrackedDeviceProperty(vr::TrackedDeviceIndex_t unDev
+ 
+ 	int32_t ret = dev->GetInt32TrackedDeviceProperty(prop, pErrorL);
+ 	p.print_result(ret);
++	gv_asks::HandIs(unDeviceIndex, prop, std::to_string(ret));
+ 	return ret;
+ }
+ 
+@@ -475,6 +476,8 @@ uint32_t BaseSystem::GetStringTrackedDeviceProperty(vr::TrackedDeviceIndex_t unD
+ 
+ 	uint32_t ret = dev->GetStringTrackedDeviceProperty(prop, value, bufferSize, pErrorL);
+ 	p.print_result(value);
++	if (value && ret && ret <= bufferSize)
++		gv_asks::HandIs(unDeviceIndex, prop, value);
+ 	return ret;
+ }
+ 
+@@ -707,6 +710,8 @@ bool BaseSystem::GetControllerState(vr::TrackedDeviceIndex_t controllerDeviceInd
+ 			    valid ? "valid" : "not valid", (unsigned long long)controllerState->ulButtonPressed, controllerState->rAxis[1].x,
+ 			    controllerState->rAxis[0].x, controllerState->rAxis[0].y);
+ 		}
++		if (valid)
++			gv_asks::HandRead(controllerDeviceIndex, *controllerState);
+ 	}
+ 	return valid;
+ }

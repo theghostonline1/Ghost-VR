@@ -544,7 +544,7 @@ def check_report(body):
 
 FIX_FILES = ('gamedata', 'modrecipes', 'uevrpacks', 'payloadmods', 'titlemods', 'nexusapp', 'nexusgames', 'nexusrecipes')
 NEW_FILES = ('nexusapp', 'nexusgames', 'nexusrecipes')   # not on main until the app that reads them is: none is fine
-PAGE_FILES = ('modabout', 'uevrcredits')   # what the mod pages say about the app's own mods (gvr_mods.py); not in fixes.json
+PAGE_FILES = ('modabout', 'uevrcredits', 'apps')   # what the mod pages say about the app's own mods (gvr_mods.py); not in fixes.json
 FIX_PATH = 'app/ghost-vr/src/data'
 FIX_EVERY = 300
 # The page's game art, as the app finds it (app/ghost-vr/src/art.js), from its catalog on the same commit.
@@ -635,7 +635,7 @@ class Fixes:
         base = self.repo[:-len(owner_repo)].rstrip('/')
         sha = self._fetch(f'{base}/api/v1/repos/{owner_repo}/branches/main')['commit']['id']
         old = self.get()
-        if sha == old.get('commit') and all(name in old for name in FIX_FILES):
+        if sha == old.get('commit') and all(name in old for name in FIX_FILES) and all(name in self.about for name in PAGE_FILES):
             return False
         built = {'schema': 1, 'version': sha[:12], 'commit': sha}
         for name in FIX_FILES:

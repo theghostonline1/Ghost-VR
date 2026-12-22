@@ -737,10 +737,11 @@ int main(void)
     out = end(L, 2);
     compare("opaque quad (view space)", out, views_in, base_rgba, &r, 1, 0, NULL);
     {
-        /* Left eye: tangents out 1.8418 (left), in 0.9472 (right), 1.329 up and down; the quad's
-         * centre is 0.0315 m right of the eye, so its pixel is (0.0315 + 1.8418) / 2.789 of the width. */
-        const uint32_t cx = out_px(0, 0, (0.0315 + 1.8418) / 2.789), cy = eye_h / 2;
-        const uint32_t left = out_px(0, 0, (0.0315 - 0.2 + 1.8418) / 2.789), top = out_px(0, 1, (1.329 - 0.1) / 2.658);
+        /* Left eye: tangents out 1.8418 (left), in 0.9472 (right), 1.329 up and down, or the game's share of that width
+         * (view_width); the quad's centre is 0.0315 m right of the eye, so its pixel is (0.0315 + 1.8418) / 2.789 of it. */
+        const double lt = tan(-views_in[0].fov.angleLeft), all = lt + tan(views_in[0].fov.angleRight);
+        const uint32_t cx = out_px(0, 0, (0.0315 + lt) / all), cy = eye_h / 2;
+        const uint32_t left = out_px(0, 0, (0.0315 - 0.2 + lt) / all), top = out_px(0, 1, (1.329 - 0.1) / 2.658);
         CHECK(!memcmp(pixel(out, 0, cx, cy), (uint8_t[]){255, 0, 0, 255}, 4), "quad centre");
         CHECK(!memcmp(pixel(out, 0, left + 3, cy), (uint8_t[]){255, 0, 0, 255}, 4), "quad left edge inside");
         CHECK(!memcmp(pixel(out, 0, left - 3, cy), (uint8_t[]){40, 80, 120, 255}, 4), "quad left edge outside");
@@ -870,7 +871,12 @@ int main(void)
     q = xr_quad(view_space, &r, whole(&quads, 0));
     L[0] = (void *)&q;
     out = end(L, 1);
-    compare("quad without projection", out, views_in, black, &r, 1, 0, NULL);
+    XrView own[2] = {views_in[0], views_in[1]}; /* the whole width, whatever share of it the game draws (view_width) */
+    for (int e = 0; e < 2; e++) {
+        own[e].fov.angleLeft = -atanf(g_null.fov[e]);
+        own[e].fov.angleRight = atanf(g_null.fov[!e]);
+    }
+    compare("quad without projection", out, own, black, &r, 1, 0, NULL);
     CHECK(fabsf(g_null.last_tan[0][0] - 1.8418f) < 1e-4f && fabsf(g_null.last_tan[0][2] - 1.329f) < 1e-4f,
           "headset tangents for a frame without projection");
 
@@ -1103,7 +1109,8 @@ int main(void)
                         memcpy(was[e] + x * 4, p, 4);
                         continue;
                     }
-                    const double tx = warp_u_of_w(&ax[0], (x + 0.5) / eye_w) * (ax[0].lo + ax[0].hi) - ax[0].lo;
+                    const double lt = tan(-views_in[e].fov.angleLeft), rt = tan(views_in[e].fov.angleRight);
+                    const double tx = warp_u_of_w(&ax[0], (x + 0.5) / eye_w) * (lt + rt) - lt;
                     const double at = fabs(views_in[e].pose.position.x + PRF_AWAY_M * tx);
                     if (fabs(at - half) < 20 * PRF_M_PER_PX) /* its round corners */
                         continue;

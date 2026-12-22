@@ -43,6 +43,7 @@ import {answered} from '../data/confirm.js';
 import {drives, preferredDrive} from '../data/drives.js';
 import {ALWAYS_SENT, INSTALL_PROBLEM, LOG_ABOUT, PROBLEMS, REPORTS_PAGE, collectLogs, deleteReport, ebootInfo, ebootSendingNow, lastRun, sendReport, vrText} from '../data/reports.js';
 import {firmwareOf, payloadMod} from '../data/payloadmods.js';
+import {appFor} from '../data/apps.js';
 import {byOf, hasUpdate, inPlay, modById, modsFor, titleOf} from '../data/community.js';
 import {logReader, playedWith} from '../data/modlogs.js';
 import {myFix} from '../data/sharefix.js';
@@ -50,6 +51,7 @@ import {showToast} from '../app/events.js';
 import {CLIENT_NAME, ensurePin, setStreams, streams} from '../data/remote.js';
 import {nextPictureSize, pictureScale, pictureSize, pictureWords} from '../data/picture.js';
 import {handOffset, handOffsetWords, nextHandOffset} from '../data/handangle.js';
+import {nextPictureWidth, pictureWidth, pictureWidthWords} from '../data/picturewidth.js';
 import {nextTextures, textureWords, texturesOf} from '../data/textures.js';
 import {knowUpscalers} from '../data/upscaling.js';
 import {upscalingOf, upscalingWords} from '../data/upscalerstate.js';
@@ -146,7 +148,9 @@ function payloadGuide(recipe) {
       `${STUCK} ${recipe.mod}’s logs are in ${logDir(recipe.resident.log || recipe.once?.log || '/data/')}.`],
   };
 }
-const guideFor = game => (payloadMod(game) && game.t === 'ps5vr' ? payloadGuide(payloadMod(game)) : null) || (GUIDE[game.t] && game.f?.includes('h')
+/** A mod that's an app of its own (data/apps.js): it goes in by itself, and the rest is its maker's. */
+const appGuide = recipe => ({play: [`Press Install ${recipe.mod} once.`, ...(recipe.play || [])], fix: [...(recipe.fix || []), STUCK]});
+const guideFor = game => (appFor(game) ? appGuide(appFor(game)) : payloadMod(game) && game.t === 'ps5vr' ? payloadGuide(payloadMod(game)) : null) || (GUIDE[game.t] && game.f?.includes('h')
   ? {...GUIDE[game.t], play: [...GUIDE[game.t].play, HANDS_PLAY]}
   : GUIDE[game.t]) || (game.t === 'other' ? null
   : {play: PC_EXTRA[game.t] ? [...PC_PLAY, PC_EXTRA[game.t]] : PC_PLAY, fix: PC_FIX});
@@ -604,8 +608,10 @@ export function GameScreen({params, hide, covered}) {
   const closeAstro = useCallback(() => setAstroOpen(false), []);
   const [vrOpen, setVrOpen] = useState(null);   // the panel that is open (ui/vrpanel.jsx's kinds)
   const closeVr = useCallback(() => { setVrOpen(null); setSettingTick(t => t + 1); }, []);
-  // A PS5 game's payload mod, as VIVR for GTA VI: the one thing about its mods the page itself offers is getting it.
-  const recipe = game?.t === 'ps5vr' ? payloadMod(game) : null;
+  // A PS5 game's payload mod, as VIVR for GTA VI, or the app that is the game, as MCVR: the one thing about its mods the
+  // page itself offers is getting it.
+  const app = appFor(game);
+  const recipe = app || (game?.t === 'ps5vr' ? payloadMod(game) : null);
   const payload = useMod(recipe ? modsFor(game).find(mod => mod.install === recipe) || null : null);
   useEffect(() => { if (game && !covered) lightFor(game, {bright: true}); }, [game, covered]);
   useEffect(() => { note(`game page ${params.key}`); }, [params.key]);
@@ -680,14 +686,17 @@ export function GameScreen({params, hide, covered}) {
   // Update VR makes it again with the game's own
   const behind = tiled && (uevrSetupBehind(uevrPack(game), info) || inPlay(game).some(hasUpdate) || helperProgram(info?.exe));
   const setUpAgain = () => enqueue(game, 'vr', {path: info.path});
+  // A mod that isn't in yet comes first; everything else about it is on its own page.
+  const get = payload?.primary?.key === 'install' ? payload.primary : null;
+  const getMod = get ? <Button key="pmod" focusKey="act-pmod" primary color={type.color} icon="download" label={`Install ${recipe.mod}`} autoFocus onPress={get.onPress} /> : null;
   if (job) {
     main.push(<Button key="cancel" focusKey="act-cancel" icon="close" label="Stop" onPress={() => cancel(job.id)} autoFocus />);
   } else if (info) {
-    // A payload mod that isn't in yet comes first; everything else about it is on its own page.
-    const get = payload?.primary?.key === 'install' ? payload.primary : null;
-    if (get) main.push(<Button key="pmod" focusKey="act-pmod" primary color={type.color} icon="download" label={`Install ${recipe.mod}`} autoFocus onPress={get.onPress} />);
+    if (getMod) main.push(getMod);
     main.push(<Button key="play" focusKey="act-play" primary={!get} color={type.color} icon="play" label={game.t === 'psvr' ? 'Play in VR' : 'Play'} onPress={play} autoFocus={!get} />);
     if (behind) main.push(<Button key="vr" focusKey="act-vr" icon="download" label="Update VR" lit={type.color} onPress={setUpAgain} />);
+  } else if (getMod) {
+    main.push(getMod);
   } else if (pc && !parked) {
     if (appid && game.t !== 'realvr') {
       main.push(steam.signedIn
@@ -746,6 +755,12 @@ export function GameScreen({params, hide, covered}) {
     const scale = streamTick >= 0 ? pictureScale(info.tile) : null;
     row(picture, 'picture', {icon: 'eye', label: 'Picture size', value: pictureWords(scale), set: Boolean(scale),
       onStep: by => change(() => nextPictureSize(info.tile, by), next => (next ? `${pictureSize(next, game.t === 'quest')} per eye from the next start` : 'From the next start'))});
+  }
+  // How much of the headset's width a PC game draws (data/picturewidth.js): lines up Borderlands 2 VR's crosshair.
+  if (tiled && game.t !== 'quest') {
+    const width = streamTick >= 0 ? pictureWidth(info.tile) : null;
+    row(picture, 'picturewidth', {icon: 'space', label: 'Picture width', value: pictureWidthWords(width), set: width !== null,
+      onStep: by => change(() => nextPictureWidth(info.tile, by), () => 'From the next start')});
   }
   // Texture filtering: a PC or Quest game's slanted surfaces kept sharp (data/textures.js).
   if (tiled) {
@@ -911,14 +926,15 @@ export function GameScreen({params, hide, covered}) {
   }
   const panels = [['PICTURE', picture], ['PLAYING', playing], ['THIS COPY', copy]].filter(([, rows]) => rows.length);
 
-  const how = recipe ? `PS5 game, in VR with ${recipe.mod} by ${recipe.by}.`
+  const how = app ? `A PS5 app, ${app.mod} by ${app.by}.`
+    : recipe ? `PS5 game, in VR with ${recipe.mod} by ${recipe.by}.`
     : game.t === 'other' ? OTHER_HOW[game.w] || HOW.other
     : game.t === 'uevr' && uevrPack(game) ? `${HOW.uevr}${!info && uevrPack(game).says ? `\n${uevrPack(game).says}` : ''}` : HOW[game.t];
   const ids = game.i?.ps4 || game.i?.ps5 || [];
   // What a mod still needs here: [text, tone]. The rest is on the mod's page.
   const modLines = info && !job && payload ? payload.lines.filter(([, tone]) => tone === 'warn') : [];
   if (game.t === 'uevr' && info && !job) modLines.push(...uevrSetupLines(uevrPack(game), info));
-  const where = !pc
+  const where = app ? (info ? null : app.needs) : !pc
     ? info ? null : `Install your own ${game.t === 'ps5vr' ? 'PS5' : 'PS4'} copy${ids.length ? ` (${ids.slice(0, 3).join(', ')})` : ''} and it shows up here.`
     : null;
 

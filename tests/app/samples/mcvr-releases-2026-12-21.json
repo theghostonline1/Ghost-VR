@@ -1,0 +1,122 @@
+[
+ {
+  "tag_name": "v0.9",
+  "name": "MCVR v0.9 \u00b7 playit.gg Integration",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-12-21T06:19:08Z",
+  "html_url": "https://github.com/Shadow1363/MCVR/releases/tag/v0.9",
+  "assets": [
+   {
+    "name": "client316-build-validation.json",
+    "size": 11195,
+    "digest": "sha256:7809ac1878f1c0e6bd8b57790f1c725d84ed8cfc0021b9df801410e55cc171e8",
+    "browser_download_url": "https://github.com/Shadow1363/MCVR/releases/download/v0.9/client316-build-validation.json"
+   },
+   {
+    "name": "client316-openal-source-relink.zip",
+    "size": 211182706,
+    "digest": "sha256:9ec4573cf5e3dc7da3ebdaf1fdda1547fd0cdc20f4c39d11eadb41764c5d707d",
+    "browser_download_url": "https://github.com/Shadow1363/MCVR/releases/download/v0.9/client316-openal-source-relink.zip"
+   },
+   {
+    "name": "MCVR-v0.9-sources.tar.gz",
+    "size": 50161605,
+    "digest": "sha256:1ffc5f656bb9769cbf3e5e6ce0dabc5e7f6cd4ad21a7e701fba201ed2327213c",
+    "browser_download_url": "https://github.com/Shadow1363/MCVR/releases/download/v0.9/MCVR-v0.9-sources.tar.gz"
+   },
+   {
+    "name": "PPSA73642.zip",
+    "size": 125758873,
+    "digest": "sha256:70dc904bc3d335d98c5a6db32d080aaf41461e6cfed04a832910dfd99eff03d4",
+    "browser_download_url": "https://github.com/Shadow1363/MCVR/releases/download/v0.9/PPSA73642.zip"
+   },
+   {
+    "name": "SHA256SUMS",
+    "size": 370,
+    "digest": "sha256:b9a9279c57bbe7916d5fc65f5fd6f61ecba2d98ad09709f7369194e47e894e3a",
+    "browser_download_url": "https://github.com/Shadow1363/MCVR/releases/download/v0.9/SHA256SUMS"
+   }
+  ]
+ },
+ {
+  "tag_name": "v0.8.5",
+  "name": "MCVR v0.8.5 \u00b7 Co-op Minigames",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-12-21T05:21:53Z",
+  "html_url": "https://github.com/Shadow1363/MCVR/releases/tag/v0.8.5",
+  "assets": [
+   {
+    "name": "client316-build-validation.json",
+    "size": 11195,
+    "digest": "sha256:7809ac1878f1c0e6bd8b57790f1c725d84ed8cfc0021b9df801410e55cc171e8",
+    "browser_download_url": "https://github.com/Shadow1363/MCVR/releases/download/v0.8.5/client316-build-validation.json"
+   },
+   {
+    "name": "client316-openal-source-relink.zip",
+    "size": 211182706,
+    "digest": "sha256:9ec4573cf5e3dc7da3ebdaf1fdda1547fd0cdc20f4c39d11eadb41764c5d707d",
+    "browser_download_url": "https://github.com/Shadow1363/MCVR/releases/download/v0.8.5/client316-openal-source-relink.zip"
+   },
+   {
+    "name": "MCVR-v0.8.5-sources.tar.gz",
+    "size": 50122875,
+    "digest": "sha256:09952ac48c96f3d1f468973fc445abd1ab56895557131aaa9bdd2c98f79240a2",
+    "browser_download_url": "https://github.com/Shadow1363/MCVR/releases/download/v0.8.5/MCVR-v0.8.5-sources.tar.gz"
+   },
+   {
+    "name": "PPSA73642.zip",
+    "size": 125673307,
+    "digest": "sha256:100986d8be1f599a34ad04fa1efca0157dd14b670c4e33bb6471745874c394ca",
+    "browser_download_url": "https://github.com/Shadow1363/MCVR/releases/download/v0.8.5/PPSA73642.zip"
+   },
+   {
+    "name": "SHA256SUMS",
+    "size": 372,
+    "digest": "sha256:31070288ac868f0da93e46899d5f45c2221537f331126f9d373bf5ee65caa010",
+    "browser_download_url": "https://github.com/Shadow1363/MCVR/releases/download/v0.8.5/SHA256SUMS"
+   }
+  ]
+ },
+ {
+  "tag_name": "v0.8",
+  "name": "MCVR v0.8 \u00b7 Hybrid VR and TV co-op",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-12-18T22:19:57Z",
+  "html_url": "https://github.com/Shadow1363/MCVR/releases/tag/v0.8",
+  "assets": [
+   {
+    "name": "client316-build-validation.json",
+    "size": 11195,
+    "digest": "sha256:7809ac1878f1c0e6bd8b57790f1c725d84ed8cfc0021b9df801410e55cc171e8",
+    "browser_download_url": "https://github.com/Shadow1363/MCVR/releases/download/v0.8/client316-build-validation.json"
+   },
+   {
+    "name": "client316-openal-source-relink.zip",
+    "size": 211182706,
+    "digest": "sha256:9ec4573cf5e3dc7da3ebdaf1fdda1547fd0cdc20f4c39d11eadb41764c5d707d",
+    "browser_download_url": "https://github.com/Shadow1363/MCVR/releases/download/v0.8/client316-openal-source-relink.zip"
+   },
+   {
+    "name": "MCVR-v0.8-sources.tar.gz",
+    "size": 49632081,
+    "digest": "sha256:90b59712bb3813fcd15335e1fef90d34d630dfabf1f48fd62e4885cab87dd1dd",
+    "browser_download_url": "https://github.com/Shadow1363/MCVR/releases/download/v0.8/MCVR-v0.8-sources.tar.gz"
+   },
+   {
+    "name": "PPSA73642.zip",
+    "size": 124664031,
+    "digest": "sha256:052c272e2a8addebc877a1ec6e54567f16792f29faca8da086b72e657181563e",
+    "browser_download_url": "https://github.com/Shadow1363/MCVR/releases/download/v0.8/PPSA73642.zip"
+   },
+   {
+    "name": "SHA256SUMS",
+    "size": 370,
+    "digest": "sha256:ac000e83e35cee7197acb992c9e00a325c356b42da8979eca919b1ad70c3e7f3",
+    "browser_download_url": "https://github.com/Shadow1363/MCVR/releases/download/v0.8/SHA256SUMS"
+   }
+  ]
+ }
+]
