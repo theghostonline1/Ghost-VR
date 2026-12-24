@@ -6,6 +6,8 @@
  *   test_made scenes <w> <h> [tenbit]   made pictures against the exact answer; a cut is seen
  *   test_made live <dir> <hz> [turbo|turns]  a whole session with a game of its own, every refresh looked at; dir: its vr.ini's
  *   test_made bench <w> <h>    the GPU's time for a pair, the older picture already taken in (as while playing)
+ *   test_made short <dir> -     Frame generation 2x on a console without room for its buffers (707): the log says which
+ *                              memory was short, the performance view says "off: memory", the game plays on without them
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include <unistd.h>
@@ -741,10 +743,85 @@ static int live(const char *dir, const char *hz, const char *what)
     return failures != 0;
 }
 
+/* Report 707 (RE2, 1.4.9): "settings: frames 2 perf 2", then only "made pictures: memory for 4 output buffers of 5", three
+ * buffers to the headset ("RegisterBuffers2 6784x3456 x3") and no other line about made pictures; its player: "with fg 2x
+ * doing nothing". Here the console's direct memory is short at the start; the GPU's budget is told apart by output_room. */
+static bool in_file(const char *path, const char *what, char *line, size_t cap)
+{
+    FILE *f = fopen(path, "r");
+    bool found = false;
+    line[0] = 0;
+    while (f && !found && fgets(line, (int)cap, f))
+        found = strstr(line, what) != NULL;
+    if (f)
+        fclose(f);
+    if (!found)
+        line[0] = 0;
+    return found;
+}
+
+static int short_of_memory(const char *dir)
+{
+    char log[600], line[1200];
+    snprintf(log, sizeof log, "%s/log.txt", dir);
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    if (!freopen(log, "w", stderr))
+        return 2;
+    setenv("PW_PS5XR_VR_DIR", dir, 1);
+    setenv("PW_PS5XR_REFRESH", "120", 1);
+    setenv("PW_PS5XR_WARP", "0", 1);
+    settings(dir, "frames = 2\nperf = 2\n");
+    g_null.paced = 1;
+    exact_timers();
+    g_null.dmem_largest = 400ull << 20; /* less than a buffer and the game's 512 MB */
+    vk_init();
+    xr_init(); /* begins the session: the output starts there */
+    g_null.dmem_largest = 0;
+    CHECK(in_file(log, "made pictures: memory for 3 output buffers of 5: direct memory's largest free block is 400 MB, one more takes ",
+                  line, sizeof line), "the buffers that weren't made say which memory was short: %s", line);
+    CHECK(in_file(log, "made pictures off: Frame generation 2x asks for 5 output buffers of ", line, sizeof line) &&
+              strstr(line, "direct memory's largest free block is 400 MB") && strstr(line, "the game plays without them"),
+          "a line says frame generation is off this run, and why: %s", line);
+    CHECK(!in_file(log, "made pictures on", line, sizeof line), "nothing says they are on: %s", line);
+    swapchain sc = make_swapchain(VK_FORMAT_R8G8B8A8_UNORM, GAME_W, GAME_H, 2, 0);
+    back_ = calloc((size_t)GAME_W * GAME_H, 4);
+    const int sent = g_null.submits;
+    frames_count a, b;
+    frames_counts(&a);
+    const uint64_t t0 = psvr2_now_us();
+    while (psvr2_now_us() - t0 < 1200000u)
+        play_frame(&sc, 9000, 0);
+    frames_counts(&b);
+    CHECK(g_null.submits - sent > 30, "the game plays on: %d pictures to the headset in 1.2 s", g_null.submits - sent);
+    CHECK(b.made == a.made, "%llu pictures made", (unsigned long long)(b.made - a.made));
+#ifndef OLD_RUNTIME
+    prf_numbers o;
+    perf_look(&o);
+    CHECK(o.made_off && !strcmp(o.made_off, "off: memory"), "the performance view says %s", o.made_off ? o.made_off : "nothing");
+    /* the GPU's budget (DXVK and vkd3d allocate inside it) short with direct memory to spare, as 707's start may have been:
+     * its direct memory's largest free block was 3556 MB just after */
+    char why[240];
+    const uint64_t MB = 1ull << 20, buf = 93782016; /* 6784x3456, 707's */
+    CHECK(output_room(buf, 3556 * MB, 1, 6000 * MB, 8192 * MB, why, sizeof why), "room in both: %s", why);
+    CHECK(!output_room(buf, 3556 * MB, 1, 7700 * MB, 8192 * MB, why, sizeof why) &&
+              !strcmp(why, "the GPU's memory has 7700 of its 8192 MB in use, one more takes 601 MB (the buffer and 512 MB left for the game)"),
+          "the GPU's memory short: %s", why);
+    CHECK(output_room(buf, 3556 * MB, 0, 7700 * MB, 8192 * MB, why, sizeof why), "no budget from the driver: only direct memory counts");
+    CHECK(!output_room(buf, 500 * MB, 1, 0, 8192 * MB, why, sizeof why) &&
+              !strcmp(why, "direct memory's largest free block is 500 MB, one more takes 601 MB (the buffer and 512 MB left for the game)"),
+          "direct memory short: %s", why);
+#endif
+    XR(xrDestroySession(ss));
+    printf("test_made short of memory: %s\n", failures ? "FAILED" : "all ok");
+    return failures != 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 4)
         return 2;
+    if (!strcmp(argv[1], "short"))
+        return short_of_memory(argv[2]);
     if (!strcmp(argv[1], "live"))
         return live(argv[2], argv[3], argc > 4 ? argv[4] : "");
     const uint32_t w = (uint32_t)atoi(argv[2]), h = (uint32_t)atoi(argv[3]);

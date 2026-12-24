@@ -48,7 +48,7 @@ static void follow(u64 now) {
     if (!g_gz.missing++)
       LOG("gaze: Hmd2's eye tracking calls not found: the sharp area stays in the middle");
   } else if (!g_gz.started) {
-    if (gaze_may_start(&g_gz.calm, !g_vr.hmd_off && gen1_refreshes() >= 240, __atomic_load_n(&g_cam_at, __ATOMIC_ACQUIRE), now) &&
+    if (gaze_may_start(&g_gz.calm, !g_vr.hmd_off_real && gen1_refreshes() >= 240, __atomic_load_n(&g_cam_at, __ATOMIC_ACQUIRE), now) &&
         cameras_take()) {
       const int calm = cameras_calm(now); /* (a start that ended between the two looks) */
       if (calm) {
@@ -64,7 +64,7 @@ static void follow(u64 now) {
     const int rc = sceHmd2GazeGetResult(param, r);
     fresh = gaze_sample(rc, r, &g_gz.last, t);
     g_gz.reads++, g_gz.fresh += (u32)fresh;
-    if (gaze_never(&g_gz.since, !g_vr.hmd_off, fresh, now)) {
+    if (gaze_never(&g_gz.since, !g_vr.hmd_off_real, fresh, now)) {
       u8 attr[64], thr[16];
       LOG("gaze: no sample in 30 s (0x%x, status %d, valid %u): the player is told", rc, *(const s32 *)(r + 4), *(const u32 *)(r + 0x10));
       scePthreadAttrInit(attr);

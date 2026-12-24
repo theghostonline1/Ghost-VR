@@ -8,6 +8,8 @@
  *   Unreal engine waiting in AndroidMain (696: FGenericPlatformProcess::Sleep), but not the Java side it waits for.
  *   Here every Java thread's stack goes in the log too, and the activities Venture runs, top first: whether the game
  *   started another activity (a downloader, a permission page), and where its main thread stands.
+ * - The same two lines: the files the process has open, their size and file pointer, and which pointers moved 10 s on
+ *   (718: a main thread 80 s in fread, no line saying what it read).
  * - "Invalid path: <path>" (android.os.StatFs, from NoSuchFileException in Java's WindowsFileStore): the same calls
  *   Java makes, in its order, each with its result, up to the first that fails. 696's Crashlytics got it for the app's
  *   own volumes\data, which Venture creates before it hands the path out; which call said "not found" wasn't shown.
@@ -243,6 +245,168 @@ static DWORD WINAPI statfs_check(LPVOID data)
     return 0;
 }
 
+/* The files the process has open at the stall: each one's path, size and file pointer, and 10 s later which pointers
+ * moved. 718 (GTA Vice City VR, a port that reads the player's own game files) sat 80 s and more with its main thread
+ * in fread under CText::Load (Venture's guest stacks), and nothing said which file, how big, or whether the reads went
+ * on. The handles come from Wine's handle table (NtQuerySystemInformation class 64); without one, each handle value is
+ * tried. Logs and loaded modules are left out, and so is the account's folder name (<data>\users\<account>), as Venture
+ * leaves it out of its own lines. */
+#define OPEN_SHOWN 40
+
+typedef struct {
+    PVOID object;
+    ULONG_PTR process, handle;
+    ULONG access;
+    USHORT back_trace, type;
+    ULONG attributes, reserved;
+} handle_entry;
+
+typedef struct {
+    ULONG_PTR count, reserved;
+    handle_entry entries[1];
+} handle_table;
+
+static void add_u64(char *line, ULONGLONG v)
+{
+    char digits[24];
+    int i = 23;
+    digits[i] = 0;
+    do digits[--i] = (char)('0' + v % 10); while ((v /= 10) && i);
+    add(line, digits + i);
+}
+
+static int ends_with(const WCHAR *path, const WCHAR *what)
+{
+    int n = lstrlenW(path), m = lstrlenW(what), i;
+    if (n < m) return 0;
+    for (i = 0; i < m; i++) {
+        WCHAR c = path[n - m + i];
+        if ((c >= L'A' && c <= L'Z' ? c + 32 : c) != what[i]) return 0;
+    }
+    return 1;
+}
+
+/* <...>\data\users\<account>\<...> with the account's folder as "<account>" */
+static void without_account(const WCHAR *path, WCHAR *out, int room)
+{
+    static const WCHAR mark[] = L"\\data\\users\\";
+    int i, j, m = lstrlenW(mark), o = 0;
+    for (i = 0; path[i] && o < room - 12; i++) {
+        for (j = 0; j < m && path[i + j]; j++) {
+            WCHAR c = path[i + j];
+            if ((c >= L'A' && c <= L'Z' ? c + 32 : c) != mark[j]) break;
+        }
+        out[o++] = path[i];
+        if (j == m) {
+            for (j = 1; j < m; j++) out[o++] = path[i + j];
+            i += m;
+            lstrcpyW(out + o, L"<account>");
+            o += 9;
+            while (path[i] && path[i] != L'\\') i++;
+            i--;
+        }
+    }
+    out[o] = 0;
+}
+
+/* 1 for a file on disk the dump keeps (its pointer in *pointer), logged when log is set; was >= 0: where the pointer
+ * stood 10 s before */
+static int open_file(HANDLE h, const char *why, int log, LONGLONG *pointer, LONGLONG was)
+{
+    WCHAR path[1024], shown[1024];
+    const WCHAR *plain = path;
+    BY_HANDLE_FILE_INFORMATION info;
+    LARGE_INTEGER zero = { 0 }, at;
+    char line[LINE];
+    DWORD got;
+
+    if (GetFileType(h) != FILE_TYPE_DISK) return 0;
+    got = GetFinalPathNameByHandleW(h, path, 1024, 0);
+    if (!got || got >= 1024) return 0;
+    if (path[0] == L'\\' && path[1] == L'\\' && path[2] == L'?' && path[3] == L'\\') plain = path + 4;
+    if (ends_with(plain, L".log") || ends_with(plain, L".dll") || ends_with(plain, L".exe")) return 0;
+    if (!GetFileInformationByHandle(h, &info)) return 0;
+    *pointer = SetFilePointerEx(h, zero, &at, FILE_CURRENT) ? at.QuadPart : -1;
+    if (!log) return 1;
+    without_account(plain, shown, 1024);
+    wsprintfA(line, "jitmap: open at the stall (%s)%s: %ls", why, was >= 0 ? ", 10 s later" : "", shown);
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+        add(line, ", a folder");
+    } else {
+        add(line, ", ");
+        add_u64(line, ((ULONGLONG)info.nFileSizeHigh << 32) | info.nFileSizeLow);
+        add(line, " bytes");
+        if (*pointer >= 0) {
+            add(line, ", pointer at ");
+            add_u64(line, (ULONGLONG)*pointer);
+        }
+        if (was >= 0) {
+            add(line, " (was ");
+            add_u64(line, (ULONGLONG)was);
+            add(line, ")");
+        }
+    }
+    venture_log(line);
+    return 1;
+}
+
+static DWORD WINAPI open_files(LPVOID data)
+{
+    typedef LONG (WINAPI *QUERY)(ULONG, PVOID, ULONG, PULONG);
+    const char *why = data;
+    QUERY query = (QUERY)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQuerySystemInformation");
+    ULONG size = 1 << 16, need = 0;
+    LONG status = -1;
+    handle_table *table = NULL;
+    HANDLE kept[OPEN_SHOWN];
+    LONGLONG at[OPEN_SHOWN], now;
+    ULONG_PTR i, self = GetCurrentProcessId(), count;
+    int shown = 0, files = 0, moved = 0, k;
+    char line[LINE];
+
+    while (query && size <= (1u << 26)) {
+        if (!(table = HeapAlloc(GetProcessHeap(), 0, size))) break;
+        status = query(64, table, size, &need);
+        if (status != (LONG)0xC0000004) break;
+        HeapFree(GetProcessHeap(), 0, table);
+        table = NULL;
+        size = need > size ? need + 4096 : size * 2;
+    }
+    if (!table || status) {
+        wsprintfA(line, "jitmap: open at the stall (%s): no handle table (status 0x%08lx), each handle value tried", why,
+                  (unsigned long)status);
+        venture_log(line);
+    }
+    count = table && !status ? table->count : 0x10000 / 4;
+    for (i = 0; i < count; i++) {
+        HANDLE h;
+        if (table && !status) {
+            if (table->entries[i].process != self) continue;
+            h = (HANDLE)table->entries[i].handle;
+        } else {
+            h = (HANDLE)((i + 1) * 4);
+        }
+        if (!open_file(h, why, shown < OPEN_SHOWN, &now, -1)) continue;
+        files++;
+        if (shown < OPEN_SHOWN) kept[shown] = h, at[shown++] = now;
+    }
+    if (table) HeapFree(GetProcessHeap(), 0, table);
+    wsprintfA(line, "jitmap: open at the stall (%s): %d files", why, files);
+    if (files > shown) add(line, ", the first 40 shown");
+    venture_log(line);
+
+    /* 10 s on: which pointers moved (reads going on) and which stood still */
+    Sleep(10000);
+    for (k = 0; k < shown; k++) {
+        if (!open_file(kept[k], why, 0, &now, -1) || now == at[k] || at[k] < 0) continue;
+        open_file(kept[k], why, 1, &now, at[k]);
+        moved++;
+    }
+    wsprintfA(line, "jitmap: open at the stall (%s), 10 s later: %d of the %d files' pointers moved", why, moved, shown);
+    venture_log(line);
+    return 0;
+}
+
 static void start(LPTHREAD_START_ROUTINE routine, LPVOID data)
 {
     HANDLE thread = CreateThread(NULL, 0, routine, data, 0, NULL);
@@ -259,10 +423,14 @@ void jitmap_watch(const char *text, DWORD n)
         at += 21;
         obbview_line(at, n - (DWORD)(at - text));
     }
-    if (find(text, n, "[startup-snapshot] No first frame") && !InterlockedExchange(&first_frame, 1))
+    if (find(text, n, "[startup-snapshot] No first frame") && !InterlockedExchange(&first_frame, 1)) {
         start(java_dump, (LPVOID)"no first frame");
-    if (find(text, n, "[startup-snapshot] No frame submitted for") && !InterlockedExchange(&frame_stall, 1))
+        start(open_files, (LPVOID)"no first frame");
+    }
+    if (find(text, n, "[startup-snapshot] No frame submitted for") && !InterlockedExchange(&frame_stall, 1)) {
         start(java_dump, (LPVOID)"no frame for a while");
+        start(open_files, (LPVOID)"no frame for a while");
+    }
     if ((at = find(text, n, "Invalid path: ")) && InterlockedIncrement(&statfs) <= 2) {
         const char *from = at + 14, *to = from;
         WCHAR *path = HeapAlloc(GetProcessHeap(), 0, 1024 * sizeof(WCHAR));

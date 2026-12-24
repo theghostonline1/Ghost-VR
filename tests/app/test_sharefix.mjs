@@ -248,6 +248,30 @@ fixes.undoFix(saber, here(saber), mod('fix-saber').install);
   put('/data/ghostvr/app.log', '10:00 x: stopped\n');
   const stopped = collectLogs(vr.game, {source: 'payloadmod', error: 'no room'}, tried);
   expect('one that stopped going in has the app’s log of it', stopped.install && stopped.logs['app.log'].includes('stopped') && stopped.logs['context.txt'].includes('payloadmod stopped: no room'), stopped);
+
+  // VIVR's loader report and VR log go with a report of GTA VI (726, "no vr this time bug": its launcher's log, the only
+  // one sent, says frame generation ran and nothing of VR). Lines as VIVR vr-v0.2.5 writes them (native/one/patches.inc
+  // gp_vr_app / gp_vr_launch, ps5fg.c vr_hmd_note, m3b3/vr.inc); the cycle after the game closed has re-armed the loader.
+  mkdirSync(at('/user/app/PPSA38500'), {recursive: true});
+  refreshInstalled();
+  put('/data/vivr/ps5-fg-auto.txt', '17:13:48 cycle 3: the game started (pid 289)\n17:15:34 cycle 3: the game closed (frame generation ran)\n17:15:37 cycle 4: frame generation armed - waiting for the game launch\n');
+  put('/data/vivr/ps5-vi-vr/vr-enable.txt', 'before: 1 row(s), 1 with the bit, attribute3 = 0xa400450\nnothing to do: already set\n');
+  put('/data/vivr/ps5-fg-loader-prev.txt', 'game pid 289\nVR: the game is NOT a PS VR2 app (attribute3 0xa400050)\nlaunch: flat - the game is not marked as a PS VR2 app (send vr-enable.elf once): no VR patches\nheadset: no VR - the game is not marked as a PS VR2 app\nmodule loaded\n');
+  put('/data/vivr/ps5-fg-loader.txt', 'armed: waiting for the game launch\n');
+  put('/data/vivr/ps5-vr.txt', `${'frame 1 ok\n'.repeat(9000)}sceHmd2Initialize 0x8a72001f (0x8a72001f: the title is not a VR app - appinfo.db attribute3)\n`);
+  const vivr = logs.playedWith(vr.game, vr);
+  const lines = vivr.lines.join('\n');
+  expect('its loader report and VR log come under the mod’s names, the end of a long one',
+    vivr.logs['mod-loader-prev.log']?.includes('attribute3 0xa400050') && vivr.logs['mod-loader.log']?.includes('armed') && vivr.logs['mod-vr.log']?.endsWith('appinfo.db attribute3)\n')
+      && vivr.logs['mod-vr.log'].length <= 64 * 1024 && !('mod-vr-prev.log' in vivr.logs) && vivr.logs['mod.log'] && vivr.logs['mod-setup.log'], Object.keys(vivr.logs));
+  expect('context.txt says whether its last start was VR, and why not',
+    lines.includes('mod-loader-prev.log: VR: the game is NOT a PS VR2 app (attribute3 0xa400050)') && lines.includes('mod-loader-prev.log: launch: flat - the game is not marked')
+      && lines.includes('mod-loader-prev.log: headset: no VR') && !lines.includes('module loaded') && !lines.includes('frame 1'), vivr.lines);
+  const sent = collectLogs(vr.game, null, vivr);
+  expect('and the report sends them with it', ['mod.log', 'mod-setup.log', 'mod-loader-prev.log', 'mod-loader.log', 'mod-vr.log'].every(name => sent.logs?.[name]) && sent.logs['context.txt'].includes('launch: flat'), Object.keys(sent.logs || {}));
+  rmSync(at('/data/vivr'), {recursive: true, force: true});
+  rmSync(at('/user/app/PPSA38500'), {recursive: true, force: true});
+  refreshInstalled();
 }
 
 // --- whose console it is -------------------------------------------------------------------------------

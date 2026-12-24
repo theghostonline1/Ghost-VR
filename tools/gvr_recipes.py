@@ -45,7 +45,7 @@ SCHEMA = {
     'uevrpacks': {'archive': S, 'backend': RELEASE, 'profile': RELEASE, 'rev': S, 'says': S, 'kit': S, 'parts': [PART], 'own': OWN_MOD},
     'payloadmods': {'game': S, 'ids': LIST, 'titles': LIST, 'version': S, 'firmware': LIST, 'year': N, 'art': LIST, 'mod': S, 'by': S, 'page': S,
                     'repo': S, 'pre': B, 'checked': S, 'play': LIST, 'fix': LIST, 'once': ONCE, 'resident': RESIDENT, 'tag': S,
-                    'pins': [{'asset': S, 'sha256': S}]},
+                    'pins': [{'asset': S, 'sha256': S}], 'report': [{'log': S, 'as': S}], 'context': LIST},
     'titlemods': {'label': S, 'titles': LIST, 'url': S, 'bytes': N, 'sha256': S},
     'filemods': {'titles': LIST, 'versions': LIST, 'url': S, 'bytes': N, 'sha256': S, 'size': N, 'changes': B},
 }
@@ -97,7 +97,9 @@ def relative(path):
 
 def safe_payload(entry):
     once, resident = entry.get('once'), entry.get('resident') or {}
-    paths = [p for p in ((once or {}).get('log'), (once or {}).get('undo'), resident.get('log'), resident.get('stop'), resident.get('lock')) if p]
+    report = entry.get('report') or []
+    paths = [p for p in ((once or {}).get('log'), (once or {}).get('undo'), resident.get('log'), resident.get('stop'), resident.get('lock'),
+                         *(one.get('log') or '/' for one in report)) if p]
     matches = [OWN.fullmatch(path) for path in paths]
     folders = {m.group(1) if m else None for m in matches}
     return bool(REPO.fullmatch(entry.get('repo', '')) and ELF.fullmatch(resident.get('asset', ''))
@@ -105,7 +107,12 @@ def safe_payload(entry):
                 and entry.get('titles') and all(PPSA.fullmatch(one) for one in entry['titles'])
                 and all(matches) and all('..' not in path.split('/') for path in paths) and len(folders) <= 1 and not folders & set(TAKEN_FOLDERS)
                 and (not entry.get('page') or entry['page'].startswith('https://')) and (not entry.get('tag') or TAG.fullmatch(entry['tag']))
-                and all(ELF.fullmatch(pin.get('asset', '')) and SHA256.fullmatch(pin.get('sha256', '')) for pin in entry.get('pins') or []))
+                and all(ELF.fullmatch(pin.get('asset', '')) and SHA256.fullmatch(pin.get('sha256', '')) for pin in entry.get('pins') or [])
+                and all(REPORT_AS.fullmatch(one.get('as') or '') for one in report) and len({one.get('as') for one in report}) == len(report))
+
+
+# The names a payload mod's other logs go in a report under (fixes.js REPORT_AS, modlogs.js): mod-*.log, never mod-setup.log.
+REPORT_AS = re.compile(r'mod-(?!setup\.log$)[a-z0-9-]{1,40}\.log', re.A)
 
 
 def safe_title_mod(entry):

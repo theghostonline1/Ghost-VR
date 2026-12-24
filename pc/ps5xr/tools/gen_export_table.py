@@ -7,13 +7,20 @@ System library code is mapped execute-only, so the app checks the anchor string
 instead: the offsets are used only if the string sits at the same offset, i.e.
 it is the same library build, so other firmware fails safely.
 
-usage: gen_export_table.py --fw <tag> [--optional <name>,...]
+usage: gen_export_table.py --fw <tag> [--optional <name>,...] [--unlike <other.sprx>,...]
                            <lib.sprx> <name>... [-- <lib.sprx> <name>...] > table.h
 
 <tag> is the firmware, e.g. 1360 for 13.60: it suffixes the table names, so
 the tables of several firmware can sit side by side (app/src/vr_exports.h).
 An --optional name that the library does not export is left out of the table
 (the app runs without it); any other missing name is an error.
+
+--unlike names other builds of the same libraries (matched by file name, e.g.
+libSceVrTracker2): when one of them holds the anchor string at the same
+address, the anchor is instead 16 bytes of read-only data from the first byte
+none of them holds there ({va, "\\x..", 16}). 6.02's and 6.50's VrTracker2 have every
+string at the same address and exports 0xb0 apart, so a string anchor took one
+build's table on the other.
 """
 import sys
 from pathlib import Path
@@ -22,14 +29,33 @@ sys.path.insert(0, str(Path(__file__).parent))
 import ps5_dynlib  # noqa: E402
 
 
-def anchor(prx):
-    """First printable C string of 12+ chars in the read-only LOAD segment."""
+def held_at(prx, va, n):
+    """The n bytes a build holds at va in one of its loaded segments' file bytes, else None."""
+    for p in prx.loads:
+        if p["vaddr"] <= va and va + n <= p["vaddr"] + p["filesz"]:
+            at = p["offset"] + va - p["vaddr"]
+            return prx.data[at:at + n]
+    return None
+
+
+def anchor(prx, others=()):
+    """First printable C string of 12+ chars in the read-only LOAD segment, as (va, C text, 0); when
+    one of the other builds holds it at the same address, 16 bytes of that segment from the first byte
+    none of them holds there, as (va, C text of \\x escapes, 16). On the VrTracker2 builds that is in
+    .eh_frame_hdr's table of function starts (the segment's start), so it moves with the code the
+    export offsets point into."""
     import re
     seg = next(p for p in prx.loads if p["flags"] == 4)
     data = prx.data[seg["offset"]:seg["offset"] + seg["filesz"]]
     m = re.search(rb"[A-Za-z][A-Za-z0-9 _%:.,()-]{11,59}\x00", data)
-    text = m.group(0)[:-1].decode().replace("\\", "\\\\").replace('"', '\\"')
-    return seg["vaddr"] + m.start(), text
+    va = seg["vaddr"] + m.start()
+    if not any(held_at(o, va, len(m.group(0))) == m.group(0) for o in others):
+        text = m.group(0)[:-1].decode().replace("\\", "\\\\").replace('"', '\\"')
+        return va, text, 0
+    for i in range(len(data) - 16):
+        if all(held_at(o, seg["vaddr"] + i, 1) != data[i:i + 1] for o in others):
+            return seg["vaddr"] + i, "".join(f"\\x{c:02x}" for c in data[i:i + 16]), 16
+    sys.exit(f"{prx.path.name}: no read-only bytes tell it apart from {', '.join(o.path.name for o in others)}")
 
 
 def main():
@@ -38,8 +64,13 @@ def main():
         sys.exit(__doc__)
     fw, args = args[1], args[2:]
     optional = set()
-    if args[:1] == ["--optional"]:
-        optional, args = set(args[1].split(",")), args[2:]
+    unlike = []
+    while args[:1] in (["--optional"], ["--unlike"]):
+        if args[0] == "--optional":
+            optional = set(args[1].split(","))
+        else:
+            unlike += [ps5_dynlib.Prx(Path(p)) for p in args[1].split(",")]
+        args = args[2:]
     groups, cur = [], []
     for arg in args:
         if arg == "--":
@@ -74,8 +105,8 @@ def main():
                 sys.exit(f"{lib.name}: no export named {name}")
             print(f'  {{"{name}", 0x{s["value"]:x}}},')
         print("};")
-        va, text = anchor(prx)
-        print(f'static const export_anchor_t k{stem}Anchor_{fw} = {{0x{va:x}, "{text}"}};')
+        va, text, n = anchor(prx, [o for o in unlike if stem in o.path.name])
+        print(f'static const export_anchor_t k{stem}Anchor_{fw} = {{0x{va:x}, "{text}"' + (f', {n}}};' if n else '};'))
 
 
 if __name__ == "__main__":

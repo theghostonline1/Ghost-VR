@@ -1,0 +1,86 @@
+[
+ {
+  "tag_name": "v1.0.0",
+  "name": "Breath of the Wild VR 1.0.0 (BetterVR 1.0.3)",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-12-21T12:27:32Z",
+  "html_url": "https://github.com/Papyszoo/botw-bettervr-ps5/releases/tag/v1.0.0",
+  "assets": [
+   {
+    "name": "BotW-VR-v1.0.0.zip",
+    "size": 54782431,
+    "digest": "sha256:c2aecd2dbfdc1b6651eea0435a6efadc38cf010cf32e1267c996b02ff471bc1e",
+    "browser_download_url": "https://github.com/Papyszoo/botw-bettervr-ps5/releases/download/v1.0.0/BotW-VR-v1.0.0.zip"
+   },
+   {
+    "name": "ps5cemu-v1.0.0.elf.xz",
+    "size": 39786328,
+    "digest": "sha256:fdb17b3c2c0fee862ba67cbeefbd58686bda3bae9bbb905928008076afc74d89",
+    "browser_download_url": "https://github.com/Papyszoo/botw-bettervr-ps5/releases/download/v1.0.0/ps5cemu-v1.0.0.elf.xz"
+   },
+   {
+    "name": "SHA256SUMS",
+    "size": 173,
+    "digest": "sha256:a12fc368b899e79f101c5ff6ecec338391e1298d9e462b7790a0b0792a141392",
+    "browser_download_url": "https://github.com/Papyszoo/botw-bettervr-ps5/releases/download/v1.0.0/SHA256SUMS"
+   }
+  ]
+ },
+ {
+  "tag_name": "testing",
+  "name": "build28-bettervr-1.0.3: BetterVR 1.0.3, untested on console",
+  "draft": false,
+  "prerelease": true,
+  "published_at": "2026-12-20T02:55:31Z",
+  "html_url": "https://github.com/Papyszoo/botw-bettervr-ps5/releases/tag/testing",
+  "assets": [
+   {
+    "name": "BotW-VR-build28-bettervr-1.0.3.zip",
+    "size": 54782439,
+    "digest": "sha256:b729a33326317db06d40a781f30ea2a50ba3905da9c6b23b9342e5614c26fdf1",
+    "browser_download_url": "https://github.com/Papyszoo/botw-bettervr-ps5/releases/download/testing/BotW-VR-build28-bettervr-1.0.3.zip"
+   },
+   {
+    "name": "ps5cemu-build28-bettervr-1.0.3.elf.xz",
+    "size": 43349432,
+    "digest": "sha256:736edeebe590291f4e348bdd04de1c1f0c9f631ed4097127da78deba1137ad93",
+    "browser_download_url": "https://github.com/Papyszoo/botw-bettervr-ps5/releases/download/testing/ps5cemu-build28-bettervr-1.0.3.elf.xz"
+   },
+   {
+    "name": "SHA256SUMS",
+    "size": 205,
+    "digest": "sha256:125b71be9d1f69020c38b6bdd3446b8aa353ba366c2e1a0008933124134cd6f4",
+    "browser_download_url": "https://github.com/Papyszoo/botw-bettervr-ps5/releases/download/testing/SHA256SUMS"
+   }
+  ]
+ },
+ {
+  "tag_name": "v0.9.0",
+  "name": "Breath of the Wild VR 0.9.0 (BetterVR 1.0.2)",
+  "draft": false,
+  "prerelease": false,
+  "published_at": "2026-12-11T17:39:36Z",
+  "html_url": "https://github.com/Papyszoo/botw-bettervr-ps5/releases/tag/v0.9.0",
+  "assets": [
+   {
+    "name": "BotW-VR-v0.9.0.zip",
+    "size": 47689642,
+    "digest": "sha256:c6297e4425d4a7eaa0a93af0fe65eaa69a76bde37cec3ef4a8a28bffb41b105b",
+    "browser_download_url": "https://github.com/Papyszoo/botw-bettervr-ps5/releases/download/v0.9.0/BotW-VR-v0.9.0.zip"
+   },
+   {
+    "name": "ps5cemu-v0.9.0.elf.xz",
+    "size": 32721652,
+    "digest": "sha256:ed34ff488d19e6d1d65d6fdf81116685c44aeef0833c4dbf4150370e45fac568",
+    "browser_download_url": "https://github.com/Papyszoo/botw-bettervr-ps5/releases/download/v0.9.0/ps5cemu-v0.9.0.elf.xz"
+   },
+   {
+    "name": "SHA256SUMS",
+    "size": 173,
+    "digest": "sha256:5988231f0bed6b48587aa691a2ed64b13995673776c4906c4056fbcde64dba8a",
+    "browser_download_url": "https://github.com/Papyszoo/botw-bettervr-ps5/releases/download/v0.9.0/SHA256SUMS"
+   }
+  ]
+ }
+]

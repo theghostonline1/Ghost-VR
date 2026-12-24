@@ -18,8 +18,9 @@ import {gameData} from './entry.js';
 import {UEVR_BASE, UEVR_BUILD, UEVR_PROFILE, UEVR_WHOSE, isOwnDownload, isUevrProfile, profileUrl, setupOf, uevrPack, uevrPicked, uploadedAt,
   withIni, withTopSettings} from './uevr.js';
 import {isArchive, keeps, modRecipe, pickAsset, recipeExe, takes} from './mods.js';
-import {OPENVR_0911, is32Bit, publishTile, removeTile, unityVrArg, hmdArgFor, syncUevrProfile, uevrDpadOnce, writeUevrScripts} from './tiles.js';
+import {OPENVR_0911, dotnetProgram, is32Bit, publishTile, removeTile, unityVrArg, hmdArgFor, syncUevrProfile, uevrDpadOnce, writeUevrScripts} from './tiles.js';
 import {syncEyes} from './eyes.js';
+import {syncFirstPerson} from './firstperson.js';
 import {syncGraphics} from './graphics.js';
 import {cleanArgs} from './launchfile.js';
 import {tool} from './engine.js';
@@ -144,6 +145,31 @@ export async function latestRelease(repo, tag, pre = false) {
   return answer;
 }
 
+/** A release asset of that name, in any case. */
+export const named = name => release => (release.assets || []).find(item => item.name.toLowerCase() === String(name).toLowerCase()) || null;
+
+const EARLIER = 30;   // releases looked through for a file the newest one has no more
+
+/** The release a file comes from ({repo, tag, pre}, has: release -> its asset or null): the one at its tag, else the newest
+ * that has it. A maker who stops putting a file in their releases still has it in the ones before: Hogwarts Legacy
+ * 714 (1.4.10), 'job folder steam:990080: jbusfield/HL_UEVR v2.1.1 has no UEVR.zip', the UEVR build its profile names;
+ * since v2.1.0 the same build (revision 4ee5c6b6, the same files) is inside the maker's one-step launcher, and v2.0.9 is
+ * the newest release with the file. A pinned tag is what a recipe was checked with: no other release for it. */
+export async function releaseWith(part, has, label) {
+  const {repo, tag, pre} = part;
+  const release = await latestRelease(repo, tag, pre);
+  if (tag || has(release)) return release;
+  const gone = `${repo} ${release.tag_name} has no ${label}`;
+  const response = await Http.request(`${GITHUB}/${repo}/releases?per_page=${EARLIER}`, {maxBytes: 4 * 1024 * 1024,
+    headers: {'User-Agent': 'ghost-vr', Accept: 'application/vnd.github+json'}});
+  if (!response.ok) throw new Error(`${gone}, and GitHub said ${response.status} for its earlier releases`);
+  const answer = await response.json();
+  const older = (Array.isArray(answer) ? answer : []).find(item => !item.draft && (pre || !item.prerelease) && has(item));
+  if (!older) throw new Error(`${gone}, nor has any of its last ${EARLIER} releases`);
+  note(`release ${repo}: ${release.tag_name} has no ${label}, so ${older.tag_name}'s, the newest release with it`);
+  return older;
+}
+
 /** A release file, downloaded once and kept under <data>/mods/<repo>/<tag>. */
 export async function fetchAsset(job, release, name, repo, report, pin = '') {
   const asset = release.assets.find(item => item.name.toLowerCase() === name.toLowerCase());
@@ -179,6 +205,16 @@ async function fetchNexus(job, part, report, step = 'vr') {
 export function place(root, from, rel, placed) {
   const target = `${root}/${rel}`;
   const kept = `${target}${ORIGINAL}`;
+  // Both ends are looked at before the game's own file goes: VRChat 705's install stopped on "fs.rename
+  // .ghostvr-stage/openvr_api.dll -> VRChat_Data/Plugins/x86_64/openvr_api.dll: No such file or directory", which
+  // names neither end, after the file there had already been taken out.
+  const stage = from.slice(0, from.lastIndexOf('/'));
+  if (!FileSystem.exists(from)) {
+    const held = list(stage).map(entry => `${entry.name}${entry.isDirectory ? '/' : ''}`);
+    throw new Error(`${from.slice(stage.length + 1)} isn't in what was unpacked for ${rel} (${held.length ? `it holds ${held.slice(0, 8).join(', ')}` : 'nothing came out'})`);
+  }
+  const into = target.slice(0, target.lastIndexOf('/'));
+  if (!FileSystem.exists(into)) throw new Error(`the game's folder ${into.slice(root.length + 1) || '.'} for ${rel} isn't there`);
   const original = FileSystem.exists(kept);
   if (FileSystem.exists(target)) {
     if (original) FileSystem.remove(target);
@@ -380,8 +416,8 @@ async function putUevrProfile(job, pack, root, home, update, report, placed) {
       report('vr', snap.total ? snap.written / snap.total : 0, {bytes: snap.written, total: snap.total});
     });
   } else {
-    const {repo, tag, asset, sha256} = pack.profile;
-    zip = await fetchAsset(job, await latestRelease(repo, tag), asset, repo, report, sha256);
+    const {repo, asset, sha256} = pack.profile;
+    zip = await fetchAsset(job, await releaseWith(pack.profile, named(asset), asset), asset, repo, report, sha256);
   }
   await layUevrProfile(job, zip, root, home, placed);
 }
@@ -515,7 +551,7 @@ async function putUevrParts(job, pack, parts, root, home, report) {
   };
   for (const part of parts) {
     try {
-      const release = await latestRelease(part.repo, part.tag);
+      const release = await releaseWith({repo: part.repo, tag: part.tag}, found => pickAsset(found, part), `file like ${part.asset}`);
       const asset = pickAsset(release, part);
       if (!asset) throw new Error(`${part.repo} ${release.tag_name} has no file like ${part.asset}`);
       await stagePart(job, asset, await fetchAsset(job, release, asset.name, part.repo, report, part.sha256), stage);
@@ -616,10 +652,25 @@ async function putUevr(job, game, root, found, update, report, placed) {
   if (setup?.own && pack?.own?.overrides) found.uevrOverrides = pack.own.overrides;
   const backend = join(root, home, 'uevr');
   if (!update && FileSystem.exists(`${backend}/UEVRBackend.dll`)) return null;
-  const {repo, tag, asset, sha256} = pack?.backend || UEVR_BUILD;
-  const release = await latestRelease(repo, tag);
+  const build = pack?.backend || UEVR_BUILD;
+  const {repo, asset, sha256} = build;
+  const release = await releaseWith(build, named(asset), asset);
   const zip = await fetchAsset(job, release, asset, repo, report, sha256);
   await unzip(job, zip, backend);
+  // The build is at the zip's top or in a folder of it: SN2_UEVR's UEVR_SN2.zip holds UEVR_SN2/, and since Hogwarts Legacy
+  // 714 (v2.1.0) jbusfield puts the build only in the one-step launcher's uevr/, beside its profile/ and the launcher.
+  const at = buildFolder(backend);
+  if (at === null) {
+    clear(backend);
+    throw new Error(`${asset} (${release.tag_name}) has no UEVRBackend.dll, the UEVR build`);
+  }
+  if (at) {
+    const lifted = `${root}/.ghostvr-uevr`;
+    clear(lifted);
+    FileSystem.rename(`${backend}/${at}`, lifted);
+    clear(backend);
+    FileSystem.rename(lifted, backend);
+  }
   // uevr_loader: UEVR tries OpenVR first, so it must find no openvr_api.dll here. The debug symbols are 149 MB.
   for (const name of ['openvr_api.dll', 'UEVRBackend.pdb']) {
     if (FileSystem.exists(`${backend}/${name}`)) FileSystem.remove(`${backend}/${name}`);
@@ -634,15 +685,28 @@ async function putUevr(job, game, root, found, update, report, placed) {
   // The OpenXR loader goes beside the game's program too, or UEVR's OpenXR start finds none (Stray).
   await unzip(job, zip, stage);
   replace(join(home, 'openxr_loader.dll'));
-  place(root, `${stage}/openxr_loader.dll`, join(home, 'openxr_loader.dll'), placed);
+  place(root, `${stage}/${at ? `${at}/` : ''}openxr_loader.dll`, join(home, 'openxr_loader.dll'), placed);
   clear(stage);
   return release.tag_name;
+}
+
+/** Where in an unpacked zip the UEVR build is: '' at its top, a folder up to two down ('uevr', 'UEVR_SN2'), or null. */
+function buildFolder(dir, depth = 2) {
+  const entries = list(dir);
+  if (entries.some(entry => !entry.isDirectory && entry.name.toLowerCase() === 'uevrbackend.dll')) return '';
+  if (!depth) return null;
+  for (const entry of entries) {
+    if (!entry.isDirectory || entry.name.startsWith('.') || entry.name.startsWith('__MACOSX')) continue;
+    const inner = buildFolder(`${dir}/${entry.name}`, depth - 1);
+    if (inner !== null) return inner ? `${entry.name}/${inner}` : entry.name;
+  }
+  return null;
 }
 
 /** One part of a recipe: its release, the file it wants from it, and that file downloaded. */
 async function fetchPart(job, part, report) {
   if (part.nexus) return fetchNexus(job, part, report);
-  const release = await latestRelease(part.repo, part.tag, part.pre);
+  const release = await releaseWith(part, found => pickAsset(found, part), `file like ${part.asset}`);
   const asset = pickAsset(release, part);
   if (!asset) throw new Error(`${part.repo} ${release.tag_name} has no file like ${part.asset}`);
   return {release, asset, file: await fetchAsset(job, release, asset.name, part.repo, report, part.sha256)};
@@ -1279,6 +1343,15 @@ export async function runInstall(job, game, report) {
   const launcher = launch && !launchShipping && SHIPPING.test(found.exe || '') && !SHIPPING.test(launch.exe);
   const recipe = found.method === 'mod' ? modRecipe(game) : null;
   let chosen = picked || gameData(game.k).exe || recipeExe(recipe, found.scan.exes) || (launcher ? found.exe : launch?.exe) || found.exe;
+  // Steam's entry can be a .NET launcher, which the kit's Wine can't start (it has no Mono): VRChat 705's launch.exe
+  // stopped at "err:mscoree:CLRRuntimeInfo_GetRuntimeHost Wine Mono is not installed" and VRChat.exe never ran.
+  // The program detection found goes instead, when it is a native one. Not over the player's pick or the game's data.
+  const dotnet = !picked && !gameData(game.k).exe && chosen && chosen === launch?.exe && found.exe && found.exe !== chosen
+    ? await dotnetProgram(root, chosen) : false;
+  if (dotnet && await dotnetProgram(root, found.exe) === false) {
+    note(`install ${game.k}: Steam's entry ${chosen} is a .NET program, which can't start here (no Mono): ${found.exe} instead`);
+    chosen = found.exe;
+  }
   // Unreal's bootstrap says which program it starts and with what: a choice of its program or of one beside that
   // program follows it, as the bootstrap would (unrealBoot). Not over the player's own pick of a different program.
   const boot = ['uevr', 'openvr', 'openxr'].includes(found.method) ? await unrealBoot(root, found.scan.exes) : null;
@@ -1370,6 +1443,7 @@ export async function runInstall(job, game, report) {
   if (record.tile && found.method === 'uevr') uevrDpadOnce(record.tile, record);
   if (record.tile) syncEyes(record.tile);   // a player's "one eye at a time" into what was just written
   if (record.tile) syncGraphics(record.tile);
+  if (record.tile) syncFirstPerson(record.tile);   // a player's third-person view kept over a reinstall
   FileSystem.writeFile(`${root}/${GAME_FILE}`, `${JSON.stringify(record, null, 2)}\n`, {sync: true});
   FileSystem.chmod(`${root}/${GAME_FILE}`, 0o666);
   return record;

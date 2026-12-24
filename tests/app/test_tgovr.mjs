@@ -140,7 +140,7 @@ rmSync(temp, {recursive: true, force: true});
   const other = mine + '14:00:00.000 tgovr: resident, agent 508832 bytes, build 0badc0de\n';
   expect('no run logged: nothing to say', runningBuild('') === null && !tgovrStale('').stale && tgovrLine('') === 'tgovr: no run logged');
   expect('a TGOVR from before 1.0.10 (no build) is another one', runningBuild(old) === '' && tgovrStale(old).stale
-    && tgovrLine(old).includes('older than 1.0.10') && tgovrLine(old).includes('restart the console'));
+    && tgovrLine(old).includes('build not logged (older than this app') && tgovrLine(old).includes('restart the console'));
   expect('this app\'s TGOVR, last started: fine', runningBuild(mine) === 'dfd53f3d' && !tgovrStale(mine).stale
     && !tgovrLine(mine).includes('restart'));
   expect('the newest start counts: another build after it is stale', tgovrStale(other).running === '0badc0de' && tgovrStale(other).stale);
@@ -152,6 +152,71 @@ rmSync(temp, {recursive: true, force: true});
   writeFileSync(join(pm, '/data/pldmgr/payloads/tgovr/tgovr.elf'), 'x');
   expect('an older one, with the new file in Payload Manager: restart', /^Restart the console first/.test(staleLine(other, pm)));
   rmSync(pm, {recursive: true, force: true});
+}
+// ASTRO BOT 724 (app 1.4.10, "performance not showing"): 1.0.21's TGOVR ran, which has no performance view, and the
+// report said "tgovr: no run logged" with "resident, agent 570168 bytes, build be75c19a" in its own agent.log. The
+// engine's readFile refuses a file over 8 MiB, and TGOVR's log is never cut short; the eboot's tail reads its end, 4 MiB
+// at most. Stand-ins for both, as engine/gv_bridge.cpp js_tail and ps5-react's fs.readFile behave; synthetic lines.
+{
+  const MiB = 1024 * 1024, real = globalThis.__gvFs.readFile, dir = mkdtempSync(join(tmpdir(), 'gv-agentlog-'));
+  const file = join(dir, 'agent.log'), reads = [];
+  globalThis.__gvFs.readFile = path => {
+    const at = path === '/data/tgovr/agent.log' ? file : path;
+    if (existsSync(at) && statSync(at).size > 8 * MiB) throw new Error(`fs.readFile ${path}: File is larger than ${8 * MiB} bytes`);
+    return real(at);
+  };
+  const bridge = {tail: (path, bytes) => {
+    reads.push(bytes);
+    if (path !== '/data/tgovr/agent.log' || !existsSync(file)) return null;
+    const all = readFileSync(file), n = Math.min(all.length, Math.max(0, Math.min(bytes, 4 * MiB)));
+    return all.subarray(all.length - n).toString('utf8').replace(/\0/g, ' ');
+  }};
+  const filler = (bytes, what) => {
+    const line = `10:00:00.000 vr2: frame ${what} 2 x 2576x2728, layer 0 kind 0 uv L 0.4186 0.3959 0.5055 0.5000 ’\n`;
+    return line.repeat(Math.ceil(bytes / Buffer.byteLength(line)));
+  };
+  const start = build => `12:51:13.992 tgovr: firmware 13.60\n12:51:13.996 tgovr: resident, agent 570168 bytes${build ? `, build ${build}` : ''}\n`;
+  const game = build => '14:31:13.984 tgovr: PS VR game: ASTRO BOT Rescue Mission (CUSA12392, version 01.00), pid 743\n'
+    + `14:31:13.986 tgovr: game pid 743 (CUSA12392)${build ? `, agent 836176 bytes, build ${build}` : ''}\n`
+    + filler(64 * 1024, 'run');
+  const write = text => writeFileSync(file, text);
+  const run = () => { reads.length = 0; return tgovrStale(); };
+
+  // 724: older runs, 1.0.21's start 3 MiB back, another game, then ASTRO BOT: 9.1 MiB in all
+  write(filler(6 * MiB, 'old') + start('be75c19a') + filler(3 * MiB, 'other') + game(''));
+  globalThis.__ghostvr = undefined;
+  expect('724 without the eboot\'s tail: readFile refuses the log, nothing to tell', tgovrStale().running === null);
+  globalThis.__ghostvr = bridge;
+  const r724 = run();
+  expect('724: 1.0.21\'s TGOVR found 3 MiB back, another than the app\'s', r724.running === 'be75c19a' && r724.stale);
+  expect('724: the log\'s end only, 1 MiB then 4, never the whole', reads.join() === `${MiB},${4 * MiB}`);
+  expect('724: the report says which and to restart', tgovrLine() === 'tgovr: build be75c19a, this app\'s dfd53f3d (another TGOVR: restart the console)');
+  const pm = mkdtempSync(join(tmpdir(), 'gv-stale-'));
+  expect('724: its page says so', /load this version.s tgovr\.elf/.test(staleLine(null, pm) || ''));
+  rmSync(pm, {recursive: true, force: true});
+
+  // this app's TGOVR names its build at each game: its start 8 MiB back needn't be in reach
+  write(start('dfd53f3d') + filler(8 * MiB, 'long') + game('dfd53f3d'));
+  const mine = run();
+  expect('this app\'s TGOVR, its start out of reach: the game\'s line says it, from the last MiB', mine.running === 'dfd53f3d' && !mine.stale && reads.join() === `${MiB}`);
+  expect('... and its page says nothing', staleLine(null, '/nonexistent') === null);
+  // an older one's game start names none and its start is out of reach: older than this app's
+  write(start('0aa438c1') + filler(8 * MiB, 'long') + game(''));
+  const bare = run();
+  expect('an older TGOVR, its start out of reach: stale, build not logged', bare.running === '' && bare.stale
+    && tgovrLine().includes('build not logged (older than this app') && tgovrLine().includes('restart the console'));
+  // a re-send of this app's TGOVR after an older one's game: the newest start counts
+  write(start('be75c19a') + game('') + start('dfd53f3d'));
+  expect('this app\'s TGOVR sent after an older one\'s game: fine', !run().stale && run().running === 'dfd53f3d');
+  // an older game line, then a game under this one: the newest game's line counts
+  write(start('be75c19a') + game('') + game('dfd53f3d'));
+  expect('the newest game\'s line counts', run().running === 'dfd53f3d');
+  // no log at all: nothing to say
+  rmSync(file);
+  expect('no agent.log: no run logged', run().running === null && tgovrLine() === 'tgovr: no run logged');
+  globalThis.__gvFs.readFile = real;
+  globalThis.__ghostvr = undefined;
+  rmSync(dir, {recursive: true, force: true});
 }
 // DEEMO -Reborn- 398 and Arashi 167 take Move 0 as the left hand: their data says so for every region
 expect('DEEMO and Arashi: Move 0 is the left hand in their data', real['CUSA13140'] === '8' && real['CUSA28024'] === '8');

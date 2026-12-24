@@ -22,7 +22,9 @@ static int tile_write_text(const char *path, const char *text, int only_missing)
     fclose(f);
     return 1;
 }
-#define PS5LOG_LOG(...) (printf("log  " __VA_ARGS__), printf("\n"))
+// the shell's last log line, to read what a start said
+static char said[1024];
+#define PS5LOG_LOG(...) (snprintf(said, sizeof said, __VA_ARGS__), printf("log  %s\n", said))
 // A title's heap: about 8 MB, and it doesn't grow (prospero-win tests/test_native_contract.py). The scan took 64 MB for the
 // whole DLL and found nothing on every console (567 568 600 603 626).
 __attribute__((unused)) static void *title_malloc(size_t n) { return n > 4u << 20 ? NULL : malloc(n); }
@@ -90,6 +92,8 @@ int main(void)
                                  "STEAMINVENTORY_INTERFACE_V001\nSteamGameServer012\nSteamGameServerStats001\n"));
     if (text) printf("%s", text);
     EXPECT("a second start leaves it", tile_steam_interfaces(api) == 0);
+    // and says so (Borderlands 2 VR 690 699, with it, started): every start tells whether gbe_fork has the list
+    EXPECT("a start with the list says how many it names", strstr(said, "gbe_fork's steam_interfaces.txt names 14 interface versions"));
     // an emulator kept as the original (a crack's gbe before ours): nothing written
     snprintf(api, sizeof api, "%s/emu", root);
     mkdir(api, 0777);
@@ -101,6 +105,29 @@ int main(void)
     EXPECT("an emulator as the original gives none", tile_steam_interfaces(api) == 0);
     snprintf(path, sizeof path, "%s/steam_settings/steam_interfaces.txt", api);
     EXPECT("and no file", access(path, F_OK) != 0);
+    EXPECT("and says gbe_fork has none, from an emulator",
+           strstr(said, "gbe_fork has no steam_interfaces.txt: steam_api64.dll.orig (66 bytes) is an emulator; a game made for older"));
+    // Borderlands 2 VR 722: the DLL kept as the original is 3.5 MB and names no version (packed), so no list, and the
+    // game's own box a second in; 1.4.10 said only "0 interface versions from steam_api64.dll.orig"
+    snprintf(api, sizeof api, "%s/packed", root);
+    mkdir(api, 0777);
+    snprintf(path, sizeof path, "%s/steam_settings", api);
+    mkdir(path, 0777);
+    {
+        static char packed[3533312];
+        for (size_t i = 0; i < sizeof packed; i++) packed[i] = (char)(0x80 | (i * 2654435761u >> 13));
+        memcpy(packed, "MZ", 2);
+        memcpy(packed + 1000, "steam_api64.dll\0SteamAPI_Init\0SteamAPI_RunCallbacks", 50);  /* exports, no version */
+        snprintf(path, sizeof path, "%s/steam_api64.dll.orig", api);
+        put(path, packed, sizeof packed);
+    }
+    EXPECT("a packed original gives none", tile_steam_interfaces(api) == 0);
+    EXPECT("and says gbe_fork has none, and why",
+           strstr(said, "gbe_fork has no steam_interfaces.txt: steam_api64.dll.orig (3533312 bytes) names none, and Steam's own always does"));
+    snprintf(path, sizeof path, "%s/steam_api64.dll.orig", api);
+    unlink(path);
+    EXPECT("without the game's own DLL it says that", tile_steam_interfaces(api) == 0 &&
+           strstr(said, "gbe_fork has no steam_interfaces.txt: no copy of the game's own steam_api64.dll is kept beside it"));
     // our own DLL under another name is never read
     snprintf(api, sizeof api, "%s/same", root);
     mkdir(api, 0777);

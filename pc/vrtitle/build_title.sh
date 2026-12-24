@@ -69,6 +69,9 @@ else
     # the emulator turns on the DLC installed in the folder (DepotDownloader's depot list too) and keeps a
     # configs.app.ini the player changed (Gal*Gun 2 692)
     git -C "$root" apply "$here/patches/0020-steam-dlc-installed.patch"
+    # any other window the game waits on (Wine's Browse for Folder, a launcher's dialog): a notification with its caption,
+    # and L3 + R3 closes it; the headset shows no window of the game's before its VR (Silent Hill 3 VR 721)
+    git -C "$root" apply "$here/patches/0021-other-dialogs.patch"
     # a patch that is in the folder and not above would be missing from the release without a word
     for p in "$here"/patches/*.patch; do
         n=$(basename "$p")

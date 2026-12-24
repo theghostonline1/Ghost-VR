@@ -19,7 +19,8 @@ const COL = 480;
 // settled at the game's start: the pictures' memory, and what the game is offered
 const LATER = 'Counts from the next start.', QUADS = `${LATER} For games that draw them, such as DCS World and Pavlov.`;
 const FAST = 'From the next start. Too heavy for a game: it stays at half. World too fast: set it back.';
-const LATE = {rate: FAST, later: 'A newer head position, for a game with time to spare.', eyes: `${LATER} Half the work for the game, both eyes at one moment.`, tenbit: LATER, frames: LATER, double: LATER, turbo: LATER, quads: QUADS, quaddetail: QUADS, filtering: LATER, drawn: LATER};
+const LATE = {rate: FAST, later: 'A newer head position, for a game with time to spare.', eyes: `${LATER} Half the work for the game, both eyes at one moment.`, tenbit: LATER, frames: LATER, double: LATER, turbo: LATER, quads: QUADS, quaddetail: QUADS, filtering: LATER, drawn: LATER,
+  firstperson: `${LATER} Off: the game’s own camera behind the character.`};
 
 const SOON = 'Shows at once in a running game.';
 const KINDS = {

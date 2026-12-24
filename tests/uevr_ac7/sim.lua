@@ -37,15 +37,54 @@ local function world()
     end
     W.object = object
 
-    local function widget(name)
+    local function widget(name, extra)
         local f = { visibility = 1 }
         f.SetVisibility = function(_, v) f.visibility = v; W.sets = W.sets + 1 end
         f.GetVisibility = function() return f.visibility end
+        f.GetParent = function() return f.parent end
+        f.get_outer = function() return f.outer end
+        for key, value in pairs(extra or {}) do f[key] = value end
         return object(name, f), f
     end
+    W.widget = widget
 
     W.native = {}
     local function native(name) local c = object(name, {}); W.named[name] = c; W.native[c] = true; return c end
+
+    -- A class and its fields as Unreal lists them (functions among them before 4.25, as in this game), above it its
+    -- super class. Classes outlive levels. W.field_reads counts each class's field list asked for.
+    W.field_reads = {}
+    local function class(name, fields, super)
+        local head = nil
+        for i = #fields, 1, -1 do
+            local fname, kind, after = fields[i][1], fields[i][2], head
+            head = { get_fname = function() return { to_string = function() return fname end } end,
+                get_class = function() return { get_fname = function() return { to_string = function() return kind end } end } end,
+                get_next = function() return after end }
+        end
+        local c = object(name, { get_child_properties = function() W.field_reads[name] = (W.field_reads[name] or 0) + 1; return head end,
+            get_super_struct = function() return super end })
+        W.native[c] = true
+        return c
+    end
+    -- The game's classes the subtitle lines read. MovieSubtitleWidget on the HUD actor is the game's own (strayer measured
+    -- it: IntroBanner.lua); RadioSubtitle, bRadioSubtitles and AceHUDWidget_C are stand-ins, since what the game calls them
+    -- is what the new lines are there to say. Unreal's own classes (Engine, UMG) end the walk.
+    local engine_hud = class("Class /Script/Engine.HUD", { { "bShowHUD", "BoolProperty" }, { "DebugSubtitle", "BoolProperty" } })
+    local nimbus_hud = class("Class /Script/Nimbus.NimbusHUD", { { "MovieSubtitleWidget", "ObjectProperty" },
+        { "ShowMovieEmblem", "Function" }, { "SubtitleColor", "StructProperty" } }, engine_hud)
+    W.hud_actor_class = class("BlueprintGeneratedClass /Game/Blueprint/HUD/AceHUD.AceHUD_C", { { "ShowRadioSubtitle", "Function" },
+        { "bRadioSubtitles", "BoolProperty" } }, nimbus_hud)
+    local engine_pc = class("Class /Script/Engine.PlayerController", { { "bShowMouseCursor", "BoolProperty" } })
+    W.pc_class = class("Class /Script/Nimbus.AcePlayerController", { { "CameraShake", "ObjectProperty" } }, engine_pc)
+    local user_widget = class("Class /Script/UMG.UserWidget", { { "ColorAndOpacity", "StructProperty" } })
+    W.flight_class = class(HUD, { { "PersistentWidget", "ObjectProperty" }, { "CombinedStatsWidget", "ObjectProperty" },
+        { "RadioSubtitle", "ObjectProperty" }, { "PlayRadioSubtitle", "Function" } }, user_widget)
+    W.plain_class = class("WidgetBlueprintGeneratedClass /Game/Blueprint/UI/HUD/AceHUDWidget.AceHUDWidget_C", {}, user_widget)
+    W.tree_class = class("Class /Script/UMG.WidgetTree", {})
+    local instance_class = class("BlueprintGeneratedClass /Game/Blueprint/Ace7GameInstance.Ace7GameInstance_C", {})
+    W.instance = object("Ace7GameInstance /Engine/Transient.Ace7Engine_1.Ace7GameInstance_1", { get_class = function() return instance_class end })
+    W.native[W.instance] = true
     local mission_class = native(MISSION)
     native("Class /Script/UMG.WidgetComponent")
 
@@ -61,6 +100,26 @@ local function world()
         local persistent = object("Level " .. level, {})
         W.engine = { GameViewport = { World = { PersistentLevel = persistent } } }
         W.pawn, W.hud, W.camera = nil, nil, nil
+        -- every level: the player controller and its HUD actor, which holds the movie subtitles' widget inside a widget of
+        -- its own that isn't on screen ("that widget exists ... but the widget is not on screen", IntroBanner.lua)
+        local game = "/Engine/Transient.Ace7Engine_1.Ace7GameInstance_1."
+        local holder, holder_f = widget("AceHUDWidget_C " .. game .. "AceHUDWidget_C_1", { visibility = 0, outer = W.instance,
+            get_class = function() return W.plain_class end })
+        holder_f.IsInViewport = function() return holder_f.in_viewport == true end
+        local tree = object("WidgetTree " .. game .. "AceHUDWidget_C_1.WidgetTree_0", { get_class = function() return W.tree_class end,
+            get_outer = function() return holder end })
+        local panel = widget("CanvasPanel " .. game .. "AceHUDWidget_C_1.WidgetTree_0.CanvasPanel_0", { visibility = 0, outer = tree })
+        local movie, movie_f = widget("MovieSubtitleWidget_C " .. game .. "AceHUDWidget_C_1.WidgetTree_0.MovieSubtitleWidget",
+            { visibility = 0, parent = panel, outer = tree })
+        movie_f.IsInViewport = function() return movie_f.in_viewport == true end
+        movie_f.RemoveFromParent = function() movie_f.parent = nil end
+        movie_f.AddToViewport = function() if movie_f.parent == nil then movie_f.in_viewport = true end end
+        movie_f.EmblemImage = widget("Image EmblemImage", { IsVisible = function() return false end })
+        local hud_actor = object("AceHUD_C PersistentLevel.AceHUD_C_1", { get_class = function() return W.hud_actor_class end,
+            MovieSubtitleWidget = movie, bRadioSubtitles = true })
+        W.pc = object("AcePlayerController PersistentLevel.AcePlayerController_1", { get_class = function() return W.pc_class end,
+            GetHUD = function() return hud_actor end })
+        W.movie = movie_f
         if not (level:find("Mission") or level:find("FreeFlight")) then return end
         W.spawn()
         local hud_class = object(HUD, {})
@@ -76,9 +135,20 @@ local function world()
         parts.MiniMapLayer.UpdateMiniMapRadarVisibility = function() end
         h.IsInViewport = function() return h.on_screen end
         h.AddToViewport = function() h.added = h.added + 1; h.on_screen = true end
+        h.GetVisibility = function() return 0 end
+        h.GetParent = function() return nil end
+        h.get_outer = function() return W.instance end
+        h.get_class = function() return W.flight_class end
         W.hud, W.parts = h, parts
-        W.by_class[hud_class] = { object(HUD:gsub("^%S+ ", "AceMainFlightHUD_C ") .. " archetype", {}),
-            object("AceMainFlightHUD_C /Engine/Transient.Ace7Engine_1.Ace7GameInstance_1.AceMainFlightHUD_C_1", h) }
+        local flight = object("AceMainFlightHUD_C " .. game .. "AceMainFlightHUD_C_1", h)
+        -- the radio line's widget (a stand-in name) in the flight HUD's tree, hidden until the game shows a line
+        local flight_tree = object("WidgetTree " .. game .. "AceMainFlightHUD_C_1.WidgetTree_0", { get_class = function() return W.tree_class end,
+            get_outer = function() return flight end })
+        local flight_panel, panel_f = widget("CanvasPanel " .. game .. "AceMainFlightHUD_C_1.WidgetTree_0.CanvasPanel_0", { visibility = 0, outer = flight_tree })
+        W.flight_panel = panel_f
+        h.RadioSubtitle, parts.RadioSubtitle = widget("RadioSubtitleWidget_C " .. game .. "AceMainFlightHUD_C_1.WidgetTree_0.RadioSubtitle",
+            { parent = flight_panel, outer = flight_tree })
+        W.by_class[hud_class] = { object(HUD:gsub("^%S+ ", "AceMainFlightHUD_C ") .. " archetype", {}), flight }
         W.by_class[mission_class] = { object("Mission_C PersistentLevel.Mission_1", { IsInIGC = function()
             return W.level_time < (W.options.cutscene or 0) or W.cutscene == true end }) }
         if options.mod then
@@ -118,7 +188,7 @@ local function world()
     env.uevr.api = {
         find_uobject = function(_, name) local o = W.named[name]; if o == nil then W.misses = W.misses + 1 end; return o end,
         get_local_pawn = function() return W.pawn end,
-        get_player_controller = function() return nil end,
+        get_player_controller = function() return W.pc end,
     }
     env.UEVR_UObjectHook = {
         activate = function() end,
@@ -283,6 +353,59 @@ do
     W.click()
     expect("the cockpit mod alone: its cockpit is left alone", W.camera.type == 1 and W.switches == before)
     clean("the cockpit mod alone", W)
+end
+
+-- 5. Subtitles (725, 1.4.10, "no subtitles" without the cockpit mod: uevr.log had no line on them). The game's widgets
+-- for them come from its classes; each line says where a widget is, whether it is on screen and when the game shows it.
+do
+    local W = world()
+    W.load("/Game/Level/Title")
+    W.script(SCRIPT)
+    W.run(2)
+    expect("subtitles: the HUD actor's fields about them, read from its class and the game's classes above it",
+        W.said("subtitles: AceHUD_C_1 has bRadioSubtitles (BoolProperty: true), MovieSubtitleWidget (ObjectProperty: MovieSubtitleWidget, shown,")
+        and W.said("SubtitleColor (StructProperty)"))
+    expect("subtitles: a widget inside another one that isn't in the viewport is not on screen, and the line says which",
+        W.said("MovieSubtitleWidget, shown, not on screen: AceHUDWidget_C_1 isn't in the viewport"))
+    expect("subtitles: no function and nothing of Unreal's own classes", not W.said("ShowMovieEmblem") and not W.said("ShowRadioSubtitle")
+        and not W.said("DebugSubtitle") and not W.said("ColorAndOpacity"))
+    expect("subtitles: a class with none says so", W.said("subtitles: AcePlayerController_1 has no field about subtitles, radio or talk (1 looked at)"))
+    W.load("/Game/Level/Mission/Mission_01")
+    W.run(3)
+    expect("subtitles: the flight HUD's radio widget, hidden until a line", W.said("subtitles: AceMainFlightHUD_C_1 has RadioSubtitle (ObjectProperty: RadioSubtitle, hidden)"))
+    expect("subtitles: the same class in the same state is not said again in the next level", (function()
+        local n = 0
+        for _, line in ipairs(W.log) do if line:find("AcePlayerController_1 has no field", 1, true) then n = n + 1 end end
+        return n == 1 end)())
+    W.parts.RadioSubtitle.visibility = 0; W.run(3)
+    expect("subtitles: a radio line shown, when, and on screen inside the flight HUD",
+        W.said("subtitles: RadioSubtitle of AceMainFlightHUD_C_1 shown ") and W.said(" s into the level (1st time), on screen (in AceMainFlightHUD_C_1)"))
+    W.parts.RadioSubtitle.visibility = 1; W.run(2)
+    expect("subtitles: and hidden again", W.said("subtitles: RadioSubtitle of AceMainFlightHUD_C_1 hidden "))
+    -- the panel it sits in hidden: the line is shown but not seen
+    W.flight_panel.visibility = 1
+    W.parts.RadioSubtitle.visibility = 3; W.run(1)
+    expect("subtitles: shown inside a hidden panel is not on screen, and the line says which",
+        W.said("(2nd time), not on screen: CanvasPanel_0 is hidden"))
+    W.flight_panel.visibility = 0
+    for _ = 1, 10 do W.parts.RadioSubtitle.visibility = 1; W.run(1); W.parts.RadioSubtitle.visibility = 0; W.run(1) end
+    local changes = 0
+    for _, line in ipairs(W.log) do if line:find("RadioSubtitle of AceMainFlightHUD_C_1 [sh][hi][od]") then changes = changes + 1 end end
+    expect("subtitles: at most 8 change lines a level, then only counted", changes == 8 and W.said("subtitles: more changes this level only counted"))
+    W.run(40)
+    expect("subtitles: the counts after a minute, a game closed mid-mission has them too",
+        W.said("s into the level: MovieSubtitleWidget of AceHUD_C_1 shown once, not on screen; RadioSubtitle of AceMainFlightHUD_C_1 shown 12 times, 11 of them on screen"))
+    W.parts.RadioSubtitle.visibility = 1; W.run(1)
+    W.load("/Game/Level/Hangar"); W.run(1)
+    expect("subtitles: and at the level's end", W.said("subtitles at the end of the level: "))
+    local once = true
+    for _, n in pairs(W.field_reads) do if n ~= 1 then once = false end end
+    expect("subtitles: each class's fields read once a session", once and W.field_reads["Class /Script/Nimbus.NimbusHUD"] == 1)
+    W.load("/Game/Level/Mission/Mission_02"); W.run(3)
+    W.parts.RadioSubtitle.visibility = 0; W.run(1)
+    expect("subtitles: a second mission watches its own widgets", W.said("subtitles: RadioSubtitle of AceMainFlightHUD_C_1 shown ")
+        and W.said("(1st time), on screen"))
+    clean("subtitles", W)
 end
 
 print(failed == 0 and "uevr_ac7: all passed" or ("uevr_ac7: " .. failed .. " FAILED"))

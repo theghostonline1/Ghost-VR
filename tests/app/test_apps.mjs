@@ -7,6 +7,9 @@
 // worlds in /data/MCVR are there after each. The app's own modules, the real gv-tool built for the Mac, and stand-ins for
 // PS5 React's services, ShadowMount's API and the console's folders.
 //   The zip is MCVR's real one when MCVR_RELEASE_DIR holds it (matched by GitHub's digest), else a stand-in with its layout.
+//   Then BotW VR (its releases recorded 2026-12-24): its zip's name has the version in it and changes each time, its test
+// pre-release is left alone, and its own version says which release is here when the player put it there or it updated itself.
+// Its real zips are used when BOTW_RELEASE_DIR holds them.
 import {execFileSync, spawnSync} from 'node:child_process';
 import {chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
@@ -20,7 +23,7 @@ const temp = mkdtempSync(join(tmpdir(), 'gv-apps-'));
 const root = join(temp, 'console'), out = join(temp, 'src');
 const at = path => join(root, path);
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-let failed = 0, passed = 0;
+let failed = 0, passed = 0, botwReal = false;
 const expect = (name, ok) => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
 const refused = async run => { try { await run(); return ''; } catch (error) { return error.message; } };
 const put = (path, text) => { mkdirSync(dirname(path), {recursive: true}); writeFileSync(path, text); };
@@ -47,6 +50,7 @@ const serve = (release, bytes) => {
   asset.digest = `sha256:${sha(bytes)}`;
   served.set(asset.browser_download_url, bytes);
 };
+const zelda = JSON.parse(readFileSync(join(here, 'samples/botwvr-releases-2026-12-24.json'), 'utf8'));
 const v09 = releases.find(release => release.tag_name === 'v0.9');
 const real = process.env.MCVR_RELEASE_DIR && join(process.env.MCVR_RELEASE_DIR, ZIP);
 const wanted = v09.assets.find(one => one.name === ZIP).digest.slice(7);
@@ -83,10 +87,11 @@ globalThis.__core = {
   Http: {request: async (url, options = {}) => {
     const answer = value => ({ok: true, status: 200, json: async () => structuredClone(value), text: async () => JSON.stringify(value)});
     if (url.startsWith('https://api.github.com/repos/Shadow1363/MCVR/releases?')) return answer(releases);
+    if (url.startsWith('https://api.github.com/repos/Papyszoo/botw-bettervr-ps5/releases?')) return answer(zelda);
     if (!url.startsWith('http://127.0.0.1:10101')) throw new Error(`Http.request: ${url}`);
     if (!console_.shadowmount) throw new Error('Http.request: Could not connect to server');
     const body = JSON.parse(options.body || '{}'), route = url.slice('http://127.0.0.1:10101'.length);
-    if (route === '/api/v1/manual/add') console_.rows.push({title_id: TITLE, path: body.path, source_type: 'folder', managed: true, installed: false, source_available: true});
+    if (route === '/api/v1/manual/add') console_.rows.push({title_id: body.path.split('/').pop(), path: body.path, source_type: 'folder', managed: true, installed: false, source_available: true});
     if (route === '/api/v1/manual/remove') console_.rows = console_.rows.filter(row => row.path !== body.path);
     return answer({status: 0, games: console_.rows});
   }},
@@ -103,7 +108,7 @@ globalThis.__ghostvr = {
     const id = answers.size + 1;
     const run = spawnSync(TOOL, {input: text.replace(/=(\/(data|user)\/)/g, (_, path) => `=${root}${path}`), encoding: 'utf8'});
     answers.set(id, run.stdout.trim().split('\n'));
-    if (text.startsWith('GVT1\nremove\n')) rmSync(at(`/user/app/${TITLE}`), {recursive: true, force: true});
+    if (text.startsWith('GVT1\nremove\n')) rmSync(at(`/user/app/${/title=(\w+)/.exec(text)[1]}`), {recursive: true, force: true});
     return id;
   },
   poll: id => { const lines = answers.get(id) || []; answers.set(id, []); return JSON.stringify({done: true, lines}); },
@@ -148,7 +153,9 @@ expect('in the PS VR2 list and the VR mods list', catalog.gamesOfType('ps5vr').i
 expect('MCVR is Shadow1363’s, by their GitHub name, from their page', mod.by === 'Shadow1363' && mod.maker === 'shadow1363' && mod.links.source === 'https://github.com/Shadow1363/MCVR' && c.creditOf(mod) === 'PS5 app by Shadow1363');
 expect('it’s the new one, and first in New and updated', c.newcomer(day('2026-12-21')) === mod && c.modRows(day('2026-12-21')).find(row => row.key === 'new').mods[0] === mod
   && c.modRows(day('2026-12-21')).find(row => row.key === 'new').mods.filter(one => one === mod).length === 1);
-expect('from the day it joined, for 45 days', c.newcomer(day('2026-12-20')) === null && c.newcomer(day('2027-02-04')) === mod && c.newcomer(day('2027-02-05')) === null);
+const botw = c.modById('botw-vr');
+expect('from the day it joined until the next one does', c.newcomer(day('2026-12-20')) === null && c.newcomer(day('2026-12-23')) === mod && c.newcomer(day('2026-12-24')) === botw);
+expect('which is new for 45 days', c.newcomer(day('2027-02-07')) === botw && c.newcomer(day('2027-02-08')) === null);
 expect('VIVR still leads Popular', c.modRows(day('2026-12-21')).find(row => row.key === 'popular').mods[0].id === 'vivr');
 
 // --- install ------------------------------------------------------------------------------------------
@@ -239,6 +246,77 @@ expect('a copy from another folder can be played', consoles.installInfo(game)?.i
 expect('and stays as it is', /from another folder/.test(await refused(() => apps.installApp(job(), game, report))) && !console_.asked.length
   && /didn’t put MCVR here/.test(await refused(() => apps.removeApp(job(), game, report))) && existsSync(at(`/user/app/${TITLE}`)));
 
+// --- BotW VR ------------------------------------------------------------------------------------------
+{
+  const ID = 'PPSA98720', where = `/data/homebrew/${ID}`;
+  const link = catalog.gameByKey(`ps5:${ID}`), it = apps.appFor(link);
+  const zipIn = release => release.assets.find(one => /^BotW-VR-.*\.zip$/.test(one.name));
+  const body = (tag, version) => ({'eboot.bin': `${tag} program`, 'sce_sys/param.json': JSON.stringify({titleId: ID, contentVersion: version}), 'assets/ui/font.ttf': tag});
+  const [v1, testing, v09z] = ['v1.0.0', 'testing', 'v0.9.0'].map(tag => zelda.find(release => release.tag_name === tag));
+  const dir = process.env.BOTW_RELEASE_DIR;
+  let real = Boolean(dir);
+  const give = (release, version) => {
+    const asset = zipIn(release), path = dir && join(dir, asset.name);
+    const bytes = path && existsSync(path) && sha(readFileSync(path)) === asset.digest.slice(7) ? readFileSync(path) : null;
+    if (!bytes) real = false;
+    const zip = bytes || zipOf(body(release.tag_name, version), ID);
+    Object.assign(asset, {size: zip.length, digest: `sha256:${sha(zip)}`});
+    served.set(asset.browser_download_url, zip);
+  };
+  give(v1, '01.000.000');
+  give(v09z, '00.009.000');
+  console_.rows = []; console_.asked.length = 0; console_.tools.length = 0;
+  put(at('/data/botwvr/cemu/mlc01/usr/save/00050000/101c9500/user/80000001/0/game_data.sav'), 'my Hyrule');
+  const save = () => readFileSync(at('/data/botwvr/cemu/mlc01/usr/save/00050000/101c9500/user/80000001/0/game_data.sav'), 'utf8') === 'my Hyrule';
+  consoles.refreshInstalled();
+
+  expect('Breath of the Wild is a PS VR2 game now, once', link?.n === 'The Legend of Zelda: Breath of the Wild' && link.t === 'ps5vr' && catalog.VERSIONS.filter(g => g.n === link.n).length === 1);
+  expect('with the picture it had, on its card and in the banner', coverOf(link).uri.startsWith(it.art.split('|')[0]) && /bettervr\/the-legend-of-zelda-breath-of-the-wild\.png/.test(coverOf(link).uri) && wideOf(link)?.startsWith(it.art.split('|')[0]) && !botw.banner);
+  expect('BotW VR is Papyszoo’s, from their page, with those it’s built on', c.creditOf(botw) === 'PS5 app by Papyszoo' && botw.links.source === it.page && botw.credits.map(one => one.name).join() === 'Crementif,premohq,Cemu');
+  expect('it’s the new one, MCVR stays in the row after it', (row => row[0] === botw && row.includes(mod))(c.modRows(day('2026-12-24')).find(row => row.key === 'new').mods));
+  expect('VIVR still leads Popular', c.modRows(day('2026-12-24')).find(row => row.key === 'popular').mods[0].id === 'vivr');
+
+  zelda.sort((a, b) => Number(b === testing) - Number(a === testing));
+  testing.published_at = '2026-12-23T00:00:00Z';   // newer than v1.0.0, and still a test build
+  const in1 = await apps.installApp(job(), link, report);
+  consoles.refreshInstalled();
+  expect('its newest release goes in, not the test build', console_.asked.join() === 'https://github.com/Papyszoo/botw-bettervr-ps5/releases/download/v1.0.0/BotW-VR-v1.0.0.zip' && in1.tag === 'v1.0.0' && in1.version === '01.000.000');
+  expect(`whole, in /data/homebrew (${tree(where)} files)`, existsSync(at(`${where}/eboot.bin`)) && tree(where) > 2 && readdirSync(at('/data/ghostvr/apps')).join() === `${ID}.json`);
+  expect('MCVR isn’t touched by it, nor counted as here', !apps.appStatus(recipe).installed && consoles.installInfo(link)?.id === ID && c.inPlay(link)[0] === botw);
+  goHome();
+
+  const offered = async () => newerThan(apps.appStatus(it), await lookNewest(it, true))?.tag || null;
+  expect('nothing newer is offered', await offered() === null && apps.appStatus(it).tag === 'v1.0.0');
+  const v11 = structuredClone(v1);
+  Object.assign(v11, {tag_name: 'v1.1.0', published_at: '2026-12-30T10:00:00Z'});
+  for (const asset of v11.assets) for (const key of ['name', 'browser_download_url']) asset[key] = asset[key].replaceAll('v1.0.0', 'v1.1.0');
+  served.set(zipIn(v11).browser_download_url, zipOf(body('v1.1.0', '01.001.000'), ID));
+  Object.assign(zipIn(v11), {size: served.get(zipIn(v11).browser_download_url).length, digest: `sha256:${sha(served.get(zipIn(v11).browser_download_url))}`});
+  zelda.unshift(v11);
+  expect('the next one is, under its own file name', await offered() === 'v1.1.0' && zipIn(v11).name === 'BotW-VR-v1.1.0.zip');
+
+  const param = at(`${where}/sce_sys/param.json`), was = readFileSync(param, 'utf8');
+  writeFileSync(param, JSON.stringify({titleId: ID, contentVersion: '01.001.000'}));
+  expect('unless BotW VR has updated itself to it', await offered() === null && apps.appStatus(it).tag === 'v1.1.0' && apps.appStatus(it).ours);
+  writeFileSync(param, was);
+  await apps.installApp(job(), link, report);
+  expect('Update puts it in', readFileSync(at(`${where}/eboot.bin`), 'utf8') === 'v1.1.0 program' && apps.appStatus(it).tag === 'v1.1.0' && await offered() === null && console_.rows.length === 1);
+  expect('the saves are untouched', save());
+  await apps.removeApp(job(), link, report);
+  consoles.refreshInstalled();
+  expect('Remove takes it off, and leaves the saves', !existsSync(at(where)) && !existsSync(at(`/user/app/${ID}`)) && !consoles.installInfo(link) && !console_.rows.length && save());
+
+  // many have it already, put there by hand or by another store
+  put(param, JSON.stringify({titleId: ID, contentVersion: '01.001.000'}));
+  put(at(`${where}/eboot.bin`), 'by hand');
+  consoles.refreshInstalled();
+  expect('one the player put there says which it is, and isn’t offered again', apps.appStatus(it).tag === 'v1.1.0' && !apps.appStatus(it).ours && await offered() === null);
+  writeFileSync(param, JSON.stringify({titleId: ID, contentVersion: '00.009.000'}));
+  expect('an older one is offered the update', apps.appStatus(it).tag === 'v0.9.0' && await offered() === 'v1.1.0');
+  expect('and Ghost VR doesn’t remove what it didn’t put there', /didn’t put BotW VR here/.test(await refused(() => apps.removeApp(job(), link, report))) && existsSync(at(where)));
+  botwReal = real;
+}
+
 rmSync(temp, {recursive: true, force: true});
-console.log(failed ? `${failed} FAILED` : `apps: ${passed} ok${usesReal ? ', with MCVR’s real zip' : ''}`);
+console.log(failed ? `${failed} FAILED` : `apps: ${passed} ok${usesReal ? ', with MCVR’s real zip' : ''}${botwReal ? ', with BotW VR’s real zips' : ''}`);
 process.exit(failed ? 1 : 0);

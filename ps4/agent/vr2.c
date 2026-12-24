@@ -1365,11 +1365,17 @@ static void watch_headset(u64 now) {
       LOG("vr2: headset status %u (rc 0x%x, worn %u)", *(u32 *)info, irc, info[20]);
       last_status = *(u32 *)info;
     }
-    if (irc == 0 && (int)(info[20] != 0) != mounted) {
-      LOG("vr2: headset %s", mounted < 0 ? (info[20] ? "on" : "off")
-                                         : (info[20] ? "put on" : "taken off"));
-      settle_at = mounted == 0 && info[20] && setting(VRSET_WEARCENTRE) != 0 ? now + 2000000 : 0;
-      mounted = info[20] != 0;
+    /* a console run's stand-in headset reads as worn (core/standin.h); the sensor itself still counts for the eye
+     * tracker (gaze.c) */
+    if (irc == 0)
+      g_vr.hmd_off_real = !info[20];
+    const int worn = standin_worn(!g_vr.hmd_off_real); /* the last sensor reading when this one failed */
+    standin_tick();
+    if (irc == 0 && worn != mounted) {
+      LOG("vr2: headset %s", mounted < 0 ? (worn ? "on" : "off")
+                                         : (worn ? "put on" : "taken off"));
+      settle_at = mounted == 0 && worn && !standin_on() && setting(VRSET_WEARCENTRE) != 0 ? now + 2000000 : 0;
+      mounted = worn;
       g_vr.hmd_off = !mounted; /* the game pauses (system.c) */
       feel_worn(mounted);
       astro_worn(mounted); /* Astro Bot 1.00's extras: the motor off with the headset (astro_head.c) */
@@ -1466,16 +1472,26 @@ volatile u32 g_frames_again_pct;
 /* Psychonauts 214 ("it bounces when moving head", 60 frames a second, pacing clean): how far each frame's
  * render pose was from the head when the frame went to Hmd2, and how old it was. Hmd2 reprojects from that
  * pose, so a frame drawn at an old or a wrong pose is the picture moving against the head. */
+/* And how far apart in place, with the mean of the gaps: a game that hands back the pose it drew from counted from
+ * its own origin rather than the one it read shows it as a steady gap there (SUPERHOT VR 710 711: no line said
+ * whether its hub's origin was in the poses it handed back; only the angle was compared). */
 static struct {
   u32 n;
-  float sum_deg, max_deg;
+  float sum_deg, max_deg, sum_cm, max_cm, sum_d[3];
   u64 sum_age, max_age;
 } g_pose_err;
 
-static void pose_err_add(const float rot[4], u64 render_time) {
+static void pose_err_add(const float pos[3], const float rot[4], u64 render_time) {
   float hp[3], hq[4];
   if (!vr2_head_pose(0, hp, hq))
     return;
+  float dp[3] = {pos[0] - hp[0], pos[1] - hp[1], pos[2] - hp[2]};
+  float cm = __builtin_sqrtf(dp[0] * dp[0] + dp[1] * dp[1] + dp[2] * dp[2]) * 100.0f;
+  g_pose_err.sum_cm += cm;
+  if (cm > g_pose_err.max_cm)
+    g_pose_err.max_cm = cm;
+  for (int i = 0; i < 3; i++)
+    g_pose_err.sum_d[i] += dp[i];
   float d = rot[0] * hq[0] + rot[1] * hq[1] + rot[2] * hq[2] + rot[3] * hq[3];
   if (d < 0)
     d = -d;
@@ -1521,10 +1537,13 @@ static void stats_line(u64 now) {
     LOG("%s", line);
     if (g_pose_err.n) {
       LOG("vr2: frames' render poses against the head as they went to Hmd2: %u frames, %u.%u deg apart on "
-          "average, %u.%u at most; %lu ms old on average, %lu at most", g_pose_err.n,
+          "average, %u.%u at most; %lu ms old on average, %lu at most; %u cm apart on average, %u at most, "
+          "mean gap %f %f %f", g_pose_err.n,
           (u32)(g_pose_err.sum_deg / g_pose_err.n), (u32)(g_pose_err.sum_deg * 10 / g_pose_err.n) % 10,
           (u32)g_pose_err.max_deg, (u32)(g_pose_err.max_deg * 10) % 10,
-          (unsigned long)(g_pose_err.sum_age / g_pose_err.n / 1000), (unsigned long)(g_pose_err.max_age / 1000));
+          (unsigned long)(g_pose_err.sum_age / g_pose_err.n / 1000), (unsigned long)(g_pose_err.max_age / 1000),
+          (u32)(g_pose_err.sum_cm / g_pose_err.n), (u32)g_pose_err.max_cm, g_pose_err.sum_d[0] / g_pose_err.n,
+          g_pose_err.sum_d[1] / g_pose_err.n, g_pose_err.sum_d[2] / g_pose_err.n);
       memset(&g_pose_err, 0, sizeof g_pose_err);
     }
   }
@@ -1570,7 +1589,7 @@ static int submit_frame(u64 frame, int b, const struct vr_frame *f, const struct
     vr_game_to_tracker(&seat, pos, rot);
   } else {
     vr_game_to_tracker(&f->render_pose, pos, rot);
-    pose_err_add(rot, f->render_time);
+    pose_err_add(pos, rot, f->render_time);
   }
   /* Hmd2's layer type 0x10, as Horizon Call of the Mountain fills it */
   memset(lp, 0, 0x148);

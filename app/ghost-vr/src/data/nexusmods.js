@@ -14,7 +14,7 @@ import {gameByKey} from '../catalog/index.js';
 import {installInfo} from './console.js';
 import {tool} from './engine.js';
 import {liveFix, liveFixes} from './fixes.js';
-import {fetchAsset, filesUnder, latestRelease, unzip} from './install.js';
+import {fetchAsset, filesUnder, named, releaseWith, unzip} from './install.js';
 import {isArchive} from './mods.js';
 import {dropFile, fetchFile, filePaths, isHaptics, recipeFile} from './nexus.js';
 import {baseOf, fomodPlan, overrideOf, planFiles} from './nexuslayout.js';
@@ -291,7 +291,8 @@ async function putLoader(job, kind, ctx, report) {
     if (facts.has(join(facts.home, it.mark))) return;
     state.mods.push(mod);
     const {tag, asset} = it.pick(facts);
-    const release = await latestRelease(it.repo, tag);
+    const has = typeof asset === 'string' ? named(asset) : found => (found.assets || []).find(one => asset.test(one.name)) || null;
+    const release = await releaseWith({repo: it.repo, tag}, has, String(asset));
     const file = typeof asset === 'string' ? asset : release.assets.find(one => asset.test(one.name))?.name;
     const zip = await fetchAsset(job, release, file || String(asset), it.repo, report);
     const stage = `${where.root}/${STAGE}-loader`;

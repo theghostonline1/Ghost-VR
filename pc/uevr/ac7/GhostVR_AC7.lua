@@ -9,7 +9,8 @@
 --   * each mission starts in the cockpit;
 --   * a short click of the right stick goes cockpit -> first person -> third person, as in the flat game;
 --   * the flat game's flight HUD (speed, altitude, weapons, radar) is on screen;
---   * menus, the hangar and briefings are a flat screen, missions are VR.
+--   * menus, the hangar and briefings are a flat screen, missions are VR;
+--   * UEVR's log says which of the game's widgets carry subtitles, whether they are on screen and when they show.
 --
 -- With Kosnag's UEVR Compatibility Mod the cockpit has its own instruments and the mod holds the cockpit view
 -- itself: then this script leaves the view alone and hides the flat HUD's panels in the cockpit, because the
@@ -61,7 +62,8 @@ local started = false
 local M
 local function forget()
     M = { since = clock, mod = nil, looks = 0, pawn = nil, refused = {}, tries = 0, taken = false, lost = 0, hold = false,
-        other_since = nil, cutscene = false, hud = nil, hud_next = 0.0, hud_looks = 0, adds = 0, parts_at = nil, hidden = false }
+        other_since = nil, cutscene = false, hud = nil, hud_next = 0.0, hud_looks = 0, adds = 0, parts_at = nil, hidden = false,
+        sub = { owners = {}, watched = {}, lines = 0, next = 0.0, summary_at = clock + 60.0, changed = false } }
 end
 forget()
 
@@ -257,9 +259,216 @@ local function keep_hud()
     show(hud, CORNER, 0)
 end
 
+-- Subtitles: which of the game's widgets carry them, whether each is on screen and when the game shows it. 725 (1.4.10,
+-- "no subtitles", without the cockpit mod) had no line about them. With Kosnag's mod its cockpit widget shows the radio
+-- lines and strayer's RadioSubtitles.lua copies them into the other views; strayer found the game's own subtitle widget
+-- left empty in that setup. Without the mod, nothing is known yet. The names come from the game's classes (the fields of
+-- the player controller, its HUD actor and the flight HUD), read the way UEVR's object explorer reads them, not guessed.
+local SUB_WORDS = { "subtit", "radio", "talk", "caption", "telop", "speak", "voice", "convers", "portrait", "dialog" }
+local SUB_EVERY = 0.5           -- seconds between looks at those widgets
+local SUB_LINES = 8             -- lines a level on one being shown or hidden; after that they are counted
+local SUB_SUMMARY = 60.0        -- seconds between the counts, when they changed (a game closed mid-mission has no level end)
+local SUB_FIELDS = 4000         -- fields looked at in one class and the game's classes above it, at most
+local SUB_VALUES = { ObjectProperty = true, BoolProperty = true, ByteProperty = true, IntProperty = true, FloatProperty = true,
+    EnumProperty = true }
+local ENGINE_CLASSES = { " /Script/Engine.", " /Script/UMG.", " /Script/CoreUObject.", " /Script/Slate" }
+local sub_classes = {}          -- a class's full name -> its fields about subtitles (names only, so kept for the session)
+
+local function short_name(object)
+    local name = object:get_full_name()
+    return string.match(name, "([^%.:]+)$") or name
+end
+
+local function about_subtitles(name)
+    local low = string.lower(name)
+    for _, word in ipairs(SUB_WORDS) do if string.find(low, word, 1, true) then return true end end
+    return false
+end
+
+local function engine_class(class)
+    local name = class:get_full_name()
+    for _, part in ipairs(ENGINE_CLASSES) do if string.find(name, part, 1, true) then return true end end
+    return false
+end
+
+-- An object's fields about subtitles and their kind, from its class and the game's classes above it (Unreal's own end
+-- the walk). Each class is read once a session.
+local function subtitle_fields(object)
+    local class = object:get_class()
+    if class == nil then return {}, 0 end
+    local key = class:get_full_name()
+    local known = sub_classes[key]
+    if known then return known.fields, known.looked end
+    local fields, seen, looked = {}, {}, 0
+    while class ~= nil and looked < SUB_FIELDS and not engine_class(class) do
+        local field = class:get_child_properties()
+        while field ~= nil and looked < SUB_FIELDS do
+            looked = looked + 1
+            local name, kind = field:get_fname():to_string(), field:get_class():get_fname():to_string()
+            if kind ~= "Function" and not seen[name] and #fields < 24 and about_subtitles(name) then
+                seen[name] = true
+                fields[#fields + 1] = { name = name, kind = kind }
+            end
+            field = field:get_next()
+        end
+        class = class:get_super_struct()
+    end
+    sub_classes[key] = { fields = fields, looked = looked }
+    return fields, looked
+end
+
+-- 0 visible, 3 and 4 visible without clicks; 1 collapsed, 2 hidden (Unreal's ESlateVisibility).
+local function visible(widget)
+    local v = widget:GetVisibility()
+    return v == 0 or v == 3 or v == 4
+end
+
+-- Whether a widget is on screen: up its panels to the top of its tree, out to the widget that owns the tree, and on
+-- until the top one, which has to be in the viewport (a widget inside another never is itself). The answer says why not.
+local function on_screen(widget)
+    local top = widget
+    for _ = 1, 12 do
+        if not visible(top) then return false, short_name(top) .. " is hidden" end
+        local parent = top:GetParent()
+        if alive(parent) then
+            top = parent
+        else
+            local tree = top:get_outer()
+            if not alive(tree) or tree:get_class():get_full_name() ~= "Class /Script/UMG.WidgetTree" then break end
+            local owner = tree:get_outer()
+            if not alive(owner) then break end
+            top = owner
+        end
+    end
+    local shown = false
+    pcall(function() shown = top:IsInViewport() == true end)
+    if shown then return true, "in " .. short_name(top) end
+    return false, (top == widget and "it isn't" or short_name(top) .. " isn't") .. " in the viewport"
+end
+
+-- "on screen (in X)", "not on screen: X isn't in the viewport", or why it couldn't be told
+local function screen_text(widget)
+    local ok, there, why = pcall(on_screen, widget)
+    if not ok then return "on screen unknown: " .. tostring(there) end
+    return there and ("on screen (" .. why .. ")") or ("not on screen: " .. why)
+end
+
+local function nth(n) return n .. ((n % 100 >= 11 and n % 100 <= 13) and "th" or ({ "st", "nd", "rd" })[n % 10] or "th") end
+
+local function subtitle_counts(when)
+    local S = M.sub
+    if not S.changed then return end
+    S.changed = false
+    local parts = {}
+    for _, w in ipairs(S.watched) do
+        local count = " never shown"
+        if w.shows == 1 then count = w.seen == 1 and " shown once, on screen" or " shown once, not on screen"
+        elseif w.shows > 1 then count = " shown " .. w.shows .. " times, " .. w.seen .. " of them on screen" end
+        parts[#parts + 1] = w.label .. count
+    end
+    if #parts > 0 then say("subtitles " .. when .. ": " .. table.concat(parts, "; ")) end
+end
+
+-- A new owner: its fields about subtitles once, with what each holds now; its widgets are watched from then on.
+local function look_at_owner(S, owner)
+    local fields, looked = subtitle_fields(owner)
+    local owner_name = short_name(owner)
+    local known = sub_classes[owner:get_class():get_full_name()] or {}
+    local function tell(text)
+        -- each level has its own objects; the same class in the same state again is not said again
+        local same = string.gsub(text, string.gsub(owner_name, "%p", "%%%0"), "", 1)
+        if known.told == same then return end
+        known.told = same
+        say(text)
+    end
+    if #fields == 0 then
+        tell("subtitles: " .. owner_name .. " has no field about subtitles, radio or talk (" .. looked .. " looked at)")
+        return
+    end
+    local parts = {}
+    for _, field in ipairs(fields) do
+        local text = field.name .. " (" .. field.kind
+        if SUB_VALUES[field.kind] then
+            local ok, value = pcall(function() return owner[field.name] end)
+            if not ok then
+                text = text .. ": unread"
+            elseif field.kind ~= "ObjectProperty" then
+                text = text .. ": " .. tostring(value)
+            elseif not alive(value) then
+                text = text .. ": none"
+            else
+                local w = { object = value, label = field.name .. " of " .. owner_name, shows = 0, seen = 0 }
+                local ok_v, now = pcall(visible, value)
+                text = text .. ": " .. short_name(value) .. ", "
+                if not ok_v then
+                    text = text .. "no visibility"
+                elseif not now then
+                    text = text .. "hidden"
+                else
+                    -- shown at the first look counts as its first time
+                    local where = screen_text(value)
+                    text = text .. "shown, " .. where
+                    w.shows, w.seen = 1, string.sub(where, 1, 10) == "on screen " and 1 or 0
+                    S.changed = true
+                end
+                if ok_v and #S.watched < 12 then
+                    w.shown = now
+                    S.watched[#S.watched + 1] = w
+                end
+            end
+        end
+        parts[#parts + 1] = text .. ")"
+    end
+    tell("subtitles: " .. owner_name .. " has " .. table.concat(parts, ", "))
+end
+
+local function watch_subtitles()
+    local S = M.sub
+    if clock < S.next then return end
+    S.next = clock + SUB_EVERY
+    local pc = api:get_player_controller(0)
+    local owners = { pc }
+    if alive(pc) then owners[#owners + 1] = try("HUD actor", function() return pc:GetHUD() end) end
+    if alive(M.hud) then owners[#owners + 1] = M.hud end
+    for _, owner in ipairs(owners) do
+        local key = alive(owner) and owner:get_full_name()
+        if key and not S.owners[key] then
+            S.owners[key] = true
+            try("subtitle fields", look_at_owner, S, owner)
+        end
+    end
+    local at = clock - M.since
+    for _, w in ipairs(S.watched) do
+        if alive(w.object) then
+            local ok, now = pcall(visible, w.object)
+            if ok and now ~= w.shown then
+                w.shown = now
+                S.changed = true
+                local where = ""
+                if now then
+                    w.shows = w.shows + 1
+                    where = screen_text(w.object)
+                    if string.sub(where, 1, 10) == "on screen " then w.seen = w.seen + 1 end
+                end
+                S.lines = S.lines + 1
+                if S.lines <= SUB_LINES then
+                    say(string.format("subtitles: %s %s %.1f s into the level%s", w.label, now and "shown" or "hidden", at,
+                        now and (" (" .. nth(w.shows) .. " time), " .. where) or ""))
+                    if S.lines == SUB_LINES then say("subtitles: more changes this level only counted") end
+                end
+            end
+        end
+    end
+    if clock >= S.summary_at then
+        S.summary_at = clock + SUB_SUMMARY
+        subtitle_counts(string.format("%.0f s into the level", at))
+    end
+end
+
 local function check(engine)
     local name = try("level", read_level, engine)
     if name ~= nil and name ~= level_name then
+        if level_name ~= nil then try("subtitle counts", subtitle_counts, "at the end of the level") end
         level_name = name
         in_mission = (string.find(name, "Mission", 1, true) or string.find(name, "FreeFlight", 1, true)) ~= nil
         now_type, said = nil, {}
@@ -267,6 +476,7 @@ local function check(engine)
         say((in_mission and "mission: " or "menus: ") .. name)
         screen_for_level()
     end
+    try("subtitles", watch_subtitles)
     if not in_mission then return end
     local pawn = api:get_local_pawn(0)
     if pawn == nil then M.pawn = nil; return end

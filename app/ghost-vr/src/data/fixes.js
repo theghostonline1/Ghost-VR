@@ -37,7 +37,8 @@ const SCHEMA = {
   nexusrecipes: {name: S, by: S, games: LIST, game: S, year: N, steam: N, summary: S, page: S, checked: S, pcfiles: MODRECIPE, uevr: UEVRPACK},
   payloadmods: {game: S, ids: LIST, titles: LIST, version: S, firmware: LIST, year: N, art: LIST, mod: S, by: S, page: S, repo: S,
     pre: B, checked: S, play: LIST, fix: LIST, once: {asset: S, log: S, undo: S, done: LIST, ok: LIST},
-    resident: {asset: S, log: S, ready: S, stop: S, lock: S, closed: S}, tag: S, pins: [{asset: S, sha256: S}]},
+    resident: {asset: S, log: S, ready: S, stop: S, lock: S, closed: S}, tag: S, pins: [{asset: S, sha256: S}],
+    report: [{log: S, as: S}], context: LIST},
   titlemods: {label: S, titles: LIST, url: S, bytes: N, sha256: S},
   filemods: {titles: LIST, versions: LIST, url: S, bytes: N, sha256: S, size: N, changes: B},   // PS5 game file mods (ps5files.js), the community feed's only
 };
@@ -63,8 +64,13 @@ const LOG_FILE = /^(?:[\w .()+-]+\/)*(?:[\w .()+-]+\.log|[\w .()+-]*log[\w .()+-
 // marker, stop file, lock) all sit in one folder of its own under /data, never Payload Manager's, Ghost VR's or TGOVR's.
 const ELF = /^[\w.-]{1,80}\.elf$/;
 const OWN = /^\/data\/([\w.-]+)\/(?:[\w.-]+\/)*[\w.-]+$/;
+// The names a payload mod's other logs go in a report under (modlogs.js): mod-*.log, as the site sends a mod's maker only
+// mod*.log, and none of them the launcher's or the one-time step's own.
+const REPORT_AS = /^mod-(?!setup\.log$)[a-z0-9-]{1,40}\.log$/;
 function safePayloadMod(entry) {
-  const paths = [entry.once?.log, entry.once?.undo, entry.resident?.log, entry.resident?.stop, entry.resident?.lock].filter(Boolean);
+  const report = entry.report || [];
+  const paths = [entry.once?.log, entry.once?.undo, entry.resident?.log, entry.resident?.stop, entry.resident?.lock,
+    ...report.map(one => one.log || '/')].filter(Boolean);
   const folders = new Set(paths.map(path => OWN.exec(path)?.[1]));
   const [folder] = folders;
   return REPO.test(entry.repo || '') && ELF.test(entry.resident?.asset || '')
@@ -72,7 +78,8 @@ function safePayloadMod(entry) {
     && Array.isArray(entry.titles) && entry.titles.length > 0 && entry.titles.every(id => /^PPSA\d{5}$/.test(id))
     && paths.every(path => OWN.test(path) && !path.split('/').includes('..')) && folders.size <= 1
     && !['pldmgr', 'ghostvr', 'tgovr', 'user', 'system'].includes(folder) && (!entry.page || entry.page.startsWith('https://'))
-    && (!entry.tag || TAG.test(entry.tag)) && (entry.pins || []).every(pin => ELF.test(pin.asset || '') && SHA256.test(pin.sha256 || ''));
+    && (!entry.tag || TAG.test(entry.tag)) && (entry.pins || []).every(pin => ELF.test(pin.asset || '') && SHA256.test(pin.sha256 || ''))
+    && report.every(one => REPORT_AS.test(one.as || '')) && new Set(report.map(one => one.as)).size === report.length;
 }
 
 const SHA256 = /^[0-9a-f]{64}$/;

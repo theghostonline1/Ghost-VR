@@ -67,4 +67,10 @@ typedef XrResult(XRAPI_PTR *PFN_xrSetVulkanLoaderPS5XR)(XrInstance instance, PFN
 #define PS5XR_TEXTURE_LIMIT_NAME "xrTextureLimitPS5XR"
 typedef uint32_t(XRAPI_PTR *PFN_xrTextureLimitPS5XR)(void);
 
+/* Given out by xrGetInstanceProcAddr as "xrAddressPS5XR": what the console maps at an address, as text (core/dmem_holders.h
+ * dh_address_text), for the fault line pc/wineopenxr/pe/faultnote.h writes. kind: 0 read, 1 write, 8 run. Returns the
+ * text's length. */
+#define PS5XR_ADDRESS_NAME "xrAddressPS5XR"
+typedef uint64_t(XRAPI_PTR *PFN_xrAddressPS5XR)(uint64_t addr, uint64_t kind, char *out, uint64_t cap);
+
 #endif

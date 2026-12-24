@@ -299,6 +299,57 @@ static void test_session(void)
     g_null.dmem_largest = 0;
 }
 
+/* ---- what the console maps at one address, through PS5XR's own entry (xrAddressPS5XR, for wineopenxr's fault line):
+ * G-Rebels 712 read 0x100fc1d902 75 s in, Unreal's handler caught it, and nothing said what was there ---- */
+PFN_xrVoidFunction ps5xr_proc(const char *name);
+
+static void null_map(unsigned i, uint64_t start, uint64_t end, int prot)
+{
+    dh_map *m = &g_null_dmem.maps[i];
+    memset(m, 0, sizeof *m);
+    m->start = start, m->end = end, m->prot = prot, m->type = 12, m->flags = 2 | 16;
+    snprintf(m->name, sizeof m->name, "anon");
+}
+
+static void test_address(void)
+{
+    PFN_xrAddressPS5XR address = (PFN_xrAddressPS5XR)ps5xr_proc(PS5XR_ADDRESS_NAME);
+    char text[256];
+    CHECK(address != NULL, "PS5XR gives out %s", PS5XR_ADDRESS_NAME);
+    if (!address)
+        return;
+    pthread_mutex_lock(&g_null_dmem.lock);
+    const unsigned nmaps = g_null_dmem.nmaps;
+    dh_map saved[3];
+    memcpy(saved, g_null_dmem.maps, sizeof saved);
+    null_map(0, 0x100fc00000ull, 0x100fc1a000ull, 0x3);
+    null_map(1, 0x100fc20000ull, 0x100fc30000ull, 0x33);
+    null_map(2, 0x100fd00000ull, 0x100fd10000ull, 0x30);
+    g_null_dmem.nmaps = 3;
+    pthread_mutex_unlock(&g_null_dmem.lock);
+
+    uint64_t n = address(0x100fc1d902ull, 0, text, sizeof text);
+    CHECK(n == strlen(text) && !strcmp(text, "the console maps nothing there (the next mapping, 'anon' prot 0x33 type 12, starts 9.7 KB above, at 0x100fc20000)"),
+          "712's address: %s", text);
+    address(0x100fc00010ull, 0, text, sizeof text);
+    CHECK(!strcmp(text, "the console maps it: 'anon' prot 0x3 type 12 (direct, committed) 0x100fc00000..0x100fc1a000, the CPU may read it"),
+          "inside, read: %s", text);
+    address(0x100fc00010ull, 8, text, sizeof text);
+    CHECK(strstr(text, "the CPU may not run it") != NULL, "inside, run: %s", text);
+    address(0x100fd00010ull, 0, text, sizeof text);
+    CHECK(strstr(text, "prot 0x30 type 12") && strstr(text, "the CPU may not read it"), "the GPU's only: %s", text);
+    address(0x2000000000ull, 1, text, sizeof text);
+    CHECK(!strcmp(text, "the console maps nothing there or above"), "above all: %s", text);
+    n = address(0x100fc1d902ull, 0, text, 16);
+    CHECK(n == 15 && strlen(text) == 15, "a short buffer: cut, ends in a 0 (%llu, '%s')", (unsigned long long)n, text);
+    CHECK(address(0x100fc1d902ull, 0, NULL, 64) == 0 && address(0x100fc1d902ull, 0, text, 0) == 0, "no buffer: nothing");
+
+    pthread_mutex_lock(&g_null_dmem.lock);
+    memcpy(g_null_dmem.maps, saved, sizeof saved);
+    g_null_dmem.nmaps = nmaps;
+    pthread_mutex_unlock(&g_null_dmem.lock);
+}
+
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : NULL;
@@ -313,6 +364,8 @@ int main(int argc, char **argv)
         test_due();
     if (!only || !strcmp(only, "session"))
         test_session();
+    if (!only || !strcmp(only, "address"))
+        test_address();
     printf("%s: %d failure(s)\n", failures ? "FAIL" : "PASS", failures);
     return failures != 0;
 }

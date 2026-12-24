@@ -24,7 +24,7 @@
 #define EXPORTS_FILE exports_path
 static char exports_path[512] = "/nonexistent/exports.txt";
 
-typedef struct { uint32_t va; const char *text; } export_anchor_t;
+typedef struct { uint32_t va; const char *text; uint32_t len; } export_anchor_t;
 typedef struct {
     uint64_t size;
     char name[256];

@@ -536,6 +536,8 @@ static void menu_free(ps5xr_session *s);
 
 /* One output buffer more. A TV output's are whole 64 KiB pages: the TV's own device imports them (xr_tv.c,
  * VK_EXT_external_memory_host takes whole pages: 16 KiB on the PS5 and on MoltenVK). */
+static char out_refused[96]; /* the step that refused the last output buffer, and what it said */
+
 static bool output_buffer(ps5xr_session *s, VkDeviceSize size)
 {
     const int i = s->out_count;
@@ -543,10 +545,11 @@ static bool output_buffer(ps5xr_session *s, VkDeviceSize size)
     bi.size = size;
     bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    bool ok = s->vk.CreateBuffer(s->vk_device, &bi, NULL, &s->out_buf[i]) == VK_SUCCESS;
+    const char *step = "vkCreateBuffer";
+    VkResult r = s->vk.CreateBuffer(s->vk_device, &bi, NULL, &s->out_buf[i]);
     int32_t type = -1;
     VkMemoryRequirements mr = {0};
-    if (ok) {
+    if (r == VK_SUCCESS) {
         s->vk.GetBufferMemoryRequirements(s->vk_device, s->out_buf[i], &mr);
         type = vk_memory_type(s, mr.memoryTypeBits,
                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
@@ -554,12 +557,21 @@ static bool output_buffer(ps5xr_session *s, VkDeviceSize size)
         VkMemoryAllocateInfo ma = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         ma.allocationSize = mr.size;
         ma.memoryTypeIndex = (uint32_t)type;
-        ok = type >= 0 && s->vk.AllocateMemory(s->vk_device, &ma, NULL, &s->out_mem[i]) == VK_SUCCESS &&
-             s->vk.BindBufferMemory(s->vk_device, s->out_buf[i], s->out_mem[i], 0) == VK_SUCCESS &&
-             s->vk.MapMemory(s->vk_device, s->out_mem[i], 0, VK_WHOLE_SIZE, 0, &s->out_ptr[i]) == VK_SUCCESS;
+        if (type < 0)
+            step = "no host-visible memory type", r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        else if ((r = s->vk.AllocateMemory(s->vk_device, &ma, NULL, &s->out_mem[i])) != VK_SUCCESS)
+            step = "vkAllocateMemory";
+        else if ((r = s->vk.BindBufferMemory(s->vk_device, s->out_buf[i], s->out_mem[i], 0)) != VK_SUCCESS)
+            step = "vkBindBufferMemory";
+        else if ((r = s->vk.MapMemory(s->vk_device, s->out_mem[i], 0, VK_WHOLE_SIZE, 0, &s->out_ptr[i])) != VK_SUCCESS)
+            step = "vkMapMemory";
     }
+    bool ok = r == VK_SUCCESS;
+    if (!ok)
+        snprintf(out_refused, sizeof out_refused, "%s -> %d", step, (int)r);
     if (ok && ((uintptr_t)s->out_ptr[i] & 0xff)) {
         XRLOG("vulkan: output buffer %d at %p is not 256-byte aligned", i, s->out_ptr[i]);
+        snprintf(out_refused, sizeof out_refused, "not 256-byte aligned");
         ok = false;
     }
     s->out_count++;
@@ -599,22 +611,65 @@ static bool output_buffers(ps5xr_session *s, bool tv)
     return true;
 }
 
-/* The ones made pictures need on top (xr_frames.h), as far as the game is left enough: both memories it takes from. */
-static void output_buffers_more(ps5xr_session *s, int want)
+/* Whether one more output buffer of `bytes` leaves the game 512 MB in both memories it takes from: direct memory's largest
+ * free block, and the GPU's fullest device-local heap as Vulkan's budget says it (`known`: the driver says one; DXVK and
+ * vkd3d allocate within it, and fail there first: Ghostrunner 461). Else false, and why with the numbers. Report 707
+ * (RE2, Frame generation 2x) logged only "made pictures: memory for 4 output buffers of 5" and ran without them, its
+ * direct memory's largest free block 3556 MB at the session's start: the line didn't say which memory was short. */
+bool output_room(uint64_t bytes, uint64_t largest, int known, uint64_t used, uint64_t budget, char *why, size_t cap)
 {
+    const uint64_t leave = bytes + (512ull << 20);
+    if (largest < leave) {
+        snprintf(why, cap, "direct memory's largest free block is %llu MB, one more takes %llu MB (the buffer and 512 MB "
+                 "left for the game)", (unsigned long long)(largest >> 20), (unsigned long long)(leave >> 20));
+        return false;
+    }
+    if (known && budget < used + leave) {
+        snprintf(why, cap, "the GPU's memory has %llu of its %llu MB in use, one more takes %llu MB (the buffer and 512 MB "
+                 "left for the game)", (unsigned long long)(used >> 20), (unsigned long long)(budget >> 20),
+                 (unsigned long long)(leave >> 20));
+        return false;
+    }
+    return true;
+}
+
+/* The ones made pictures need on top (xr_frames.h), as far as the game is left enough: both memories it takes from.
+ * Fewer than five: none, and `why` says what stopped them. */
+static void output_buffers_more(ps5xr_session *s, int want, char *why, size_t cap)
+{
+    why[0] = 0;
     while (s->out_count < want && s->out_count < OUT_MAX) {
-        const uint64_t leave = (uint64_t)s->out_bytes + (512ull << 20);
         uint64_t used = 0, budget = 0;
-        if (psvr2_direct_largest_free() < leave || (vk_device_local_budget(&used, &budget) && budget < used + leave) ||
+        const int known = vk_device_local_budget(&used, &budget);
+        if (!output_room(s->out_bytes, psvr2_direct_largest_free(), known, used, budget, why, cap) ||
             !output_buffer(s, s->out_bytes)) {
-            XRLOG("made pictures: memory for %d output buffers of %d", s->out_count, want);
+            if (!why[0])
+                snprintf(why, cap, "Vulkan refused it (%s)", out_refused);
             if (s->out_count > OUT_BUFFERS && !s->out_ptr[s->out_count - 1])
                 output_buffers_free(s, s->out_count - 1);
+            char heaps[160];
+            vk_heaps_text(heaps, sizeof heaps);
+            XRLOG("made pictures: memory for %d output buffers of %d: %s; heaps %s", s->out_count, want, why, heaps);
             break;
         }
     }
     if (s->out_count < OUT_BUFFERS + 2) /* one made picture between two needs five */
         output_buffers_free(s, OUT_BUFFERS);
+}
+
+/* What asks for the buffers on top, for the line that says it is off: back true for made pictures, false for turbo alone */
+static bool made_asked(char *out, size_t cap)
+{
+    const int frames = (int)set_value(VRSET_FRAMES);
+    if (frames == 1)
+        snprintf(out, cap, "Frame generation auto");
+    else if (frames > 1)
+        snprintf(out, cap, "Frame generation %dx", frames);
+    else if (set_value(VRSET_EYES) != 0.0f)
+        snprintf(out, cap, "Eyes drawn in turns");
+    else
+        snprintf(out, cap, "Turbo");
+    return frames > 0 || set_value(VRSET_EYES) != 0.0f;
 }
 
 XrResult vk_output_start(ps5xr_session *s)
@@ -663,9 +718,24 @@ XrResult vk_output_start(ps5xr_session *s)
     }
     /* A picture for every refresh (xr_frames.h): a PS VR2's only, a remote headset's stream is a buffer of its own */
     const int more = frames_buffers(s);
-    if (more > OUT_BUFFERS && !hi.tv_output && !hi.output_w && s->out_count == OUT_BUFFERS) {
-        layer_pass_free(s); /* a session begun again: its descriptors are for the buffers there were */
-        output_buffers_more(s, more);
+    if (more > OUT_BUFFERS && s->out_count == OUT_BUFFERS) {
+        char why[240] = "", asked[40];
+        if (hi.tv_output || hi.output_w)
+            snprintf(why, sizeof why, "%s", hi.tv_output ? "the picture goes to the TV's capture, which takes none"
+                                                         : "a remote headset's stream takes none");
+        else {
+            layer_pass_free(s); /* a session begun again: its descriptors are for the buffers there were */
+            output_buffers_more(s, more, why, sizeof why);
+        }
+        /* nobody was told they were off (707: "fg 2x doing nothing"): the log says why, the performance view "off" */
+        if (s->out_count == OUT_BUFFERS) {
+            const bool made = made_asked(asked, sizeof asked);
+            XRLOG("%s off: %s asks for %d output buffers of %ux%u (%llu MB each), %s; the game plays without them",
+                  made ? "made pictures" : "turbo", asked, more, s->eye_w * 2, s->eye_h,
+                  (unsigned long long)(s->out_bytes >> 20), why[0] ? why : "none made");
+            if (made)
+                perf_made_off(hi.tv_output || hi.output_w ? "off" : "off: memory");
+        }
     }
     /* The output warp (warp.h): Hmd2 gets its tables with the buffers, and every frame is
      * then drawn by the layer pass, so the pass has to exist before the warp is promised. */
@@ -702,6 +772,7 @@ XrResult vk_output_start(ps5xr_session *s)
         if (s->out_count == OUT_BUFFERS)
             return XR_ERROR_RUNTIME_FAILURE;
         XRLOG("made pictures: the headset didn't take %d buffers: off", s->out_count);
+        perf_made_off("off");
         output_buffers_free(s, OUT_BUFFERS);
         if (psvr2_output_start(s->eye_w, s->eye_h, s->out_ptr, s->out_count, s->mode | ten) != 0)
             return XR_ERROR_RUNTIME_FAILURE;

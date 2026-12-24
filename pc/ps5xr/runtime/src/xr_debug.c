@@ -1,6 +1,7 @@
 /*
  * PS5XR - the debug server: a line protocol on TCP port 9330 (ps5xr.ini
- * "debug_port", 0 = off) for testing without wearing the headset.
+ * "debug_port", 0 = off) for testing without wearing the headset. With it off (every player's tile), the port still
+ * opens on 9330 while a console run stands in (core/standin.h, the run's file), and closes when it ends.
  *
  *   ping                          pong
  *   state                         session, fps, head and hand poses (LOCAL_FLOOR space)
@@ -16,13 +17,17 @@
  *   stick <hand> <x> <y> [ms]
  *   pose <hand> <x y z> [qx qy qz qw] [ms]   place a hand (LOCAL_FLOOR space); "pose <hand> off"
  *   release <hand|all>            give the hand back to the real controller
+ *   head <yaw> <pitch> [roll] [ms] a console run's stand-in head (core/standin.h): degrees from where the headset
+ *                                 looked level (yaw left +, pitch up +); "head off". Only while the run stands in
  *   recenter                      place LOCAL at the head again
  *   mode 90|120|60                headset refresh (60 = 120 Hz with half-rate frames)
  *   quit                          end the session the way the system would
  */
 #include "xr_internal.h"
+#include "standin.h" /* core/ */
 
 #include <arpa/inet.h>
+#include <math.h>
 #include <stdarg.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -31,9 +36,29 @@
 #include <string.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 static pthread_mutex_t dlock = PTHREAD_MUTEX_INITIALIZER;
+
+/* A console run stands in (core/standin.h): its file, read at most once a second. */
+static int debug_standin(void)
+{
+    static uint64_t checked;
+    static int live;
+    const uint64_t now = psvr2_now_us();
+    if (checked && now - checked < 1000000)
+        return live;
+    checked = now;
+    char text[128] = {0};
+    FILE *f = fopen(STANDIN_FILE, "r");
+    if (!f)
+        return live = 0;
+    size_t n = fread(text, 1, sizeof text - 1, f);
+    text[n] = 0;
+    fclose(f);
+    return live = standin_text_live(text, (long long)time(NULL));
+}
 static ps5xr_session *g_sess;
 
 /* What the debug server holds per hand. */
@@ -133,7 +158,7 @@ static void cmd_state(int fd)
     psvr2_get_info(&info);
     if (!s) {
         pthread_mutex_unlock(&dlock);
-        sendf(fd, "session none\nheadset status %d worn %d\n.\n", info.status, info.worn);
+        sendf(fd, "session none\nheadset status %d worn %d real %d\n.\n", info.status, psvr2_worn(), info.worn);
         return;
     }
     static const char *names[] = {"UNKNOWN", "IDLE", "READY", "SYNCHRONIZED", "VISIBLE", "FOCUSED", "STOPPING",
@@ -148,7 +173,7 @@ static void cmd_state(int fd)
     fmt_pose(raw, sizeof raw, head);
     sendf(fd, "session %s app \"%s\" frames %lu fps %.1f mode %d eye %ux%u\n", names[s->state < 9 ? s->state : 0],
           s->inst->app_name, (unsigned long)s->frames_ended, s->fps, psvr2_output_mode(), s->eye_w, s->eye_h);
-    sendf(fd, "headset status %d worn %d tracked %d head %s\n", info.status, info.worn, tracked, hp);
+    sendf(fd, "headset status %d worn %d real %d tracked %d head %s\n", info.status, psvr2_worn(), info.worn, tracked, hp);
     sendf(fd, "head-tracker-space %s local_set %d\n", raw, s->local_set);
     sendf(fd, "hmd2 frames %lu errors %lu queue_full %lu\n", (unsigned long)st.frames, (unsigned long)st.errors,
           (unsigned long)st.queue_full);
@@ -334,6 +359,23 @@ static void handle(int fd, char *line)
         pthread_mutex_unlock(&dlock);
         psvr2_output_set_mode(mode);
         sendf(fd, "ok\n");
+    } else if (!strcmp(c, "head") && argc >= 2) {
+        if (!strcmp(argv[1], "off")) {
+            psvr2_inject(2, 0, NULL, -1, NULL, 0);
+            sendf(fd, "ok\n");
+        } else if (argc >= 3 && debug_standin()) {
+            const double h = 3.14159265358979 / 360.0; /* degrees -> half radians */
+            const double y = atof(argv[1]) * h, pi = atof(argv[2]) * h, r = argc > 3 ? atof(argv[3]) * h : 0;
+            psvr2_pose p;
+            memset(&p, 0, sizeof p);
+            standin_head_quat((float)sin(y), (float)cos(y), (float)sin(pi), (float)cos(pi), (float)sin(r), (float)cos(r),
+                              p.quat);
+            const uint64_t ms = argc > 4 ? (uint64_t)atoll(argv[4]) : 0;
+            psvr2_inject(2, 1, &p, -1, NULL, psvr2_now_us() + (ms ? ms : 3600000ull) * 1000ull);
+            sendf(fd, "ok\n");
+        } else {
+            sendf(fd, argc >= 3 ? "ERR stand-in off\n" : "ERR head <yaw> <pitch> [roll] [ms] | head off\n");
+        }
     } else if (!strcmp(c, "quit")) {
         psvr2_request_exit();
         sendf(fd, "ok\n");
@@ -363,13 +405,12 @@ static int wait_readable(int fd)
     return r < 0 ? -1 : r > 0 ? 1 : 0;
 }
 
-static void *server(void *arg)
+static int listen_on(int port)
 {
-    const int port = (int)(intptr_t)arg;
     int ls = socket(AF_INET, SOCK_STREAM, 0);
     if (ls < 0) {
         XRLOG("debug: socket failed");
-        return NULL;
+        return -1;
     }
     int one = 1;
     setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
@@ -381,10 +422,35 @@ static void *server(void *arg)
     if (bind(ls, (struct sockaddr *)&a, sizeof a) != 0 || listen(ls, 2) != 0) {
         XRLOG("debug: cannot listen on %d", port);
         close(ls);
-        return NULL;
+        return -1;
     }
     XRLOG("debug: listening on port %d", port);
+    return ls;
+}
+
+/* arg: the port, + 0x10000 when only a console run's stand-in opens it */
+static void *server(void *arg)
+{
+    const int port = (int)(intptr_t)arg & 0xffff, standby = ((intptr_t)arg & 0x10000) != 0;
+    int ls = standby ? -1 : listen_on(port), one = 1, failed = 0;
+    if (!standby && ls < 0)
+        return NULL;
     while (!srv.stop) {
+        if (standby) {
+            const int live = debug_standin();
+            if (live && ls < 0 && failed < 3) {
+                ls = listen_on(port);
+                failed = ls < 0 ? failed + 1 : 0;
+            } else if (!live && ls >= 0) {
+                close(ls);
+                ls = -1;
+                XRLOG("debug: the stand-in ended: port %d closed", port);
+            }
+            if (ls < 0) {
+                usleep(250000);
+                continue;
+            }
+        }
         const int ready = wait_readable(ls);
         if (ready <= 0)
             continue;
@@ -398,8 +464,11 @@ static void *server(void *arg)
             const int in = wait_readable(fd);
             if (in < 0)
                 break;
-            if (in == 0)
+            if (in == 0) {
+                if (standby && !debug_standin())
+                    break; /* the run is over */
                 continue;
+            }
             ssize_t r = recv(fd, buf + have, sizeof buf - 1 - have, 0);
             if (r <= 0)
                 break;
@@ -420,7 +489,8 @@ static void *server(void *arg)
         }
         close(fd);
     }
-    close(ls);
+    if (ls >= 0)
+        close(ls);
     XRLOG("debug: stopped listening on port %d", port);
     return NULL;
 }
@@ -430,10 +500,10 @@ void debug_start(void)
     if (srv.running)
         return;
     const int port = (int)cfg_float("debug_port", 9330);
-    if (port <= 0)
-        return;
+    /* off: the port only opens while a console run stands in */
+    const intptr_t arg = port > 0 ? port : 9330 | 0x10000;
     srv.stop = 0;
-    if (pthread_create(&srv.thread, NULL, server, (void *)(intptr_t)port) == 0)
+    if (pthread_create(&srv.thread, NULL, server, (void *)arg) == 0)
         srv.running = 1;
 }
 

@@ -11,6 +11,7 @@ import {tool} from './engine.js';
 import {SFPC_TITLE, fixBeforeStart, installStreamFromPc} from './tiles.js';
 import {prepareOnline} from './steamonline.js';
 import {syncEyes} from './eyes.js';
+import {syncFirstPerson} from './firstperson.js';
 import {syncGraphics} from './graphics.js';
 
 const APP_TITLE = 'PPSA99480';
@@ -37,7 +38,7 @@ async function start(game, say) {
     if (!title) throw new Error(`${game.n} has no Home tile yet`);
     if (info.kind === 'pc' && await fixBeforeStart(() => say('Finishing the update first'))) note(`launch ${title}: after the fix`);
     const online = info.kind === 'pc' ? await prepareOnline(game) : '';
-    if (info.kind === 'pc') for (const [what, sync] of [['eyes', syncEyes], ['graphics', syncGraphics]]) {
+    if (info.kind === 'pc') for (const [what, sync] of [['eyes', syncEyes], ['graphics', syncGraphics], ['first person', syncFirstPerson]]) {
       try { sync(title); } catch (error) { note(`${what}: ${title}: ${error?.message || error}`); }
     }
     markPlayed(game.k);

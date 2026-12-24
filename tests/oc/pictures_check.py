@@ -115,6 +115,16 @@ elif mode == "asks":
     check(push == [("2", "-0.76 right, 0.00 up (its button not pressed)")], "a held stick is told once", "; ".join(" ".join(p) for p in push) or "none")
     pull = re.findall(r"Trigger pulled: the hand the game gets for device (\d+) points (\S+) right (\S+) up", oc)
     check(pull == [("2", "+30", "-21")], "a pulled trigger tells the game's own hand, not again within two seconds", "; ".join(" ".join(p) for p in pull) or "none")
+    how = re.findall(r"Trigger pulled: .*ahead of it, rolled (\S+) right \(([^)]*)\)", oc)
+    check(len(how) == 1 and abs(float(how[0][0])) < 1 and how[0][1] == "read with GetControllerState",
+          "with the hand's roll and how the game read the trigger", "; ".join(" ".join(h) for h in how) or "none")
+    # the place it asks for by the name the right hand reports for itself, as SteamVR's Unity plugin does (Gorilla Tag 703
+    # got 'Unknown component tip - returning a fake identity component' for it): SteamVR's tip on a Quest 2 controller
+    place = re.findall(r"The game asks render model '([^']*)' for its (\w+): ([^,]*), gets (.*)", oc)
+    check(place[-1:] == [("oculus_quest2_controller_right", "tip", "the right hand", "its place (-1.7 right -2.5 up +2.5 back cm, turned -37 up)")],
+          "the controller's tip by its own render model name is the right hand's once the hands are there", "; ".join(" | ".join(p) for p in place) or "none")
+    check(len(place) <= 2 and all(p[2] == "no hand of ours" for p in place[:-1]),
+          "told once before the hands came and once after", "; ".join(p[2] for p in place))
     known = sorted(re.findall(r"The game asks device (\d+) for property (\d+): (.*)", oc))
     check(known == [(d, p, v) for d, side in (("1", "Left"), ("2", "Right")) for p, v in (("1001", "Oculus Quest (%s Controller)" % side), ("3002", "2"))],
           "what the game was told the controllers are, once",

@@ -12,10 +12,11 @@ const source = join(here, '../../app/ghost-vr/src/data');
 const temp = mkdtempSync(join(tmpdir(), 'gv-tiles-'));
 const files = new Map();
 const dirs = new Map();
-const {extendedGame} = await import('../../app/ghost-vr/src/data/detect.js');
+const {extendedGame, helperProgram} = await import('../../app/ghost-vr/src/data/detect.js');
 let games = [];
 globalThis.__gv = {
   extendedGame,
+  helperProgram,
   FileSystem: {
     exists: path => files.has(path) || dirs.has(path),
     readFile: path => { if (!files.has(path)) throw new Error('none'); return files.get(path); },
@@ -61,7 +62,7 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {refreshQuestStorage} from './queststorage.js';", 'const refreshQuestStorage = () => [];').replace("import {subscribeMeta} from './meta.js';", 'const subscribeMeta = () => {};')
   .replace("import {needSpace} from './drives.js';", "const needSpace = (path, bytes, what) => globalThis.__gv.needSpace?.(path, bytes, what);")
   .replace("import {tool} from './engine.js';", 'const tool = async (name, args) => { globalThis.__gv.tools.push([name, args]); return globalThis.__gv.onTool?.(name, args); };')
-  .replace("import {extendedGame, scanFolder} from './detect.js';", 'const extendedGame = globalThis.__gv.extendedGame; const scanFolder = async dir => globalThis.__gv.scan?.(dir) || {openvr: []};')
+  .replace("import {extendedGame, helperProgram, scanFolder} from './detect.js';", 'const extendedGame = globalThis.__gv.extendedGame, helperProgram = globalThis.__gv.helperProgram; const scanFolder = async dir => globalThis.__gv.scan?.(dir) || {openvr: []};')
   .replace("import {gameBySteam, gameByKey} from '../catalog/index.js';", 'const gameBySteam = () => null; const gameByKey = () => null;')
   .replace("import {UEVR_BASE, UEVR_PROFILE, UEVR_WHOSE, nextConfig, uevrPack, withTopSettings, withoutTopSettings} from './uevr.js';", "const nextConfig = (mine, last, next, keep) => `${mine}|${last}|${next}|${keep}`, UEVR_PROFILE = 'uevr-profile', UEVR_BASE = 'base', UEVR_WHOSE = '.ghostvr-profile', uevrPack = game => (game.k === 'steam:502500' ? {kit: '502500'} : null), withTopSettings = x => `TOP\\n${x.replace(/^TOP\\n/, '')}`, withoutTopSettings = x => x.replace(/^TOP\\n/, '');")
   .replace("import {STREAM_ENV, streams, streamingGames} from './remote.js';", "const STREAM_ENV = 'PW_GV_REMOTE=1', streams = () => false, streamingGames = () => globalThis.__gv.streaming;")
@@ -71,10 +72,10 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {refreshTextures, withPlayersTextures} from './textures.js';", 'const refreshTextures = () => [], withPlayersTextures = x => x;')
   .replace("'./unityvr.js'", "'./unityvr.mjs'")
   .replace("import {upscalingOf} from './upscalerstate.js';", 'const upscalingOf = () => ({on: false});')
-  .replace("import {eyesInTurns} from './vrset.js';", 'const eyesInTurns = () => false;').replace("import {syncEyes} from './eyes.js';", 'const syncEyes = () => false;').replace("import {syncGraphics, unrealLinesOf} from './graphics.js';", 'const syncGraphics = () => false, unrealLinesOf = () => [];')
+  .replace("import {eyesInTurns} from './vrset.js';", 'const eyesInTurns = () => false;').replace("import {syncEyes} from './eyes.js';", 'const syncEyes = () => false;').replace("import {syncFirstPerson} from './firstperson.js';", 'const syncFirstPerson = () => false;').replace("import {syncGraphics, unrealLinesOf} from './graphics.js';", 'const syncGraphics = () => false, unrealLinesOf = () => [];')
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {runtimes: {kit020: [], pw020: []}};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {SHADOWMOUNT_DOWN, UNIX_FIXES, patchDlls, registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshTurns, TURNS, newUnrealCrash, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshExtended, refreshAddon, uevrLoaderDirs, placeUevrLoaderInPrefix, reclaimTileWine, applyBackdrops, refreshSettings, setPerfView, perfView, nextPerfView, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, PE_FIXES, peFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, openVr32Left, is32Bit, OPENVR_0911, markOpenVr0911, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, syncUevrProfile, layUevrScripts, withHeadDpad, UEVR_DPAD, staleStages, ventureMoves, switchVenture, freshenVenture, retiredVentures, refreshQuestRate, applyRuntimeFix, fixBeforeStart} = await import(join(temp, 'tiles.mjs'));
+const {SHADOWMOUNT_DOWN, UNIX_FIXES, patchDlls, registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshTurns, TURNS, newUnrealCrash, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshExtended, refreshDotnet, DOTNET_CHECK, refreshAddon, uevrLoaderDirs, placeUevrLoaderInPrefix, reclaimTileWine, applyBackdrops, refreshSettings, setPerfView, perfView, nextPerfView, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, PE_FIXES, peFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, openVr32Left, is32Bit, OPENVR_0911, markOpenVr0911, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, syncUevrProfile, layUevrScripts, withHeadDpad, UEVR_DPAD, staleStages, ventureMoves, switchVenture, freshenVenture, retiredVentures, refreshQuestRate, applyRuntimeFix, fixBeforeStart, removeTile, keepPrefix, takeKeptPrefix, savesIn, PREFIX_GAME} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -586,6 +587,41 @@ expect('and only once', refreshProgramHome(['FAKE79004']).length === 0);
   expect('and its record, looked at for Steam\'s DRM again', record.exe === 'SkyrimVR.exe' && record.picked_exe === 'SkyrimVR.exe' && record.stub_check === 0);
   expect('and only once', refreshExtended(['FAKE79430']).length === 0);
 }
+// --- VRChat 705: Steam's entry launch.exe is a .NET program ("Wine Mono is not installed"), VRChat.exe never ran ----
+{
+  const tile = '/data/ghostvr/games/FAKE79002', home = '/data/ghostvr/pc/steam-438100';
+  const ini = `[game]\nid = FAKE79002\ndir = ${home}\nexe = launch.exe\nmethod = openvr\nsteam_dir = VRChat_Data/Plugins/x86_64\n`;
+  const record = {key: 'steam:438100', exe: 'launch.exe', method: 'openvr', dir: home, stub_check: 1, files: []};
+  files.set(`${tile}/entry.ini`, ini);
+  files.set(`${tile}/game.json`, JSON.stringify(record));
+  for (const name of ['launch.exe', 'VRChat.exe', 'start_protected_game.exe', 'UnityCrashHandler64.exe', 'install.exe']) files.set(`${home}/${name}`, 'MZ');
+  dirs.set(home, ['launch.exe', 'VRChat.exe', 'VRChat_Data', 'start_protected_game.exe', 'UnityCrashHandler64.exe', 'install.exe', 'EasyAntiCheat']);
+  dirs.set(`${home}/VRChat_Data`, []);
+  const asked = [];
+  const dotnet = async (dir, exe) => { asked.push(exe); return exe === 'launch.exe'; };
+  const changed = await refreshDotnet(['FAKE79002'], dotnet), now = JSON.parse(files.get(`${tile}/game.json`));
+  expect('.NET: the launcher becomes the Unity player beside it', changed.length === 1 && files.get(`${tile}/entry.ini`) === ini.replace('exe = launch.exe', 'exe = VRChat.exe'));
+  expect('.NET: its record too, looked at for Steam\'s DRM again, and marked', now.exe === 'VRChat.exe' && now.stub_check === 0 && now.dotnet_check === DOTNET_CHECK);
+  expect('.NET: the player itself was checked not to be a .NET one', asked.join(' ') === 'launch.exe VRChat.exe');
+  expect('.NET: a note says which and why', globalThis.__gv.notes.some(text => text.includes('program FAKE79002: launch.exe is a .NET program') && text.includes('VRChat.exe instead')));
+  asked.length = 0;
+  expect('.NET: and only once', (await refreshDotnet(['FAKE79002'], dotnet)).length === 0 && asked.length === 0);
+  // the player's own pick of the launcher stays, a native program is left as it is, and one with two players beside it too
+  files.set(`${tile}/entry.ini`, ini);
+  files.set(`${tile}/game.json`, JSON.stringify({...record, picked_exe: 'launch.exe'}));
+  expect('.NET: not over the player\'s own pick', (await refreshDotnet(['FAKE79002'], dotnet)).length === 0 && files.get(`${tile}/entry.ini`) === ini
+    && JSON.parse(files.get(`${tile}/game.json`)).dotnet_check === DOTNET_CHECK);
+  files.set(`${tile}/game.json`, JSON.stringify(record));
+  expect('.NET: a gv-tool that can\'t say leaves it for the next start', (await refreshDotnet(['FAKE79002'], async () => null)).length === 0
+    && files.get(`${tile}/entry.ini`) === ini && JSON.parse(files.get(`${tile}/game.json`)).dotnet_check === undefined);
+  expect('.NET: a native program stays', (await refreshDotnet(['FAKE79002'], async () => false)).length === 0 && files.get(`${tile}/entry.ini`) === ini);
+  files.set(`${tile}/game.json`, JSON.stringify(record));
+  files.set(`${home}/Other.exe`, 'MZ');
+  dirs.set(home, [...dirs.get(home), 'Other.exe', 'Other_Data']);
+  dirs.set(`${home}/Other_Data`, []);
+  expect('.NET: two Unity players beside it: none picked', (await refreshDotnet(['FAKE79002'], dotnet)).length === 0 && files.get(`${tile}/entry.ini`) === ini
+    && globalThis.__gv.notes.some(text => text.includes('no single Unity player beside it (VRChat.exe, Other.exe)')));
+}
 // Report 364: RE7 VR Reloaded out of a tile whose REFramework is the stable release's TDB49 build, back with the nightly;
 // other sections stay, a game with no add-on is left alone
 {
@@ -934,6 +970,134 @@ expect('U12: stale unpacked kits go, clips and this level stay',
   globalThis.__gv.onTool = kept;
   Object.assign(FileSystem, old);
   delete globalThis.__gv.onTool;
+}
+// w10 (12-21): TMNT's save gone after Remove and a new install to move it off a USB drive, Stray's kept. The prefix
+// outlived the Remove (freeTitle keeps its number taken), but the new tile got another number and an empty prefix.
+{
+  const {FileSystem} = globalThis.__gv;
+  const P = '/data/prospero-win/prefixes';
+  const G = '/data/ghostvr/games';
+  const user = 'drive_c/users/prospero';
+  const steamSaves = 'drive_c/Program Files (x86)/Steam/userdata/0';
+  const old = {rename: FileSystem.rename};
+  const add = path => {
+    for (let at = path; at.lastIndexOf('/') > 0; at = at.slice(0, at.lastIndexOf('/'))) {
+      const parent = at.slice(0, at.lastIndexOf('/')), name = at.slice(at.lastIndexOf('/') + 1);
+      if (!dirs.has(parent)) dirs.set(parent, []);
+      if (!dirs.get(parent).includes(name)) dirs.get(parent).push(name);
+    }
+  };
+  const put = (path, text = 'x') => { files.set(path, text); add(path); };
+  const dir = path => { if (!dirs.has(path)) dirs.set(path, []); add(path); };
+  const drop = path => {
+    for (const map of [files, dirs]) for (const key of [...map.keys()]) if (key === path || key.startsWith(`${path}/`)) map.delete(key);
+    const parent = path.slice(0, path.lastIndexOf('/'));
+    if (dirs.has(parent)) dirs.set(parent, dirs.get(parent).filter(name => name !== path.slice(path.lastIndexOf('/') + 1)));
+  };
+  // a folder's rename takes everything in it, as rename(2) does on one drive
+  FileSystem.rename = (from, to) => {
+    if (!dirs.has(from)) return old.rename(from, to);
+    if (FileSystem.exists(to)) throw new Error(`rename ${to}: File exists`);
+    const moves = [];
+    for (const map of [files, dirs]) for (const key of [...map.keys()]) if (key === from || key.startsWith(`${from}/`)) moves.push([map, key]);
+    for (const [map, key] of moves) { map.set(to + key.slice(from.length), map.get(key)); map.delete(key); }
+    const parent = from.slice(0, from.lastIndexOf('/'));
+    dirs.set(parent, dirs.get(parent).filter(name => name !== from.slice(from.lastIndexOf('/') + 1)));
+    add(to);
+  };
+  const tile = (title, key, name, profile = title.toLowerCase()) => {
+    put(`${G}/${title}/entry.ini`, `[game]\nid = ${title}\nprofile = ${profile}\nname = ${name}\n`);
+    put(`${G}/${title}/game.json`, JSON.stringify({key, name, tile: title}));
+  };
+  const mark = name => { try { return JSON.parse(files.get(`${P}/${name}/${PREFIX_GAME}`)); } catch { return null; } };
+  const said = text => globalThis.__gv.notes.filter(line => line.includes(text));
+  const kept = globalThis.__gv.onTool;
+  globalThis.__gv.onTool = (name, args) => { if (name === 'rmtree') drop(args.path); };
+  games = [];
+  const TMNT = {k: 'steam:3713650', n: 'Teenage Mutant Ninja Turtles: Empire City'};
+  tile('FAKE79004', TMNT.k, TMNT.n);
+  put(`${P}/fake79004/${user}/AppData/LocalLow/Cortopia Studios/TMNT/save.dat`, 'slot 1');
+  put(`${P}/fake79004/${user}/AppData/Roaming/Microsoft/Crypto/x`);
+  put(`${P}/fake79004/${steamSaves}/3713650/remote/cloud.sav`, 'stats');
+  put(`${P}/fake79004/user.reg`, '[Software\\\\Cortopia Studios\\\\TMNT] slot=1');
+  globalThis.__gv.notes = [];
+  await removeTile('FAKE79004');
+  expect('w10: Remove leaves the tile\'s prefix and writes which game it was', mark('fake79004')?.key === TMNT.k && mark('fake79004').tile === 'FAKE79004'
+    && files.get(`${P}/fake79004/${user}/AppData/LocalLow/Cortopia Studios/TMNT/save.dat`) === 'slot 1' && !dirs.has(`${G}/FAKE79004`));
+  expect('w10: app.log says where the game\'s saves can be (not Wine\'s own folders)', said('remove FAKE79004 (Teenage Mutant Ninja Turtles: Empire City): prefix fake79004 kept').length === 1
+    && said('AppData/LocalLow/Cortopia Studios, Steam userdata 3713650').length === 1 && !said('Microsoft').length);
+  const fresh = await freeTitle();
+  expect('w10: the kept prefix\'s number still isn\'t handed out', fresh !== 'FAKE79004');
+  // another removed game's prefix, an older one of TMNT's, one a Remove before this version left, a game still installed
+  put(`${P}/fake79002/${user}/AppData/LocalLow/Honor Code/Narcosis/Resources/Data/Datas/save`);
+  put(`${P}/fake79002/${PREFIX_GAME}`, JSON.stringify({key: 'steam:366870', name: 'Narcosis', tile: 'FAKE79002', removed: '2026-12-22T10:00:00.000Z'}));
+  put(`${P}/fake79001/${PREFIX_GAME}`, JSON.stringify({key: TMNT.k, name: TMNT.n, tile: 'FAKE79001', removed: '2026-11-01T10:00:00.000Z'}));
+  put(`${P}/fake79001/${user}/AppData/LocalLow/Cortopia Studios/TMNT/save.dat`, 'older');
+  dir(`${P}/fake79003/${user}/AppData/Local/Hk_project`);
+  // the new tile, as buildTile has it when it takes the prefix: entry.ini written, nothing of ours in a prefix yet
+  tile(fresh, TMNT.k, TMNT.n);
+  globalThis.__gv.notes = [];
+  const took = takeKeptPrefix(fresh, TMNT);
+  const own = fresh.toLowerCase();
+  expect('w10: the game\'s new tile takes the prefix its newest Remove kept, saves and registry in it', took === 'fake79004'
+    && files.get(`${P}/${own}/${user}/AppData/LocalLow/Cortopia Studios/TMNT/save.dat`) === 'slot 1'
+    && files.get(`${P}/${own}/${steamSaves}/3713650/remote/cloud.sav`) === 'stats' && files.get(`${P}/${own}/user.reg`)?.includes('slot=1')
+    && !FileSystem.exists(`${P}/fake79004`) && mark(own)?.taken_by === fresh && mark(own).tile === 'FAKE79004');
+  expect('w10: the older kept prefix of the same game and other games\' stay where they are',
+    files.get(`${P}/fake79001/${user}/AppData/LocalLow/Cortopia Studios/TMNT/save.dat`) === 'older' && mark('fake79002')?.key === 'steam:366870' && dirs.has(`${P}/fake79003`));
+  expect('w10: app.log says which prefix the tile took and what it holds', said(`saves: ${fresh} (${TMNT.n}) takes prefix fake79004, the game's since its Remove on`).length === 1
+    && said('AppData/LocalLow/Cortopia Studios').length === 1);
+  expect('w10: a tile that has its prefix (taken, or made by a start) takes no other', takeKeptPrefix(fresh, TMNT) === null && FileSystem.exists(`${P}/fake79001`));
+  // a game no kept prefix is of: a new prefix, and the log names the ones that don't say whose they were
+  const STRAY = {k: 'steam:1332010', n: 'Stray'};
+  tile('FAKE79006', STRAY.k, STRAY.n);
+  globalThis.__gv.notes = [];
+  expect('w10: another game never gets a removed game\'s prefix', takeKeptPrefix('FAKE79006', STRAY) === null && !FileSystem.exists(`${P}/fake79006`)
+    && mark('fake79002')?.key === 'steam:366870' && FileSystem.exists(`${P}/fake79001`));
+  expect('w10: a new prefix, with the kept ones that don\'t say which game named', said('saves: FAKE79006 (Stray) starts a new prefix; prefixes of removed games that don\'t say which game: fake79003').length === 1);
+  // a kept prefix whose tile is in use again (an older install's folder still naming it) isn't taken from it
+  tile('FAKE79001', TMNT.k, TMNT.n);
+  tile('FAKE79008', TMNT.k, TMNT.n);
+  expect('w10: a prefix whose tile is installed stays with it', takeKeptPrefix('FAKE79008', TMNT) === null && FileSystem.exists(`${P}/fake79001`));
+  drop(`${G}/FAKE79001`);
+  // the rename refused: the game starts in a new prefix, the kept one stays for next time, and it's said why
+  const rename = FileSystem.rename;
+  FileSystem.rename = () => { throw new Error('Operation not permitted'); };
+  globalThis.__gv.notes = [];
+  expect('w10: a prefix that won\'t move stays kept, and app.log says why', takeKeptPrefix('FAKE79008', TMNT) === null && mark('fake79001')?.key === TMNT.k
+    && said('saves: FAKE79008 (Teenage Mutant Ninja Turtles: Empire City) starts a new prefix, fake79001 (removed 2026-11-01) didn\'t move: Operation not permitted').length === 1);
+  FileSystem.rename = rename;
+  // a tile whose build failed after the take (publishTile takes its folders away): the prefix is found again
+  drop(`${G}/${fresh}`);
+  expect('w10: a prefix taken by a tile that failed to build goes to the game\'s next one', takeKeptPrefix('FAKE79008', TMNT) === own
+    && files.get(`${P}/fake79008/${user}/AppData/LocalLow/Cortopia Studios/TMNT/save.dat`) === 'slot 1');
+  // a game whose prefix has the game's own name (RE7's re7) keeps it anyway: nothing is written or moved
+  tile('FAKE79000', 'steam:418370', 'Resident Evil 7', 're7');
+  put(`${P}/re7/${user}/Documents/x`);
+  globalThis.__gv.notes = [];
+  keepPrefix('FAKE79000');
+  expect('w10: a prefix with the game\'s own name gets no mark at Remove', !files.has(`${P}/re7/${PREFIX_GAME}`) && said('prefix re7 is the game\'s by name').length === 1);
+  expect('w10: nor is one taken for its new tile', takeKeptPrefix('FAKE79000', {k: 'steam:418370', n: 'Resident Evil 7'}) === null);
+  // a tile never started has no prefix: Remove says so
+  tile('FAKE79009', 'steam:1', 'Never started');
+  globalThis.__gv.notes = [];
+  keepPrefix('FAKE79009');
+  expect('w10: a tile never started has no prefix to keep', said('remove FAKE79009 (Never started): no prefix (never started)').length === 1 && !FileSystem.exists(`${P}/fake79009`));
+  expect('w10: savesIn lists at most 8 and counts the rest', (() => {
+    for (let i = 0; i < 11; i++) dir(`${P}/fake79010/${user}/Documents/Game ${i}`);
+    const list = savesIn(`${P}/fake79010`);
+    return list.length === 9 && list[8] === '3 more';
+  })());
+  // buildTile takes it for a new tile only, before anything of ours (the UEVR loader, OpenComposite) is put in the prefix
+  const src = readFileSync(join(source, 'tiles.js'), 'utf8');
+  const build = src.slice(src.indexOf('async function buildTile'), src.indexOf('\n}\n', src.indexOf('async function buildTile')));
+  expect('w10: buildTile takes the kept prefix right after entry.ini, for a new tile', build.indexOf('if (!record.tile) takeKeptPrefix(title, game);') > build.indexOf("FileSystem.writeFile(`${home}/entry.ini`")
+    && build.indexOf('if (!record.tile) takeKeptPrefix(title, game);') < build.indexOf('placeUevrLoaderInPrefix('));
+  for (const name of [...dirs.keys()]) if (name.startsWith(P) || name.startsWith(G)) dirs.delete(name);
+  for (const name of [...files.keys()]) if (name.startsWith(P) || name.startsWith(G)) files.delete(name);
+  dirs.delete('/data/prospero-win');
+  FileSystem.rename = old.rename;
+  globalThis.__gv.onTool = kept;
 }
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

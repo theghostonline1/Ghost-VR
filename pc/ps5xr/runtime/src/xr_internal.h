@@ -576,6 +576,8 @@ uint32_t pic_bytes(VkFormat f);
 const char *cfg_str(const char *key, const char *def);
 int vk_device_local_budget(uint64_t *used, uint64_t *budget);
 void vk_heaps_text(char *out, size_t cap);
+/* one more output buffer of `bytes` leaves the game 512 MB in both memories; else why, with the numbers (xr_vulkan.c) */
+bool output_room(uint64_t bytes, uint64_t largest, int known, uint64_t used, uint64_t budget, char *why, size_t cap);
 
 /* debug server */
 void debug_start(void);

@@ -138,6 +138,45 @@ function sessionRun(tile, entryText = tail(`/data/ghostvr/games/${tile}/entry.in
   return best?.text || null;
 }
 
+/* What a run says of itself in a few lines: the VR settings it had, made pictures, the frame rate, how it ended. */
+const RUN_SAYS = [/\[ps5xr\] settings:/, /\[ps5xr\] (?:made pictures|turbo off)/, /\[ps5xr\] performance: \d/,
+  /\[ps5xr\] pace: (?:locked|unlocked|each frame|\d+% of frames)/, /\[ps5xr\] session: running/,
+  / (?:tile exit reason|vr shutdown why)=/, /wine: Unhandled/,
+  // a fault the game's own handler caught (G-Rebels 712): what and where, and the console's view; not the code line
+  /\[wineopenxr\] fault \d+(?: \(thread |: the console)/, /\[wineopenxr\] faults: \d+ in the run/];
+const RUN_LINES = 40;
+
+/** The tile's earlier runs of the game it starts now, still in the session-log ring: newest first, `most` of them, each a
+ * few lines (RUN_SAYS) under when it started. The report sends the newest run whole; Ace Combat 7 720 ("bad performance
+ * when activate FG2x") was sent after a run with frame generation off ("settings: sharpen 0.25 headrumble 1 triggers 2
+ * force 1"), so the run it was about wasn't in it. null when there is none, or the ring's order isn't known. */
+function earlierRuns(tile, entryText, most = 3) {
+  const order = slotsNewestFirst();
+  if (!order) return null;
+  const game = entryGame(entryText);
+  const runs = [];
+  for (const n of order) {
+    if (runs.length > most) break;
+    const {lines, entry} = slotRun(n, tile, game);
+    if (entry < 0) continue;
+    let start = entry, end = entry + 1;
+    while (start > 0 && sameRun(lines[start - 1], lines[start])) start--;
+    while (end < lines.length && sameRun(lines[end - 1], lines[end])) end++;
+    runs.push(lines.slice(start, end));
+  }
+  const out = [];
+  for (const run of runs.slice(1)) {
+    const head = chunkOf(run.find(line => line.startsWith('PW_REPORT/')) || '');
+    const when = head ? new Date(Number(head[3]) * 1000).toISOString().replace(/\.\d+Z$/, 'Z') : 'at an unknown time';
+    let said = run.filter(line => RUN_SAYS.some(re => re.test(line))).map(line => line.replace(/^REC seq=\d+ /, ''));
+    if (said.length > RUN_LINES) said = [...said.slice(0, 10), `(${said.length - RUN_LINES} lines left out)`, ...said.slice(-(RUN_LINES - 10))];
+    const ended = explainRun(run.join('\n'));
+    out.push(`== run ${head ? `pid ${head[2]} ` : ''}started ${when}`, ...(said.length ? said : ['(no VR runtime lines)']),
+      ...(ended ? [`ended: ${ended.text}`] : []), '');
+  }
+  return out.length ? out.join('\n') : null;
+}
+
 /** How a tile's newest run ended: 'unhandled' when Wine ended it on an exception nothing caught ("Unhandled page
  * fault ... no debugger, ending the process": DOOM VFR 408 and 11 more reports, with no trail but the address),
  * 'clean' when it ended any other way, null when there is no finished run. tiles.js refreshWinedebug turns Wine's
@@ -286,7 +325,8 @@ function unityLog(entryIni) {
   // profile outlives a game when the tile is reused (report 107 sent Beat Saber's log for Synth Riders),
   // so another game's folder there is not this one's.
   const dir = iniValue(entryIni, 'dir'), exe = iniValue(entryIni, 'exe');
-  const info = dir && exe ? tail(`${dir}/${exe.replace(/\.exe$/i, '')}_Data/app.info`, 4096) : null;
+  const data = unityDataOf(dir, exe);
+  const info = data ? tail(`${data}/app.info`, 4096) : null;
   const [company, product] = (info || '').split(/\r?\n/).map(part => part.trim());
   if (company && product) {
     const named = tail(`${low}/${company}/${product}/Player.log`, 512 * 1024);
@@ -295,10 +335,15 @@ function unityLog(entryIni) {
     // 2017.4: its frames stopped after one WaitGetPoses and the report had no Unity log at all)
     const older = tail(`${low}/${company}/${product}/output_log.txt`, 512 * 1024);
     if (older) return older;
+    // VRChat writes one output_log_<yyyy-MM-dd_HH-mm-ss>.txt a start there (help.vrchat.com 9521522810899): the newest
+    const dated = list(`${low}/${company}/${product}`).filter(entry => !entry.isDirectory && /^output_log_[\d_-]+\.txt$/i.test(entry.name))
+      .sort((a, b) => (b.modified || 0) - (a.modified || 0) || b.name.localeCompare(a.name))[0];
+    const newest = dated && tail(`${low}/${company}/${product}/${dated.name}`, 512 * 1024);
+    if (newest) return newest;
   }
   // Unity before 2018 writes <exe>_Data/output_log.txt beside the program instead (Koikatsu 379, Unity 5.6: its 42 KB
   // KoikatuVR_Data/output_log.txt was in the folder and the report sent none)
-  const old = dir && exe ? tail(`${dir}/${exe.replace(/\.exe$/i, '')}_Data/output_log.txt`, 512 * 1024) : null;
+  const old = data ? tail(`${data}/output_log.txt`, 512 * 1024) : null;
   if (old) return old;
   // none where app.info points (VR Kanojo 389 sent no Player.log): any of this game's under LocalLow
   const own = text => !/Z:\//.test(text.slice(0, 4096)) || text.slice(0, 4096).includes(`Z:${dir}/`);
@@ -409,8 +454,65 @@ function headAndTail(path, bytes) {
   return start ? `${start}\n[... the middle left out ...]\n${end.slice(HEAD)}` : end;
 }
 const iniValue = (ini, key) => new RegExp(`^${key} = (.+)$`, 'm').exec(ini || '')?.[1]?.trim() || '';
+
+/** The tile's prefix, and where it came from when it was the one an earlier Remove of the game kept (tiles.js
+ * takeKeptPrefix): "prefix fake79007, kept from FAKE79004 (removed 2026-12-21)". A lost save asks this first. */
+export function prefixLine(tile, entry) {
+  const profile = iniValue(entry, 'profile') || tile.toLowerCase();
+  let mark = null;
+  try { mark = JSON.parse(FileSystem.readFile(`${PREFIXES}/${profile}/ghostvr-game.json`)); } catch { /* none */ }
+  return mark?.taken_by === tile ? `prefix ${profile}, kept from ${mark.tile} (removed ${String(mark.removed).slice(0, 10)})` : `prefix ${profile}`;
+}
 const parentOf = path => path.slice(0, Math.max(path.lastIndexOf('/'), 0)) || path;
 const stemOf = path => path.split('/').pop().replace(/\.exe$/i, '');
+
+/** A Unity program's <name>_Data folder: its own, or, for a launcher beside a Unity player (VRChat 705's launch.exe,
+ * Steam's entry, beside VRChat.exe), the player's: the one <name>_Data there with its <name>.exe. null for neither. */
+function unityDataOf(dir, exe) {
+  if (!dir || !exe) return null;
+  const home = parentOf(`${dir}/${exe}`);
+  const own = `${home}/${stemOf(exe)}_Data`;
+  if (list(own).length) return own;
+  const here = list(home);
+  const programs = new Set(here.filter(entry => !entry.isDirectory).map(entry => entry.name.toLowerCase()));
+  const players = here.filter(entry => entry.isDirectory && /_Data$/i.test(entry.name) && programs.has(`${entry.name.slice(0, -5)}.exe`.toLowerCase()));
+  return players.length === 1 ? `${home}/${players[0].name}` : null;
+}
+
+/** The VR runtime and anti-cheat DLLs the run loaded, and those it couldn't, from Wine's +loaddll and warn+module lines:
+ * VRChat 705's player said "different openxr dll so fails", and nothing in the report named one (its run stopped at
+ * launch.exe). A line each for context.txt. */
+const VR_DLL = /(?:^|[\\/"])((?:openxr_loader|openvr_api|wineopenxr|vrclient(?:_x64)?|UnityOpenXR|XRSDKOpenVR|OVRPlugin|OculusXRPlugin|EasyAntiCheat\w*|EOSSDK-Win64-Shipping)\.dll)"?/i;
+export function vrDllLines(run, dir) {
+  if (!run) return [];
+  const where = path => {
+    const unix = path.replace(/\\\\/g, '\\').replace(/^Z:/i, '').replace(/\\/g, '/');
+    const folder = unix.slice(0, unix.lastIndexOf('/'));
+    return dir && folder.startsWith(`${dir}/`) ? folder.slice(dir.length + 1) : dir && folder === dir ? '.' : folder;
+  };
+  const loaded = new Map(), failed = new Map();
+  for (const line of run.split('\n')) {
+    let m = /trace:loaddll:\w+ Loaded L"([^"]+)" at \S+: (\w+)/.exec(line);
+    if (m && VR_DLL.test(m[1])) {
+      const name = VR_DLL.exec(m[1])[1];
+      const text = `${name} (${m[2]}, ${where(m[1])})`;
+      if (!loaded.has(text.toLowerCase())) loaded.set(text.toLowerCase(), text);
+      continue;
+    }
+    m = /warn:module:load_dll Failed to load module L"([^"]+)"; status=(\w+)/.exec(line) || /err:module:import_dll Library (\S+) \(which is needed by L"([^"]+)"\) not found/.exec(line);
+    const name = m && VR_DLL.exec(m[1])?.[1];
+    if (name) {
+      const text = line.includes('import_dll') ? `${name} (needed by ${m[2].replace(/\\\\/g, '\\').split('\\').pop()}, not found)` : `${name} (status ${m[2]})`;
+      if (!failed.has(text.toLowerCase())) failed.set(text.toLowerCase(), text);
+    }
+  }
+  const programs = [...new Set([...run.matchAll(/PW_WINE64 process name=(\S+)/g)].map(m => m[1]))];
+  const lines = [];
+  if (loaded.size) lines.push(`vr dlls loaded: ${[...loaded.values()].slice(0, 12).join(', ')}`);
+  if (failed.size) lines.push(`vr dlls not loaded: ${[...failed.values()].slice(0, 12).join(', ')}`);
+  if (!loaded.size && !failed.size) lines.push(`vr dlls: none loaded in this run${programs.length ? ` (its program: ${programs.join(', ')})` : ''}`);
+  return lines;
+}
 
 /** The Unity version a serialized file or bundle was built with, from its header (16 MB and smaller), or ''. */
 function unityVersionIn(path, size) {
@@ -615,7 +717,7 @@ function pcLogs(entry) {
     // ends the game on (Operation Warcade 474: "INTERFACE=STEAMUNIFIEDMESSAGES_INTERFACE_VERSION001, CALLER
     // FN=Steam_Client::GetISteamController()"): written beside the program, or beside a Unity game's Plugins DLL.
     add('emu-missing-interface.txt', `${exeDir}/EMU_MISSING_INTERFACE.txt`, 16 * 1024);
-    if (!logs['emu-missing-interface.txt'] && exe) add('emu-missing-interface.txt', `${exeDir}/${stemOf(exe)}_Data/Plugins/x86_64/EMU_MISSING_INTERFACE.txt`, 16 * 1024);
+    if (!logs['emu-missing-interface.txt'] && unityDataOf(dir, exe)) add('emu-missing-interface.txt', `${unityDataOf(dir, exe)}/Plugins/x86_64/EMU_MISSING_INTERFACE.txt`, 16 * 1024);
     // R.E.A.L. VR's own log beside the program (FINAL FANTASY VII REBIRTH 339 died inside its dxgi.dll with only
     // Wine's fault line to read; Dark Souls III 179 the same)
     if (iniValue(entry, 'method') === 'realvr') {
@@ -654,9 +756,12 @@ function pcLogs(entry) {
     // A Unity game's VR plugins and the XR subsystems it registers: Paper Beast and Until You Fall (reports 282,
     // 283) started without VR, opened neither OpenVR nor OpenXR and said nothing why; files.txt stops two levels
     // down, above <Game>_Data/Plugins and UnitySubsystems.
-    const data = exe ? `${exeDir}/${stemOf(exe)}_Data` : null;
+    // A launcher's tile (VRChat 705: Steam's entry launch.exe) gets the Unity player's beside it: its OpenVR and OpenXR
+    // DLLs are in Plugins/x86_64, which no other file named.
+    const data = unityDataOf(dir, exe);
     if (data && list(data).length) {
-      const unity = [...listing(`${data}/Plugins`, 1, 'Plugins/'), ...listing(`${data}/UnitySubsystems`, 1, 'UnitySubsystems/')];
+      const unity = [...(data !== `${exeDir}/${stemOf(exe)}_Data` ? [`the Unity player beside ${stemOf(exe)}.exe: ${data.slice(data.lastIndexOf('/') + 1)}`] : []),
+        ...listing(`${data}/Plugins`, 1, 'Plugins/'), ...listing(`${data}/UnitySubsystems`, 1, 'UnitySubsystems/')];
       for (const sub of list(`${data}/UnitySubsystems`)) {
         const text = sub.isDirectory && headAndTail(`${data}/UnitySubsystems/${sub.name}/UnitySubsystemsManifest.json`, 4096);
         if (text) unity.push(`--- UnitySubsystems/${sub.name}/UnitySubsystemsManifest.json`, text);
@@ -681,6 +786,18 @@ function pcLogs(entry) {
   }
   if (user) {
     add('uevr.log', exe ? `${user}/AppData/Roaming/UnrealVRMod/${stemOf(exe)}/log.txt` : null);
+    // What a UEVR profile's own scripts record of themselves: UEVR's json.dump_file writes into the profile's data/,
+    // where strayer's Ace Combat 7 fixes keep a status file each (intro_banner_status.json: whether the widget with the
+    // intro subtitles was found and put on screen; radio_subtitles_status.json with the cockpit mod). Ace Combat 7 725
+    // (1.4.10, "no subtitles") ran IntroBanner.lua (uevr.log:1135), and nothing of what it found came with the report.
+    if (exe && iniValue(entry, 'method') === 'uevr') {
+      const data = `${user}/AppData/Roaming/UnrealVRMod/${stemOf(exe)}/data`;
+      const states = list(data).filter(file => !file.isDirectory && /status.*\.json$/i.test(file.name))
+        .sort((a, b) => a.name.localeCompare(b.name)).slice(0, 12)
+        .map(file => [file.name, tail(`${data}/${file.name}`, 16 * 1024)]).filter(([, text]) => text)
+        .map(([name, text]) => `--- ${name}\n${text}`);
+      if (states.length) logs['uevr-scripts.txt'] = states.join('\n');
+    }
     // only a UEVR game's: a native game's folder can keep the loader's log from an older install (Subside 357)
     if (dir && iniValue(entry, 'method') === 'uevr') add('uevr_loader.log', `${exeDir}/uevr_loader.log`, 64 * 1024);
     if (dir) add('upscaler.log', `${exeDir}/OptiScaler.log`, 64 * 1024);
@@ -805,6 +922,8 @@ export function collectLogs(game, failed, played = {mods: [], logs: {}, lines: [
   const ended = explainRun(run, info);
   const entry = tail(`/data/ghostvr/games/${tile}/entry.ini`, 64 * 1024);
   if (entry) logs['entry.ini'] = entry;
+  const before = earlierRuns(tile, entry);
+  if (before) logs['runs.txt'] = before;
   const unity = unityLog(entry);
   if (unity) logs['Player.log'] = unity;
   const unityCrashed = unity && unityCrash(entry, unity);
@@ -818,10 +937,10 @@ export function collectLogs(game, failed, played = {mods: [], logs: {}, lines: [
   const ends = tail(`${ENDS}/${tile}.txt`, 16 * 1024);
   if (ends) logs['ends.txt'] = ends;
   Object.assign(logs, played.logs);
-  logs['context.txt'] = context(game, [`tile ${tile}`, `method ${iniValue(entry, 'method')}`, `runtime ${iniValue(entry, 'runtime')}`,
+  logs['context.txt'] = context(game, [`tile ${tile}`, prefixLine(tile, entry), `method ${iniValue(entry, 'method')}`, `runtime ${iniValue(entry, 'runtime')}`,
     ...freeSpace(iniValue(entry, 'dir')),
     `runtime release ${tail(`/data/ghostvr/runtime/${iniValue(entry, 'runtime')}/.ghostvr-runtime`, 256) || 'dev'}`,
-    ...(ended ? [`ended ${ended.text}`] : []), ...played.lines]);
+    ...(ended ? [`ended ${ended.text}`] : []), ...(iniValue(entry, 'method') === 'quest' ? [] : vrDllLines(run, iniValue(entry, 'dir'))), ...played.lines]);
   // Venture prints its log on the session's output too, and a game can print who plays it
   if (iniValue(entry, 'method') === 'quest') for (const name of Object.keys(logs)) logs[name] = withoutMetaAccount(logs[name]);
   return {logs};
@@ -844,6 +963,7 @@ export const LOG_ABOUT = {
   'install.json': 'What the install found and put beside the game.',
   'kernel.txt': 'The console’s crash record for the game.',
   'ends.txt': 'How the game’s last runs ended, from the console’s own log: closed, crashed or exited.',
+  'runs.txt': 'The game’s runs before this one, a few lines each: the VR settings they had, the frame rate, how they ended.',
   'emu-missing-interface.txt': 'Which Steam interface the game asked for that Ghost VR’s Steam emulator lacks.',
   'ps5xr-probe.txt': 'The picture size and memory the VR runtime learned for each game.',
   'dxvk.conf': 'The graphics memory games are told about.',
@@ -868,6 +988,7 @@ export const LOG_ABOUT = {
   'reframework.log': 'REFramework’s log (RE Engine games).',
   'reframework-vr.txt': 'REFramework’s VR and error lines from its whole log (RE Engine games).',
   'uevr.log': 'UEVR’s log (Unreal games).',
+  'uevr-scripts.txt': 'What the UEVR profile’s own scripts wrote down about themselves (Unreal games).',
   'mod.log': 'The mod’s own log of its last run.',
   'mod-setup.log': 'The mod’s own log of its one-time step.',
   'ue4ss.log': 'UE4SS’s log (Unreal games with a mod it loads).',

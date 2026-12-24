@@ -9,7 +9,7 @@
 //   A first run that ends in a crash takes it out again (`left`, shown on the page).
 import {FileSystem} from '@ps5-react/core';
 import {tool} from './engine.js';
-import {fetchAsset, latestRelease, unzip} from './install.js';
+import {fetchAsset, named, releaseWith, unzip} from './install.js';
 import {inMods} from './nexusmods.js';
 import {usesEac} from './console.js';
 import {needSpace} from './drives.js';
@@ -133,7 +133,7 @@ async function layDlss() {
 
 async function part(job, it, report, put) {
   const stage = `${SHARED}/.part`;
-  const zip = await fetchAsset(job, await latestRelease(it.repo, it.tag), it.asset, it.repo, (step, done, extra) => report('download', done, extra), it.sha256);
+  const zip = await fetchAsset(job, await releaseWith(it, named(it.asset), it.asset), it.asset, it.repo, (step, done, extra) => report('download', done, extra), it.sha256);
   report('unpack', 0);
   await unzip(job, zip, stage);
   try { put(stage); } finally { clear(stage); }

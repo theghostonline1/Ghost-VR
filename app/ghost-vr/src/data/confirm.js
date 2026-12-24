@@ -33,7 +33,11 @@ function modified(dir, name, fs = FileSystem) {
     return entry ? String(entry.modified ?? entry.size ?? '') : '';
   } catch { return ''; }
 }
+// FileSystem.readFile refuses a file over 8 MiB, and TGOVR's agent.log is never cut short: past that, no PS4 game was
+// asked about again. The app's eboot's tail reads the end of any file (engine/gv_bridge.cpp, as reports.js).
 function readTail(path, bytes, fs = FileSystem) {
+  const bridge = fs === FileSystem ? globalThis.__ghostvr : null;
+  if (bridge?.tail) return bridge.tail(path, bytes) || '';
   try {
     const text = fs.readFile(path);
     return text.length > bytes ? text.slice(-bytes) : text;

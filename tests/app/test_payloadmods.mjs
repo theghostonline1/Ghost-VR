@@ -157,6 +157,9 @@ async function run(fn, id = 'PPSA38500') {
 const order = steps => steps.map(([step]) => step).filter((step, i, all) => step !== all[i - 1]).join(' ');
 
 // --- the recipe, the live fixes' checks and the catalog ------------------------------------------
+expect('its report takes VIVR\'s loader reports and VR logs, and lifts the VR lines into context.txt (726)',
+  JSON.stringify(recipe.report.map(one => one.log)) === JSON.stringify(['/data/vivr/ps5-fg-loader-prev.txt', '/data/vivr/ps5-fg-loader.txt', '/data/vivr/ps5-vr.txt', '/data/vivr/ps5-vr-prev.txt'])
+  && ['launch: ', 'VR: the game', 'headset: '].every(start => recipe.context.includes(start)));
 expect('the recipe: VIVR for PPSA38500, every PS5 ID of the game listed, the mod\'s IDs among them',
   recipe.mod === 'VIVR' && recipe.repo === 'thenayr/vivr' && recipe.titles.every(id => recipe.ids.includes(id)) && recipe.ids.includes('PPSA01547'));
 const bundled = checkFixes({version: 't', payloadmods: {[KEY]: recipe}});
@@ -170,6 +173,11 @@ const bad = [
   ['a title that isn\'t a PS5 ID', {...recipe, titles: ['CUSA12392']}],
   ['an unknown field', {...recipe, run: 'rm -rf /'}],
   ['a one-time step nobody could undo', {...recipe, once: {asset: 'vr-enable.elf', log: recipe.once.log, done: ['x'], ok: ['x']}}],
+  ['a report log out of its folder', {...recipe, report: [{log: '/data/ghostvr/app.log', as: 'mod-app.log'}]}],
+  ['a report log with no path', {...recipe, report: [{as: 'mod-x.log'}]}],
+  ['a report log under the one-time step\'s name', {...recipe, report: [{log: '/data/vivr/x.txt', as: 'mod-setup.log'}]}],
+  ['a report log under a name the site wouldn\'t pass on', {...recipe, report: [{log: '/data/vivr/x.txt', as: 'loader.txt'}]}],
+  ['two report logs under one name', {...recipe, report: [{log: '/data/vivr/x.txt', as: 'mod-x.log'}, {log: '/data/vivr/y.txt', as: 'mod-x.log'}]}],
 ];
 for (const [what, entry] of bad) {
   expect(`the live fixes drop a payload mod with ${what}`, checkFixes({version: 't', payloadmods: {[KEY]: entry}}).dropped === 1);
@@ -183,8 +191,8 @@ expect('the catalog has GTA VI as a PS VR2 game with VIVR as its way in, credite
 expect('every PS5 ID of the game finds it', recipe.ids.every(id => catalog.gameByPs5(id) === entry));
 expect('it is in the PS VR2 list and the VR mods list', catalog.gamesOfType('ps5vr').includes(entry) && catalog.gamesOfType('mod').includes(entry));
 expect('the VR mods list still has every PC mod game, the PS5 games a mod brings, and nothing else new',
-  catalog.gamesOfType('mod').filter(item => item.t !== 'ps5vr').every(item => item.t === 'mod') && catalog.gamesOfType('mod').length === 7
-  && catalog.gamesOfType('mod').filter(item => item.t === 'ps5vr').map(item => item.k).sort().join() === 'ps5:PPSA38500,ps5:PPSA73642');
+  catalog.gamesOfType('mod').filter(item => item.t !== 'ps5vr').every(item => item.t === 'mod') && catalog.gamesOfType('mod').length === 8
+  && catalog.gamesOfType('mod').filter(item => item.t === 'ps5vr').map(item => item.k).sort().join() === 'ps5:PPSA38500,ps5:PPSA73642,ps5:PPSA98720');
 // Home's shelf and the Library's list "UEVR and VR mods" (Discord suggestion 12-12): every UEVR game and every VR mod,
 // once each, in library order; the other lists are their type's own.
 {

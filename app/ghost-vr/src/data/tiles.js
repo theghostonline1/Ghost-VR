@@ -8,7 +8,8 @@
 //   publish: entry, art, shell, Wine, art into sce_sys, param.json, allow-list, registration.
 //   remove:  drop ShadowMount's manual source so it can't find the folder again, move the folder to
 //            the trash, take the title out of the console's inventory, then delete, last the
-//            allow-list line. Saves stay: they live in the Wine prefix.
+//            allow-list line. Saves stay: they live in the Wine prefix, which the game's next tile takes
+//            back (keepPrefix, takeKeptPrefix).
 import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';
 import {coverOf, loadHero} from '../art.js';
 import {typeOf} from '../theme.js';
@@ -16,7 +17,7 @@ import {DATA_DIR, note, prefs} from './state.js';
 import {makeEntry, entryIni, paramJson, withSteamOnline, gameData, programHome, addonFor, addonLines, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,
   DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV, QUEST_RATE} from './entry.js';
 import {tool} from './engine.js';
-import {extendedGame, scanFolder} from './detect.js';
+import {extendedGame, helperProgram, scanFolder} from './detect.js';
 import {gameBySteam, gameByKey} from '../catalog/index.js';
 import {UEVR_BASE, UEVR_PROFILE, UEVR_WHOSE, nextConfig, uevrPack, withTopSettings, withoutTopSettings} from './uevr.js';
 import {needSpace} from './drives.js';
@@ -29,6 +30,7 @@ import {upscalingOf} from './upscalerstate.js';
 import {eyesInTurns} from './vrset.js';
 import {devicesIn} from './unityvr.js';
 import {syncEyes} from './eyes.js';
+import {syncFirstPerson} from './firstperson.js';
 import {syncGraphics, unrealLinesOf} from './graphics.js';
 import RELEASE from './runtimes.json';
 import {isOnline, sweepOnline} from './steamonline.js';
@@ -131,6 +133,79 @@ async function freeTitle() {
 
 export const gameTitles = () => names(GAMES).filter(name => /^FAKE79\d{3}$/.test(name));
 
+// --- saves over a Remove -------------------------------------------------------------------------
+// Most PC games keep their saves in Windows's user folders (Narcosis in AppData/LocalLow/Honor Code, Stray in
+// AppData/Local/Hk_project), the Steam emulator its own in Program Files (x86)/Steam/userdata, Unity games often in
+// the registry: all in the tile's prefix. Remove leaves the prefix, but freeTitle never hands its number out again,
+// so the same game installed again got a new number and an empty prefix (w10, 12-21: TMNT's save gone after a
+// Remove and a new install to move it from a USB drive). A Remove now writes which game the prefix was, and the
+// game's next new tile takes it back, before anything of Ghost VR's goes into its own.
+
+/** Written into a tile's own prefix at Remove: {key, name, tile, removed}, and {taken_by, taken} once a tile took it. */
+export const PREFIX_GAME = 'ghostvr-game.json';
+const SAVE_ROOTS = ['AppData/Local', 'AppData/LocalLow', 'AppData/Roaming', 'Documents', 'Saved Games'];
+const NOT_SAVES = new Set(['Microsoft', 'Temp', 'openvr', 'UnrealVRMod', 'My Music', 'My Pictures', 'My Videos', 'Downloads']);
+
+/** The folders in a prefix where a game can have left its saves, for the log: AppData/LocalLow/Honor Code, Steam userdata 366870. */
+export function savesIn(prefix) {
+  const user = `${prefix}/drive_c/users/prospero`;
+  const found = SAVE_ROOTS.flatMap(root => names(`${user}/${root}`).filter(name => !NOT_SAVES.has(name)).map(name => `${root}/${name}`));
+  for (const app of names(`${prefix}/drive_c/Program Files (x86)/Steam/userdata/0`)) found.push(`Steam userdata ${app}`);
+  return found.length > 8 ? [...found.slice(0, 8), `${found.length - 8} more`] : found;
+}
+
+/** At Remove, before the tile's files go: its own prefix (not a shared one such as re7's) says which game it was. */
+export function keepPrefix(title) {
+  const entry = textOf(`${GAMES}/${title}/entry.ini`);
+  const value = key => new RegExp(`^${key}[ \\t]*=[ \\t]*(.*)$`, 'm').exec(entry)?.[1]?.trim() || '';
+  const profile = value('profile') || title.toLowerCase();
+  const record = readJson(`${GAMES}/${title}/game.json`) || {};
+  const name = record.name || value('name') || title;
+  const prefix = `${PREFIXES}/${profile}`;
+  if (profile !== title.toLowerCase()) return note(`remove ${title} (${name}): its prefix ${profile} is the game's by name and stays its own`);
+  if (!FileSystem.exists(prefix)) return note(`remove ${title} (${name}): no prefix (never started)`);
+  if (!record.key) return note(`remove ${title} (${name}): prefix ${profile} kept, without the game's key (no game.json)`);
+  try {
+    FileSystem.writeFile(`${prefix}/${PREFIX_GAME}`, `${JSON.stringify({key: record.key, name, tile: title, removed: new Date().toISOString()})}\n`, {sync: true});
+  } catch (error) {
+    return note(`remove ${title} (${name}): prefix ${profile} kept, its game not written: ${error?.message || error}`);
+  }
+  const saves = savesIn(prefix);
+  note(`remove ${title} (${name}): prefix ${profile} kept for the game's next install (${saves.length ? saves.join(', ') : 'nothing in its Windows folders'})`);
+}
+
+/** A new tile of a game takes the prefix its last Remove kept (keepPrefix): the newest, renamed to the tile's own
+ * profile, so the game finds its saves and settings where it left them. Its name if one was taken. */
+export function takeKeptPrefix(title, game) {
+  const own = title.toLowerCase();
+  const target = `${PREFIXES}/${own}`;
+  const profile = /^profile[ \t]*=[ \t]*(.*)$/m.exec(textOf(`${GAMES}/${title}/entry.ini`))?.[1]?.trim() || own;
+  if (profile !== own || FileSystem.exists(target)) return null;
+  const inUse = new Set(gameTitles().map(name => name.toLowerCase()));
+  const kept = names(PREFIXES).filter(name => /^fake79\d{3}$/.test(name) && name !== own && !inUse.has(name))
+    .map(name => ({name, mark: readJson(`${PREFIXES}/${name}/${PREFIX_GAME}`)}));
+  const its = kept.filter(({mark}) => mark?.key === game.k).sort((a, b) => String(b.mark.removed).localeCompare(String(a.mark.removed)));
+  if (!its.length) {
+    // what a lost save would need answered: prefixes a Remove left before this version don't say whose they were
+    const unknown = kept.filter(({mark}) => !mark?.key).map(({name}) => name);
+    if (unknown.length) note(`saves: ${title} (${game.n}) starts a new prefix; prefixes of removed games that don't say which game: ${unknown.slice(0, 12).join(', ')}`);
+    return null;
+  }
+  const [{name, mark}] = its;
+  try {
+    FileSystem.rename(`${PREFIXES}/${name}`, target);
+  } catch (error) {
+    note(`saves: ${title} (${game.n}) starts a new prefix, ${name} (removed ${String(mark.removed).slice(0, 10)}) didn't move: ${error?.message || error}`);
+    return null;
+  }
+  try {
+    FileSystem.writeFile(`${target}/${PREFIX_GAME}`, `${JSON.stringify({...mark, taken_by: title, taken: new Date().toISOString()})}\n`, {sync: true});
+  } catch { /* the move is what counts */ }
+  const saves = savesIn(target);
+  note(`saves: ${title} (${game.n}) takes prefix ${name}, the game's since its Remove on ${String(mark.removed).slice(0, 10)} (${saves.length ? saves.join(', ') : 'nothing in its Windows folders'})`);
+  return name;
+}
+
 // --- publish -------------------------------------------------------------------------------------
 
 const textOf = path => { try { return FileSystem.readFile(path); } catch { return ''; } };
@@ -225,7 +300,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '1.4.10-1';
+const FIX = '1.4.11-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 // The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
 // a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
@@ -256,6 +331,16 @@ export const OPENVR_0911 = /(^|\/)OpenVRv0\.9\.11(\/|$)/i;
 /** A DLL's machine type is 32-bit x86. Unreadable counts as no. */
 export async function is32Bit(path) {
   try { return (await tool('api', {path})).machine === 0x14c; } catch { return false; }
+}
+
+/** A program of the game's folder is a .NET one (it imports mscoree.dll), which the kit's Wine can't start: it has no
+ * Mono (VRChat 705, "Wine Mono is not installed"). true or false; null when it couldn't be read, or gv-tool is older
+ * than the check. */
+export async function dotnetProgram(dir, exe) {
+  try {
+    const api = await tool('api', {path: `${dir}/${exe}`});
+    return api && typeof api.dotnet === 'boolean' ? api.dotnet : null;
+  } catch { return null; }
 }
 
 const listDir = path => { try { return FileSystem.readDir(path) || []; } catch { return []; } };
@@ -808,6 +893,47 @@ export function refreshExtended(titles = gameTitles()) {
     done.push(title);
   }
   if (done.length) note(`script extenders start inside their game: ${done.join(', ')}`);
+  return done;
+}
+
+/** Tiles made with a .NET launcher as the program start the Unity player beside it, as an install now does (install.js):
+ * VRChat 705's tile started Steam's entry launch.exe, which stopped at "Wine Mono is not installed" (the kit's Wine has
+ * no Mono), and VRChat.exe never ran. The player is the one <name>.exe with its <name>_Data in the launcher's folder,
+ * itself not a .NET program. Not over the player's own pick. Each game's record is looked at once (dotnet_check); its
+ * stub check runs again, as for an extender, on the program it starts now. */
+export const DOTNET_CHECK = 1;
+export async function refreshDotnet(titles = gameTitles(), isDotnet = dotnetProgram) {
+  const done = [];
+  for (const title of titles) {
+    const recordPath = `${GAMES}/${title}/game.json`;
+    const record = readJson(recordPath);
+    if (!record?.dir || !record.exe || record.method === 'quest' || /\.apk$/i.test(record.exe) || (record.dotnet_check || 0) >= DOTNET_CHECK) continue;
+    const path = `${GAMES}/${title}/entry.ini`;
+    const text = textOf(path);
+    const value = key => new RegExp(`^${key}[ \\t]*=[ \\t]*(.*)$`, 'm').exec(text)?.[1]?.trim() || '';
+    const dir = value('dir'), exe = value('exe');
+    if (!text || !dir || !exe || !FileSystem.exists(`${dir}/${exe}`)) continue;
+    let player = null;
+    const dotnet = record.picked_exe ? false : await isDotnet(dir, exe);
+    if (dotnet === null) continue;   // looked at again at the next start
+    if (dotnet) {
+      const inner = exe.includes('/') ? exe.slice(0, exe.lastIndexOf('/') + 1) : '';
+      const here = listDir(`${dir}/${inner}`.replace(/\/$/, ''));
+      const files = new Set(here.filter(item => !item.isDirectory).map(item => item.name.toLowerCase()));
+      const players = here.filter(item => item.isDirectory && /_Data$/i.test(item.name))
+        .map(item => `${item.name.slice(0, -5)}.exe`).filter(name => files.has(name.toLowerCase()) && !helperProgram(name))
+        .map(name => here.find(item => item.name.toLowerCase() === name.toLowerCase()).name);
+      if (players.length === 1 && await isDotnet(dir, `${inner}${players[0]}`) === false) player = `${inner}${players[0]}`;
+      note(`program ${title}: ${exe} is a .NET program, which can't start here (no Mono): ${player ? `${player} instead` : `no single Unity player beside it (${players.join(', ') || 'none'})`}`);
+    }
+    if (player) FileSystem.writeFile(path, text.replace(/^exe[ \t]*=.*$/m, () => `exe = ${player}`), {sync: true});
+    const base = name => name.slice(name.lastIndexOf('/') + 1);
+    const swap = name => (player && name && base(name) === base(exe) ? `${name.slice(0, name.length - base(name).length)}${base(player)}` : name);
+    const next = {...record, exe: swap(record.exe), dotnet_check: DOTNET_CHECK, ...(player ? {stub_check: 0} : {})};
+    FileSystem.writeFile(recordPath, `${JSON.stringify(next)}\n`, {sync: true});
+    if (player) done.push(title);
+  }
+  if (done.length) note(`.NET launchers: the game's own program starts: ${done.join(', ')}`);
   return done;
 }
 
@@ -1517,13 +1643,18 @@ async function bringUpToFix() {
     note(`backgrounds: ${error?.message || error}`);
   }
   for (const [what, step] of [['profiles.lst', () => listTilesInIndex()], ['winedebug', () => refreshWinedebug()], ['turns', () => refreshTurns()], ['dxvk', () => refreshDxvk()], ['textures', () => refreshTextures(gameTitles())],
-    ['overrides', () => refreshOverrides()], ['sound', () => refreshSound()], ['quest rate', () => refreshQuestRate()], ['launch', () => refreshLaunchArgs()], ['settings', () => refreshSettings()], ['program home', () => refreshProgramHome()], ['script extenders', () => refreshExtended()], ['add-on', () => refreshAddon()], ['eyes', () => gameTitles().forEach(syncEyes)], ['graphics', () => gameTitles().forEach(syncGraphics)],
+    ['overrides', () => refreshOverrides()], ['sound', () => refreshSound()], ['quest rate', () => refreshQuestRate()], ['launch', () => refreshLaunchArgs()], ['settings', () => refreshSettings()], ['program home', () => refreshProgramHome()], ['script extenders', () => refreshExtended()], ['add-on', () => refreshAddon()], ['eyes', () => gameTitles().forEach(syncEyes)], ['graphics', () => gameTitles().forEach(syncGraphics)], ['first person', () => gameTitles().forEach(syncFirstPerson)],
     ['steam online', () => sweepOnline(gameTitles())], ['quest storage', questStorage]]) {
     try {
       step();
     } catch (error) {
       note(`${what}: ${error?.message || error}`);
     }
+  }
+  try {
+    await refreshDotnet();
+  } catch (error) {
+    note(`.NET launchers: ${error?.message || error}`);
   }
   try {
     await placeCaptureHelper();
@@ -1706,6 +1837,8 @@ async function buildTile(game, record, title, progress) {
   if (streaming && !entry.env.includes(STREAM_ENV)) entry.env = [STREAM_ENV, ...entry.env];
   const ini = withPlayersOwn(entryIni(entry), title);
   FileSystem.writeFile(`${home}/entry.ini`, ini, {sync: true});
+  // a new tile: the prefix the game's last Remove kept, before anything of ours goes into the tile's own
+  if (!record.tile) takeKeptPrefix(title, game);
   await placeUevrLoaderInPrefix(title, uevrLoaderDirs({dir: record.dir, uevr: uevrHomes(record)}));
   progress(0.1);
 
@@ -1764,6 +1897,7 @@ export async function retireTitle(title, {onHome = true} = {}) {
 }
 
 export async function removeTile(title) {
+  try { keepPrefix(title); } catch (error) { note(`remove ${title}: prefix: ${error?.message || error}`); }
   await retireTitle(title);
   await tool('rmtree', {path: `${GAMES}/${title}`});
   await tool('allow', {list: ALLOW_LIST, titles: gameTitles().join(' ')});

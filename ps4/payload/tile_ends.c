@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "kernel_end.h"
 #include "tile_ends.h"
@@ -154,5 +155,57 @@ int tile_end_append(const char *path, const char *block, size_t keep) {
     remove(tmp);
     return -1;
   }
+  return 0;
+}
+
+/* 723 (Teenage Mutant Ninja Turtles: Empire City, 1.4.10): three runs, each "ended: closed by the system (Kill App, no
+ * crash)", and the second and third started with "settings: the game died right after these came on ... all off until
+ * one is changed": the player's triggers and frame generation were off and looked unsaved. 66 of the 69 PC tile ends in
+ * the reports so far were such a close, so a tile almost never gets to settle its own mark. */
+int tile_trial_settle(const char *dir, const char *block, char *said, size_t said_size) {
+  char path[256], part[272], mark[32];
+  if (said_size)
+    said[0] = 0;
+  if (!dir || !*dir || snprintf(path, sizeof path, "%s/vr-trial.txt", dir) >= (int)sizeof path)
+    return 0;
+  FILE *f = fopen(path, "rb");
+  if (!f)
+    return 0;
+  size_t n = fread(mark, 1, sizeof mark - 1, f);
+  fclose(f);
+  mark[n] = 0;
+  if (n < 10 || mark[8] != ' ' || mark[9] != 't')
+    return 0; /* nothing on trial: proven, already put aside, or no settings */
+  mark[8] = 0;
+  const char *verdict = block ? strstr(block, "\nended: ") : NULL;
+  if (verdict && !strncmp(verdict + 8, "crashed", 7)) {
+    snprintf(part, sizeof part, "%s.new", path);
+    FILE *out = fopen(part, "wb");
+    int ok = out && fprintf(out, "%s b\n", mark) == 11;
+    if (out && fclose(out) != 0)
+      ok = 0;
+    if (!ok || rename(part, path) != 0) {
+      remove(part);
+      snprintf(said, said_size, "settings: on trial when it crashed (vr-trial.txt %s), the mark can't be written: "
+               "off at its next start all the same", mark);
+      return 0;
+    }
+    chmod(path, 0666);
+    snprintf(said, said_size, "settings: on trial when it crashed (vr-trial.txt %s): off at its next start, until one is "
+             "changed", mark);
+    return 1;
+  }
+  if (verdict && !strncmp(verdict + 8, "closed by the system", 20)) {
+    if (remove(path) != 0) {
+      snprintf(said, said_size, "settings: on trial when the system closed it, no crash (vr-trial.txt %s), but the mark "
+               "can't be removed: off at its next start", mark);
+      return 0;
+    }
+    snprintf(said, said_size, "settings: on trial when the system closed it, no crash (vr-trial.txt %s): tried again "
+             "at its next start", mark);
+    return 1;
+  }
+  snprintf(said, said_size, "settings: on trial when it went, how it ended isn't known (vr-trial.txt %s): off at its "
+           "next start, until one is changed", mark);
   return 0;
 }

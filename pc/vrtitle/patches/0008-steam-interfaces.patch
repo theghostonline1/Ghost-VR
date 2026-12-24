@@ -1,8 +1,8 @@
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 5ddd53a..926cdd9 100644
+index 5ddd53a..4edc9b7 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -2507,6 +2507,112 @@ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsig
+@@ -2507,6 +2507,139 @@ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsig
      return status;
  }
  
@@ -85,18 +85,32 @@ index 5ddd53a..926cdd9 100644
 +
 +/* steam_settings/steam_interfaces.txt beside one copy of the emulator, once, from the game's own DLL there
 + * (steam_api64.dll.orig, or a backup another tool left: steam_api64.<anything>). 1 written, 0 nothing to do or
-+ * no versions found, -1 failed. */
++ * no versions found, -1 failed. Every start says which: Borderlands 2 VR stopped on its own box a second in
++ * (166 334 722: "No optimal timer widgets have installed the explicit log in storage, title exiting down.") in each
++ * run without the file (before 0008, and 722's steam_api64.dll.orig, 3.5 MB, named none) and started in each with it
++ * (690 "14 interface versions from steam_api64.dll.orig", 699); no line said gbe_fork had none. */
 +static int tile_steam_interfaces(const char *api)
 +{
-+    char path[PATH_MAX], file[PATH_MAX], list[4096];
++    char path[PATH_MAX], file[PATH_MAX], list[4096], last[96] = "";
 +    struct dirent *item;
 +    struct stat st, ours;
-+    int found = 0;
++    long long last_size = 0;
++    int found = 0, scanned = 0;
++    FILE *f;
 +    DIR *d;
 +
 +    snprintf(path, sizeof(path), "%s/steam_settings/steam_interfaces.txt", api);
 +    snprintf(file, sizeof(file), "%s/steam_interfaces.txt", api);
-+    if (stat(path, &st) == 0 || stat(file, &st) == 0) return 0;
++    if (stat(path, &st) == 0 || stat(file, &st) == 0) {
++        int lines = 0;
++
++        if ((f = fopen(stat(path, &st) == 0 ? path : file, "r"))) {
++            while (fgets(list, sizeof(list), f)) lines += list[0] != '\n' && list[0] != '\r';
++            fclose(f);
++        }
++        PS5LOG_LOG("PW_WINE64 tile steam: gbe_fork's steam_interfaces.txt names %d interface versions", lines);
++        return 0;
++    }
 +    snprintf(file, sizeof(file), "%s/pcvr/steam/steam_api64.dll", tile_kit);
 +    if (stat(file, &ours) != 0) ours.st_size = -1;
 +    if (!(d = opendir(api))) return 0;
@@ -105,17 +119,30 @@ index 5ddd53a..926cdd9 100644
 +        snprintf(file, sizeof(file), "%s/%s", api, item->d_name);
 +        if (stat(file, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size == ours.st_size) continue;
 +        found = tile_steam_itf_scan(file, list, sizeof(list));
++        scanned++;
++        snprintf(last, sizeof(last), "%s", item->d_name);
++        last_size = (long long)st.st_size;
 +        PS5LOG_LOG("PW_WINE64 tile steam: %s%d interface versions from %s", found == -1 ? "an emulator, " : "", found, item->d_name);
 +    }
 +    closedir(d);
-+    if (found <= 0) return 0;
++    if (found <= 0) {
++        char why[160];
++
++        if (!scanned) snprintf(why, sizeof(why), "no copy of the game's own steam_api64.dll is kept beside it");
++        else if (found == -2) snprintf(why, sizeof(why), "%s (%lld bytes) can't be read", last, last_size);
++        else if (found == -1) snprintf(why, sizeof(why), "%s (%lld bytes) is an emulator", last, last_size);
++        else snprintf(why, sizeof(why), "%s (%lld bytes) names none, and Steam's own always does", last, last_size);
++        PS5LOG_LOG("PW_WINE64 tile steam: gbe_fork has no steam_interfaces.txt: %s; a game made for older Steam "
++                   "interfaces gets gbe_fork's newest, one slot apart", why);
++        return 0;
++    }
 +    return tile_write_text(path, list + 1, 0) < 0 ? -1 : 1;
 +}
 +
  /* The emulator's settings beside one copy of it (it reads steam_settings next to its own DLL). */
  static int tile_steam_settings(const char *dir, const char *api, unsigned *dlc)
  {
-@@ -2550,6 +2656,7 @@ static int tile_steam_settings(const char *dir, const char *api, unsigned *dlc)
+@@ -2550,6 +2683,7 @@ static int tile_steam_settings(const char *dir, const char *api, unsigned *dlc)
      }
      snprintf(path, sizeof(path), "%s/steam_settings/configs.app.ini", api);
      if (tile_write_text(path, text, 0) < 0) status = -1;

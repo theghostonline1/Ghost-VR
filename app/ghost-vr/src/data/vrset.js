@@ -85,6 +85,7 @@ export const VRSET = [
   row('perf', BOTH, 0, 3, 0, '0:off|1:frames a second|2:everything|3:controller turned over', 'Performance view'),
   row('compare', BOTH, 0, 1, 0, '0:off|1:right half', 'Compare'),
   row('menu', BOTH, 0, 1, 1, '1:on|0:off', 'Headset menu'),
+  row('firstperson', PC, 0, 1, 1, '1:on|0:off, third person', 'First person'),
 ];
 export const vrRow = key => VRSET.find(r => r.key === key);
 
@@ -117,7 +118,7 @@ export const FEEL_GROUPS = [
 /** Turning, blinders and the height of the view. */
 export const COMFORT_GROUPS = [
   [['TURNING', ['turn', 'turnstep', 'turnspeed', 'turnback']]],
-  [['VIEW', ['blinders', 'neck', 'height', 'seated', 'wearcentre']]],
+  [['VIEW', ['blinders', 'neck', 'height', 'seated', 'wearcentre', 'firstperson']]],
 ];
 /** The hands and the sticks; what each button does is the map beside them (data/buttons.js). */
 export const BUTTON_GROUPS = [
@@ -214,6 +215,8 @@ export function setVrValues(place, values, console_ = ON_CONSOLE) {
 
 /** A PC tile whose tool draws one eye at a time (data/eyes.js). */
 export const eyesInTurns = title => vrValues({side: PC, dir: `${DATA_DIR}/games/${title}`}).eyes === 1;
+/** A PC tile of a REFramework game kept in its own third-person view (data/firstperson.js). */
+export const thirdPerson = title => vrValues({side: PC, dir: `${DATA_DIR}/games/${title}`}).firstperson === 0;
 
 /** The choice `by` steps along from a value (1 or -1, round the ends); a value of the player's own goes to the nearest. */
 export function vrStep(key, value, by = 1) {

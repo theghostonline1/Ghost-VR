@@ -424,7 +424,7 @@ static int do_api(void) {
   const unsigned count = read_u16(head + pe + 6), optional = read_u16(head + pe + 20);
   const uint32_t table = pe + 24 + optional;
   const uint32_t imports = read_u32(head + pe + 24 + (read_u16(head + pe + 24) == 0x20b ? 112 : 96) + 8);
-  int opengl = 0, direct3d = 0, openvr = 0, openxr = 0, bind = -1;
+  int opengl = 0, direct3d = 0, openvr = 0, openxr = 0, dotnet = 0, bind = -1;
   // Steam's DRM wrapper (SteamStub) adds a .bind section and points the entry point (or, in one form,
   // the first TLS callback) into it; that program needs the Steam client and ends at once without it.
   // A .bind section alone is not that: copies from Steam keep .bind with the entry point already the
@@ -477,6 +477,9 @@ static int do_api(void) {
       // (report 207) found no VR files; the install puts OpenComposite's there instead
       openvr |= !strcasecmp(name, "openvr_api.dll");
       openxr |= !strcasecmp(name, "openxr_loader.dll");
+      // a .NET program: its entry is mscoree's _CorExeMain, and the kit's Wine has no Mono to run it (VRChat 705:
+      // Steam's entry launch.exe stopped at "Wine Mono is not installed", VRChat.exe never started)
+      dotnet |= !strcasecmp(name, "mscoree.dll");
       direct3d |= !strncasecmp(name, "d3d", 3) && strcasecmp(name, "d3dcompiler_47.dll") && strncasecmp(name, "d3dx", 4);
       direct3d |= !strcasecmp(name, "dxgi.dll");
     }
@@ -502,10 +505,10 @@ static int do_api(void) {
   rcdata_string(file, head, (uint32_t)got, pe, 201, boot_exe, sizeof boot_exe);
   rcdata_string(file, head, (uint32_t)got, pe, 202, boot_args, sizeof boot_args);
   close(file);
-  say("ok {\"opengl\":%s,\"direct3d\":%s,\"openvr\":%s,\"openxr\":%s,\"openxr_built_in\":%s,\"steamstub\":%s,\"bind\":%s,\"stub\":\"%s\",\"stub_appid\":%u,\"stub_flags\":%u,\"machine\":%u,\"boot_exe\":\"%s\",\"boot_args\":\"%s\"}",
+  say("ok {\"opengl\":%s,\"direct3d\":%s,\"openvr\":%s,\"openxr\":%s,\"openxr_built_in\":%s,\"steamstub\":%s,\"bind\":%s,\"stub\":\"%s\",\"stub_appid\":%u,\"stub_flags\":%u,\"machine\":%u,\"boot_exe\":\"%s\",\"boot_args\":\"%s\",\"dotnet\":%s}",
       opengl ? "true" : "false", direct3d ? "true" : "false", openvr ? "true" : "false", openxr ? "true" : "false",
       xr_built_in ? "true" : "false", steamstub ? "true" : "false", bind >= 0 ? "true" : "false",
-      stub, stub_appid, stub_flags, read_u16(head + pe + 4), boot_exe, boot_args);
+      stub, stub_appid, stub_flags, read_u16(head + pe + 4), boot_exe, boot_args, dotnet ? "true" : "false");
   return 0;
 }
 

@@ -42,6 +42,8 @@ typedef struct {
 typedef struct {
     float real, made, shown, low, hz;
     float gpu_game, gpu_ours, cpu_game; /* ms a frame, < 0: not measured */
+    const char *made_off; /* made pictures were asked for and are off this run: what the view says for them ("off: memory");
+                           * NULL when they aren't asked for or run (PS5XR, xr_vulkan.c; report 707 saw nothing say so) */
     int game_w, game_h, out_w, out_h;
     prf_sensors sense;
     uint8_t bar[PRF_BARS]; /* the last frames in fifths of a refresh, the newest last; 0: none */
@@ -229,6 +231,8 @@ static inline int prf_cells(const prf_numbers *o, int level, prf_cell c[10])
         prf_num(l, o->shown, 0), prf_put(l, " / "), prf_num(l, o->hz, 0), prf_put(l, " Hz");
         if (o->made >= 0.5f)
             prf_num(PRF_CELL("Made"), o->made, 0);
+        else if (o->made_off)
+            prf_put(PRF_CELL("Made"), o->made_off);
         if (o->gpu_game >= 0)
             l = PRF_CELL("Game GPU"), prf_ms(l, o->gpu_game);
         if (o->gpu_ours >= 0)

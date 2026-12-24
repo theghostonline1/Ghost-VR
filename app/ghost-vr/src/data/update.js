@@ -6,7 +6,10 @@
 // release's SHA256SUMS and swaps the new files into the app's folder. The running app keeps the files it
 // has open, so the new version is the one that starts next time. tgovr.elf is replaced the same way where
 // Payload Manager keeps it, on disk only, and loads at the next console start (never sent live). A toast
-// says so once; a failure is only logged and tried again at the next start.
+// says so once. The zip is downloaded to the console's storage but unpacked in the app's own folder, so the swap's
+// renames stay on one drive: a rename can't cross drives (EXDEV, "Cross-device link"), and a copy on a USB or M.2
+// drive never updated (w11). A network failure is only logged and tried again at the next start; when the app's
+// folder can't take the update, the toast says why, once a version, and nothing is downloaded.
 import {Archives, Downloads, FileSystem, Http, Platform} from '@ps5-react/core';
 import {DATA_DIR, note} from './state.js';
 import {needSpace} from './drives.js';
@@ -22,6 +25,9 @@ const TGOVR_ASSET = 'tgovr.elf';
 const SUMS_ASSET = 'SHA256SUMS';
 const ON_CONSOLE = Platform.OS === 'ps5';
 const WORK = `${DATA_DIR}/app-update`;
+// In the app's folder, on its drive: the unpacked update and the files it replaced.
+const SIDE = '.ghostvr-update';
+const TOLD = `${DATA_DIR}/update-told`;
 
 const parts = version => String(version || '').replace(/^v/i, '').split(/[.-]/).map(part => parseInt(part, 10) || 0);
 
@@ -58,8 +64,7 @@ async function newest() {
 }
 
 async function fetchFile(asset, destination) {
-  // the file, and what is unpacked or copied from it
-  if (asset.size) needSpace(destination.slice(0, destination.lastIndexOf('/')) || DATA_DIR, asset.size * 2, 'the Ghost VR update');
+  if (asset.size) needSpace(destination.slice(0, destination.lastIndexOf('/')) || DATA_DIR, asset.size, 'the Ghost VR update');
   await Downloads.enqueue({url: asset.url, destination, sha256: asset.sha256, expectedBytes: asset.size, rejectHtml: true}).done;
 }
 
@@ -68,6 +73,33 @@ const contentOf = dir => {
   const entries = entriesOf(dir);
   return entries.length === 1 && entries[0].isDirectory ? contentOf(`${dir}/${entries[0].name}`) : dir;
 };
+
+/** Whether `target` takes the update: a file written there, given open modes, renamed and removed. Throws the step
+ * that failed. Returns whether the drive keeps file modes (exFAT has none of its own: its files all have the
+ * mode the drive was mounted with, the running app's too, so a refused chmod there is no reason to stop). */
+export function tryFolder(target) {
+  const probe = `${target}/${SIDE}-probe`, moved = `${probe}-renamed`;
+  for (const path of [probe, moved]) if (FileSystem.exists(path)) FileSystem.remove(path);
+  let modes = true;
+  try {
+    FileSystem.writeFile(probe, 'ghost-vr');
+    try {
+      FileSystem.chmod(probe, 0o777);
+    } catch {
+      modes = false;
+    }
+    FileSystem.rename(probe, moved);
+  } finally {
+    for (const path of [probe, moved]) {
+      try {
+        if (FileSystem.exists(path)) FileSystem.remove(path);
+      } catch {
+        // the error above says more
+      }
+    }
+  }
+  return modes;
+}
 
 export function openUp(path) {
   FileSystem.chmod(path, 0o777);
@@ -128,6 +160,21 @@ export async function refreshFace() {
   }
 }
 
+// The player hears of a version that couldn't go in once; the app's log has every try.
+function tell(version, text) {
+  try {
+    if (FileSystem.exists(TOLD) && FileSystem.readFile(TOLD).trim() === version) return;
+    FileSystem.writeFile(TOLD, version);
+  } catch {
+    // told again next time
+  }
+  showToast(text);
+}
+
+// The log keeps the whole error; the player gets the system's words for a file call ("Read-only file system").
+const reason = error => String(error?.message || error).replace(/^fs\.\w+ .*: ([^:]+)$/, '$1');
+const whole = error => String(error?.message || error).replace(/^fs\.\w+ /, '');
+
 let running = false;
 
 /** Checks once and installs a newer release in the background. Never throws. */
@@ -136,6 +183,13 @@ export async function updateInBackground() {
   running = true;
   try {
     if (FileSystem.exists(WORK)) FileSystem.removeTree(WORK);
+    try {
+      // the files the last update replaced, kept until that app closed
+      const side = `${appFolder()}/${SIDE}`;
+      if (FileSystem.exists(side)) FileSystem.removeTree(side);
+    } catch {
+      // no folder: said below when there is an update
+    }
     const release = await newest();
     if (!release || !isNewer(release.tag_name, VERSION)) return;
     const version = release.tag_name.replace(/^v/i, '');
@@ -144,17 +198,34 @@ export async function updateInBackground() {
     const sums = parseSums(await (await Http.request(sumsFile.browser_download_url, {maxBytes: 64 * 1024})).text());
     const app = assetOf(release, APP_ASSET, sums);
     if (!app) throw new Error(`${release.tag_name} has no checked ${APP_ASSET}`);
+    let target, modes;
+    try {
+      target = appFolder();
+      if (FileSystem.exists(`${target}/${SIDE}`)) FileSystem.removeTree(`${target}/${SIDE}`);
+      modes = tryFolder(target);
+    } catch (error) {
+      tell(version, `Ghost VR ${version} is out, but ${target ? `the copy in ${target}` : 'this copy'} can't update itself: ${reason(error)}. Put the new version in its folder by hand.`);
+      throw new Error(`${version} can't go into ${target || 'the app folder'}: ${whole(error)}`);
+    }
+    if (!modes) note(`update: ${target} keeps no file modes (chmod refused), its files keep the drive's`);
     FileSystem.mkdir(WORK, {recursive: true});
     const zip = `${WORK}/${APP_ASSET}`;
     await fetchFile(app, zip);
-    const extracted = `${WORK}/app`;
-    await Archives.extract({sources: [zip], destination: extracted, maxBytes: 1024 ** 3}).done;
-    const staged = contentOf(extracted);
-    for (const needed of ['eboot.bin', 'sce_sys/param.json']) {
-      if (!FileSystem.exists(`${staged}/${needed}`)) throw new Error(`${APP_ASSET} has no ${needed}`);
+    try {
+      if (app.size) needSpace(target, app.size * 2, 'the Ghost VR update');
+      FileSystem.mkdir(`${target}/${SIDE}`, {recursive: true});
+      const extracted = `${target}/${SIDE}/app`;
+      await Archives.extract({sources: [zip], destination: extracted, maxBytes: 1024 ** 3}).done;
+      const staged = contentOf(extracted);
+      for (const needed of ['eboot.bin', 'sce_sys/param.json']) {
+        if (!FileSystem.exists(`${staged}/${needed}`)) throw new Error(`${APP_ASSET} has no ${needed}`);
+      }
+      if (modes) openUp(staged);
+      swapInto(staged, target, `${target}/${SIDE}/previous-app`);
+    } catch (error) {
+      tell(version, `Ghost VR ${version} couldn't be installed in ${target}: ${reason(error)}. It tries again next start.`);
+      throw new Error(`${version} into ${target}: ${whole(error)}`);
     }
-    openUp(staged);
-    swapInto(staged, appFolder(), `${WORK}/previous-app`);
     const tgovr = assetOf(release, TGOVR_ASSET, sums);
     const installed = TGOVR_PAYLOADS.find(path => FileSystem.exists(path));
     if (tgovr && installed) {

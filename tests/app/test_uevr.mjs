@@ -42,6 +42,15 @@ const ZIPS = {
     'plugins/AC7_OpaqueMenus.dll': 'o', 'scripts/DesktopViewPanel.lua': 'l', 'scripts/GunSight.lua': 'gun', 'scripts/IntroBanner.lua': 'l',
     'scripts/OpaqueMenusPanel.lua': 'l', 'scripts/RadioSubtitles.lua': 'l', 'scripts/TgtpIndicator.lua': 'l', 'scripts/ThirdPerson.lua': 'third'},
   'uevr-scripts.zip': {'502500/GhostVR_AC7.lua': 'ours'},
+  // Hogwarts Legacy (714): the maker's profile and the UEVR build that was beside it up to v2.0.9
+  'HogwartsLegacy.zip': {'config.txt': 'hogwarts', 'scripts/wand.lua': 'w'}, 'UEVR.zip': BUILD,
+  // from v2.1.0 the build is only in the maker's one-step launcher (its files as v2.1.1 holds them)
+  'HogwartsLegacy_OneStepLauncher.zip': {'Launch Hogwarts Legacy VR.exe': 'x', 'README.txt': 'r', 'profile/config.txt': 'launcher',
+    'uevr/LICENSE': 'l', 'uevr/LuaVR.dll': 'x', 'uevr/openvr_api.dll': 'x', 'uevr/openxr_loader.dll': 'loader', 'uevr/revision.txt': '4ee5c6b6',
+    'uevr/UEVRBackend.dll': 'launcher build', 'uevr/UEVRPluginNullifier.dll': 'x'},
+  // SN2_UEVR v1.0.3: the build in a folder of its own; a zip with no build in it
+  'UEVR_SN2.zip': {'UEVR_SN2/UEVRBackend.dll': 'sn2 build', 'UEVR_SN2/UEVRBackend.pdb': 'x', 'UEVR_SN2/openvr_api.dll': 'x', 'UEVR_SN2/openxr_loader.dll': 'loader'},
+  'NoBuild.zip': {'readme.md': 'x', 'docs/a.txt': 'x'},
 };
 // The real release-1.2c was read 12-16: its tweak file is the mod's own (not console variables) and optional, and its maker's
 // UE4SS, UEVR and crash logs are in it.
@@ -76,11 +85,21 @@ globalThis.__gvDownloads = {enqueue: ({url, destination}) => task(() => {
   mkdirSync(dirname(destination), {recursive: true});
   writeFileSync(destination, 'zip');
 })};
+// A repo with releases of its own, newest first, as GitHub lists them: [tag, files, 'pre' | 'draft']
+const LISTED = {};
+const listed = (repo, [tag, names, kind]) => ({tag_name: tag, draft: kind === 'draft', prerelease: kind === 'pre',
+  assets: names.map(name => ({name, size: 3, browser_download_url: `https://github.com/${repo}/releases/download/${tag}/${name}`}))});
 globalThis.__gvHttp = {request: async url => {
   asked.push(url);
   const repo = /repos\/(.+?)\/releases/.exec(url)[1];
   const tag = /tags\/(.+)$/.exec(url)?.[1] || `${repo.split('/')[1]}-latest`;
   if (globalThis.__gvNoRelease?.includes(repo)) return {ok: false, status: 503};
+  if (LISTED[repo]) {
+    const all = LISTED[repo].map(item => listed(repo, item));
+    if (/\?per_page=\d+$/.test(url)) return {ok: true, json: async () => all};
+    const one = url.endsWith('/latest') ? all.find(item => !item.draft && !item.prerelease) : all.find(item => item.tag_name === tag);
+    return one ? {ok: true, json: async () => one} : {ok: false, status: 404};
+  }
   const names = [...Object.keys(ZIPS), 'Missing.zip'];
   return {ok: true, json: async () => ({tag_name: tag,
     assets: names.map(name => ({name, size: 3, browser_download_url: `https://github.com/${repo}/${tag}/${name}`}))})};
@@ -90,6 +109,14 @@ const PACKS = {
   'steam:2': {archive: 'Nested-Win64-Shipping.zip'},
   'steam:4': {profile: {repo: 'someone/bad', asset: 'NotAProfile.zip'}},
   'steam:5': {profile: {repo: 'someone/gone', asset: 'Missing.zip'}},
+  // the app's own entry: what a player of Hogwarts Legacy gets (714)
+  'steam:990080': JSON.parse(text(join(source, 'uevrpacks.json')))['steam:990080'],
+  // 714's entry in 1.4.10: the build from UEVR.zip
+  'steam:93': {profile: {repo: 'jbusfield/HL_UEVR', asset: 'HogwartsLegacy.zip'}, backend: {repo: 'jbusfield/HL_UEVR', asset: 'UEVR.zip'}},
+  'steam:94': {profile: {repo: 'someone/racer', tag: 'v2', asset: 'Racer-Win64-Shipping.zip'}, backend: {repo: 'old/sn2', tag: 'v1.0.3', asset: 'UEVR_SN2.zip'}},
+  'steam:95': {profile: {repo: 'someone/racer', tag: 'v2', asset: 'Racer-Win64-Shipping.zip'}, backend: {repo: 'some/nobuild', tag: 'v1', asset: 'NoBuild.zip'}},
+  'steam:91': {profile: {repo: 'someone/racer', tag: 'v2', asset: 'Racer-Win64-Shipping.zip'}, backend: {repo: 'maker/stopped', asset: 'UEVR.zip'}},
+  'steam:92': {profile: {repo: 'someone/racer', tag: 'v2', asset: 'Racer-Win64-Shipping.zip'}, backend: {repo: 'maker/pinned', tag: 'v3', asset: 'UEVR.zip'}},
   // the app's own entry, so this is what a player gets
   'steam:502500': JSON.parse(text(join(source, 'uevrpacks.json')))['steam:502500'],
 };
@@ -100,7 +127,7 @@ const url = name => pathToFileURL(join(stubs, name)).href;
 writeFileSync(join(stubs, 'core.mjs'), `export const FileSystem = globalThis.__gvFs, Archives = globalThis.__gvArchives,
   Downloads = globalThis.__gvDownloads, Http = globalThis.__gvHttp, Platform = {OS: 'test'};`);
 writeFileSync(join(stubs, 'state.mjs'), 'export const DATA_DIR = globalThis.__gvData, note = text => globalThis.__gvNotes.push(text);');
-writeFileSync(join(stubs, 'tiles.mjs'), "export const OPENVR_0911 = /(^|\\/)OpenVRv0\\.9\\.11(\\/|$)/i; export const is32Bit = async path => { try { return (await globalThis.__gvTool('api', {path})).machine === 0x14c; } catch { return false; } }; export const writeUevrScripts = () => 0, uevrDpadOnce = () => false, syncUevrProfile = async (...a) => globalThis.__gvSync?.(...a), unityVrArg = () => '', hmdArgFor = (method, args) => args, publishTile = async () => 'FAKE79009', removeTile = async () => {};");
+writeFileSync(join(stubs, 'tiles.mjs'), "export const OPENVR_0911 = /(^|\\/)OpenVRv0\\.9\\.11(\\/|$)/i; export const dotnetProgram = async (dir, exe) => (globalThis.__gvDotnet ? Boolean(globalThis.__gvDotnet(exe)) : null); export const is32Bit = async path => { try { return (await globalThis.__gvTool('api', {path})).machine === 0x14c; } catch { return false; } }; export const writeUevrScripts = () => 0, uevrDpadOnce = () => false, syncUevrProfile = async (...a) => globalThis.__gvSync?.(...a), unityVrArg = () => '', hmdArgFor = (method, args) => args, publishTile = async () => 'FAKE79009', removeTile = async () => {};");
 writeFileSync(join(stubs, 'launchfile.mjs'), "export const cleanArgs = text => String(text ?? '').replace(/[\\u0000-\\u001f\\u007f]+/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 500);");
 writeFileSync(join(stubs, 'engine.mjs'), 'export const tool = async (...a) => (globalThis.__gvBootTool ? globalThis.__gvBootTool(...a) : ({}));');
 writeFileSync(join(stubs, 'entry.mjs'), 'export const gameData = () => ({});');
@@ -110,7 +137,7 @@ writeFileSync(join(stubs, 'mods.mjs'), text(join(source, 'mods.js')).replace("im
 writeFileSync(join(stubs, 'uevr.mjs'), text(join(source, 'uevr.js')).replace("import {feedFix, liveFix} from './fixes.js';", 'const feedFix = (name, key) => globalThis.__gvFeed?.[key], liveFix = () => undefined;').replace("import {DATA_DIR} from './state.js';", "const DATA_DIR = '/data/ghostvr';")
   .replace("import PACKS from './uevrpacks.json';", `const PACKS = ${JSON.stringify(PACKS)};`));
 writeFileSync(join(stubs, 'install.mjs'), text(join(source, 'install.js'))
-  .replace("import {syncEyes} from './eyes.js';", 'const syncEyes = () => false;').replace("import {syncGraphics} from './graphics.js';", 'const syncGraphics = () => false;')
+  .replace("import {syncEyes} from './eyes.js';", 'const syncEyes = () => false;').replace("import {syncFirstPerson} from './firstperson.js';", 'const syncFirstPerson = () => false;').replace("import {syncGraphics} from './graphics.js';", 'const syncGraphics = () => false;')
   .replace("'@ps5-react/core'", `'${url('core.mjs')}'`)
   .replace("'./state.js'", `'${url('state.mjs')}'`)
   .replace("'./tiles.js'", `'${url('tiles.mjs')}'`)
@@ -211,6 +238,37 @@ expect('no pack build means the nightly', asked.some(u => u.endsWith('/repos/pra
   writeFileSync(join(cpath, 'ghostvr.json'), JSON.stringify({key: crisol.k, method: 'uevr', exe: prereq, picked_exe: prereq, files: []}));
   const cagain = await runInstall({source: 'folder', state: 'running', detail: {path: cpath}}, crisol, () => {});
   expect('684: and a reinstall of a tile made with it starts the game', cagain.exe === ship && !cagain.picked_exe);
+}
+// VRChat 705: Steam's entry launch.exe is a .NET program, which stopped at "Wine Mono is not installed"; the Unity
+// player detection finds starts instead. Not over the player's own pick of it, and a native entry stays.
+{
+  const vpath = join(temp, 'games', 'vrchat');
+  put(vpath, {'launch.exe': 'net', 'VRChat.exe': 'unity', 'start_protected_game.exe': 'eac', 'UnityCrashHandler64.exe': 'crash',
+    'VRChat_Data/globalgamemanagers': 'g', 'VRChat_Data/Plugins/x86_64/steam_api64.dll': 'dll', 'VRChat_Data/Plugins/x86_64/openvr_api.dll': 'valve', 'EasyAntiCheat/Settings.json': '{}'});
+  const vrchat = {k: 'steam:438100', n: 'VRChat', t: 'openvr', i: {}, l: ['launch.exe', '']};
+  globalThis.__gvDotnet = exe => exe === 'launch.exe';
+  // 705's app.log:277, "fs.rename .ghostvr-stage/openvr_api.dll -> VRChat_Data/Plugins/x86_64/openvr_api.dll: No such file or
+  // directory": OpenComposite's zip gave no openvr_api.dll. The error now says so, and the game's DLL there stays.
+  const lost = await runInstall({source: 'folder', state: 'running', detail: {path: vpath}}, vrchat, () => {}).then(() => '', error => String(error?.message || error));
+  expect('705: a staged file that isn\'t there is named, with what was unpacked', lost.includes("openvr_api.dll isn't in what was unpacked for VRChat_Data/Plugins/x86_64/openvr_api.dll (nothing came out)"));
+  expect('705: and the game\'s own DLL is still in its folder', text(join(vpath, 'VRChat_Data/Plugins/x86_64/openvr_api.dll')) === 'valve');
+  rmSync(join(vpath, '.ghostvr-stage'), {recursive: true, force: true});
+  ZIPS['opencomposite.zip'] = {'openvr_api.dll': 'oc'};
+  const before = globalThis.__gvNotes.length;
+  const vrec = await runInstall({source: 'folder', state: 'running', detail: {path: vpath}}, vrchat, () => {});
+  expect('705: a .NET Steam entry gives way to the game\'s own program', vrec.exe === 'VRChat.exe' && !vrec.picked_exe);
+  expect('705: and says so', globalThis.__gvNotes.slice(before).some(text => text.includes('launch.exe is a .NET program') && text.includes('VRChat.exe instead')));
+  writeFileSync(join(vpath, 'ghostvr.json'), JSON.stringify({key: vrchat.k, method: 'openvr', exe: 'launch.exe', picked_exe: 'launch.exe', files: []}));
+  const vpicked = await runInstall({source: 'folder', state: 'running', detail: {path: vpath}}, vrchat, () => {});
+  expect('705: the player\'s own pick of it stays', vpicked.exe === 'launch.exe');
+  rmSync(join(vpath, 'ghostvr.json'));
+  globalThis.__gvDotnet = () => false;
+  const vnative = await runInstall({source: 'folder', state: 'running', detail: {path: vpath}}, vrchat, () => {});
+  expect('705: a native entry stays', vnative.exe === 'launch.exe');
+  expect('705: OpenComposite in its plugin folder, the game\'s own kept', text(join(vpath, 'VRChat_Data/Plugins/x86_64/openvr_api.dll')) === 'oc'
+    && text(join(vpath, 'VRChat_Data/Plugins/x86_64/openvr_api.dll.ghostvr-orig')) === 'valve');
+  globalThis.__gvDotnet = null;
+  delete ZIPS['opencomposite.zip'];
 }
 
 // Roboquest VR 41: a native OpenXR game whose record already says openxr still listed UEVR's loader, uevr/ and
@@ -394,6 +452,61 @@ expect('and noted', globalThis.__gvNotes.some(note => note.includes('steam:4')))
 expect('no stage left by it', !existsSync(join(temp, 'games/4/.ghostvr-stage')));
 ({home} = await install(5));
 expect('a failed profile download costs only the profile', existsSync(join(home, 'uevr/UEVRBackend.dll')) && globalThis.__gvNotes.some(note => note.includes('steam:5')));
+
+// Hogwarts Legacy 714 (1.4.10): 'job folder steam:990080: jbusfield/HL_UEVR v2.1.1 has no UEVR.zip'. The maker's releases as
+// GitHub lists them (read 12-24): from v2.1.0 the build is inside HogwartsLegacy_OneStepLauncher.zip, v2.0.9 down still have UEVR.zip.
+LISTED['jbusfield/HL_UEVR'] = [['v2.1.1', ['HogwartsLegacy.zip', 'HogwartsLegacy_OneStepLauncher.zip']],
+  ['v2.1.0', ['HogwartsLegacy.zip', 'HogwartsLegacy_OneStepLauncher.zip']], ['v2.0.9', ['HogwartsLegacy.zip', 'UEVR.zip']],
+  ['v2.0.8', ['HogwartsLegacy.zip', 'UEVR.zip']]];
+for (const [id, from, what] of [[93, 'v2.0.9/UEVR.zip', "1.4.10's entry: the build from v2.0.9, the newest release with UEVR.zip"],
+  [990080, 'v2.1.1/HogwartsLegacy_OneStepLauncher.zip', "the app's entry: the build from the launcher's uevr/ in v2.1.1, as the maker ships it"]]) {
+  const before = globalThis.__gvNotes.length;
+  let got, error;
+  try { got = await install(id); } catch (caught) { error = caught; }
+  const said = globalThis.__gvNotes.slice(before);
+  expect(`714 (${id}): Hogwarts Legacy installs (${error?.message || 'ok'})`, !error && got?.record?.method === 'uevr');
+  expect(`714 (${id}): its profile from the newest release, v2.1.1`, !error && text(join(got.home, 'uevr-profile/config.txt')) === 'hogwarts'
+    && asked.some(u => u.endsWith('/jbusfield/HL_UEVR/releases/download/v2.1.1/HogwartsLegacy.zip')));
+  expect(`714 (${id}): ${what}`, !error && asked.some(u => u.endsWith(`/jbusfield/HL_UEVR/releases/download/${from}`)) && got.record.version === from.split('/')[0]
+    && existsSync(join(got.home, 'uevr/UEVRBackend.dll')) && existsSync(join(got.home, 'uevr/LuaVR.dll')) && !existsSync(join(got.home, 'uevr/openvr_api.dll'))
+    && existsSync(join(got.home, 'openxr_loader.dll')) && existsSync(join(got.home, 'version.dll')));
+  if (id === 93) {
+    expect('714: its releases looked through once', asked.filter(u => u.endsWith('/repos/jbusfield/HL_UEVR/releases?per_page=30')).length === 1);
+    expect('714: and the log says which', said.includes("release jbusfield/HL_UEVR: v2.1.1 has no UEVR.zip, so v2.0.9's, the newest release with it"));
+  } else {
+    expect('714: the launcher\'s build alone in uevr/, none of its profile or program', !error && text(join(got.home, 'uevr/UEVRBackend.dll')) === 'launcher build'
+      && !existsSync(join(got.home, 'uevr/uevr')) && !existsSync(join(got.home, 'uevr/profile')) && !existsSync(join(got.home, 'uevr/Launch Hogwarts Legacy VR.exe'))
+      && text(join(got.home, 'uevr-profile/config.txt')) === 'hogwarts' && !existsSync(join(got.path, '.ghostvr-uevr')) && !existsSync(join(got.path, '.ghostvr-stage')));
+    expect('714: no other release asked for', !asked.some(u => u.includes('/releases?per_page=')));
+    if (got) restoreFolder(got.path);
+    expect('714: Remove takes the build and the loaders', got && !existsSync(join(got.home, 'uevr')) && !existsSync(join(got.home, 'openxr_loader.dll')));
+  }
+}
+{
+  let got, failure;
+  try { got = await install(94); } catch (caught) { failure = caught; }
+  expect(`a build in a folder of its zip (UEVR_SN2/) is laid at uevr/ (${failure?.message || 'ok'})`, !failure && text(join(got.home, 'uevr/UEVRBackend.dll')) === 'sn2 build'
+    && !existsSync(join(got.home, 'uevr/UEVR_SN2')) && !existsSync(join(got.home, 'uevr/UEVRBackend.pdb')) && existsSync(join(got.home, 'openxr_loader.dll')));
+  let error;
+  try { await install(95); } catch (caught) { error = caught; }
+  expect('a zip with no build: says so, leaves no uevr/', error?.message === 'NoBuild.zip (v1) has no UEVRBackend.dll, the UEVR build' && !existsSync(join(temp, 'games/95', BIN, 'uevr')));
+}
+// A pre-release or a draft with the file is passed over; none left with it, or a pinned tag without it, stops as before.
+LISTED['maker/stopped'] = [['v4', ['Other.zip']], ['v4-rc', ['UEVR.zip'], 'pre'], ['v3-draft', ['UEVR.zip'], 'draft'], ['v3', ['UEVR.zip']]];
+LISTED['maker/pinned'] = [['v4', ['UEVR.zip']], ['v3', ['Other.zip']]];
+{
+  let got;
+  try { got = await install(91); } catch {}
+  expect('a pre-release and a draft with the file are passed over', asked.some(u => u.endsWith('/maker/stopped/releases/download/v3/UEVR.zip')) && got?.record.version === 'v3');
+  LISTED['maker/stopped'] = [['v4', ['Other.zip']], ['v4-rc', ['UEVR.zip'], 'pre']];
+  rmSync(join(temp, 'games', '91'), {recursive: true, force: true});
+  let error;
+  try { await install(91); } catch (caught) { error = caught; }
+  expect('no release left with it: says so', error?.message === 'maker/stopped v4 has no UEVR.zip, nor has any of its last 30 releases');
+  error = null;
+  try { await install(92); } catch (caught) { error = caught; }
+  expect('a pinned tag without it: no other release', error?.message === 'maker/pinned v3 has no UEVR.zip' && !asked.some(u => u.includes('maker/pinned/releases?')));
+}
 
 // Highest settings for every Unreal game: our block first in user_script.txt, the profile's own after.
 expect('user_script.txt made where no profile has one', text(join(home, 'uevr-profile/user_script.txt')).startsWith('# Ghost VR: highest settings\nsg.ViewDistanceQuality 3'));

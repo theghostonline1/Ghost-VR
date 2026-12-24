@@ -83,6 +83,16 @@ cc -arch x86_64 -std=gnu11 -O1 -g -w -fno-omit-frame-pointer -fsanitize=address,
 sed -n '/^static volatile u32 g_reset_owed/,/^\/\* ---- the controller ---- \*\//p' $a/vr.c | sed '$d' > "$out/reset_src.inc"
 cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_reset_event" \
     tests/ps4/test_reset_event.c && "$out/test_reset_event" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# Where the game had the head when it set its origin: the console's own events, the head after a reset or a load,
+# render pose gaps in place (SUPERHOT VR 710 711)
+{ awk '/^\/\* Where the game had the head and the hands/,/^\/\* each head read the game makes/' $a/vr.c | sed '$d'
+  awk '/^static void head_watch\(/,/^}/' $a/vr.c; echo '#define HAVE_WATCH 1'; } > "$out/origin_watch_src.inc"
+{ grep -m1 '^#define SYSTEM_EVENT_RESET_VR_POSITION' $a/system.c; awk '/^s32 h_sceSystemServiceReceiveEvent\(/,/^}/' $a/system.c; } > "$out/origin_event_src.inc"
+sed -n '/^  static u64 last_handed;/,/^  last_handed = f->handed_us;/p' $a/hmd.c > "$out/origin_gap_src.inc"
+{ awk '/^static struct \{$/{s=""; c=1} c{s=s $0 "\n"} /^\} g_pose_err;/{printf "%s", s; c=0} /^}/{c=0}' $a/vr2.c
+  awk '/^static void pose_err_add\(/,/^}/' $a/vr2.c; echo '#define HAVE_POSE_GAP 1'; } > "$out/origin_pose_src.inc"
+cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I"$out" -o "$out/test_origin_watch" \
+    tests/ps4/test_origin_watch.c && "$out/test_origin_watch" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # The hand angle on a Move's pose (Beat Saber 338): vr.c's own quaternion code and constant
 { sed -n '/^static void qmul/,/^static void qconj/p' $a/vr.c | sed '$d'; sed -n '/^static void qnorm/,/^}/p' $a/vr.c
   sed -n '/^static void qrot/,/^}/p' $a/vr.c; grep -m1 'static const float up\[4\]' $a/vr.c; } > "$out/move_angle_src.inc"
@@ -241,6 +251,11 @@ sed -n '/^#define HMD2_FUNCS/,/sceVrTracker2Finalize/p' $rt/psvr2.c > "$out/psvr
 cc -std=gnu11 -O1 -g -w -fsanitize=address -DPS5XR_HOSTED=1 -I$rt -Icore -I"$out" -Ipc/ps5xr/third_party/openxr/include \
     -o "$out/test_psvr2_tell" tests/pc/test_psvr2_tell.c $rt/psvr2.c $rt/xr_log.c core/*.c 2>&1 | grep -v 'ld: warning' || true
 "$out/test_psvr2_tell" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# A console run's stand-in headset in PS5XR (core/standin.h): worn as told, the eye tracker by the sensor, the run's head
+cc -std=gnu11 -O1 -g -w -fsanitize=address -DPS5XR_HOSTED=1 -DSTANDIN_FILE="\"$out/standin_pc\"" -I$rt -Icore -I"$out" \
+    -Ipc/ps5xr/third_party/openxr/include -include math.h -o "$out/test_psvr2_standin" tests/pc/test_psvr2_standin.c \
+    $rt/psvr2.c $rt/xr_log.c core/*.c 2>&1 | grep -v 'ld: warning' || true
+"$out/test_psvr2_standin" 2>/dev/null | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # PS5XR's hand tracking binding against every libSceVrHand build in GVR_FW_DUMPS (real bytes mapped as the
 # loader would, tests/pc/hand_sim.c): a table matches, the exports are the build's own, the model import is
 # taken over only when it points into VrTracker2, the work memory covers what Initialize checks (80 MB on 9.x)
@@ -342,6 +357,16 @@ for m in OLD NEW; do
   cc -arch x86_64 -std=gnu11 -O1 -g -w -D$m -I"$d" -I$a -Icore -Itests/ps4 -o "$d/test_bt_camera" tests/ps4/test_bt_camera.c && \
       "$d/test_bt_camera" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 done
+# How fast a Move turns, as a PS VR game reads it from its tracker (Blood & Truth's lock picks, 706 708 715 717): PS VR2's
+# tracker reads zero for a Sense controller's turn and 1.4.10 passed that on (OLD = 7ddfa6b's vr.c and vrtracker.c: a
+# wrist at 115 deg/s reached the game as 0, reproduced). The real vr.c, move.c, vrtracker.c and the game's own copy of
+# the result into its Move record (GVR_BT_110/111)
+for m in OLD NEW; do
+  d="$out/move_turn_$m"; mkdir -p "$d"
+  if [ $m = OLD ]; then git show 7ddfa6b:ps4/agent/vr.c > "$d/vr.c"; git show 7ddfa6b:ps4/agent/vrtracker.c > "$d/vrtracker.c"; else cp $a/vr.c $a/vrtracker.c "$d/"; fi
+  cc -arch x86_64 -std=gnu11 -O1 -g -w -D$m -I"$d" -I$a -Icore -Itests/ps4 -o "$d/test_move_turn" tests/ps4/test_move_turn.c && \
+      "$d/test_move_turn" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+done
 # TGOVR's decoder queues (video.c) when the game loads Videodec2 after VR started (222/280): 0.9.17 called
 # the unresolved agent import (address 0, reproduced), now the game's own function or an error
 awk '/^typedef int \(\*vq_alloc_fn\)/,/^\/\* vr2.c, before the PS5 libraries load/' $a/video.c | sed '$d' > "$out/video_new.inc"
@@ -421,6 +446,18 @@ cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -I"$out" 
   awk '/^s32 h_sceMoveSetVibration\(/,/^}/' $a/move.c; awk '/^s32 h_scePadSetVibration\(/,/^}/' $a/aim.c; } > "$out/feel_src.inc"
 cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -I"$out" -Icore -o "$out/test_feel_ps4" \
     tests/ps4/test_feel.c && "$out/test_feel_ps4" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# A console run's stand-in headset (core/standin.h): the payload's standin_srv.c and the agent's standin.c over a port
+rm -rf "$out/standin" && mkdir -p "$out/standin"
+cc -arch x86_64 -std=gnu11 -O1 -g -Wall -Wno-unused-function -fsanitize=address,undefined -I$a -I"$out" -Icore \
+    -DSTANDIN_FILE="\"$out/standin/standin\"" -DOUT_DIR="\"$out/standin\"" -DSTANDIN_PORT_PS4=19331 \
+    -o "$out/test_standin" tests/ps4/test_standin.c -lm -lpthread && "$out/test_standin" "$out/standin" | tail -1
+[ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# gvr-view (tools/console/gvr_view.py, CONSOLE-RUNS.md) against stand-ins for the console's ports, and against the real
+# stand-in server above (Homebrew python3: PIL is in its user site, and ffmpeg makes the TV's stream)
+if [ -x /opt/homebrew/bin/python3 ] && command -v ffmpeg >/dev/null; then
+    rm -rf "$out/gvr_view" && /opt/homebrew/bin/python3 tests/console/test_gvr_view.py "$out/gvr_view" \
+        "$out/test_standin" 19331 2>/dev/null | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+fi
 # Turning, height and looking further in PS4 games: the agent's vr.c and comfort.c with a game that hands back the poses
 # it drew a few reads ago
 cc -arch x86_64 -std=gnu11 -O1 -g -w -fsanitize=address,undefined -I$a -Icore -o "$out/test_comfort_ps4" \
@@ -482,6 +519,10 @@ cc -std=gnu11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Wno-unused-func
 awk '/^\+\+\+ b\/native\/pw_message_box.h/{p=1;next} /^diff /{p=0} p&&/^\+/{print substr($0,2)}' pc/vrtitle/patches/0013-message-boxes.patch > "$out/pw_message_box.h"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_message_box" tests/pc/test_message_box.c &&
     "$out/test_message_box" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# The game's other windows, from Wine's +dialog trace (pc/vrtitle 0021, Silent Hill 3 VR 721's Browse for Folder)
+awk '/^\+\+\+ b\/native\/pw_game_dialog.h/{p=1;next} /^diff /{p=0} p&&/^\+/{print substr($0,2)}' pc/vrtitle/patches/0021-other-dialogs.patch > "$out/pw_game_dialog.h"
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_game_dialog" tests/pc/test_game_dialog.c &&
+    "$out/test_game_dialog" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # the runtime's winegstreamer in a prefix older than it (pc/vrtitle 0010, Fallout 4 VR 587's voices)
 { sed -n '/^+static int tile_reg_merge/,/^+}/p' pc/vrtitle/patches/0010-runtime-media.patch
   sed -n '/^+static void tile_media/,/^+}/p' pc/vrtitle/patches/0010-runtime-media.patch; } | sed 's/^+//' > "$out/tile_media.inc"
@@ -542,8 +583,9 @@ awk '/^static int buffer_valid\(/,/^}/' ps4/agent/gen1.c > "$out/convert_valid.i
 awk '/^static void gen1_dump\(/,/^}/' ps4/agent/gen1.c > "$out/gen1_dump.inc"
 cc -std=gnu11 -O1 -g -Wall -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_convert_buffer" tests/ps4/test_convert_buffer.c &&
     "$out/test_convert_buffer" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
-# How a PC game's tile ended, kept by TGOVR's payload while the kernel remembers it (ps4/payload/tile_ends.c)
-cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ips4/payload \
+# How a PC game's tile ended, kept by TGOVR's payload while the kernel remembers it (ps4/payload/tile_ends.c), and the
+# settings' guard settled by it (723: closed by the system, not a crash)
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ips4/payload -Icore \
     -o "$out/test_tile_ends" tests/ps4/test_tile_ends.c ps4/payload/tile_ends.c ps4/payload/kernel_end.c &&
     "$out/test_tile_ends" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # PS5XR's compositor on this Mac's GPU (MoltenVK) with a null headset (tests/pc); skipped without
@@ -589,6 +631,15 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     ASAN_OPTIONS=detect_leaks=0 "$out/test_hand_pose" 2>"$out/test_hand_pose.log" || { tail -5 "$out/test_hand_pose.log"; fail=1; }
+    # what the game's gamepad got of the DualSense and the Sense pair, and why the pair isn't it (test_pad_tell.c; DMC5 700 713)
+    rm -f "$out/test_pad_tell"
+    cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Werror \
+        -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
+        -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_pad_tell" \
+        tests/pc/test_pad_tell.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_input.c \
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        grep -v 'ld: warning' || true
+    ASAN_OPTIONS=detect_leaks=0 "$out/test_pad_tell" 2>"$out/test_pad_tell.log" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || { tail -5 "$out/test_pad_tell.log"; fail=1; }
     # the app's Picture width: the eyes and the picture's size a game gets (test_view_width.c; Borderlands 2 VR 690, 699)
     rm -f "$out/test_view_width"
     cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-unused-function -Werror \
@@ -639,6 +690,9 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
     made live "$out/eyes120" 120 turns # a game that draws one eye at a time: both eyes at one moment at every refresh
     made live "$out/eyes90" 90 turns
     made live "$out/turbo90" 90 turbo # xrEndFrame doesn't wait for the GPU: a game that took turns with it gets its full rate
+    # Frame generation asked for with no room for its buffers (707, "fg 2x doing nothing"): the log says which memory, the
+    # performance view "off: memory", the game plays on
+    rm -rf "$out/madeshort" && mkdir -p "$out/madeshort" && made short "$out/madeshort" -
     # Quad views (core/quads.h, test_quads.c): nothing is offered with the setting off; on, the sharp pictures follow the
     # eyes, lie where they were drawn in the finished picture, with and without the output warp, and a game that dies as
     # it makes its instance isn't offered them again.
@@ -779,6 +833,21 @@ if [ -x "$oc_wine/bin/wine" ] && command -v i686-w64-mingw32-gcc >/dev/null &&
 else
     echo "unload: skipped (no Wine at $oc_wine, no i686 mingw or no DXVK)"
 fi
+# A game's Vulkan device the GPU refuses: wineopenxr names the extensions it doesn't offer (Gorilla Tag 704)
+if [ -x "$oc_wine/bin/wine" ] && command -v x86_64-w64-mingw32-gcc >/dev/null; then
+    DEVEXT_TEST_OUT="$out/devext" pc/wineopenxr/test/run_devext.sh >"$out/devext.txt" 2>&1 && grep '^devext: 0 failed' "$out/devext.txt" ||
+        { grep -E '^FAIL|error|devext:' "$out/devext.txt" | head -20; fail=1; }
+else
+    echo "devext: skipped (no Wine at $oc_wine or no mingw)"
+fi
+# A fault the game's own handler catches: wineopenxr logs what the address was before any handler of the game's sees it
+# (pc/wineopenxr/pe/faultnote.h, G-Rebels 712)
+if [ -x "$oc_wine/bin/wine" ] && command -v x86_64-w64-mingw32-gcc >/dev/null; then
+    FAULT_TEST_OUT="$out/fault" pc/wineopenxr/test/run_fault.sh >"$out/fault.txt" 2>&1 && grep '^fault: 0 failed' "$out/fault.txt" ||
+        { grep -E '^FAIL|error|fault:' "$out/fault.txt" | head -20; fail=1; }
+else
+    echo "fault: skipped (no Wine at $oc_wine or no mingw)"
+fi
 # uevr_loader under Wine (tests/uevr_loader): the backend still loads after the window, and the watch names the module
 # that owns the game window's procedure, the modules loaded after UEVR and UEVR's log going quiet (Returnal 374).
 if [ -x "$oc_wine/bin/wine" ] && command -v x86_64-w64-mingw32-gcc >/dev/null; then
@@ -806,6 +875,8 @@ node --no-warnings tests/app/test_picture.mjs | tail -1; [ "${PIPESTATUS[0]}" = 
 node --no-warnings tests/app/test_vrset.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # one eye at a time: UEVR's and REFramework's own switch with the setting (eyes.js)
 node --no-warnings tests/app/test_eyes.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# First person: RE2's and RE3's REFramework view, kept in third person when the player turns it off (firstperson.js)
+node --no-warnings tests/app/test_firstperson.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # the Graphics settings: one table with core/engine_gfx.h, UEVR's script and an Unreal game's own Engine.ini
 node --no-warnings tests/app/test_graphics.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_buttons.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
@@ -813,6 +884,7 @@ node --no-warnings tests/app/test_titlesettings.mjs | tail -1; [ "${PIPESTATUS[0
 node --no-warnings tests/app/test_entry.mjs || fail=1
 node --no-warnings tests/app/test_steamonline.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_reports.mjs || fail=1
+node --no-warnings tests/app/test_report_runs.mjs || fail=1 # runs.txt: the runs before the one sent (720)
 node --no-warnings tests/app/test_net.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_confirm.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_tgovr.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
@@ -838,7 +910,7 @@ python3 -I tests/app/test_gvmod.py | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail
 # The kit for mod makers (tools/make_kit.py): builds on its own, its sample draws what the null headset sees
 python3 tests/test_kit.py || fail=1
 node --no-warnings tests/app/test_ps5files.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
-# A mod that is an app of its own (MCVR): install, update in place, Remove, its banner (data/apps.js, the real gv-tool)
+# A mod that is an app of its own (MCVR, BotW VR): install, update in place, Remove, its banner (data/apps.js, the real gv-tool)
 node --no-warnings tests/app/test_apps.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # What makers send in: checks, review cards, who may tick what, updates, a player's fix (tools/gvr_desk.py)
 python3 -I tests/app/test_gvr_desk.py | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1

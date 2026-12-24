@@ -17,6 +17,7 @@ struct tracked {
   float vel[3], ang_vel[3], acc[3];
   u32 status;  /* VrTracker status: 1 tracking, 2 not tracking, 3 calibrating */
   u32 quality; /* 0 / 3 / 6 / 9 */
+  float ang_acc[3]; /* rad/s^2, game space: a controller's, from the turn of its poses (vr.c hand_turn) */
 };
 
 /* One picture of a frame, as a reprojection call handed it over. */
@@ -109,7 +110,8 @@ struct vr_state {
   s32 main_vo;
   volatile u64 vbl_count, vbl_time, vbl_tsc;
   volatile s64 vbl_flip_arg;
-  volatile u32 hmd_off; /* PS VR2's attachment sensor: the headset is not on a head */
+  volatile u32 hmd_off; /* PS VR2's attachment sensor: the headset is not on a head (as the game is told) */
+  volatile u32 hmd_off_real; /* the sensor itself, with a console run's stand-in headset too (core/standin.h) */
   volatile u32 refresh_hz; /* the headset's refresh rate in VR mode (90 or 120) */
   s32 main_last_index;     /* highest buffer index the game registered on its main port */
   volatile u64 game_tv_flip_us; /* the game's last flip of a picture of its own on its main port */
@@ -134,6 +136,8 @@ void vr_get_pose(int hmd, u64 prediction_time, struct tracked *out);
 void vr_recenter(void);
 void vr_request_recenter(const char *why);
 int vr_reset_event(int take); /* a ResetVrPosition owed to the game (take: and hand it over) */
+u64 vr_seat_age_ms(void); /* since the seat last changed */
+void vr_watch_head(const char *why); /* log the head the game reads next, and a second on (its origin) */
 void vr_pad_read(u8 *sample); /* one 0x78-byte scePadRead sample; may hold back buttons */
 int vr_options_held(int who, int down, const char *what); /* OPTIONS/START held 1 s resets the view (who: 0 pad, 1 left Move, 2 right) */
 void vr_game_to_tracker(const struct pose *g, float pos[3], float rot[4]);

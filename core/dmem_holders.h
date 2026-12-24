@@ -356,4 +356,52 @@ static inline const char *dh_why(int why)
                                  : "";
 }
 
+/* "9.7 KB" under 1 MB, then dh_mb */
+static inline int dh_size_text(char *out, size_t cap, uint64_t bytes)
+{
+    return bytes < (1u << 20) ? snprintf(out, cap, "%.1f KB", (double)bytes / 1024.0) : dh_mb(out, cap, bytes);
+}
+
+/* What the console maps at one address, for the fault line wineopenxr writes (xrAddressPS5XR, pc/wineopenxr/pe/faultnote.h).
+ * G-Rebels 712 (1.4.10) read 0x100fc1d902 75 s in and Unreal's own handler caught it; nothing said whether the console
+ * had memory there. `kind` is the access as Windows gives it (0 read, 1 write, 8 running code there):
+ *
+ *   "the console maps it: 'anon' prot 0x3 type 12 (direct, committed) 0x100fc00000..0x100fc1a000, the CPU may read it"
+ *   "the console maps nothing there (the next mapping, 'anon' prot 0x33 type 12, starts 9.7 KB above, at 0x100fc20000)"
+ *
+ * The console's protection bits: 0x1 CPU read, 0x2 CPU write, 0x4 CPU execute (0x10 0x20 the GPU's). */
+static inline size_t dh_address_text(char *out, size_t cap, uint64_t addr, int kind, dh_next_map next, void *ctx)
+{
+    if (!cap)
+        return 0;
+    dh_map m;
+    memset(&m, 0, sizeof m);
+    int n;
+    if (next(ctx, addr, &m) != 0)
+        n = snprintf(out, cap, "the console maps nothing there or above");
+    else {
+        char name[33], size[32];
+        memcpy(name, m.name, 32);
+        name[32] = 0;
+        if (m.start <= addr && addr < m.end) {
+            const int need = kind == 1 ? 0x2 : kind == 8 ? 0x4 : 0x1;
+            const char *what = (m.flags & 2) ? "direct" : (m.flags & 1) ? "flexible" : "other";
+            n = snprintf(out, cap, "the console maps it: '%s' prot 0x%x type %d (%s%s%s%s) 0x%llx..0x%llx, the CPU may %s%s it",
+                         name[0] ? name : "-", (unsigned)m.prot, (int)m.type, what, (m.flags & 16) ? ", committed" : "",
+                         (m.flags & 8) ? ", pooled" : "", (m.flags & 4) ? ", a stack" : "", (unsigned long long)m.start,
+                         (unsigned long long)m.end, (m.prot & need) ? "" : "not ",
+                         kind == 1 ? "write" : kind == 8 ? "run" : "read");
+        } else {
+            dh_size_text(size, sizeof size, m.start - addr);
+            n = snprintf(out, cap, "the console maps nothing there (the next mapping, '%s' prot 0x%x type %d, starts %s above, at 0x%llx)",
+                         name[0] ? name : "-", (unsigned)m.prot, (int)m.type, size, (unsigned long long)m.start);
+        }
+    }
+    if (n < 0) {
+        out[0] = 0;
+        return 0;
+    }
+    return (size_t)n < cap ? (size_t)n : cap - 1;
+}
+
 #endif

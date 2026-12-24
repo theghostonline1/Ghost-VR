@@ -9,6 +9,10 @@
 #include "vr2.h"
 #include "mirror_gcn.h"
 #include "mirror_nv12_gcn.h"
+#include "standin.h"
+
+extern standin_in g_standin;      /* standin.c */
+extern standin_out g_standin_out;
 
 #define NBUF 3
 static s32 g_first = 4; /* our buffers on the main port: after the game's own */
@@ -113,7 +117,7 @@ static u32 pm4(u32 op, u32 body) { return 0xc0000000u | ((body - 1) << 16) | (op
 
 /* compute command buffer: one dispatch of 8x8 thread groups, one pixel each, then the label
  * written once its stores are in memory */
-static u32 build_acb(u32 *cb, u64 shader, u32 vgprs, u32 sgprs, u64 consts, u64 label, u32 seq) {
+static u32 build_acb(u32 *cb, u64 shader, u32 vgprs, u32 sgprs, u64 consts, u64 label, u32 seq, u32 w, u32 h) {
   u32 n = 0;
   /* ACQUIRE_MEM (gfx7 compute form): the constants were written by the CPU */
   cb[n++] = pm4(0x58, 6);
@@ -130,7 +134,7 @@ static u32 build_acb(u32 *cb, u64 shader, u32 vgprs, u32 sgprs, u64 consts, u64 
   cb[n++] = pm4(0x76, 3), cb[n++] = 0x212, cb[n++] = rsrc1, cb[n++] = rsrc2;
   cb[n++] = pm4(0x76, 3), cb[n++] = 0x240, cb[n++] = (u32)consts, cb[n++] = (u32)(consts >> 32);
   cb[n++] = pm4(0x15, 4);
-  cb[n++] = (g_m.w + 7) / 8, cb[n++] = (g_m.h + 7) / 8, cb[n++] = 1, cb[n++] = 0x41;
+  cb[n++] = (w + 7) / 8, cb[n++] = (h + 7) / 8, cb[n++] = 1, cb[n++] = 0x41;
   /* RELEASE_MEM (gfx7 compute form): caches written back, then 32 bits of label */
   cb[n++] = pm4(0x49, 6);
   cb[n++] = (1u << 16) | (1u << 17) | (1u << 15) | (5u << 8) | 0x14;
@@ -166,6 +170,79 @@ static int setup(void) {
   LOG("mirror: %d buffers on the main port (pitch %u) -> 0x%x, at %p %p %p", NBUF, g_m.pitch, rc,
       g_m.buf[0], g_m.buf[1], g_m.buf[2]);
   return rc < 0 ? -1 : 0;
+}
+
+/* ---------------------------------------------------------------- a console run's picture of both eyes */
+/* core/standin.h: when a run asks, the frame the game just handed over goes through the mirror's shader once more, each
+ * eye's whole window (vr_eye_window) into its half of one linear buffer, B G R A. Only on request: nothing a frame. */
+#define SHOT_EYE_W 960
+#define SHOT_EYE_H 1080
+#define SHOT_W (2 * SHOT_EYE_W)
+static u8 *g_shot;
+static void wait_drawn(const struct vr_frame *f);
+
+/* the shader's sampling for `out_w` x `out_h` pixels over texture pixels x..x+w, y..y+h of a W x H texture */
+static void shot_uv(struct consts *k, u32 x, u32 y, u32 w, u32 h, u32 W, u32 H) {
+  const float du = (float)w / (float)SHOT_EYE_W / (float)W, dv = (float)h / (float)SHOT_EYE_H / (float)H;
+  k->u0 = (float)x / (float)W + 0.5f * du, k->du = du;
+  k->v0 = (float)y / (float)H + 0.5f * dv, k->dv = dv;
+}
+
+static int shot_eye(u8 *mem, struct consts *k, u32 *cb, volatile u32 *label, u32 *seq, const struct vr_layer *ly,
+                    int eye) {
+  const int flat = ly->kind == LAYER_SCREEN;
+  const u32 *t = ly->tsharp[flat ? 0 : eye];
+  const u32 W = tsharp_width(t), H = tsharp_height(t);
+  if (W < 16 || H < 16)
+    return STANDIN_SHOT_NO_FRAME;
+  if (flat) {
+    shot_uv(k, 0, 0, W, H, W, H);
+  } else {
+    struct eye_window ew;
+    vr_eye_window(ly, eye, &ew);
+    if (ew.w < 16 || ew.h < 16)
+      return STANDIN_SHOT_NO_FRAME;
+    shot_uv(k, ew.x, ew.y, ew.w, ew.h, W, H);
+  }
+  memcpy(k->tsharp, t, 32);
+  k->tsharp[1] &= ~(0xfu << 26); /* as the TV's: the bytes as they are, sRGB-encoded */
+  memcpy(k->sampler, ly->sampler, 16);
+  const u64 out = (u64)g_shot + (u64)eye * SHOT_EYE_W * 4;
+  k->vsharp[0] = (u32)out, k->vsharp[1] = (u32)(out >> 32) & 0xffff;
+  k->vsharp[2] = SHOT_W * SHOT_EYE_H * 4 - (u32)eye * SHOT_EYE_W * 4;
+  k->vsharp[3] = 0x24fac;
+  k->pitch = SHOT_W * 4;
+  const u32 s = ++*seq;
+  u32 ndw = build_acb(cb, (u64)mem, K_MIRROR_GCN_VGPRS, K_MIRROR_GCN_SGPRS, (u64)k, (u64)label, s, SHOT_EYE_W,
+                      SHOT_EYE_H);
+  __asm__ volatile("mfence" ::: "memory");
+  int rc = gen1_submit_acb(cb, ndw), done = 0;
+  for (int i = 0; rc == 0 && i < 300 && !(done = *label == s); i++)
+    sceKernelUsleep(100);
+  return rc == 0 && done ? STANDIN_SHOT_OK : STANDIN_SHOT_GPU;
+}
+
+static void shot_take(u8 *mem, struct consts *k, u32 *cb, volatile u32 *label, u32 *seq, const struct vr_frame *f) {
+  const u32 ask = __atomic_load_n(&g_standin.shot_ask, __ATOMIC_ACQUIRE);
+  int err = STANDIN_SHOT_OK;
+  if (!g_shot)
+    g_shot = vr2_dalloc((size_t)SHOT_W * SHOT_EYE_H * 4, 0x10000);
+  if (!g_shot) {
+    err = STANDIN_SHOT_NO_MEMORY;
+  } else {
+    wait_drawn(f);
+    for (int eye = 0; eye < 2 && err == STANDIN_SHOT_OK; eye++)
+      err = shot_eye(mem, k, cb, label, seq, &f->layer[0], eye);
+    if (err == STANDIN_SHOT_OK && f->layer[0].kind == LAYER_SCREEN)
+      err = STANDIN_SHOT_FLAT;
+  }
+  g_standin_out.shot_w = SHOT_W, g_standin_out.shot_h = SHOT_EYE_H, g_standin_out.shot_pitch = SHOT_W;
+  g_standin_out.shot_at = (u64)g_shot;
+  g_standin_out.shot_err = err;
+  static u32 told;
+  LOG_FIRST(told, 4, "mirror: a picture of both eyes for the console run (%d) at %p", err, g_shot);
+  __atomic_store_n(&g_standin_out.shot_done, ask, __ATOMIC_RELEASE);
+  __atomic_fetch_add(&g_standin_out.serial, 1, __ATOMIC_RELEASE);
 }
 
 /* ---------------------------------------------------------------- the loop */
@@ -230,6 +307,8 @@ static void *mirror_thread(void *arg) {
     const struct vr_layer *ly = &f.layer[0];
     if (tsharp_width(ly->tsharp[0]) < 256)
       continue; /* the game's 1x1 black "paused" picture: the TV keeps the last frame */
+    if (standin_shot_wanted())
+      shot_take(mem, k, cb, label, &seq, &f);
     /* the TV shows 60 a second: a faster game's frames in between are skipped (a flip queued
      * for each one fills the port's queue, 0x80290012) */
     if (now_us() - g_vr.mirror_flip_us < 15000)
@@ -280,9 +359,9 @@ static void *mirror_thread(void *arg) {
     k->pitch = g_m.pitch * 4;
     seq++;
     u32 ndw = nv12 ? build_acb(cb, (u64)mem + NV12_CODE, K_MIRROR_NV12_GCN_VGPRS,
-                               K_MIRROR_NV12_GCN_SGPRS, (u64)k, (u64)label, seq)
+                               K_MIRROR_NV12_GCN_SGPRS, (u64)k, (u64)label, seq, g_m.w, g_m.h)
                    : build_acb(cb, (u64)mem, K_MIRROR_GCN_VGPRS, K_MIRROR_GCN_SGPRS, (u64)k,
-                               (u64)label, seq);
+                               (u64)label, seq, g_m.w, g_m.h);
     __asm__ volatile("mfence" ::: "memory");
     int rc = gen1_submit_acb(cb, ndw);
     int done = 0;

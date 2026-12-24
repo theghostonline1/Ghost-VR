@@ -1203,6 +1203,17 @@ void render_size_asked(const char *game, uint32_t ask_w, uint32_t ask_h, uint32_
           *h, why, okw, okh, fw, fh, known ? "" : ", first launch", ew, eh);
 }
 
+/* xrAddressPS5XR: what the console maps at an address, for the fault line wineopenxr writes before a game's own handlers
+ * see the fault (pc/wineopenxr/pe/faultnote.h; G-Rebels 712's read of 0x100fc1d902 that Unreal caught). `kind` as
+ * Windows gives it: 0 read, 1 write, 8 running code there. The text's length, out always ends in a 0. No lock: it runs in
+ * the faulting thread. */
+static uint64_t XRAPI_CALL x_AddressPS5XR(uint64_t addr, uint64_t kind, char *out, uint64_t cap)
+{
+    if (!out || !cap)
+        return 0;
+    return dh_address_text(out, (size_t)cap, addr, (int)kind, dh_ps5_next_map, NULL);
+}
+
 /* xrTextureLimitPS5XR: how large a new texture may be with the memory there is left. A PC game loads its textures for a
  * card with 8 GB of its own and a PC's memory beside it; here both come out of 12 GB, and Kayak 598, Arizona Sunshine
  * Remake 661, Gunman Contracts 572, MADiSON 581 and Blade and Sorcery 591 loaded until nothing was left and stopped.
@@ -1764,6 +1775,7 @@ static fn_entry kFns[] = {
     LOCAL_ENTRY(xrSessionEndDebugUtilsLabelRegionEXT, x_DebugLabelEnd)
     LOCAL_ENTRY(xrSetVulkanLoaderPS5XR, x_SetVulkanLoaderPS5XR)
     LOCAL_ENTRY(xrTextureLimitPS5XR, x_TextureLimitPS5XR)
+    LOCAL_ENTRY(xrAddressPS5XR, x_AddressPS5XR)
     LOCAL_ENTRY(gvrUpscale, sess_upscale)
     XR_SESSION_FNS(SESSION_ENTRY)
 };

@@ -124,21 +124,32 @@ static int vrf_take(vrset_file *f, int first)
     if (f->trial == 2) /* put aside by the player before they were proven: this run is alive, its mark says nothing */
         vrf_unmark(f);
     const size_t sn = vrf_read(f, "vr-trial.txt", state, sizeof state);
-    f->left_off = !vrset_trial_start(vrset_trial_state(state, sn, hash), hash, &now);
+    const char was = vrset_trial_state(state, sn, hash);
+    f->left_off = !vrset_trial_start(was, hash, &now);
     f->trial = now == 't';
-    if (f->left_off) {
-        VRF_SAY("settings: the game died right after these came on (%s/vr.ini): all off until one is changed", f->dir);
-        vrset_defaults(want);
-        if (now)
-            vrf_mark(f, now);
-    }
-    const int changed = memcmp(want, f->v, sizeof want) != 0;
-    memcpy(f->v, want, sizeof want);
     size_t o = 0;
     said[0] = 0;
     for (int i = 0; i < VRSET_N && o + 40 < sizeof said; i++)
         if (want[i] != vrset_defs[i].def)
             o += (size_t)snprintf(said + o, sizeof said - o, " %s %g", vrset_defs[i].key, (double)want[i]);
+    if (f->left_off) {
+        /* 'b': a crash on trial (vrf_over, or for a PC tile TGOVR's payload from the kernel's end, tile_trial_settle), or
+         * an earlier start that found 't'. 't': the last start with them ended before they were proven and nothing said
+         * how; a tile the player closed is settled by the payload, so this one had no payload or no end in the kernel. */
+        if (was == 'b')
+            VRF_SAY("settings: the game died right after these came on (%s/vr.ini:%s): all off until one is changed",
+                    f->dir, said);
+        else
+            VRF_SAY("settings: the last start with these ended before %d frames went to the headset with them, and "
+                    "nothing said how (%s/vr.ini:%s): taken for a crash, all off until one is changed",
+                    VRSET_PROVEN, f->dir, said);
+        vrset_defaults(want);
+        if (now)
+            vrf_mark(f, now);
+        o = 0;
+    }
+    const int changed = memcmp(want, f->v, sizeof want) != 0;
+    memcpy(f->v, want, sizeof want);
     if (o || changed)
         VRF_SAY("settings:%s", o ? said : " all as they come");
     return changed;

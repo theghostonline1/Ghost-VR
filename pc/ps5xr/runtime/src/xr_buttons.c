@@ -11,6 +11,7 @@
 #include "xr_buttons.h"
 
 #include <pthread.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "buttons.h"
@@ -27,17 +28,44 @@ static struct {
 #define AS_PAD_FRESH_US 500000u  /* read longer ago than this: the pair is gone */
 #define AS_PAD_UNREAD_US 8000000u /* a game that asked for no motion controller by now knows none */
 
+/* Why the Sense pair isn't the game's gamepad (keep_pad), for the gamepad's line (buttons_tell_pad) */
+enum { PAIR_IS, PAIR_SETTING_OFF, PAIR_NONE, PAIR_DUALSENSE, PAIR_HANDS_READ, PAIR_NOT_YET, PAIR_NOT_READ };
+static const char *const k_pair_why[] = {
+    [PAIR_SETTING_OFF] = "isn't the gamepad: Sense as gamepad is off",
+    [PAIR_NONE] = "isn't the gamepad: neither Sense controller is connected",
+    [PAIR_DUALSENSE] = "isn't the gamepad: the DualSense stands in for the hands",
+    [PAIR_HANDS_READ] = "isn't the gamepad: the game reads them as motion controllers",
+    [PAIR_NOT_YET] = "isn't the gamepad yet: the game may still ask for motion controllers",
+    [PAIR_NOT_READ] = "isn't the gamepad: they weren't read",
+};
+
 /* The Sense pair on its way into the game's gamepad: read on the game's thread, given on the host's. */
 static pthread_mutex_t as_pad_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     bool flat;          /* a game known to take only a gamepad */
     bool read;          /* the game reads the hands itself */
     bool on, said;
+    uint8_t why;        /* PAIR_*: on, or why not */
     uint64_t start_us, us, host_us; /* this output's start; the hands last read; the host's gamepad last came by */
     btn_pad p;
     spad s;
     uint32_t given;     /* the buttons of the pair the game saw held */
 } G;
+
+/* What the game's gamepad got of the DualSense and the Sense pair, every 10 s while anything on it moves (the host's
+ * thread only). Devil May Cry 5 700 713 "Controllers aren't working": nothing said whether a press of the DualSense
+ * reached the game, what the headset menu kept from it, or why the Sense pair wasn't its gamepad (713's never connected). */
+#define PAD_TELL_US 10000000u
+#define PAD_TELL_LINES 60
+static struct {
+    uint64_t from_us;
+    uint32_t samples, menu;         /* the host's samples in this window; of them, the headset menu had the pad */
+    uint32_t raw, got, kept, sense; /* buttons: the DualSense held; the game got; held but not got (the menu, a map); the Sense pair's */
+    uint8_t far[2][2];              /* the sticks furthest from the middle, 0..127: the DualSense's, the game's */
+    uint8_t trig[2][2];             /* L2 and R2 at the most: the DualSense's, the game's */
+    uint8_t why;
+    unsigned lines;
+} T;
 
 static const struct { uint32_t btn; uint8_t side, id; } k_map[] = {
     {PSVR2_BTN_TRIGGER, 0, BTN_L2}, {PSVR2_BTN_TRIGGER, 1, BTN_R2}, {PSVR2_BTN_GRIP, 0, BTN_L1}, {PSVR2_BTN_GRIP, 1, BTN_R1},
@@ -53,7 +81,9 @@ void buttons_start(const char *game)
     memset(&G, 0, sizeof G);
     G.flat = spad_flat_game(game);
     G.start_us = psvr2_now_us();
+    G.why = PAIR_NOT_READ;
     pthread_mutex_unlock(&as_pad_lock);
+    memset(&T, 0, sizeof T);
 }
 
 void buttons_read(void) { __atomic_store_n(&G.read, true, __ATOMIC_RELAXED); }
@@ -72,12 +102,16 @@ static void keep_pad(const psvr2_controller c[2], const btn_pad *p)
 {
     const uint64_t now = psvr2_now_us();
     const int way = (int)set_value(VRSET_GAMEPAD);
-    bool sense = false;
-    for (int side = 0; side < 2; side++) /* a DualSense standing in for the hands is the gamepad already */
+    bool sense = false, stand_in = false;
+    for (int side = 0; side < 2; side++) { /* a DualSense standing in for the hands is the gamepad already */
         sense |= c[side].connected && c[side].source != 2 && c[side].source != 0;
+        stand_in |= c[side].connected && c[side].source == 2;
+    }
     pthread_mutex_lock(&as_pad_lock);
-    const bool unread = !__atomic_load_n(&G.read, __ATOMIC_RELAXED) && now - G.start_us > AS_PAD_UNREAD_US;
+    const bool read = __atomic_load_n(&G.read, __ATOMIC_RELAXED), unread = !read && now - G.start_us > AS_PAD_UNREAD_US;
     G.on = sense && (way == 1 || (way == 0 && (G.flat || unread)));
+    G.why = G.on ? PAIR_IS : way == 2 ? PAIR_SETTING_OFF : !sense ? (stand_in ? PAIR_DUALSENSE : PAIR_NONE)
+          : read ? PAIR_HANDS_READ : PAIR_NOT_YET;
     G.us = now;
     if (p)
         G.p = *p;
@@ -133,6 +167,74 @@ bool buttons_add_sense(ps5xr_pad *p, bool menu)
     p->released = (p->released & ~held) | (gone & ~p->held);
     p->held |= held;
     return on || gone;
+}
+
+/* libScePad's bits by name: "cross+r2", or "nothing" */
+static const char *pad_names(uint32_t bits, char *out, size_t n)
+{
+    size_t used = 0;
+    out[0] = 0;
+    for (int i = 0; i < BTN_N && used + 1 < n; i++)
+        if (bits & btn_defs[i].bit) {
+            const int k = snprintf(out + used, n - used, "%s%s", used ? "+" : "", btn_defs[i].name);
+            used = k < 0 ? used : used + (size_t)k >= n ? n - 1 : used + (size_t)k;
+        }
+    return used ? out : "nothing";
+}
+
+static uint8_t pad_far(uint8_t x, uint8_t y)
+{
+    const int dx = x > 128 ? x - 128 : 128 - x, dy = y > 128 ? y - 128 : 128 - y, m = dx > dy ? dx : dy;
+    return (uint8_t)(m > 127 ? 127 : m);
+}
+
+static void pad_keep_most(uint8_t far[2], uint8_t trig[2], const ps5xr_pad *p)
+{
+    const uint8_t l = pad_far(p->lx, p->ly), r = pad_far(p->rx, p->ry);
+    far[0] = l > far[0] ? l : far[0], far[1] = r > far[1] ? r : far[1];
+    trig[0] = p->l2 > trig[0] ? p->l2 : trig[0], trig[1] = p->r2 > trig[1] ? p->r2 : trig[1];
+}
+
+void buttons_tell_pad(const ps5xr_pad *in, const ps5xr_pad *out, bool menu)
+{
+    const uint64_t now = psvr2_now_us();
+    pthread_mutex_lock(&as_pad_lock);
+    if (!T.from_us)
+        T.from_us = now;
+    T.samples++;
+    T.menu += menu;
+    T.raw |= in->held;
+    T.got |= out->neutral ? 0 : out->held;
+    T.kept |= in->held & ~(out->neutral ? 0 : out->held);
+    T.sense |= G.given;
+    T.why = G.on && now - G.us < AS_PAD_FRESH_US ? PAIR_IS : G.why == PAIR_IS ? PAIR_NOT_READ : G.why;
+    pad_keep_most(T.far[0], T.trig[0], in);
+    if (!out->neutral)
+        pad_keep_most(T.far[1], T.trig[1], out);
+    const bool due = now - T.from_us >= PAD_TELL_US;
+    const bool moved = T.raw || T.got || T.sense || T.far[0][0] > 16 || T.far[0][1] > 16 || T.trig[0][0] > 25 ||
+                       T.trig[0][1] > 25 || T.far[1][0] > 16 || T.far[1][1] > 16;
+    if (due && (moved || !T.lines) && T.lines < PAD_TELL_LINES) {
+        char raw[160], got[160], kept[160], sense[160], pair[200];
+        if (T.why == PAIR_IS)
+            snprintf(pair, sizeof pair, "is the gamepad (%s)%s%s", G.flat ? "a game that knows only a gamepad" : "the setting or a game that reads none",
+                     T.sense ? ", added " : ", nothing pressed on it", T.sense ? pad_names(T.sense, sense, sizeof sense) : "");
+        else
+            snprintf(pair, sizeof pair, "%s", k_pair_why[T.why]);
+        T.lines++;
+        XRLOG("pad: the game's gamepad in %.0f s: %u samples of the DualSense%s; it held %s, sticks up to %.2f and %.2f, "
+              "L2 %u R2 %u; the game got %s, sticks up to %.2f and %.2f, L2 %u R2 %u%s%s; the Sense pair %s",
+              (double)(now - T.from_us) / 1e6, T.samples, T.menu ? (T.menu == T.samples ? ", all with the headset menu open" : ", some with the headset menu open") : "",
+              pad_names(T.raw, raw, sizeof raw), (double)T.far[0][0] / 127.0, (double)T.far[0][1] / 127.0, T.trig[0][0], T.trig[0][1],
+              pad_names(T.got, got, sizeof got), (double)T.far[1][0] / 127.0, (double)T.far[1][1] / 127.0, T.trig[1][0], T.trig[1][1],
+              T.kept ? "; of the DualSense's it didn't get " : "", T.kept ? pad_names(T.kept, kept, sizeof kept) : "", pair);
+    }
+    if (due) {
+        const unsigned lines = T.lines;
+        memset(&T, 0, sizeof T);
+        T.lines = lines, T.from_us = now;
+    }
+    pthread_mutex_unlock(&as_pad_lock);
 }
 
 int buttons_side(int side) { return btn_side(set_values(), side); }

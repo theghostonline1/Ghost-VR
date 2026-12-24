@@ -523,6 +523,16 @@ static void asks(vr::IVRSystem* sys)
 		vr::RenderModel_ComponentState_t tip{};
 		vr::RenderModel_ControllerMode_State_t mode{};
 		vr::VRRenderModels()->GetComponentState("oculus_quest2_controller_right", "tip", nullptr, &mode, &tip);
+		if (f == 309) {
+			// by the name the right hand reports for itself, as SteamVR's Unity plugin asks once the hands are there
+			// (Gorilla Tag 703): SteamVR's tip on a Quest 2 controller, 1.7 cm left, 2.5 down and 2.5 back of the hand,
+			// turned 37.4 degrees down. Before the runtime names the hands' profile there is no hand to ask.
+			const vr::HmdMatrix34_t& m = tip.mTrackingToComponentLocal;
+			snprintf(buf, sizeof(buf), "%.4f %.4f %.4f, -z up %.3f", m.m[0][3], m.m[1][3], m.m[2][3], -m.m[1][2]);
+			check(fabsf(m.m[0][3] + 0.016694f) < 1e-3f && fabsf(m.m[1][3] + 0.02522f) < 1e-3f && fabsf(m.m[2][3] - 0.024687f) < 1e-3f
+			        && fabsf(-m.m[1][2] + 0.607f) < 0.01f,
+			    "the right controller's tip by its own render model name is its place, not the hand itself", buf);
+		}
 		// ... and its hands, as 699's game reads them: what they are, their sticks and triggers (GVR_STUB_PRESS)
 		for (uint32_t hand = 1; hand <= 2; hand++) {
 			vr::VRControllerState_t state{};

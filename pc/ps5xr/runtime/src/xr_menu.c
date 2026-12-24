@@ -117,6 +117,7 @@ int ps5xr_host_pad(ps5xr_pad *p)
         p->connected = 0;
         return comfort_pad(p) || changed;
     }
+    const ps5xr_pad in = *p;
     const uint32_t raw = p->held;
     give(&U.pad_now, &U.pad_seen, vrm_from_pad(raw, ((float)p->lx - 128.0f) / 127.0f, (128.0f - (float)p->ly) / 127.0f));
     __atomic_store_n(&U.host_us, psvr2_now_us(), __ATOMIC_RELEASE);
@@ -132,6 +133,7 @@ int ps5xr_host_pad(ps5xr_pad *p)
         p->l2 = p->r2 = 0;
     }
     const bool changed = buttons_pad(p, open), sense = buttons_add_sense(p, open), turns = comfort_pad(p);
+    buttons_tell_pad(&in, p, open);
     return open || may != raw || changed || sense || turns;
 }
 

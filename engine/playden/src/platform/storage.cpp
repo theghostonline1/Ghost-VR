@@ -136,12 +136,14 @@ Result<void> Storage::WriteAtomic(const std::string& relative_path,
 Result<void> Storage::WriteAtomicPrivate(const std::string& relative_path,
                                          const Bytes& bytes) const {
   const auto uid = ps5::HoldEffectiveUid();
+  std::string last;
   for (unsigned attempt = 0; attempt < 3; ++attempt) {
     bool retry = false;
     auto written = WriteAtomicImpl(relative_path, bytes, true, &retry);
     if (!retry) return written;
+    last = written.message();
   }
-  return Result<void>::Failure(StorageError::kPermissionFailed, "Private storage owner changed repeatedly.");
+  return Result<void>::Failure(StorageError::kPermissionFailed, "Private storage owner changed repeatedly: " + last);
 }
 
 Result<void> Storage::WriteAtomicImpl(const std::string& relative_path,
@@ -165,14 +167,9 @@ Result<void> Storage::WriteAtomicImpl(const std::string& relative_path,
                                    "private storage open failed for '" + relative_path +
                                        "' (errno " + std::to_string(errno) + ")");
     }
-    if (fchmod(descriptor, 0600) != 0) {
-      const int permission_error = errno;
-      close(descriptor);
-      std::remove(temporary_path.c_str());
-      return Result<void>::Failure(StorageError::kPermissionFailed,
-                                   "private storage permissions failed for '" + relative_path +
-                                       "' (errno " + std::to_string(permission_error) + ")");
-    }
+    // open made the file 0600 already; fchmod only undoes a umask. The mode check below decides either
+    // way, so a refused fchmod costs nothing when the mode is right.
+    const int chmod_error = fchmod(descriptor, 0600) != 0 ? errno : 0;
     struct stat status {};
     if (fstat(descriptor, &status) != 0) {
       const int permission_error = errno;
@@ -190,7 +187,7 @@ Result<void> Storage::WriteAtomicImpl(const std::string& relative_path,
       return Result<void>::Failure(
           StorageError::kPermissionFailed,
           "private storage mode verification failed for '" + relative_path +
-              "' (mode " + std::to_string(observed_mode) + ")");
+              "' (mode " + std::to_string(observed_mode) + ", fchmod errno " + std::to_string(chmod_error) + ")");
     }
     file = fdopen(descriptor, "wb");
     if (!file) {
@@ -230,11 +227,33 @@ Result<void> Storage::WriteAtomicImpl(const std::string& relative_path,
   if (private_file) {
     struct stat status{};
     const bool inspected = ::fstat(fileno(file), &status) == 0;
-    if (!inspected || status.st_uid != ::geteuid()) {
+    const int inspect_error = inspected ? 0 : errno;
+    bool owned = inspected && status.st_uid == ::geteuid();
+    int reopen_error = 0;
+    if (inspected && !owned && ::geteuid() != 0) {
+      // A 14.23 console reports owner 0 to the title for a file the title has just made (its FTP lists the
+      // same files as the app user's): Ghost VR's every Steam sign-in "owner 0 is not the app user 1".
+      // The check is there to refuse a root-only file the app user could not open later. Not root now,
+      // this user opening this very file for reading and writing proves it is not one: mode is 0600.
+      const int again = ::open(temporary_path.c_str(), O_RDWR | O_NOFOLLOW);
+      if (again < 0) {
+        reopen_error = errno;
+      } else {
+        struct stat reopened{};
+        owned = ::fstat(again, &reopened) == 0 && reopened.st_dev == status.st_dev &&
+                reopened.st_ino == status.st_ino;
+        ::close(again);
+      }
+    }
+    if (!owned) {
+      const std::string owner = inspected ? std::to_string(status.st_uid) : "unknown (errno " + std::to_string(inspect_error) + ")";
+      const std::string user = std::to_string(::geteuid()) +
+                               (reopen_error ? " (reopen errno " + std::to_string(reopen_error) + ")" : "");
       std::fclose(file);
       const bool removed = ::unlink(temporary_path.c_str()) == 0;
       if (retry) *retry = inspected && removed;
-      return Result<void>::Failure(StorageError::kPermissionFailed, "Private storage temporary owner is not the app user.");
+      return Result<void>::Failure(StorageError::kPermissionFailed,
+                                   "Private storage temporary owner " + owner + " is not the app user " + user + ".");
     }
   }
   if (std::fclose(file) != 0) {

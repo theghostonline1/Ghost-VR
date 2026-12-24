@@ -103,6 +103,7 @@ int sense_pad_held(u64 now) { return g_pair; }
 int sense_is_pad(void) { return g_pair; }
 #include "buttons.c" /* nothing chosen: test_buttons.c has the rest */
 #include "sense.c"
+#include "standin.c" /* the stand-in headset, off as on every player's console */
 #include "feel_src.inc" /* the motor; h_sceMoveSetVibration, h_scePadSetVibration */
 #include "feel.c"
 

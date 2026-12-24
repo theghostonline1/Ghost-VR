@@ -81,6 +81,10 @@ put(`data/ghostvr/crashes/FAKE79002_${now - 30 * 86400}.txt`, 'title FAKE79002\n
 put(`data/ghostvr/crashes/FAKE79003_${now - 30 * 86400}.txt`, 'title FAKE79003\nlast month');
 put(`data/ghostvr/crashes/CUSA12392_${now - 60}.txt`, 'title CUSA12392\n# reason:  abort is called');
 put('data/prospero-win/prefixes/fake79002/drive_c/users/prospero/AppData/Roaming/UnrealVRMod/TheLab/log.txt', 'uevr hooked');
+// a UEVR profile's scripts' status files (strayer's Ace Combat 7 fixes write one each), beside a settings file of a script
+put('data/prospero-win/prefixes/fake79002/drive_c/users/prospero/AppData/Roaming/UnrealVRMod/TheLab/data/intro_banner_status.json', '{"widget":"MovieSubtitleWidget","in_viewport":"false"}');
+put('data/prospero-win/prefixes/fake79002/drive_c/users/prospero/AppData/Roaming/UnrealVRMod/TheLab/data/radio_subtitles_status.json', '{"mod":"none"}');
+put('data/prospero-win/prefixes/fake79002/drive_c/users/prospero/AppData/Roaming/UnrealVRMod/TheLab/data/gunsight_settings.json', '{"secret":"not a status"}');
 put('data/prospero-win/prefixes/fake79002/drive_c/users/prospero/AppData/Local/Lab/Saved/Logs/Lab.log', 'unreal says hi');
 put('data/ghostvr/runtime/kit012/pcvr/ps5xr.ini', 'eye_scale = 1.0');
 put('data/ghostvr/runtime/kit012/.ghostvr-runtime', 'v0.9.0-beta');
@@ -124,6 +128,16 @@ expect('PC: files in its folder', lab.logs?.['files.txt']?.includes('bin/win64/d
 expect('PC: ps5xr.ini, install record and context', lab.logs?.['ps5xr.ini'] === 'eye_scale = 1.0' && lab.logs['install.json']?.includes('450390')
   && /fixes abc123[\s\S]*firmware 13.60[\s\S]*runtime release v0.9.0-beta/.test(lab.logs['context.txt'] || ''));
 expect('PC: the UEVR loader\'s log', lab.logs?.['uevr_loader.log'] === 'waiting for a window');
+// w10: a lost save asks first whether the tile's prefix is the one an earlier Remove of the game kept (tiles.js takeKeptPrefix)
+expect('PC: context.txt names the tile\'s prefix', /^prefix fake79002$/m.test(lab.logs?.['context.txt'] || ''));
+put('data/prospero-win/prefixes/fake79002/ghostvr-game.json', JSON.stringify({key: 'steam:450390', name: 'The Lab', tile: 'FAKE79004',
+  removed: '2026-12-21T17:00:00.000Z', taken_by: 'FAKE79002', taken: '2026-12-22T09:00:00.000Z'}));
+expect('w10: and where it came from when the tile took a kept one', collectLogs({k: 'steam:450390', t: 'openvr'}).logs?.['context.txt']?.includes('prefix fake79002, kept from FAKE79004 (removed 2026-12-21)'));
+rmSync(join(root, 'data/prospero-win/prefixes/fake79002/ghostvr-game.json'));
+const scripts = lab.logs?.['uevr-scripts.txt'] || '';
+expect('PC: what the UEVR profile\'s scripts wrote down, each under its name, its other files not',
+  scripts === '--- intro_banner_status.json\n{"widget":"MovieSubtitleWidget","in_viewport":"false"}\n--- radio_subtitles_status.json\n{"mod":"none"}'
+  && LOG_ABOUT['uevr-scripts.txt']);
 const refw = lab.logs?.['reframework.log'] || '';
 expect('PC: a long log keeps its start and its end', refw.startsWith('found TDB 66') && refw.endsWith('last line')
   && refw.includes('the middle left out') && refw.length <= 256 * 1024 + 64);
@@ -529,6 +543,46 @@ put('data/pcvr/Five/opencomposite.log', 'ours');
   const lost = sent(12).logs?.['session.log'] || '';
   expect('a run whose start is gone: known by its profile', lost.includes('third chunk') && lost.includes('fourth chunk') && lost.includes('profile=fake79012'));
   expect('the long run of a game that had the tile before: not this one\'s', Boolean(sent(13).missing));
+}
+
+// VRChat 705 ("eac isnt the issue, different openxr dll so fails"): the tile started Steam's entry launch.exe, a .NET
+// program that stopped at "Wine Mono is not installed", and nothing in the report named an OpenXR or OpenVR DLL:
+// unity.txt looked for launch_Data, files.txt stops above VRChat_Data/Plugins/x86_64, and context.txt said nothing.
+{
+  const home = '/data/ghostvr/pc/steam-438100';
+  put('data/ghostvr/games/FAKE79031/entry.ini', `[game]\nid = FAKE79031\nprofile = fake79031\nname = VRChat\ndir = ${home}\nexe = launch.exe\nmethod = openvr\nruntime = kit048\n`);
+  globalThis.__gvInstalled['steam:438100'] = {tile: 'FAKE79031'};
+  for (const name of ['launch.exe', 'VRChat.exe', 'start_protected_game.exe', 'UnityCrashHandler64.exe']) put(`${home.slice(1)}/${name}`, 'MZ');
+  put(`${home.slice(1)}/VRChat_Data/app.info`, 'VRChat\nVRChat');
+  put(`${home.slice(1)}/VRChat_Data/boot.config`, 'gfx-enable-gfx-jobs=1');
+  put(`${home.slice(1)}/VRChat_Data/Plugins/x86_64/openvr_api.dll`, 'oc');
+  put(`${home.slice(1)}/VRChat_Data/Plugins/x86_64/openvr_api.dll.ghostvr-orig`, 'valve');
+  put(`${home.slice(1)}/VRChat_Data/Plugins/x86_64/steam_api64.dll`, 'emu');
+  const entry = line(5, 70, `PW_WINE64 tile entry: /data/ghostvr/games/FAKE79031/entry.ini profile=fake79031 dir=${home} exe=launch.exe launcher=`);
+  put('data/prospero-win/logs/session-6.log', [entry, line(6, 71, 'PW_WINE64 process name=launch.exe'),
+    line(7, 72, String.raw`WINE 0024:trace:loaddll:build_module Loaded L"Z:\\data\\ghostvr\\pc\\steam-438100\\launch.exe" at 0000000000400000: native`),
+    line(8, 73, String.raw`WINE 0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\mscoree.dll" at 0000008DFF640000: builtin`),
+    line(9, 74, 'WINE 0024:err:mscoree:CLRRuntimeInfo_GetRuntimeHost Wine Mono is not installed'), line(10, 75, 'PW_WINE64 tile exit reason=wine-exit')].join('\n'));
+  const net = collectLogs({k: 'steam:438100', t: 'openvr'}).logs || {};
+  expect('705: unity.txt from the Unity player beside the launcher, with its plugin DLLs', net['unity.txt']?.includes('the Unity player beside launch.exe: VRChat_Data')
+    && net['unity.txt'].includes('Plugins/x86_64/openvr_api.dll 2') && net['unity.txt'].includes('Plugins/x86_64/openvr_api.dll.ghostvr-orig 5'));
+  expect('705: context.txt says the run loaded no VR DLL, and which program ran', net['context.txt']?.includes('vr dlls: none loaded in this run (its program: launch.exe)'));
+  expect('705: and why it ended', net['context.txt']?.includes('The program is a .NET one'));
+  // the same tile on VRChat.exe: the DLLs it loaded, where from, and one it couldn't; VRChat's own dated log
+  put('data/ghostvr/games/FAKE79031/entry.ini', `[game]\nid = FAKE79031\nprofile = fake79031\nname = VRChat\ndir = ${home}\nexe = VRChat.exe\nmethod = openvr\nruntime = kit048\n`);
+  put('data/prospero-win/logs/session-6.log', [entry.replace('exe=launch.exe', 'exe=VRChat.exe'), line(6, 71, 'PW_WINE64 process name=VRChat.exe'),
+    line(7, 72, String.raw`WINE 0024:trace:loaddll:build_module Loaded L"Z:\\data\\ghostvr\\pc\\steam-438100\\VRChat_Data\\Plugins\\x86_64\\openvr_api.dll" at 00006FFFF0000000: native`),
+    line(8, 73, String.raw`WINE 0024:trace:loaddll:build_module Loaded L"Z:\\data\\ghostvr\\pc\\steam-438100\\VRChat_Data\\Plugins\\x86_64\\openvr_api.dll" at 00006FFFF0000000: native`),
+    line(9, 74, String.raw`WINE 0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\wineopenxr.dll" at 00006FFFE0000000: builtin`),
+    line(10, 75, String.raw`WINE 0024:warn:module:load_dll Failed to load module L"Z:\\data\\ghostvr\\pc\\steam-438100\\VRChat_Data\\Plugins\\x86_64\\openxr_loader.dll"; status=c0000135`),
+    line(11, 76, String.raw`WINE 0024:err:module:import_dll Library EOSSDK-Win64-Shipping.dll (which is needed by L"Z:\\data\\ghostvr\\pc\\steam-438100\\VRChat_Data\\Plugins\\x86_64\\EOSSDKLoader.dll") not found`)].join('\n'));
+  put('data/prospero-win/prefixes/fake79031/drive_c/users/prospero/AppData/LocalLow/VRChat/VRChat/output_log_2026-12-20_10-00-00.txt', 'older start');
+  put('data/prospero-win/prefixes/fake79031/drive_c/users/prospero/AppData/LocalLow/VRChat/VRChat/output_log_2026-12-21_22-16-00.txt', 'XR: newest start');
+  const own = collectLogs({k: 'steam:438100', t: 'openvr'}).logs || {};
+  expect('705: the VR DLLs it loaded, each once, with where from', own['context.txt']?.includes('vr dlls loaded: openvr_api.dll (native, VRChat_Data/Plugins/x86_64), wineopenxr.dll (builtin, C:/windows/system32)'));
+  expect('705: and those it couldn\'t', own['context.txt']?.includes('vr dlls not loaded: openxr_loader.dll (status c0000135), EOSSDK-Win64-Shipping.dll (needed by EOSSDKLoader.dll, not found)'));
+  expect('705: VRChat\'s newest output_log_<date>.txt as Player.log', own['Player.log'] === 'XR: newest start');
+  expect('705: unity.txt from its own data folder, no line about a launcher', own['unity.txt']?.includes('Plugins/x86_64/openvr_api.dll') && !own['unity.txt'].includes('beside'));
 }
 
 rmSync(temp, {recursive: true, force: true});

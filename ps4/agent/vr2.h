@@ -146,6 +146,15 @@ void feel_sense(int side, const struct sense_state *s);
 void feel_pad(s32 handle, const u8 *d);
 void feel_test(void);
 void feel_worn(int worn);
+
+/* standin.c: a console run's stand-in headset (core/standin.h) */
+int standin_worn(int real);                        /* what the game is told: worn while a run stands in */
+int standin_on(void);
+int standin_head(int ok, float p[3], float rel[4]); /* 1: the run's head (rel from the seat's forward) */
+int standin_hand(int side, int on, struct sense_state *s); /* the run's buttons for that hand */
+void standin_tick(void);
+void standin_head_seen(const float p[3], const float q[4]);
+int standin_shot_wanted(void);                     /* mirror.c: a picture of both eyes is asked for */
 void feel_tick(u64 now);
 
 /* comfort.c: turning, blinders, looking further */

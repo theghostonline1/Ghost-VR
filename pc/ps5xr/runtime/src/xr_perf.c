@@ -90,6 +90,7 @@ void perf_controllers(const psvr2_controller c[2])
 }
 
 void perf_made(unsigned pictures) { prf_made(&P.m, pictures); }
+void perf_made_off(const char *what) { P.m.out.made_off = what; }
 int perf_level(void) { return P.level; }
 const char *perf_strip(void) { return P.strip; }
 void perf_look(prf_numbers *out) { *out = P.m.out; }

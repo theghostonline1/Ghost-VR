@@ -130,6 +130,18 @@ void *vr2_dalloc(size_t size, size_t align) {
   return memset(p, 0, size < 0x10000 ? size : 0x10000);
 }
 u32 tsharp_width(const u32 *t) { return (t[2] & 0x3fff) + 1; } /* vr2.c's */
+#ifndef OLD
+/* a console run's picture of both eyes (core/standin.h): standin.c's globals and vr2.c's eye window, as stand-ins */
+#include "standin.h"
+standin_in g_standin;
+standin_out g_standin_out;
+int standin_shot_wanted(void) { return g_standin.on && g_standin.shot_ask != g_standin_out.shot_done; }
+static struct eye_window g_ew[2];
+void vr_eye_window(const struct vr_layer *l, int eye, struct eye_window *o) { (void)l, *o = g_ew[eye & 1]; }
+u32 tsharp_height(const u32 *t) { return ((t[2] >> 14) & 0x3fff) + 1; }
+static struct { u64 out; float u0, du, v0, dv; u32 gx, gy, pitch, tex; } g_sd[4];
+static int g_sdn;
+#endif
 /* mirror_start's thread: play() runs mirror_thread itself */
 int (*scePthreadAttrInit)(void *), (*scePthreadAttrDestroy)(void *), (*scePthreadAttrSetstacksize)(void *, size_t);
 int (*scePthreadCreate)(void *, const void *, void *(*)(void *), void *, const char *);
@@ -147,6 +159,18 @@ int gen1_submit_acb(const u32 *cb, u32 ndw) {
   for (int i = 0; i < NBUF; i++)
     if ((u64)g_m.buf[i] == out)
       b = i;
+#ifndef OLD
+  if (b < 0 && g_shot && out >= (u64)g_shot && out < (u64)g_shot + SHOT_W * SHOT_EYE_H * 4 && g_sdn < 4) {
+    for (u32 i = 0; i + 3 < ndw; i++)
+      if (cb[i] == 0xc0031500u) /* DISPATCH_DIRECT: groups x, y */
+        g_sd[g_sdn].gx = cb[i + 1], g_sd[g_sdn].gy = cb[i + 2];
+    g_sd[g_sdn].out = out, g_sd[g_sdn].u0 = k->u0, g_sd[g_sdn].du = k->du, g_sd[g_sdn].v0 = k->v0;
+    g_sd[g_sdn].dv = k->dv, g_sd[g_sdn].pitch = k->pitch, g_sd[g_sdn].tex = k->tsharp[0];
+    g_sdn++;
+    *(volatile u32 *)(g_m.mem + 0x3000) = cb[ndw - 2];
+    return 0;
+  }
+#endif
   if (b < 0)
     return -1;
   for (int i = 0; i < g_tv.n; i++)
@@ -201,6 +225,58 @@ static void play(const char *name, u32 fps, u32 tv, u64 busy, int labels, double
 #endif
 }
 
+#ifndef OLD
+static int near(float a, float b) { return a - b < 1e-6f && b - a < 1e-6f; }
+
+/* A run asks for a picture (core/standin.h): each eye's whole window goes into its half of one 1920 x 1080 buffer. */
+static void shot(void) {
+  u8 *mem = vr2_dalloc(0x10000, 0x10000);
+  g_m.mem = mem;
+  struct consts *k = (struct consts *)(mem + 0x1000);
+  u32 *cb = (u32 *)(mem + 0x2000), seq = 0;
+  volatile u32 *label = (volatile u32 *)(mem + 0x3000);
+  struct vr_frame f;
+  memset(&f, 0, sizeof f);
+  for (int e = 0; e < 2; e++) /* one 1920 x 1080 texture, side by side */
+    f.layer[0].tsharp[e][0] = 7, f.layer[0].tsharp[e][2] = (1920 - 1) | ((1080 - 1) << 14);
+  g_ew[0] = (struct eye_window){0, 0, 960, 1080, 1, 1, 1, 1};
+  g_ew[1] = (struct eye_window){960, 0, 960, 1080, 1, 1, 1, 1};
+  CHECK(!standin_shot_wanted(), "no run: no picture wanted");
+  g_standin.on = 1, g_standin.shot_ask = 1;
+  CHECK(standin_shot_wanted(), "asked");
+  g_sdn = 0;
+  shot_take(mem, k, cb, label, &seq, &f);
+  CHECK(g_standin_out.shot_done == 1 && g_standin_out.shot_err == STANDIN_SHOT_OK, "taken: done %u err %d",
+        g_standin_out.shot_done, g_standin_out.shot_err);
+  CHECK(!standin_shot_wanted(), "given");
+  CHECK(g_standin_out.shot_w == 1920 && g_standin_out.shot_h == 1080 && g_standin_out.shot_pitch == 1920 &&
+        g_standin_out.shot_at == (u64)g_shot, "the picture's size and place");
+  CHECK(g_sdn == 2, "%d dispatches, not one an eye", g_sdn);
+  CHECK(g_sd[0].out == (u64)g_shot && g_sd[1].out == (u64)g_shot + 960 * 4, "each eye in its half");
+  for (int e = 0; e < 2; e++) {
+    CHECK(g_sd[e].gx == 120 && g_sd[e].gy == 135, "eye %d: %u x %u groups", e, g_sd[e].gx, g_sd[e].gy);
+    CHECK(g_sd[e].pitch == 1920 * 4, "eye %d: pitch %u", e, g_sd[e].pitch);
+    CHECK(near(g_sd[e].du, 1.0f / 1920) && near(g_sd[e].dv, 1.0f / 1080), "eye %d: one texel a pixel", e);
+    CHECK(near(g_sd[e].u0, (e ? 0.5f : 0.0f) + 0.5f / 1920) && near(g_sd[e].v0, 0.5f / 1080),
+          "eye %d: from its window's corner (u0 %f v0 %f)", e, g_sd[e].u0, g_sd[e].v0);
+  }
+  /* a 2D picture in VR: all of it, in both halves, said so */
+  f.layer[0].kind = LAYER_SCREEN;
+  g_standin.shot_ask = 2, g_sdn = 0;
+  shot_take(mem, k, cb, label, &seq, &f);
+  CHECK(g_standin_out.shot_done == 2 && g_standin_out.shot_err == STANDIN_SHOT_FLAT && g_sdn == 2 &&
+        near(g_sd[1].u0, 1.0f / 1920) && near(g_sd[1].du, 2.0f / 1920), "flat: the whole screen in each half");
+  /* an eye with nothing in it */
+  f.layer[0].kind = LAYER_EYES;
+  g_ew[1].w = 0;
+  g_standin.shot_ask = 3, g_sdn = 0;
+  shot_take(mem, k, cb, label, &seq, &f);
+  CHECK(g_standin_out.shot_done == 3 && g_standin_out.shot_err == STANDIN_SHOT_NO_FRAME, "an empty eye: no picture");
+  g_standin.on = 0;
+  g_m.mem = NULL;
+}
+#endif
+
 int main(int argc, char **argv) {
   (void)argv;
   g_verbose = argc > 1;
@@ -212,6 +288,7 @@ int main(int argc, char **argv) {
   play("90 fps, the port takes 60, a busy GPU", 90, 60, 6000, 0, 20);
   play("60 fps, 60, handed over before it is drawn", 60, 60, 1000, 1, 28);
 #ifndef OLD
+  shot();
   g_no_status = 1;
   play("a port that doesn't say what is pending", 60, 60, 2000, 0, 25);
 #endif

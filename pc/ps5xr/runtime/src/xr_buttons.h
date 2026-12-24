@@ -13,6 +13,7 @@ void buttons_controllers(psvr2_controller c[2], bool menu);  /* both hands; menu
 bool buttons_pad(ps5xr_pad *p, bool menu);                   /* the host's DualSense; true = changed */
 bool buttons_add_sense(ps5xr_pad *p, bool menu);             /* the Sense pair as this gamepad; true = changed */
 bool buttons_as_pad(void);                                   /* it is one now */
+void buttons_tell_pad(const ps5xr_pad *in, const ps5xr_pad *out, bool menu); /* a sample as it came and as the game got it */
 int buttons_side(int side);                                  /* the hand the game's `side` is: swapped or not */
 void buttons_controller(int side, uint64_t time_us, psvr2_controller *c); /* where the game's hand is */
 bool buttons_crouched(void);

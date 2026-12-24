@@ -6,9 +6,10 @@
 - PS4 track (core/fw/firmware.h): a library whose SHA-256 a profile names must have the profile's
   size; that firmware's Hmd2 must hold the SDK-version stub bytes at hmd_sdk_plt and its shader VA
   must be in a loaded segment; a SceSysAvControl.elf must hold each AV site's original bytes.
-- PC track (pc/ps5xr/runtime/src/vr_exports.h): each Hmd2/VrTracker2 dump is run through the
-  generator (pc/ps5xr/tools/gen_export_table.py); the shipped table with the same anchor must give
-  the same offsets.
+- PC track (pc/ps5xr/runtime/src/vr_exports.h): for each Hmd2/VrTracker2/VrHand dump, the table
+  psvr2.c would take (the first in k<lib>Tables whose anchor, a string or bytes, sits in the build's
+  readable data) must hold the build's own export offsets (pc/ps5xr/tools/gen_export_table.py); no
+  two tables of a library may share an anchor.
 - gv-tool's NIDs (engine/gv_tool.c) are the hashes of their names.
 
 Dumps stay outside the repo (decrypted firmware never ships): GVR_FW_DUMPS lists folders, colon
@@ -137,31 +138,51 @@ def main():
 
     print('PC track: pc/ps5xr/runtime/src/vr_exports.h')
     shipped = (ROOT / 'pc/ps5xr/runtime/src/vr_exports.h').read_text()
-    tables = {}
-    for lib, fw, body in re.findall(r'static const export_sig_t k(libSce\w+)Exports_(\d+)\[\] = \{(.*?)\};', shipped, re.S):
-        anchor = re.search(r'k%sAnchor_%s = \{(0x[0-9a-f]+), "(.*?)"\}' % (lib, fw), shipped)
-        tables[(lib, int(anchor.group(1), 16), anchor.group(2))] = (fw, dict(re.findall(r'\{"(\w+)", (0x[0-9a-f]+)\}', body)))
+    tables = {}  # lib -> [(fw, anchor va, anchor bytes, {name: offset})] in the runtime's order (k<lib>Tables)
+    for lib, body in re.findall(r'static const export_table_t k(libSce\w+)Tables\[\] = \{(.*?)\};', shipped, re.S):
+        for fw in re.findall(r'EXPORT_TABLE\((\d+), ' + lib + r'\)', body):
+            exp = re.search(r'k%sExports_%s\[\] = \{(.*?)\};' % (lib, fw), shipped, re.S).group(1)
+            va, text, n = re.search(r'k%sAnchor_%s = \{(0x[0-9a-f]+), "(.*?)"(?:, (\d+))?\}' % (lib, fw), shipped).groups()
+            raw = re.sub(rb'\\x([0-9a-f]{2})|\\(.)', lambda m: bytes([int(m.group(1), 16)]) if m.group(1) else m.group(2),
+                         text.encode())
+            tables.setdefault(lib, []).append((fw, int(va, 16), raw[:int(n)] if n else raw + b'\0',
+                                               dict(re.findall(r'\{"(\w+)", (0x[0-9a-f]+)\}', exp))))
+    # psvr2.c takes the first table whose anchor sits in the loaded library: two tables with one anchor and
+    # other offsets would give one build the other's (6.02's and 6.50's VrTracker2 shared their first string)
+    for lib, ts in tables.items():
+        same = [(a[0], b[0]) for i, a in enumerate(ts) for b in ts[i + 1:] if a[1:3] == b[1:3] and a[3] != b[3]]
+        check(not same, f'{lib}: {len(ts)} tables, each anchor its own' + (f' (shared: {same})' if same else ''))
+
+    def held(elf, va, n):  # the bytes at va in a readable loaded segment, as anchor_matches reads them
+        phoff, = struct.unpack_from('<Q', elf, 0x20)
+        phnum, = struct.unpack_from('<H', elf, 0x38)
+        for i in range(phnum):
+            typ, flags, off, vaddr = struct.unpack_from('<IIQQ', elf, phoff + i * 56)
+            fsz, = struct.unpack_from('<Q', elf, phoff + i * 56 + 32)
+            if typ == 1 and flags & 4 and vaddr <= va and va + n <= vaddr + fsz:
+                return elf[off + va - vaddr:off + va - vaddr + n]
+        return None
     gen = ROOT / 'pc/ps5xr/tools/gen_export_table.py'
     for f, d in files.values():
-        lib = re.search(r'(libSceHmd2|libSceVrTracker2)\.sprx$', f.name)
-        if not lib:
+        lib = re.search(r'(libSceHmd2|libSceVrTracker2|libSceVrHand)\.sprx$', f.name)
+        if not lib or lib.group(1) not in tables:
             continue
         lib = lib.group(1)
-        names = sorted({n for (l, _, _), (_, t) in tables.items() if l == lib for n in t})
+        sha = hashlib.sha256(d).hexdigest()[:12]
+        t = next((t for t in tables[lib] if held(d, t[1], len(t[2])) == t[2]), None)
+        if not t:
+            print(f'  --   {lib} {sha}: no shipped table (exports file path)')
+            continue
+        fw, _, _, want = t
         tmp = Path(os.environ.get('TMPDIR', '/tmp')) / f'gvr-{lib}.sprx'
         tmp.write_bytes(d)
-        out = subprocess.run([sys.executable, '-I', str(gen), '--fw', 'x', str(tmp), *names], capture_output=True, text=True)
+        out = subprocess.run([sys.executable, '-I', str(gen), '--fw', 'x', str(tmp), *want], capture_output=True, text=True)
         if out.returncode:
-            check(False, f'{f.name}: generator failed: {out.stderr.strip()[-200:]}')
+            check(False, f'{f.name}: table {fw} taken, but the build lacks: {out.stderr.strip()[-200:]}')
             continue
-        a = re.search(r'Anchor_x = \{(0x[0-9a-f]+), "(.*?)"\}', out.stdout)
         got = dict(re.findall(r'\{"(\w+)", (0x[0-9a-f]+)\}', out.stdout))
-        key = (lib, int(a.group(1), 16), a.group(2))
-        if key not in tables:
-            print(f'  --   {lib} {hashlib.sha256(d).hexdigest()[:12]}: no shipped table (exports file path)')
-            continue
-        fw, want = tables[key]
-        check(got == want, f'{lib} {hashlib.sha256(d).hexdigest()[:12]} = table {fw}')
+        check(got == want, f'{lib} {sha} takes table {fw}' + ('' if got == want else
+              f': its own offsets differ ({", ".join(f"{n} {want[n]} -> {got[n]}" for n in want if got[n] != want[n])})'))
 
     print('gv-tool NIDs: engine/gv_tool.c')
     src = (ROOT / 'engine/gv_tool.c').read_text()

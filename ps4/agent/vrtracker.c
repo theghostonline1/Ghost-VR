@@ -333,6 +333,7 @@ s32 h_sceVrTrackerGetResult(const struct vrt_get_result_param *param, struct vrt
     r->vel[k] = dev.vel[k];
     r->ang_vel[k] = dev.ang_vel[k];
     r->acc[k] = dev.acc[k];
+    r->ang_acc[k] = dev.ang_acc[k]; /* PS VR gave it (+0x64); Blood & Truth copies it with the turn rate */
   }
   if (type == VRT_DEVICE_HMD) {
     astro_head_pose(dev.ang_vel, now); /* Astro Bot 1.00's extras: the headset's motor (astro_head.c) */

@@ -519,6 +519,7 @@ void frames_put(ps5xr_session *s, int buf, uint64_t display_us, const psvr2_pose
     if (j.count && !ok) {
         XRLOG("made pictures: the GPU took none: off");
         F.cant = true;
+        perf_made_off("off");
     }
     if (untold)
         perf_made(untold);
@@ -573,6 +574,8 @@ void frames_start(ps5xr_session *s)
     XRLOG("made pictures %s, turbo %s: %s, %d output buffers, up to %d refreshes a frame of the game's",
           frames_wanted() ? "on" : "off", turbo() ? "on" : "off", F.running ? "the headset's refreshes run on their own" : "no thread",
           F.bufs, frames_most());
+    if (F.cant && (set_value(VRSET_FRAMES) > 0.0f || eyes))
+        perf_made_off("off"); /* asked for, and the GPU's side of them couldn't be made */
 }
 
 void frames_halt(void)

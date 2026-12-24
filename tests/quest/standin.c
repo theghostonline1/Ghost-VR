@@ -37,7 +37,8 @@ int main(void)
     WCHAR path[1024], data[1024];
     char utf[2048], line[4096];
     static ULONG_PTR ws[1 << 20];
-    HANDLE log;
+    HANDLE log, text = INVALID_HANDLE_VALUE;
+    static char bytes_read[1000];
 
     if (!arg(L"--log", path) || !arg(L"--data", data)) return 2;
     log = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, 0, NULL);
@@ -49,8 +50,34 @@ int main(void)
     put(log, line);
     printf("working set through the exe's import: %s\n",
            K32QueryWorkingSet(GetCurrentProcess(), ws, sizeof(ws)) ? "answered" : "failed");
+    /* 718: the game's own text file open, read in part, then read on after the stall line (its pointer moves) */
+    {
+        static const WCHAR *const dirs[] = {L"\\external", L"\\external\\Android", L"\\external\\Android\\data",
+            L"\\external\\Android\\data\\com.test.game", L"\\external\\Android\\data\\com.test.game\\files",
+            L"\\external\\Android\\data\\com.test.game\\files\\gamedata",
+            L"\\external\\Android\\data\\com.test.game\\files\\gamedata\\TEXT"};
+        static char bytes[5000];
+        WCHAR gxt[1024];
+        DWORD n;
+        for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+            wsprintfW(gxt, L"%s%s", data, dirs[i]);
+            CreateDirectoryW(gxt, NULL);
+        }
+        lstrcatW(gxt, L"\\american.gxt");
+        text = CreateFileW(gxt, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        WriteFile(text, bytes, sizeof(bytes), &n, NULL);
+        CloseHandle(text);
+        text = CreateFileW(gxt, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        ReadFile(text, bytes, 1000, &n, NULL);
+    }
     put(log, "       216.101   204 W [startup-snapshot] No first frame; logging guest thread state\n");
-    Sleep(1500);
+    Sleep(3000);
+    {
+        DWORD n;
+        ReadFile(text, bytes_read, 1000, &n, NULL);
+    }
+    Sleep(9500);
+    CloseHandle(text);
     CloseHandle(log);
     printf("sections %u\n", ghostvr_jitmap_sections());
     return 0;

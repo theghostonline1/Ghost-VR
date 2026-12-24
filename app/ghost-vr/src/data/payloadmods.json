@@ -45,6 +45,18 @@
    "lock": "/data/vivr/ps5-fg-auto.pid",
    "closed": "the game closed ("
   },
+  "report": [
+   {"log": "/data/vivr/ps5-fg-loader-prev.txt", "as": "mod-loader-prev.log"},
+   {"log": "/data/vivr/ps5-fg-loader.txt", "as": "mod-loader.log"},
+   {"log": "/data/vivr/ps5-vr.txt", "as": "mod-vr.log"},
+   {"log": "/data/vivr/ps5-vr-prev.txt", "as": "mod-vr-prev.log"}
+  ],
+  "context": [
+   "launch: ",
+   "VR: the game",
+   "headset: ",
+   "why: "
+  ],
   "play": [
    "Turn the PS VR2 on before you start the game. With it off, the game plays on the TV as usual.",
    "The first time, accept VIVR’s notice with Cross. Hold the touchpad to open VIVR’s menu, and hold Options to recentre."

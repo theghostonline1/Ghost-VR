@@ -1,0 +1,224 @@
+diff --git a/native/pw_game_dialog.h b/native/pw_game_dialog.h
+new file mode 100644
+index 0000000..1e82472
+--- /dev/null
++++ b/native/pw_game_dialog.h
+@@ -0,0 +1,114 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_GAME_DIALOG_H
++#define PW_GAME_DIALOG_H
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "pw_message_box.h"
++
++/* A window of the game's other than a message box (those are pw_message_box.h's), as Wine's +dialog trace tells it:
++ *   0024:trace:dialog:DIALOG_ParseTemplate32 DIALOG 15, 40, 216, 195, 0           (a dialog is being made)
++ *   0024:trace:dialog:DIALOG_ParseTemplate32  CAPTION L"Browse for Folder"
++ *   0024:trace:dialog:DIALOG_GetControl32     L"SysTreeView32" L"" 14145, 5, 38, 205, 105, 5081000f, 00000000, 00000000
++ * The VR title shows none of the game's windows before its VR does, so a dialog it waits on is black in the headset
++ * and not on the TV either: Silent Hill 3 VR 721 asked for the Silent Hill 3 folder in Wine's Browse for Folder and
++ * stood black for two minutes, until Kill App. The title sends it as a notification with its caption once it has been
++ * up a moment with no message box's text (a message box is a dialog too, and its text comes as its own notification);
++ * L3 + R3 closes it with Escape. Never by time: only the player knows what the window wants. */
++enum {
++    PW_GAME_DIALOG_GRACE_MS = 1500,      /* up this long without a message box's text: one of these */
++    PW_GAME_DIALOG_FOLDER_TREE = 14145,  /* the tree of Wine shell32's Browse for Folder (IDC_BROWSE_FOR_FOLDER_TREEVIEW) */
++};
++
++typedef struct PwGameDialog {
++    char thread[16];    /* the Wine thread whose dialog template was read last, "" = none yet */
++    char caption[160];  /* its caption, UTF-8, "" = none */
++    unsigned serial;    /* templates read so far */
++    uint8_t folder;     /* it is Wine's Browse for Folder (its tree) */
++    uint8_t message;    /* it became a message box (MSGBOX_OnInit on its thread) */
++} PwGameDialog;
++
++/* Past one L"..." of Wine's (its escapes too), or one #xxxx resource number. */
++static inline const char *pw_game_dialog_skip(const char *at)
++{
++    if (at[0] == 'L' && at[1] == '"') {
++        for (at += 2; *at && *at != '"'; at++)
++            if (*at == '\\' && at[1]) at++;
++        return *at ? at + 1 : at;
++    }
++    while (*at && *at != ' ') at++;
++    return at;
++}
++
++/* One line of Wine's output. 1 when a dialog template began, else 0. */
++static inline int pw_game_dialog_line(PwGameDialog *d, const char *line)
++{
++    static const char made[] = ":trace:dialog:DIALOG_ParseTemplate32 ", control[] = ":trace:dialog:DIALOG_GetControl32 ",
++                      box[] = ":trace:msgbox:MSGBOX_OnInit ", tree[] = "L\"SysTreeView32\" ";
++    const char *at = strchr(line, ':'), *rest;
++    size_t id;
++    int same;
++
++    if (!at || (id = (size_t)(at - line)) == 0 || id >= sizeof(d->thread) || strncmp(at, ":trace:", 7) != 0) return 0;
++    same = d->thread[0] && strlen(d->thread) == id && !strncmp(line, d->thread, id);
++    if (!strncmp(at, made, sizeof(made) - 1)) {
++        rest = at + sizeof(made) - 1;
++        if (!strncmp(rest, "DIALOG", 6)) {  /* DIALOG or DIALOGEX: a new template */
++            memcpy(d->thread, line, id);
++            d->thread[id] = 0;
++            d->caption[0] = 0;
++            d->folder = d->message = 0;
++            d->serial++;
++            return 1;
++        }
++        while (*rest == ' ') rest++;
++        if (same && !strncmp(rest, "CAPTION L\"", 10)) pw_message_box_text(rest + 10, d->caption, sizeof(d->caption));
++        return 0;
++    }
++    if (!same) return 0;
++    if (!strncmp(at, control, sizeof(control) - 1)) {
++        rest = at + sizeof(control) - 1;
++        while (*rest == ' ') rest++;
++        if (strncmp(rest, tree, sizeof(tree) - 1) != 0) return 0;
++        rest = pw_game_dialog_skip(rest + sizeof(tree) - 1);  /* its window name */
++        if (strtol(rest, NULL, 10) == PW_GAME_DIALOG_FOLDER_TREE) d->folder = 1;
++        return 0;
++    }
++    if (!strncmp(at, box, sizeof(box) - 1)) d->message = 1;
++    return 0;
++}
++
++/* 1 when the title tells the player about the window now: it has been up (since up_ms, 0 = no window is up) for the
++ * grace, no message box is open, the template isn't one, and it hasn't been told (told: the title's mark of the last
++ * one it told, which this sets). */
++static inline int pw_game_dialog_due(const PwGameDialog *d, const PwMessageBox *box, uint64_t up_ms, uint64_t now_ms,
++                                     unsigned *told)
++{
++    const unsigned mark = d->serial + 1u;  /* 1: a window whose template Wine didn't trace */
++
++    if (!up_ms || box->thread[0] || d->message || *told == mark || now_ms < up_ms + PW_GAME_DIALOG_GRACE_MS) return 0;
++    *told = mark;
++    return 1;
++}
++
++/* What the notification says. keys: Cross and Circle reach the window as Enter and Escape (the kit's dialog keys). */
++static inline void pw_game_dialog_notice(const PwGameDialog *d, int keys, char *out, size_t size)
++{
++    const size_t length = strlen(d->caption);
++    const char last = length ? d->caption[length - 1] : 0;
++    const char *stop = last == '.' || last == '!' || last == '?' ? "" : ".";
++
++    if (d->folder)
++        snprintf(out, size, "The game wants a folder, in a window the headset can't show (%s). If the game takes the "
++                 "folder at start, put it in Launch arguments on its page. (%s closes the window.)",
++                 length ? d->caption : "Browse for Folder", keys ? "Circle or L3 + R3" : "L3 + R3");
++    else if (length)
++        snprintf(out, size, "The game opened a window the headset can't show: %s%s (%s)", d->caption, stop,
++                 keys ? "Cross presses its default button, Circle or L3 + R3 closes it." : "L3 + R3 closes it.");
++    else
++        snprintf(out, size, "The game opened a window the headset can't show. (%s)",
++                 keys ? "Cross presses its default button, Circle or L3 + R3 closes it." : "L3 + R3 closes it.");
++}
++
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index a083b1b..fdfde58 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -55,6 +55,7 @@
+ #include "pw_pad_ps5.h"
+ #include "pw_hid_ps5.h"
+ #include "pw_message_box.h"
++#include "pw_game_dialog.h"
+ #include "pw_shader_cache.h"
+ #include "pw_unreal_movies.h"
+ #include "pw_ovrplugin.h"
+@@ -778,6 +779,8 @@ static pthread_mutex_t sink_lock = PTHREAD_MUTEX_INITIALIZER;
+ static volatile unsigned long sink_calls;
+ /* The message box the game has open, as its trace tells it (native/pw_message_box.h); under sink_lock. */
+ static PwMessageBox message_box;
++/* The game's last dialog template, for a window that isn't a message box (native/pw_game_dialog.h); under sink_lock. */
++static PwGameDialog game_dialog;
+ /* Where a driver crash on saved shaders is noted for the next start (native/pw_shader_cache.h); "" outside a tile. */
+ static char shader_cache_mark[PATH_MAX];
+ 
+@@ -790,6 +793,7 @@ static void wine_output_sink(const char *str, size_t len)
+             sink_line[sink_used] = 0;
+             PS5LOG_LOG("WINE %s", sink_line);
+             (void)pw_message_box_line(&message_box, sink_line, now_ns() / 1000000u);
++            (void)pw_game_dialog_line(&game_dialog, sink_line);
+             if (shader_cache_mark[0] && pw_shader_cache_crashed(sink_line)) pw_shader_cache_mark(shader_cache_mark);
+             sink_used = 0;
+             if (str[i] == '\n') continue;
+@@ -3761,6 +3765,11 @@ int main(int argc, char **argv)
+      * answers it (native/pw_message_box.h). */
+     unsigned box_seen = 0;
+     int box_open = 0, box_go = 0;
++    /* Any other window the game waits on (Silent Hill 3 VR 721's Browse for Folder): a notification with its caption,
++     * and L3+R3 closes it (native/pw_game_dialog.h). dialog_since: when the kit's dialog check saw it come up. */
++    unsigned dialog_told = 0;
++    uint64_t dialog_since = 0;
++    int dialog_other = 0;
+     static PwPadPs5 game_pad;   /* the pad as the game sees it while the menu has it */
+     /* A two-finger touchpad click opens the console's own keyboard over
+      * the game, and the menu's "Keyboard input" does too; the accepted
+@@ -4850,8 +4859,11 @@ int main(int argc, char **argv)
+                 box_seen = message_box.serial;
+                 if (message_box.thread[0]) pw_message_box_notice(&message_box, notice, sizeof(notice));
+             }
+-            box_open = message_box.thread[0] != 0;
+-            key = post_input ? pw_message_box_key(&message_box, now / 1000000u, box_go) : 0;
++            const int other = !message_box.thread[0] && dialog_other;
++
++            box_open = message_box.thread[0] != 0 || other;
++            key = !post_input ? 0 : other ? (box_go ? PW_MESSAGE_BOX_ESCAPE : 0)
++                                          : pw_message_box_key(&message_box, now / 1000000u, box_go);
+             pthread_mutex_unlock(&sink_lock);
+             if (notice[0]) {
+                 const int rc = title_notify("", notice);
+@@ -4865,8 +4877,15 @@ int main(int argc, char **argv)
+                 release.down = 0;
+                 pressed = post_input(&press);
+                 released = post_input(&release);
+-                PS5LOG_LOG("PW_WINE64 message box %u answered key=%#x by=%s status=%d/%d", box_seen, (unsigned)key,
+-                           box_go ? "player" : "time", pressed, released);
++                if (other) {
++                    /* once: L3+R3 is the menu's again, also when the window takes no Escape */
++                    dialog_other = 0;
++                    PS5LOG_LOG("PW_WINE64 dialog %u answered key=%#x by=player status=%d/%d", dialog_told - 1u,
++                               (unsigned)key, pressed, released);
++                }
++                else
++                    PS5LOG_LOG("PW_WINE64 message box %u answered key=%#x by=%s status=%d/%d", box_seen, (unsigned)key,
++                               box_go ? "player" : "time", pressed, released);
+             }
+             box_go = 0;
+         }
+@@ -5204,6 +5223,30 @@ int main(int argc, char **argv)
+         if (dialog != dialog_seen) {
+             PS5LOG_LOG("PW_WINE64 dialog box %s keys=%d", dialog ? "up" : "gone", dialog_keys);
+             dialog_seen = dialog;
++            dialog_since = dialog ? now / 1000000u : 0;
++            if (!dialog) dialog_other = 0;
++        }
++        {
++            PwGameDialog told;
++            int due;
++
++            memset(&told, 0, sizeof(told));
++            pthread_mutex_lock(&sink_lock);
++            due = pw_game_dialog_due(&game_dialog, &message_box, dialog_since, now / 1000000u, &dialog_told);
++            if (due) told = game_dialog;
++            pthread_mutex_unlock(&sink_lock);
++            if (due) {
++                char notice[600];
++                int rc;
++
++                pw_game_dialog_notice(&told, dialog_keys, notice, sizeof(notice));
++                rc = title_notify("", notice);
++                dialog_other = 1;
++                PS5LOG_LOG("PW_WINE64 dialog %u up: %s \"%s\" of thread %s, which the headset can't show; notify=%d keys=%d",
++                           told.serial, told.folder ? "a folder picker" : "a window",
++                           told.caption[0] ? told.caption : "(no caption)", told.thread[0] ? told.thread : "?", rc,
++                           dialog_keys);
++            }
+         }
+         if (dialog) loading_done(&loading, "dialog");
+         if (pad_read) {

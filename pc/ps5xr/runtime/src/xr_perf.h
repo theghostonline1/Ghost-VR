@@ -19,6 +19,7 @@ void perf_stop(void);  /* it ends: the sensors' thread is gone when this returns
 void perf_controllers(const psvr2_controller c[2]); /* both hands: is one held upside down? */
 void perf_frame(const perf_measured *m);            /* once a frame that has a picture */
 void perf_made(unsigned pictures);                  /* pictures Ghost VR put between the game's (xr_vulkan.c) */
+void perf_made_off(const char *what);               /* made pictures asked for and off this run: the view's word for them */
 int perf_level(void);                               /* PRF_OFF, PRF_FPS or PRF_ALL: what is to be seen now */
 const char *perf_strip(void);                       /* its one line for the open menu, "" without the view */
 void perf_look(prf_numbers *out);                   /* the numbers it shows */

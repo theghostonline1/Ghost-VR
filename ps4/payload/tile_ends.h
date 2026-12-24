@@ -35,3 +35,11 @@ size_t tile_end_block(char *text, size_t size, long pid, const char *title, cons
 /* Appends block to the file at path, keeping at most `keep` bytes: older blocks (each starts "== ") go
  * first. Returns 0, or -1 when the file can't be written. */
 int tile_end_append(const char *path, const char *block, size_t keep);
+
+/* The bad-launch guard's mark beside a tile's settings (<dir>/vr-trial.txt, core/vrset.h), settled by `block`'s verdict
+ * once the tile went. PS5XR goes down with the tile and never learns how it ended, so settings still on trial ('t') were
+ * taken for a crash at the next start, also after the player closed the game from the system menu. Now, as TGOVR's own
+ * vrf_over does for a PS4 game: crashed -> 'b' (off at the next start), closed by the system -> the mark goes (tried
+ * again at the next start), any other end -> left for the next start (put aside, as before). 'o' and 'b' stay.
+ * One line about it goes to said ("" when nothing was on trial). Returns 1 when it changed the mark. */
+int tile_trial_settle(const char *dir, const char *block, char *said, size_t said_size);

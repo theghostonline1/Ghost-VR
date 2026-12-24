@@ -19,5 +19,29 @@
    "Your worlds are in /data/MCVR. An update or Remove leaves them there."
   ],
   "checked": "2026-12-21, v0.9 (PPSA73642.zip, SHA-256 70dc904b…f03d4 as GitHub lists it): one folder, PPSA73642, 998 files, 258 MB, param.json titleId PPSA73642, contentVersion 00.008.079. Its program keeps everything it writes in /data/MCVR. v0.9.1 (SHA-256 12cb66f6…f3d4 as GitHub lists it, contentVersion 00.008.092, same layout) put in and taken out again by the Mac preview from the real zip. Guide lines from its README. Not run on a console here"
+ },
+ "ps5:PPSA98720": {
+  "game": "The Legend of Zelda: Breath of the Wild",
+  "title": "PPSA98720",
+  "art": "https://raw.githubusercontent.com/jrejaud/awesome-flat2vr/HEAD/images/bettervr/the-legend-of-zelda-breath-of-the-wild.png|https://raw.githubusercontent.com/jrejaud/awesome-flat2vr/HEAD/images/bettervr/the-legend-of-zelda-breath-of-the-wild.png",
+  "mod": "BotW VR",
+  "by": "Papyszoo",
+  "page": "https://github.com/Papyszoo/botw-bettervr-ps5",
+  "repo": "Papyszoo/botw-bettervr-ps5",
+  "asset": "BotW-VR-v*.zip",
+  "tagged": true,
+  "needs": "Needs your own Wii U copy of the game with update v208, and firmware 13.60 or older.",
+  "play": [
+   "Put your own Wii U dump in /data/botwvr/cemu/games. One .wua file with update v208 in it is the simplest.",
+   "With etaHEN, add PPSA98720 to its app jailbreak list, or the game runs far too slowly.",
+   "Turn the PS VR2 and both Sense controllers on, start BotW VR and choose Play in VR."
+  ],
+  "fix": [
+   "VR doesn’t start: the mod doesn’t know firmware 14.00 and newer yet.",
+   "The game isn’t listed: in BotW VR, open Settings, Game files, then Look for games now.",
+   "It stops at the title screen: the game’s update has to be v208.",
+   "Your saves and settings are in /data/botwvr. An update or Remove leaves them there."
+  ],
+  "checked": "2026-12-24, v1.0.0 (BotW-VR-v1.0.0.zip, SHA-256 c2aecd2d…1bc1e as GitHub lists it): one folder, PPSA98720, param.json titleId PPSA98720, contentVersion 01.000.000 (v0.8.0 00.008.000 and v0.9.0 00.009.000, so its version is its tag; v0.7.0 had 00.001.100). It updates itself from the same releases (port/app/updates.cpp) and keeps everything it writes in /data/botwvr, but for the tile pictures it makes from the player's game (TileArt.cpp). third_party/hmd2 has PS VR2 tables from 5.50 to 13.60 and finds nothing by name, so no VR on 14.x. Guide lines from its README and docs/bettervr-ps5/INSTALL.md. Not run on a console here"
  }
 }

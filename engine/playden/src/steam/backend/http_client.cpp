@@ -245,6 +245,9 @@ class HttpClient::Impl {
     internal::NativeResolveError resolve_error = internal::NativeResolveError::kFailed;
     bool added = false;
     bool canceled = false;
+    // Ghost VR: curl's own words for a failed transfer, and the system's errno below (steam.log): "curl=7"
+    // alone can't tell a refusal by the far end from no route or the console refusing the app's socket.
+    char curl_error[CURL_ERROR_SIZE] = {};
 
     if (!easy || !multi) goto cleanup;
     for (const auto& header : request.headers) {
@@ -270,6 +273,7 @@ class HttpClient::Impl {
 #define PLAYDEN_SETOPT(option, value) \
     do { if (curl_easy_setopt(easy, option, value) != CURLE_OK) goto cleanup; } while (false)
     PLAYDEN_SETOPT(CURLOPT_URL, request.url.c_str());
+    PLAYDEN_SETOPT(CURLOPT_ERRORBUFFER, curl_error);
     PLAYDEN_SETOPT(CURLOPT_CAINFO, ca_bundle_.c_str());
     PLAYDEN_SETOPT(CURLOPT_SSL_VERIFYPEER, 1L);
     PLAYDEN_SETOPT(CURLOPT_SSL_VERIFYHOST, 2L);
@@ -388,6 +392,13 @@ class HttpClient::Impl {
       transfer.response.timing.tls_ms = ms(tls - connect);
       transfer.response.timing.first_byte_ms = ms(first);
       transfer.response.timing.new_connections = static_cast<std::uint32_t>(std::max(0L, connections));
+      if (result != CURLE_OK && result != CURLE_ABORTED_BY_CALLBACK) {
+        long os_errno = 0;
+        curl_easy_getinfo(easy, CURLINFO_OS_ERRNO, &os_errno);
+        internal::NetworkLog("http transport curl=" + std::to_string(static_cast<int>(result)) + " os_errno=" +
+                             std::to_string(os_errno) + " (" + std::strerror(static_cast<int>(os_errno)) + ") " +
+                             (curl_error[0] ? curl_error : curl_easy_strerror(result)));
+      }
     }
     transfer.response.timing.body_bytes = transfer.response.body.size();
     if (added) curl_multi_remove_handle(multi, easy);

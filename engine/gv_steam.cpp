@@ -102,11 +102,12 @@ struct Client {
   playden::SessionVault vault{true};
   steam::CmClient auth_cm{ca_file, storage};
   steam::AuthClient auth{ca_file};
-  playden::LocalSessionRepository auth_sessions{root_dir, {}, &vault};
+  // Why a sign-in couldn't be kept: the step and its errno, never the session (steam.log "storage ...").
+  playden::LocalSessionRepository auth_sessions{root_dir, [](const std::string &line) { log("storage " + line); }, &vault};
   steam::SteamService service{auth, auth_sessions, [](const std::string &line) { log("auth " + line); }};
   steam::CmClient install_cm{ca_file, storage};
   steam::CdnClient install_cdn{ca_file};
-  playden::LocalSessionRepository install_sessions{root_dir, {}, &vault};
+  playden::LocalSessionRepository install_sessions{root_dir, [](const std::string &line) { log("storage " + line); }, &vault};
   steam::SteamInstallRunner runner{install_sessions, install_cm, install_cdn};
 
   Client() {
@@ -932,6 +933,13 @@ void configure(const std::string &root, const std::string &ca_bundle, const std:
   root_dir = root;
   if (!ca_bundle.empty()) ca_file = ca_bundle;
   log("ca " + (ca_bundle.empty() ? std::string("none found, ") + ca_file : ca_bundle) + (note.empty() ? "" : " (" + note + ")"));
+  {
+    // Who the app is, and who it sees owning its own folder (Playden's private files and installs check owners).
+    struct stat folder {};
+    const bool seen = ::stat(root_dir.c_str(), &folder) == 0;
+    log("ids uid=" + std::to_string(::getuid()) + " euid=" + std::to_string(::geteuid()) + " folder_owner=" +
+        (seen ? std::to_string(folder.st_uid) : std::string("?")));
+  }
 }
 
 std::string call(const std::string &name, const std::string &args) {

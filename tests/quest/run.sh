@@ -49,6 +49,15 @@ check "in the DLL: Venture's --log is found and its obb line answered there" \
     "grep -q '^ghostvr_jitmap: Java.s Android/obb/<package> follows .*\\\\.obb\\\\local' '$out/standin.log'"
 check "in the DLL: the stall dump starts from the No first frame line" \
     "grep -q '^ghostvr_jitmap: Java at the stall: no Java VM yet' '$out/standin.log'"
+gxt='users\<account>\com.test.game\external\Android\data\com.test.game\files\gamedata\TEXT\american.gxt'
+check "in the DLL: at the stall, the game's open file with its size and pointer (718)" \
+    "grep -F 'ghostvr_jitmap: open at the stall (no first frame): ' '$out/standin.log' | grep -qF '$gxt, 5000 bytes, pointer at 1000'"
+check "in the DLL: the account's folder left out, the log and modules too" \
+    "! grep 'open at the stall' '$out/standin.log' | grep -qiE 'users.local|\\.log,|\\.dll,|\\.exe,'"
+check "in the DLL: 10 s on, the pointer that moved" \
+    "grep -F 'open at the stall (no first frame), 10 s later: ' '$out/standin.log' | grep -qF '$gxt, 5000 bytes, pointer at 2000 (was 1000)'"
+check "in the DLL: 10 s on, how many moved" \
+    "grep -qE 'open at the stall \\(no first frame\\), 10 s later: 1 of the [0-9]+ files. pointers moved' '$out/standin.log'"
 check "in the DLL: K32QueryWorkingSet imported by the exe answers" "grep -q 'through the exe.s import: answered' '$out/standin.txt'"
 check "in the DLL: the hook is among the imports patched" "grep -q 'Wine has no working-set query' '$out/jitmap.log'"
 grep -E '^(FAIL|SKIP)' "$out/result.txt"

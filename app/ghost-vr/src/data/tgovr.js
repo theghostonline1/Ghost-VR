@@ -157,22 +157,49 @@ export function setHands(on, root = ON_CONSOLE ? '' : null) {
 // Payload Manager keeps it, which loads at the next console start, and a TGOVR kept anywhere else never changes.
 export const AGENT_LOG = '/data/tgovr/agent.log';
 
-/** The newest "resident" line's build ('' for a TGOVR from before 1.0.10, which logs none) or null without one. */
+/** The end of TGOVR's log. FileSystem.readFile refuses a file over 8 MiB (ps5-react's kMaxReadBytes) and TGOVR's log is
+ * never cut short, so the app's eboot's tail reads it (engine/gv_bridge.cpp, at most 4 MiB), as reports.js does; the
+ * desktop preview has no such file. Before this, 8 of 12 PS4 reports said "no run logged" with a run in their own log,
+ * and ASTRO BOT 724 ran 1.0.21's TGOVR, which has no performance view, on app 1.4.10 with no word of it. */
+export function agentTail(bytes, path = AGENT_LOG) {
+  const bridge = globalThis.__ghostvr;
+  if (bridge?.tail) return bridge.tail(path, bytes) || '';
+  try {
+    const all = FileSystem.readFile(path);
+    return all.length > bytes ? all.slice(-bytes) : all;
+  } catch { return ''; }
+}
+const TAILS = [1024 * 1024, 4 * 1024 * 1024];
+
+/** The TGOVR that ran last: the build its newest line names, '' for one whose lines name none, or null without one.
+ * TGOVR names it where it starts ("tgovr: resident, agent N bytes, build xxxxxxxx", none before 1.0.10) and, since
+ * this check, at each game's start ("tgovr: game pid N (CUSA...), agent N bytes, build xxxxxxxx"). A game's start
+ * without one comes from a TGOVR older than that: its own start line further back says which build, else ''. */
 export function runningBuild(text) {
-  const lines = String(text || '').split('\n').filter(line => line.includes('tgovr: resident, agent'));
-  if (!lines.length) return null;
-  return /, build ([0-9a-f]{8})/.exec(lines[lines.length - 1])?.[1] || '';
+  const lines = String(text || '').split('\n');
+  let bare = false;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    const game = line.includes('tgovr: game pid ');
+    if (!game && !line.includes('tgovr: resident, agent')) continue;
+    const build = /, build ([0-9a-f]{8})/.exec(line)?.[1];
+    if (build) return build;
+    if (!game) return '';
+    bare = true;
+  }
+  return bare ? '' : null;
 }
 
-/** {running, wanted, stale}: stale when a TGOVR ran that isn't this app's (one with no build is older). */
+/** {running, wanted, stale}: stale when a TGOVR ran that isn't this app's (one that names no build is older). Without a
+ * text, the log's last MiB, and its last 4 when that one doesn't say which build ran. */
 export function tgovrStale(text = null, wanted = TGOVR_BUILD.agent) {
+  let running = null;
   if (text === null) {
-    try {
-      const all = FileSystem.readFile(AGENT_LOG);
-      text = all.length > 4 * 1024 * 1024 ? all.slice(-4 * 1024 * 1024) : all;
-    } catch { text = ''; }
-  }
-  const running = runningBuild(text);
+    for (const bytes of TAILS) { // (the text's length isn't the file's: the tail comes back as UTF-8 characters)
+      running = runningBuild(agentTail(bytes));
+      if (running) break;
+    }
+  } else running = runningBuild(text);
   return {running, wanted, stale: running !== null && running !== wanted};
 }
 
@@ -180,7 +207,7 @@ export function tgovrStale(text = null, wanted = TGOVR_BUILD.agent) {
 export function tgovrLine(text = null) {
   const {running, wanted, stale} = tgovrStale(text);
   if (running === null) return 'tgovr: no run logged';
-  return `tgovr: build ${running || 'older than 1.0.10 (logs none)'}, this app's ${wanted}${stale ? ' (another TGOVR: restart the console)' : ''}`;
+  return `tgovr: build ${running || 'not logged (older than this app\'s)'}, this app's ${wanted}${stale ? ' (another TGOVR: restart the console)' : ''}`;
 }
 
 export const TGOVR_STALE = 'The TGOVR that\'s running isn\'t the one that came with this Ghost VR, so PS4 games miss its fixes. '

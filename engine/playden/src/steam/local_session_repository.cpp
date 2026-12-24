@@ -58,7 +58,9 @@ Result<std::optional<StoredSession>> LocalSessionRepository::LoadSaved() const {
 Result<void> LocalSessionRepository::SaveToDisk(const StoredSession& session) const {
   const auto ready = Prepare();
   if (!ready.ok()) return ready;
-  return store_.Save(session);
+  auto saved = store_.Save(session);
+  if (!saved.ok() && report_) report_("session storage save failed: " + saved.message());
+  return saved;
 }
 Result<void> LocalSessionRepository::ClearSaved() const {
   // Clearing must remain possible even if the private-write probe now fails.

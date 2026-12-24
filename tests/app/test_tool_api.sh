@@ -35,6 +35,8 @@ pe(w + '/compiler.exe', ['OPENGL32.dll', 'D3DCOMPILER_47.dll'])
 pe(w + '/neither.exe', ['KERNEL32.dll', 'UnityPlayer.dll'])
 pe(w + '/wrapped.exe', ['KERNEL32.dll', 'd3d11.dll'], '.bind')
 pe(w + '/binder.exe', ['KERNEL32.dll'], '.binder')
+# VRChat 705: Steam's entry launch.exe is a .NET program (its one import, mscoree.dll's _CorExeMain)
+pe(w + '/launch.exe', ['mscoree.dll'])
 open(w + '/not.exe', 'wb').write(b'not a program' * 100)
 def boot(path, strings):
     # Unreal's bootstrap: RCDATA 201 (the program) and 202 (its arguments), UTF-16, in .rsrc at RVA 0x1000
@@ -89,6 +91,8 @@ check not.exe "isn't a Windows program"
 check ZiggyGame.exe '"boot_exe":"Ziggy/Binaries/Win64/ZiggyGame-Win64-Shipping.exe","boot_args":"Ziggy -some ?arg?"'
 check Plain.exe '"boot_exe":"","boot_args":""'
 check gl.exe '"boot_exe":""'
+check launch.exe '"dotnet":true}'
+check neither.exe '"dotnet":false}'
 # near: what a Unity game says about SteamVR (VR Kanojo 636), from its il2cpp text and from a Mono game's library
 python3 -I - "$work" <<'PY'
 import sys

@@ -27,6 +27,13 @@ void agent_log(const char *fmt, ...) {
     vsnprintf(g_log + n, sizeof g_log - n, fmt, ap), strcat(g_log, "\n");
   va_end(ap);
 }
+int agent_snprintf(char *out, size_t n, const char *fmt, ...) { /* vr.c's head watch */
+  va_list ap;
+  va_start(ap, fmt);
+  int r = vsnprintf(out, n, fmt, ap);
+  va_end(ap);
+  return r;
+}
 static int log_has(const char *s) { return strstr(g_log, s) != 0; }
 static int log_count(const char *s) {
   int n = 0;
@@ -69,6 +76,7 @@ void graphics_tick(int status) { (void)status; }
 int buttons_crouched(void) { return 0; }
 int vr2_tracking_live(void) { return 1; }
 #include "vr.c"
+#include "standin.c" /* the stand-in headset, off as on every player's console */
 #include "comfort.c"
 #include "move.c"
 
@@ -76,6 +84,10 @@ int vr2_tracking_live(void) { return 1; }
 static s32 console_status(u8 *st) { memset(st, 0, 0x10); return 0; }
 static s32 console_event(u8 *ev) { (void)ev; return (s32)0x80a10003; }
 void *orig_sceSystemServiceGetStatus = (void *)console_status, *orig_sceSystemServiceReceiveEvent = (void *)console_event;
+#ifdef OLD /* 1.4.8's vr.c had no head watch; today's event hook names it */
+void vr_watch_head(const char *why) { (void)why; }
+u64 vr_seat_age_ms(void) { return 0; }
+#endif
 #include "bt_reset_src.inc" /* system.c: h_sceSystemServiceGetStatus, h_sceSystemServiceReceiveEvent */
 
 /* -- the game ------------------------------------------------------------------------------------------------- */

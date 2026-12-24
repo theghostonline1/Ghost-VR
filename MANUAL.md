@@ -49,7 +49,7 @@ what was built to make it possible. Use the menu on the left, or the buttons at 
 Ghost VR is made on **13.60**. PS4 games are set up for every firmware below. Players run PC games on
 9.00 and up as well; on another firmware, send a report either way.
 
-13.60, 13.42, 13.40, 13.20, 13.00, 12.70, 12.60, 12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 11.00, 10.60, 10.40, 10.20, 10.01, 9.60, 9.40, 9.20, 9.05, 9.00, 8.60, 8.40, 7.61, 7.40, 7.20, 6.50, 5.50
+13.60, 13.42, 13.40, 13.20, 13.00, 12.70, 12.60, 12.40, 12.20, 12.02, 12.00, 11.60, 11.40, 11.00, 10.60, 10.40, 10.20, 10.01, 9.60, 9.40, 9.20, 9.05, 9.00, 8.60, 8.40, 7.61, 7.40, 7.20, 6.50, 6.02, 5.50
 
 > **Not sure what you have?.** Your firmware is in the PS5's **Settings > System > System Software**. The jailbreak tools you use will also tell you.
 
@@ -78,7 +78,7 @@ Ghost VR is made on **13.60**. PS4 games are set up for every firmware below. Pl
 
 ### Updates
 
-The app updates itself. When it says a new version is installed, close it and open it again.
+The app updates itself, also when its folder is on a USB or M.2 drive. When it says a new version is installed, close it and open it again. If it says it can't update itself, the message says why (a drive that can't be written to, for example): copy the new version from the release page into the app's folder by hand.
 
 The first PC game you install also downloads the PC runtime (about 300 MB), once. After that the app
 keeps the runtime up to date by itself.
@@ -221,6 +221,27 @@ downloads that build into the game's folder over the one you have, and your save
 
 Half-Life: Alyx is the one that needs it right now: its newest Steam build stops at its first loading screen on
 the PS5, and **previous_release** runs.
+
+### Saves, Remove and moving a game
+
+Most PC games keep their saves in Windows's own folders (AppData, Documents) or in the registry. On the console those
+are in the game's Windows setup, `/data/prospero-win/prefixes/` and the tile's number in small letters, like
+`fake79004`. Narcosis keeps its saves in `drive_c/users/prospero/AppData/LocalLow/Honor Code/Narcosis` in there,
+Stray in `AppData/Local/Hk_project`. **Remove** leaves that folder on the console, and when you add the same game
+again, its new tile takes it back with your saves in it. A game removed with Ghost VR 1.4.10 or older gets a new
+folder instead: its old one is still there, so copy the saves from it into the new one over FTP.
+
+A few games keep their saves in their own folder instead, like Half-Life: Alyx in `game/hlvr/SAVE`. **Remove**
+deletes the folder of a game Ghost VR downloaded (**From Steam** or **From a link**), and those saves with it. A
+folder you added yourself stays where it is.
+
+To move a game to another drive, for example from a USB drive to the console's storage:
+
+1. **A game Ghost VR downloaded:** if it keeps its saves in its own folder, copy them somewhere else over FTP first.
+   Press **Remove**, set **Settings > Download to** to the drive you want, and get the game again. Copy those saves
+   back into its folder.
+2. **A folder you added yourself:** press **Remove**, move the folder over FTP, and add it again with
+   **Add from a folder**.
 
 ### Mods for Skyrim VR and Fallout 4 VR
 
@@ -372,6 +393,10 @@ game's page then says the mod is in. The cockpit then has the instruments, so th
 With this mod you always fly on the Expert controls, and online matches crash the game. Don't add Konan's
 cockpit patch beside it.
 
+**Radio subtitles.** Switch them on in the game's options. With Kosnag's mod they show in the cockpit, and
+Ghost VR adds strayer's fix that shows them in first and third person too. Without the mod they can be
+missing. We're still finding out why, so a report sent after a mission with radio talk helps.
+
 Flat2VR packs and other VR mods are in the list too. Ghost VR installs some of those mods itself, and the
 game's page says so. For the rest, add the game with the mod already in its folder.
 
@@ -478,6 +503,7 @@ payload, some change the game's files, and some are a game of their own. Ghost V
 |---|---|---|
 | **Grand Theft Auto VI** | [VIVR](https://github.com/thenayr/vivr) | thenayr |
 | **Minecraft: Java Edition** | [MCVR](https://github.com/Shadow1363/MCVR) | Shadow1363 |
+| **The Legend of Zelda: Breath of the Wild** | [BotW VR](https://github.com/Papyszoo/botw-bettervr-ps5) | Papyszoo |
 
 New ones show up in the app's **Mods** tab as their makers add them. Made one yourself? See [Add your VR mod](https://theghostonline.dev/manual/ghost-vr/make-mods.html).
 
@@ -519,6 +545,26 @@ MCVR's page in the Mods tab has **Play**, **Update** when there's a new version,
 /data/MCVR, and an update or Remove leaves them there. Back them up before a big update anyway, as its maker asks.
 
 > **Problems with MCVR.** If MCVR stops while it's starting, press L3 + R3 in it, then Play. For anything else, press **Report a problem** on its page, or ask on [MCVR's page](https://github.com/Shadow1363/MCVR/issues).
+
+### Breath of the Wild with BotW VR
+
+BotW VR plays Breath of the Wild in your PS VR2, in first or third person, with your own hands as Link's. It runs
+BetterVR, Crementif's VR mod, on the console itself. Like MCVR it's an app of its own, with its own tile on your Home
+screen. It's Papyszoo's, not part of Ghost VR.
+
+It needs your own copy of the game, dumped from your disc or Wii U: the **Wii U version** with **update v208**. The Switch
+version doesn't work. Neither BotW VR nor Ghost VR has any of the game in it.
+
+1. **Install BotW VR.** Open The Legend of Zelda: Breath of the Wild in Ghost VR, or BotW VR in the Mods tab, and press **Install BotW VR**. If it isn't on your Home screen yet, it shows up once Ghost VR closes.
+2. **Copy your game over.** Put it in /data/botwvr/cemu/games, over FTP or from a USB drive. One .wua file with update v208 in it is the simplest. For the other formats, see [BotW VR's guide](https://github.com/Papyszoo/botw-bettervr-ps5/blob/main/docs/bettervr-ps5/INSTALL.md).
+3. **With etaHEN, allow it.** Add PPSA98720 to etaHEN's app jailbreak list. Without that the game runs far too slowly.
+4. **Play in VR.** Turn the PS VR2 and both Sense controllers on, start BotW VR and choose **Play in VR**.
+
+Hold Options to recentre the view. BotW VR's page in the Mods tab has **Play**, **Update** when there's a new version, and
+**Remove**. BotW VR can also update itself. Your saves and settings are in /data/botwvr, and an update or Remove leaves
+them there.
+
+> **Problems with BotW VR.** VR works on firmware up to 13.60. On 14.00 and newer it doesn't start yet. If the game isn't listed, open Settings, Game files, then Look for games now. If it stops at the title screen, check that the game's update is v208. For anything else, press **Report a problem** on its page, or ask on [BotW VR's page](https://github.com/Papyszoo/botw-bettervr-ps5/issues).
 
 ### Mods that change the game's files
 
@@ -1330,7 +1376,7 @@ from a menu) it does this:
 5. **Become a PS VR2 app.** The system only lets a PS VR2 app switch the output to the headset, so
    TGOVR marks the game as one in the console's own record of it.
 
-> **One profile per firmware.** Every firmware moves things around inside the kernel and the system libraries. TGOVR carries a profile for each of the 27 supported firmware versions, built from that firmware's own files.
+> **One profile per firmware.** Every firmware moves things around inside the kernel and the system libraries. TGOVR carries a profile for each of the 31 supported firmware versions, built from that firmware's own files.
 
 ### Translating the headset
 
@@ -1372,7 +1418,7 @@ So every light-based device had to be rebuilt from what PS VR2 sees.
 | **Move controllers** | The Sense controllers. The tracked point moves to where a Move's sphere would be, and the motion sensors are turned into the Move's own axes (measured on the console) |
 | **Move speed** | PS VR2's tracker gives the Sense controllers no speed at all, so TGOVR works it out from their positions. That's why Iron Man's punches didn't land at first |
 | **Aim controller** | Both Sense controllers, as one gun: the right hand is the trigger grip, the left the front grip, and the barrel runs between them |
-| **DualShock 4 light bar** | Hand tracking from the headset's cameras (Settings > PS VR games > Hand tracking, off by default: a few games crash the console with it). Firmware 10.60, 11.60, 12.20 and 8.60 and older have no hand tracking yet, and 9.00 to 11.40 need Ghost VR 1.0.28 or newer. The cameras can't follow hands and Sense controllers at once: while you use the Sense controllers they follow those, and your hands again a few seconds after you put them down |
+| **DualShock 4 light bar** | Hand tracking from the headset's cameras (Settings > PS VR games > Hand tracking, off by default: a few games crash the console with it). Firmware 10.60, 12.20 and 8.60 and older have no hand tracking yet, 9.00 to 11.40 need Ghost VR 1.0.28 or newer, and 11.60 needs 1.4.11 or newer. The cameras can't follow hands and Sense controllers at once: while you use the Sense controllers they follow those, and your hands again a few seconds after you put them down |
 | **The PS Camera itself** | Games that read the camera's pictures to find the Moves (Dreams) get a camera that draws lit spheres where your Sense controllers are |
 | **Buttons, rumble, triggers** | The Sense controllers. Rumble is only allowed from a PS5 process, so TGOVR sends it as one |
 
@@ -1411,7 +1457,8 @@ OpenGL games like Google Earth VR.
   loads it through its own small loader that the game picks up by itself.
 - **REFramework** runs Resident Evil games in VR. On the PS5 its normal stereo mode lost Leon's body in
   RE2's right eye (only his head was drawn there), so RE2 draws one eye per frame, and RE2 and RE3
-  start in REFramework's first-person mode.
+  start in REFramework's first-person mode. To play one in its own third-person view, turn
+  **Comfort > First person** off on the game's page; it counts from the next start.
 
 ### Quest games: Venture
 

@@ -18,11 +18,13 @@
 #include "rumble.h"   /* core/: the rumble strength the player chose */
 #include "sense_seen.h" /* core/: whether the cameras see a Sense controller */
 #include "sense_use.h"  /* core/: who gets the cameras, the controllers or bare hands */
+#include "standin.h"    /* core/: a console run's stand-in headset */
 
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
+#include <time.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -127,7 +129,11 @@ VRTRACKER2_FUNCS(DECLARE_PTR)
 
 /* -- module binding (PS5VR's) ----------------------------------------------- */
 typedef struct { const char *name; uint32_t offset; } export_sig_t;
-typedef struct { uint32_t va; const char *text; } export_anchor_t;
+/* A table's anchor: a C string (its NUL compared too) at va in the library's read-only data, or, with len, that
+ * many bytes there. Bytes are for builds whose strings all sit where another build's do (6.02 and 6.50's
+ * VrTracker2: same strings at the same places, exports 0xb0 apart), so only their other read-only data tells
+ * them apart (gen_export_table.py --unlike). */
+typedef struct { uint32_t va; const char *text; uint32_t len; } export_anchor_t;
 typedef struct {
     int fw;
     const export_sig_t *exports;
@@ -267,7 +273,7 @@ static uintptr_t module_base(int h, const char *file, module_info_t *mi)
 static int anchor_matches(const module_info_t *mi, uintptr_t base, const export_anchor_t *anchor)
 {
     const uintptr_t want = base + anchor->va;
-    const size_t len = strlen(anchor->text) + 1;
+    const size_t len = anchor->len ? anchor->len : strlen(anchor->text) + 1;
     for (unsigned i = 0; i < mi->nseg && i < 4; i++) {
         const uintptr_t lo = mi->seg[i].addr, hi = lo + mi->seg[i].size;
         if (want >= lo && want + len <= hi && (mi->seg[i].prot & 1))
@@ -912,6 +918,9 @@ void psvr2_poll(void)
 }
 
 static volatile int tracker_says; /* its answers have a quality, the headset's too (sense_seen.h) */
+/* a console run's stand-in head (core/standin.h), further down */
+static int standin_head_pose(int tracked, psvr2_pose *device, psvr2_pose eyes[2], float lin_vel[3], float ang_vel[3]);
+
 static int tracker_get(int handle, uint64_t time_us, uint8_t *res, size_t size)
 {
     uint8_t gp[0x20];
@@ -935,7 +944,7 @@ int psvr2_head(uint64_t time_us, psvr2_pose *device, psvr2_pose eyes[2], float l
         return 0;
     uint8_t res[0x400] __attribute__((aligned(16)));
     if (tracker_get(H.hmd, time_us, res, sizeof res) != 0)
-        return 0;
+        return standin_head_pose(0, device, eyes, lin_vel, ang_vel);
     if (device) {
         memcpy(device->pos, res + 0x60, 12);
         memcpy(device->quat, res + 0x70, 16);
@@ -953,7 +962,10 @@ int psvr2_head(uint64_t time_us, psvr2_pose *device, psvr2_pose eyes[2], float l
         memcpy(lin_vel, res + 0x80, 12);
     if (ang_vel)
         memcpy(ang_vel, res + 0x90, 12);
-    return *(uint32_t *)(res + 4) != 0;
+    const int tracked = *(uint32_t *)(res + 4) != 0;
+    if (standin_head_pose(tracked, device, eyes, lin_vel, ang_vel))
+        return 1;
+    return tracked;
 }
 
 /* The DualSense stands in for both hands: they float in front of the head
@@ -1142,9 +1154,95 @@ void psvr2_get_controller(int side, uint64_t time_us, psvr2_controller *c)
     pthread_mutex_unlock(&pad_lock);
 }
 
+/* The stand-in head (core/standin.h; xr_debug.c `head`, as side 2 of psvr2_inject): a turn from where the headset
+ * looked level when it began, at the place it was. Only while a console run stands in. */
+static int standin_live(void);
+static struct {
+    pthread_mutex_t lock;
+    int on, based;
+    float rel[4], base[4], pos[3];
+    uint64_t until;
+} HI = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+static void qmul_(const float a[4], const float b[4], float o[4])
+{
+    const float r[4] = {a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+                        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+                        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+                        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]};
+    memcpy(o, r, sizeof r);
+}
+
+static void qrot_(const float q[4], const float v[3], float o[3])
+{
+    const float p[4] = {v[0], v[1], v[2], 0}, c[4] = {-q[0], -q[1], -q[2], q[3]};
+    float t[4], r[4];
+    qmul_(q, p, t);
+    qmul_(t, c, r);
+    o[0] = r[0], o[1] = r[1], o[2] = r[2];
+}
+
+/* psvr2_head with the stand-in head: 1 when it applies (the pose given is the run's) */
+static int standin_head_pose(int tracked, psvr2_pose *device, psvr2_pose eyes[2], float lin_vel[3], float ang_vel[3])
+{
+    pthread_mutex_lock(&HI.lock);
+    if (!HI.on || psvr2_now_us() > HI.until || !standin_live()) {
+        HI.on = HI.on && psvr2_now_us() <= HI.until && standin_live();
+        HI.based = HI.on ? HI.based : 0;
+        pthread_mutex_unlock(&HI.lock);
+        return 0;
+    }
+    if (!HI.based) {
+        HI.based = 1;
+        HI.base[0] = HI.base[1] = HI.base[2] = 0, HI.base[3] = 1;
+        HI.pos[0] = 0, HI.pos[1] = 1.6f, HI.pos[2] = 0;
+        if (tracked && device) { /* the yaw of where it looked, and its place */
+            const float fwd[3] = {0, 0, -1};
+            float f[3];
+            qrot_(device->quat, fwd, f);
+            const float yaw = atan2f(-f[0], -f[2]);
+            HI.base[1] = sinf(yaw / 2), HI.base[3] = cosf(yaw / 2);
+            memcpy(HI.pos, device->pos, 12);
+        }
+        XRLOG("psvr2: stand-in head from yaw %.0f degrees", (double)(2 * atan2f(HI.base[1], HI.base[3]) * 57.29578f));
+    }
+    float q[4];
+    qmul_(HI.base, HI.rel, q);
+    qnorm(q);
+    const float half = (H.info.ipd > 0.04f && H.info.ipd < 0.09f ? H.info.ipd : 0.064f) / 2;
+    if (device) {
+        memcpy(device->pos, HI.pos, 12);
+        memcpy(device->quat, q, 16);
+    }
+    if (eyes)
+        for (int e = 0; e < 2; e++) {
+            const float off[3] = {e ? half : -half, 0, 0};
+            float d[3];
+            qrot_(q, off, d);
+            for (int i = 0; i < 3; i++)
+                eyes[e].pos[i] = HI.pos[i] + d[i];
+            memcpy(eyes[e].quat, q, 16);
+        }
+    if (lin_vel)
+        memset(lin_vel, 0, 12);
+    if (ang_vel)
+        memset(ang_vel, 0, 12);
+    pthread_mutex_unlock(&HI.lock);
+    return 1;
+}
+
 void psvr2_inject(int side, int pose_set, const psvr2_pose *pose, int input_set,
                   const psvr2_controller *input, uint64_t until_us)
 {
+    if (side == 2) { /* the head */
+        pthread_mutex_lock(&HI.lock);
+        HI.on = pose_set > 0 && pose;
+        if (HI.on)
+            memcpy(HI.rel, pose->quat, 16);
+        HI.until = until_us;
+        pthread_mutex_unlock(&HI.lock);
+        return;
+    }
     if (side < 0 || side > 1)
         return;
     pthread_mutex_lock(&pad_lock);
@@ -1179,7 +1277,7 @@ static void *pad_vr_export(int h, const char *name, const char *nid, uint32_t of
     *dlsym_rc = sceKernelDlsym(h, name, &fn);
     if (*dlsym_rc == 0 && fn)
         return fn;
-    static const export_anchor_t anchor = {0x1f650, "scePadCtrlpSyncInit Error : cannot open [%08x]"};
+    static const export_anchor_t anchor = {0x1f650, "scePadCtrlpSyncInit Error : cannot open [%08x]", 0};
     module_info_t mi;
     memset(&mi, 0, sizeof mi);
     mi.size = sizeof mi;
@@ -1332,8 +1430,8 @@ static int bind_trigger_effects(void)
      * milpugeda's (HLA-PSVR2 pull request 5): its read-only data holds only three
      * strings, and "/dev/ctrlp_sync" at 0x1b630 is unique there. */
     static const struct { export_anchor_t anchor; uint32_t offset; } known[] = {
-        {{0x1f650, "scePadCtrlpSyncInit Error : cannot open [%08x]"}, 0xa730}, /* 13.60 */
-        {{0x1b630, "/dev/ctrlp_sync"}, 0x84c0},                                /* 12.40 */
+        {{0x1f650, "scePadCtrlpSyncInit Error : cannot open [%08x]", 0}, 0xa730}, /* 13.60 */
+        {{0x1b630, "/dev/ctrlp_sync", 0}, 0x84c0},                             /* 12.40 */
     };
     const int found = pad >= 0;
     int rc = -1;
@@ -1708,7 +1806,8 @@ void psvr2_get_info(psvr2_info *info)
     *info = H.info;
 }
 
-int psvr2_worn(void)
+/* the attachment sensor itself */
+static int worn_real(void)
 {
     if (!H.loaded)
         return 0;
@@ -1721,6 +1820,36 @@ int psvr2_worn(void)
             XRLOG("psvr2: headset %s", H.info.worn ? "put on" : "taken off");
     }
     return H.info.worn;
+}
+
+/* A console run stands in for the player (core/standin.h): its file, read once a second. */
+static int standin_live(void)
+{
+    static uint64_t checked;
+    static int live = -1;
+    const uint64_t now = psvr2_now_us();
+    if (live >= 0 && now - checked < 1000000)
+        return live;
+    checked = now;
+    char text[128] = {0};
+    FILE *f = fopen(STANDIN_FILE, "r");
+    if (f) {
+        size_t n = fread(text, 1, sizeof text - 1, f);
+        text[n] = 0;
+        fclose(f);
+    }
+    const int was = live;
+    live = f && standin_text_live(text, (long long)time(NULL));
+    if (was >= 0 ? live != was : live)
+        XRLOG("psvr2: %s", live ? "headset worn (stand-in: a console run)" : "stand-in ended: the sensor again");
+    return live;
+}
+
+/* What the game is told: the sensor, or worn while a console run stands in. The eye tracker goes by the sensor. */
+int psvr2_worn(void)
+{
+    const int real = worn_real();
+    return H.loaded && (real || standin_live());
 }
 
 /* Eye gaze (PS VR2's eye tracker through Hmd2). The result is a 0x38-byte block:
@@ -1755,11 +1884,11 @@ int psvr2_gaze_tan(float t[2], uint64_t now_us)
     static gaze_last last;
     uint8_t r[0x38];
     int rc;
-    if (!g_gaze_started && !gaze_may_start(&calm, psvr2_worn(), g_hands_started_us, now_us))
+    if (!g_gaze_started && !gaze_may_start(&calm, worn_real(), g_hands_started_us, now_us))
         return 0;
     const int fresh = gaze_read(r, &rc) && gaze_sample(rc, r, &last, t);
     static uint64_t since;
-    if (gaze_never(&since, psvr2_worn(), fresh, now_us)) {
+    if (gaze_never(&since, worn_real(), fresh, now_us)) {
         static psvr2_notify_t request;
         snprintf(request.message, sizeof request.message, "%s", GAZE_NONE_SAY);
         XRLOG("psvr2: no eye tracking sample in 30 s (the last 0x%08x, status %d): told the player", (unsigned)rc, *(int32_t *)(r + 4));
@@ -1877,6 +2006,7 @@ static int gv_hand_model_read(int id, void *buf, size_t size, size_t *out)
 static const struct { int fw; uint32_t got, work, use; } kHandBuilds[] = {
     {1360, 0xf4e68, 60u << 20, 0},
     {1240, 0xf4e68, 60u << 20, 0},
+    {1160, 0x1e71e0, 60u << 20, 0x1e6f40},
     {1100, 0x1e71e0, 60u << 20, 0x1e6f40},
     {1000, 0x24ef98, 60u << 20, 0x24ed40},
     {900, 0x246dc0, 80u << 20, 0x246b90},

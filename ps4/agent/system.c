@@ -1303,14 +1303,31 @@ s32 h_sceSystemServiceGetStatus(u8 *st) {
 }
 
 #define SYSTEM_EVENT_RESET_VR_POSITION 0x1000000a
+/* The events the console itself hands the game are logged too: SUPERHOT VR 710 711 took ResetVrPosition 86 and
+ * 103 ms after each Options hold ("out: PS4SystemEventManager::HandleEvent: PS4OnResetVrPosition" at 13:24:48.147
+ * and 52.196), 2 s before ours, and no line said it came from the console. Every reset, the first 24 others. */
 s32 h_sceSystemServiceReceiveEvent(u8 *ev) {
   if (ev && vr_reset_event(1)) {
     memset(ev, 0, 4 + 8192); /* SceSystemServiceEvent: type, 8 KiB of parameters */
     *(u32 *)ev = SYSTEM_EVENT_RESET_VR_POSITION;
     LOG("system: ResetVrPosition -> game");
+    vr_watch_head("our ResetVrPosition");
     return 0;
   }
-  return CALL_ORIG(s32(*)(u8 *), sceSystemServiceReceiveEvent, ev);
+  s32 rc = CALL_ORIG(s32(*)(u8 *), sceSystemServiceReceiveEvent, ev);
+  if (rc == 0 && ev) {
+    static u32 said, resets;
+    u32 type = *(u32 *)ev;
+    if (type == SYSTEM_EVENT_RESET_VR_POSITION) {
+      if (resets++ < 64)
+        LOG("system: the console's own ResetVrPosition -> game, %lu ms after our last seat change",
+            (unsigned long)vr_seat_age_ms());
+      vr_watch_head("the console's ResetVrPosition");
+    } else if (said++ < 24) {
+      LOG("system: the console's event 0x%x -> game", type);
+    }
+  }
+  return rc;
 }
 
 /* Neptunia VIIR #142 said "out of play area" while every tracker answer said tracking, inside the play

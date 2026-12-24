@@ -38,4 +38,12 @@ grep -E "^CHECK|^CLIENT" "$out/client.txt" || { echo "no client output"; tail -5
 if grep -q "vibration refused" "$out/stub.log"; then echo "CHECK FAIL the runtime refused a vibration: $(grep -m1 "vibration refused" "$out/stub.log")"; rc=1
 elif [ "$(grep -c "vibration taken" "$out/stub.log")" = 9 ] && grep -q "taken.*-121000" "$out/stub.log"; then echo "CHECK ok   the runtime took all nine"
 else echo "CHECK FAIL not every vibration reached the runtime"; rc=1; fi
+# Where the game has its hands when a trigger is pulled, for a game that reads them through its actions (Gorilla Tag 703,
+# "offsets are wrong": 699's line only came from GetControllerState): the right one at 500 ms, the left one at 8800 and not
+# again at 9300 (two seconds a hand). Every pose sits at the origin: a Touch controller's grip turned 20.6 degrees down.
+pulls=$(grep -o "Trigger pulled: .*" "$out/OpenComposite/logs/opencomposite.log" 2> /dev/null | tr -d '\r' | sed 's/ahead of it.*(/ahead of it (/' || true)
+want="Trigger pulled: the hand the game gets for device 2 points -0 right -21 up from where the head looks, +0.01 right -0.03 up +0.10 ahead of it (read through its actions)
+Trigger pulled: the hand the game gets for device 1 points -0 right -21 up from where the head looks, -0.01 right -0.03 up +0.10 ahead of it (read through its actions)"
+if [ "$pulls" = "$want" ]; then echo "CHECK ok   a pulled trigger read through the game's actions tells its hand"
+else echo "CHECK FAIL a pulled trigger read through the game's actions tells its hand: ${pulls:-none}"; rc=1; fi
 if grep -q "^CLIENT PASS" "$out/client.txt" && [ $rc = 0 ]; then echo "INPUTS PASS"; else echo "INPUTS FAIL (files in $out)"; exit 1; fi

@@ -139,6 +139,48 @@ static UINT texfit_limit(void)
 #include "texfit.h"
 #undef texfit_log
 
+/* -- a game's first faults, before its own handlers see them (faultnote.h; G-Rebels 712) ---------------------------- */
+#include "faultnote.h"
+static fn_state faults;
+static PVOID fault_handler;
+static UINT64 address_fn; /* PS5XR's xrAddressPS5XR, 0 in an older one */
+
+static size_t fault_console(ULONG_PTR addr, int kind, char *out, size_t cap)
+{
+    struct wxr_call p = {address_fn, {(UINT64)addr, (UINT64)(UINT32)kind, (UINT64)(ULONG_PTR)out, (UINT64)cap}, 0};
+    if (!address_fn || cap < 2)
+        return 0;
+    out[0] = 0;
+    ucall(WXR_CALL, &p);
+    out[cap - 1] = 0;
+    return (size_t)p.ret;
+}
+
+static LONG CALLBACK fault_note(EXCEPTION_POINTERS *ep)
+{
+    static char line[3][FN_CAP]; /* one note at a time (faults.busy) */
+    const EXCEPTION_RECORD *r = ep->ExceptionRecord;
+    LONG number, i;
+    if ((r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION && r->ExceptionCode != EXCEPTION_IN_PAGE_ERROR) ||
+        r->NumberParameters < 2)
+        return EXCEPTION_CONTINUE_SEARCH;
+    number = InterlockedIncrement(&faults.faults);
+    /* the log is PS5XR's: before it is up (unix_ok is set once, at the first call into it) there is nowhere to write */
+    if (!unix_ok || InterlockedCompareExchange(&faults.busy, 1, 0))
+        return EXCEPTION_CONTINUE_SEARCH;
+    if (fn_due(&faults, (ULONG_PTR)r->ExceptionAddress, (ULONG_PTR)r->ExceptionInformation[1])) {
+        if (!address_fn)
+            address_fn = native_proc("xrAddressPS5XR");
+        fn_text(line, number, r, ep->ContextRecord, fault_console);
+        for (i = 0; i < 3; i++) {
+            struct wxr_log p = {line[i]};
+            ucall(WXR_LOG, &p);
+        }
+    }
+    InterlockedExchange(&faults.busy, 0);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 #ifdef _WIN64
 static XrResult forward(UINT64 fn, UINT64 a, UINT64 b, UINT64 c, UINT64 d, UINT64 e, UINT64 f, UINT64 g, UINT64 h)
 {
@@ -841,6 +883,50 @@ static XrResult XRAPI_CALL w_GetVulkanGraphicsDeviceKHR(XrInstance instance, XrS
     return w_GetVulkanGraphicsDevice2KHR(instance, &info, dev);
 }
 
+/* A device the GPU refused: which of the extensions asked for it doesn't offer, and for a missing feature the
+ * structures asked with. Gorilla Tag (/gvr 704) got VK_ERROR_EXTENSION_NOT_PRESENT for Unity's device (38 extensions,
+ * through Venture), Unity said "Your device does not match the hardware requirements" and quit; no line said which. */
+static void log_refused_device(PFN_vkGetInstanceProcAddr gipa, VkPhysicalDevice dev, const VkDeviceCreateInfo *ci, VkResult r)
+{
+    PFN_vkEnumerateDeviceExtensionProperties list =
+        (PFN_vkEnumerateDeviceExtensionProperties)gipa(app_vk_instance, "vkEnumerateDeviceExtensionProperties");
+    VkExtensionProperties *have = NULL;
+    uint32_t n = 0, i, j, missing = 0;
+    char line[440];
+    int at = 0;
+
+    if (!list || list(dev, NULL, &n, NULL) < 0 || !n ||
+        !(have = HeapAlloc(GetProcessHeap(), 0, n * sizeof *have)) || list(dev, NULL, &n, have) < 0) {
+        wlog("xrCreateVulkanDeviceKHR: the GPU's extension list couldn't be read (%u)", n);
+        n = 0;
+    }
+    for (i = 0; n && i < ci->enabledExtensionCount; i++) {
+        const char *want = ci->ppEnabledExtensionNames[i];
+        for (j = 0; j < n && strcmp(have[j].extensionName, want); j++) {}
+        if (j < n || !want)
+            continue;
+        if (at && (size_t)at + strlen(want) + 2 >= sizeof line - 48) {
+            wlog("xrCreateVulkanDeviceKHR: the GPU doesn't offer %s", line);
+            at = 0;
+        }
+        at += snprintf(line + at, sizeof line - at, "%s%s", at ? ", " : "", want);
+        missing++;
+    }
+    if (missing)
+        wlog("xrCreateVulkanDeviceKHR: the GPU doesn't offer %s (%u of the %u asked for; it offers %u)", line, missing,
+             ci->enabledExtensionCount, n);
+    else if (n)
+        wlog("xrCreateVulkanDeviceKHR: the GPU offers all %u extensions asked for (of its %u)", ci->enabledExtensionCount, n);
+    if (r == VK_ERROR_FEATURE_NOT_PRESENT) {
+        const VkBaseInStructure *s;
+        at = snprintf(line, sizeof line, "%s", ci->pEnabledFeatures ? " VkPhysicalDeviceFeatures" : "");
+        for (s = ci->pNext; s && at < (int)sizeof line - 16; s = s->pNext)
+            at += snprintf(line + at, sizeof line - at, " %u", (unsigned)s->sType);
+        wlog("xrCreateVulkanDeviceKHR: a feature is missing; asked with%s", at ? line : " nothing");
+    }
+    HeapFree(GetProcessHeap(), 0, have);
+}
+
 static XrResult XRAPI_CALL w_CreateVulkanDeviceKHR(XrInstance instance, const XrVulkanDeviceCreateInfoKHR *info,
                                                    VkDevice *out, VkResult *vkr)
 {
@@ -855,6 +941,8 @@ static XrResult XRAPI_CALL w_CreateVulkanDeviceKHR(XrInstance instance, const Xr
         return XR_ERROR_RUNTIME_FAILURE;
     *vkr = create(info->vulkanPhysicalDevice, info->vulkanCreateInfo, info->vulkanAllocator, out);
     wlog("xrCreateVulkanDeviceKHR: %u extensions -> %d", info->vulkanCreateInfo->enabledExtensionCount, (int)*vkr);
+    if (*vkr < 0)
+        log_refused_device(gipa, info->vulkanPhysicalDevice, info->vulkanCreateInfo, *vkr);
     return XR_SUCCESS;
 }
 
@@ -1667,6 +1755,15 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
         xr32_tls = TlsAlloc();
 #endif
         DisableThreadLibraryCalls(instance);
+        /* first in line: a game's own vectored handler (Unreal's, Mono's) may end the process or resume it */
+        fault_handler = AddVectoredExceptionHandler(1, fault_note);
+    }
+    /* its code goes with the DLL (FreeLibrary between OpenComposite's probe instances), so the handler goes first */
+    if (reason == DLL_PROCESS_DETACH && fault_handler) {
+        RemoveVectoredExceptionHandler(fault_handler);
+        fault_handler = NULL;
+        if (reserved && unix_ok && faults.faults > faults.lines)
+            wlog("faults: %ld in the run, the first %ld of them in the log", (long)faults.faults, (long)faults.lines);
     }
     /* The game is ending (ExitProcess: reserved is set; a FreeLibrary between OpenComposite's probe instances
      * leaves it NULL and the headset up). The headset goes down here, while the process is still whole,

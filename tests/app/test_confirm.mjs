@@ -11,10 +11,11 @@ const here = dirname(fileURLToPath(import.meta.url));
 const source = join(here, '../../app/ghost-vr/src/data');
 const temp = mkdtempSync(join(tmpdir(), 'gv-confirm-'));
 writeFileSync(join(temp, 'confirm.mjs'), readFileSync(join(source, 'confirm.js'), 'utf8')
-  .replace("import {FileSystem, Http} from '@ps5-react/core';", 'const FileSystem = {}, Http = {};')
+  .replace("import {FileSystem, Http} from '@ps5-react/core';", 'const FileSystem = globalThis.__cfFs, Http = {};')
   .replace("import {getState, setPref, note} from './state.js';", 'const getState = () => ({prefs: {}}), setPref = () => {}, note = () => {};')
   .replace("import {fixToAsk} from './sharefix.js';", 'const fixToAsk = () => null;')
   .replace("import {VERSION} from '../version.js';", "const VERSION = '1.0.10';"));
+globalThis.__cfFs = {};
 const {playedSince, shouldAsk, atLeast} = await import(join(temp, 'confirm.mjs'));
 
 let failed = 0;
@@ -56,6 +57,31 @@ expect('asked in an older version: ask again', shouldAsk('steam:620980', listed,
 expect('a fix from a newer version than this app: don\'t ask', !shouldAsk('ps4:CUSA06929', listed, {}, '1.0.10'));
 expect('not listed: don\'t ask', !shouldAsk('steam:1', listed, {}, '1.0.10'));
 expect('versions compare by number', atLeast('1.0.10', '1.0.9') && !atLeast('1.0.9', '1.0.10') && atLeast('1.0.10', '1.0.10'));
+
+// The console's own files (no fs given): the engine's readFile refuses a file over 8 MiB and TGOVR's agent.log is never
+// cut short, so past that no PS4 game was asked about again (ASTRO BOT 724's log was over it). The eboot's tail
+// (engine/gv_bridge.cpp js_tail, 4 MiB at most) reads its end. Stand-ins for both; synthetic lines.
+{
+  const MiB = 1024 * 1024;
+  const big = '10:00:00.000 vr2: frame 2 x 2576x2728\n'.repeat(Math.ceil(9 * MiB / 37))
+    + '14:31:13.984 tgovr: PS VR game: ASTRO BOT Rescue Mission (CUSA12392, version 01.00), pid 743\n'
+    + '14:31:13.986 tgovr: game pid 743 (CUSA12392), agent 836176 bytes, build 0aa438c1\n';
+  const files = {'/data/tgovr/agent.log': {text: big, modified: 70}};
+  const console_ = fs(files);
+  Object.assign(globalThis.__cfFs, {
+    readDir: console_.readDir,
+    readFile(path) {
+      if (files[path] && files[path].text.length > 8 * MiB) throw new Error(`fs.readFile ${path}: File is larger than ${8 * MiB} bytes`);
+      return console_.readFile(path);
+    },
+  });
+  const asked = [];
+  globalThis.__ghostvr = {tail: (path, bytes) => { if (path.endsWith('/agent.log')) asked.push(bytes); return files[path] ? files[path].text.slice(-Math.min(bytes, 4 * MiB)) : null; }};
+  const ps4 = playedSince({session: '', agent: '50'}, installed);
+  expect('a PS4 game in a 9 MiB agent.log: asked about, from the log\'s last 256 KB', ps4.key === 'ps4:CUSA12392' && asked.join() === String(256 * 1024));
+  globalThis.__ghostvr = undefined;
+  expect('... and without the eboot\'s tail, nothing to ask (readFile refuses it)', playedSince({session: '', agent: '50'}, installed).key === null);
+}
 
 console.log(failed ? `confirm: ${failed} failed` : 'confirm: all passed');
 process.exit(failed ? 1 : 0);

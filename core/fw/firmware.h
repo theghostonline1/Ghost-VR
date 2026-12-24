@@ -58,6 +58,30 @@ static inline const struct fw_profile *fw_profile(unsigned version) {
       .av_record = 1,
     },
     {
+      /* From 6.02's own files, as TGOVR saves them (firmware-6.02, SceSysAvControl.elf from the running service).
+       * 6.50's build in all but the library builds: its VideoOut layout, lookup and release are 6.50's (no
+       * globals, vo_flags 0), its Hmd2 shader is 6.50's byte for byte (4515 -> 4934 dwords) 0xc000 lower, and
+       * the AV service has 6.50's code at both sites, at the same addresses, with the same exit after the
+       * video-mode check (0x42b4c2). The firmware has no libSceVrHand: no hand tracking. */
+      .version = 0x602, .name = "6.02",
+      .libs = {
+        {"libSceAgcDriver",140192,"7f655d8c40c1570d78a9d43d1cb846fd8651c874510ecc4bac867d7ef54d0746"},
+        {"libSceAgc",275080,"1c018302a5e9da4a30730e378a122a5a7c1a223c34de74366e3a6f00fe80cfcb"},
+        {"libSceHmd2",1676888,"5158a54ce4244b9f397b62f6514f1a7cdd6c0af33cbb5f3edfa62f9db69bb558"},
+        {"libSceVrTracker2",1283452,"a604b48cff28fd82739c09e56e0db964b405ecca6b8451b2f799158ec938c4d9"},
+        {"libSceVideoOut",224908,"6721fffc56ad16102e2c6d993a01f20c0a7bf8243a283e0aead7d955ac49cbe7"},
+      },
+      .hmd_sdk_plt = 0xfa1d0, .hmd_shader_va = 0x170f00,
+      .hmd_sdk_orig = {0xff,0x25,0xfa,0x04,0x07,0},
+      .shader_src_dwords = 4515, .shader_out_dwords = 4934,
+      .vo_layout = 0x31534, .vo_lookup = 0xedd0, .vo_release = 0xed90,
+      .av = {
+        {0x414d3e,2,{0x74,0x54},{0xeb,0x54}},
+        {0x42b4a4,5,{0x48,0x89,0xdf,0x4c,0x89},{0x45,0x31,0xe4,0xeb,0x19}},
+      },
+      .av_record = 1,
+    },
+    {
       /* From nas7536's dumps (TGOVR's firmware-6.50 folder, Discord 12-14). A build of its own between
        * 5.50 and 7.20: the code at every site is 5.50's, its VideoOut sets no globals either (vo_flags
        * 0). No libSceVrHand: no hand tracking. Its SceSysAvControl.elf couldn't be decrypted there
@@ -490,6 +514,10 @@ static inline const struct fw_profile *fw_profile(unsigned version) {
         {"libSceVrTracker2",1378556,"32417df5c8712769a0250a2d051e4720eb8863c3a9a8a81ee494875d590b1bf1"},
         {"libSceVideoOut",244964,"7d8628957d087962f851d779a0a58ee7149691bcbe00f3884cf1b0a67dd6f7a3"},
       },
+      /* 11.60's libSceVrHand, as TGOVR saves it (firmware-11.60): 11.00's size and
+       * code, the five sceVrHand* functions and the import slots byte for byte at the same places (only its
+       * read-only strings are ordered differently), so the same API and 60 MB of work: hand tracking on. */
+      .hand = {"libSceVrHand",2172340,"9c6d55cc2a4764defa026d04f6cb81478e85726780f9058b09dbfebb71d5492a"},
       .hmd_sdk_plt = 0x112e00, .hmd_shader_va = 0x190f00,
       .hmd_sdk_orig = {0xff,0x25,0xba,0x75,0x07,0},
       .shader_src_dwords = 3526, .shader_out_dwords = 3878,

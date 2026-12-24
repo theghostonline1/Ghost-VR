@@ -176,7 +176,7 @@ static int sense_raw(int side, u64 time, struct sense_state *out) {
  * in the headset sees it first (menu.c), then the player's button map, then their own turning the sticks (comfort.c) */
 int sense_read(int side, u64 time, struct sense_state *out) {
   int phys = buttons_side(side);
-  int on = sense_raw(phys, time, out);
+  int on = standin_hand(phys, sense_raw(phys, time, out), out);
   feel_sense(phys, out);
   if (on)
     perf_sense(phys, out), menu_sense(phys, out);

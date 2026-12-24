@@ -45,7 +45,15 @@ int menu_open(void) { return 0; }
 int sense_is_pad(void) { return 0; } /* aim.c: test_buttons.c */
 static u32 g_made_delay; /* vr2.c's, made_out.h: test_made.c */
 u32 vr2_made_delay(void) { return g_made_delay; }
+int agent_snprintf(char *out, size_t n, const char *fmt, ...) { /* vr.c's head watch (09affa1) */
+  va_list ap;
+  va_start(ap, fmt);
+  int r = vsnprintf(out, n, fmt, ap);
+  va_end(ap);
+  return r;
+}
 #include "vr.c"
+#include "standin.c" /* the stand-in headset, off as on every player's console */
 #include "comfort.c"
 #include "buttons.c"
 

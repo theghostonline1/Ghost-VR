@@ -611,7 +611,7 @@
 },
 "steam:1962700": {
 "backend": {
-"asset": "UEVR_SN2.zip",
+"asset": "Subnautica2_OneStepLauncher.zip",
 "repo": "jbusfield/SN2_UEVR"
 },
 "profile": {
@@ -1616,7 +1616,7 @@
 },
 "steam:990080": {
 "backend": {
-"asset": "UEVR.zip",
+"asset": "HogwartsLegacy_OneStepLauncher.zip",
 "repo": "jbusfield/HL_UEVR"
 },
 "profile": {

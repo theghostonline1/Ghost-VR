@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
 // Mods that are an app of their own: a game that isn't on the PS5 at all, brought to PS VR2 as its own title, as MCVR
-// (Shadow1363) brings Minecraft: Java Edition. A recipe (apps.json) says where the releases are, which file is the
-// title's folder in a zip, and the title's ID.
+// (Shadow1363) brings Minecraft: Java Edition and BotW VR (Papyszoo) Breath of the Wild. A recipe (apps.json) says where the
+// releases are, which file is the title's folder in a zip (* where its name has the version), and the title's ID. `tagged`: its
+// releases are named after its own version (v1.0.0 is 01.000.000), so what's here says which release it is.
 //   Install takes the newest release at the time of the press, checked against the SHA-256 GitHub lists for it, puts the
 // title's folder in /data/homebrew in one move and has ShadowMount+ add it to Home. An update swaps what's in that folder,
 // so a mount of it stays good. Only the title's own folder is ever changed: what the app keeps elsewhere under /data (MCVR's
@@ -27,10 +28,17 @@ const recordOf = recipe => `${WORK}/${recipe.title}.json`;   // gv-tool only tak
 const readJson = path => { try { return JSON.parse(FileSystem.readFile(path)); } catch { return null; } };
 const clear = path => { if (FileSystem.exists(path)) FileSystem.removeTree(path); };
 
-/** What's on the console: {installed: it's in Ghost VR's place, ours: Ghost VR put it there, tag, published}. */
+const tagOf = version => (/^\d+\.\d+\.\d+$/.test(version || '') ? `v${version.split('.').map(Number).join('.')}` : '');
+
+/** What's on the console: {installed: it's in Ghost VR's place, ours: Ghost VR put it there, tag, published}. A `tagged` app
+ * says itself which release it is when Ghost VR didn't put this one there: the player did, or it has updated itself since. */
 export function appStatus(recipe) {
   const installed = FileSystem.exists(`${folderOf(recipe)}/sce_sys/param.json`);
   const record = installed ? readJson(recordOf(recipe)) : null;
+  if (installed && recipe.tagged) {
+    const version = readJson(`${folderOf(recipe)}/sce_sys/param.json`)?.contentVersion || '';
+    if (version && version !== record?.version) return {installed, ours: Boolean(record), tag: tagOf(version), published: ''};
+  }
   return {installed, ours: Boolean(record), tag: record?.tag || '', published: record?.published || ''};
 }
 
@@ -57,7 +65,7 @@ export async function installApp(job, game, report) {
   clear(work);   // what a stopped try left
   FileSystem.mkdir(work, {recursive: true});
   try {
-    const zip = `${work}/${recipe.asset}`;
+    const zip = `${work}/${file.name}`;
     await follow(job, Downloads.enqueue({url: file.url, destination: zip, sha256: file.sha256, expectedBytes: file.size, rejectHtml: true}),
       snap => report('download', (snap.written || 0) / file.size, {bytes: snap.written || 0, total: file.size}));
     report('unpack', 0);
@@ -67,7 +75,7 @@ export async function installApp(job, game, report) {
     const fresh = `${work}/new/${recipe.title}`;
     const param = readJson(`${fresh}/sce_sys/param.json`);
     if (param?.titleId !== recipe.title || !FileSystem.exists(`${fresh}/eboot.bin`)) {
-      throw new Error(`${recipe.asset} in ${release.tag} doesn’t hold ${recipe.title}, so nothing was changed`);
+      throw new Error(`${file.name} in ${release.tag} doesn’t hold ${recipe.title}, so nothing was changed`);
     }
     openUp(fresh);
 

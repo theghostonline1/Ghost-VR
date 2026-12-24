@@ -1,0 +1,216 @@
+diff --git a/OpenOVR/Misc/gv_asks.h b/OpenOVR/Misc/gv_asks.h
+index 478f14c..dcbeb84 100644
+--- a/OpenOVR/Misc/gv_asks.h
++++ b/OpenOVR/Misc/gv_asks.h
+@@ -99,17 +99,55 @@ inline void HandIs(uint32_t device, int prop, const std::string& answer)
+ 	}
+ }
+ 
++// On a pull of the trigger: where the pose the game gets for that hand (its OpenVR device pose) points from where the head
++// looks and where it is from it. A game with OpenVR's poses gets neither of the two PS5XR logs: its hand is the grip turned
++// 20.6 degrees down, as SteamVR has a Touch controller's (699). "through" says how the game reads its buttons: a game with
++// an action manifest (Gorilla Tag 703, "offsets are wrong") never calls GetControllerState, so 699's line never came.
++// Thirty lines a run, two seconds apart for a hand.
++inline void HandPulled(uint32_t device, const char* through)
++{
++	static std::atomic<int64_t> at[3]{};
++	static std::atomic<int> pulls{ 0 };
++	if (device < 1 || device > 2)
++		return;
++	const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
++	if (pulls >= 30 || (at[device] && now - at[device] < 2000))
++		return;
++	vr::TrackedDevicePose_t head{}, hand{};
++	BackendManager::Instance().GetSinglePose(vr::TrackingUniverseStanding, 0, &head, ETrackingStateType::TrackingStateType_Now);
++	BackendManager::Instance().GetSinglePose(vr::TrackingUniverseStanding, device, &hand, ETrackingStateType::TrackingStateType_Now);
++	if (!head.bPoseIsValid || !hand.bPoseIsValid)
++		return;
++	pulls++;
++	at[device] = now;
++	const auto& h = head.mDeviceToAbsoluteTracking.m;
++	const auto& c = hand.mDeviceToAbsoluteTracking.m;
++	float ahead[3], at_[3], up_[3]; // the hand's -z, its place and its +y, in the head's axes
++	for (int i = 0; i < 3; i++) {
++		ahead[i] = -(h[0][i] * c[0][2] + h[1][i] * c[1][2] + h[2][i] * c[2][2]);
++		up_[i] = h[0][i] * c[0][1] + h[1][i] * c[1][1] + h[2][i] * c[2][1];
++		at_[i] = h[0][i] * (c[0][3] - h[0][3]) + h[1][i] * (c[1][3] - h[1][3]) + h[2][i] * (c[2][3] - h[2][3]);
++	}
++	// the roll: how far the hand's up is turned right of the up it would have with no roll
++	const float flat[3] = { -ahead[0] * ahead[1], 1 - ahead[1] * ahead[1], -ahead[2] * ahead[1] };
++	const float cross_fwd = ahead[0] * (flat[1] * up_[2] - flat[2] * up_[1]) + ahead[1] * (flat[2] * up_[0] - flat[0] * up_[2])
++	    + ahead[2] * (flat[0] * up_[1] - flat[1] * up_[0]);
++	const float dot = flat[0] * up_[0] + flat[1] * up_[1] + flat[2] * up_[2];
++	const float deg = 57.29578f, up = ahead[1] < -1 ? -1 : ahead[1] > 1 ? 1 : ahead[1];
++	OOVR_LOGF("Trigger pulled: the hand the game gets for device %u points %+.0f right %+.0f up from where the head looks, "
++	          "%+.2f right %+.2f up %+.2f ahead of it, rolled %+.0f right (%s)",
++	    device, atan2f(ahead[0], -ahead[2]) * deg, asinf(up) * deg, at_[0], at_[1], -at_[2], atan2f(cross_fwd, dot) * deg, through);
++}
++
+ // What the game reads from a hand (GetControllerState), beside the buttons: each push of its stick, and on a pull of the
+-// trigger where the pose the game gets for that hand points from where the head looks. A game with OpenVR's poses gets
+-// neither of the two PS5XR logs: its hand is the grip turned 20.6 degrees down, as SteamVR has a Touch controller's (699).
++// trigger the hand's place (HandPulled).
+ inline void HandRead(uint32_t device, const vr::VRControllerState_t& state)
+ {
+ 	struct Told {
+ 		std::atomic<bool> pushed{ false }, pulled{ false };
+-		std::atomic<int64_t> at{ 0 };
+ 	};
+ 	static Told told[3];
+-	static std::atomic<int> pushes{ 0 }, pulls{ 0 };
++	static std::atomic<int> pushes{ 0 };
+ 	if (device < 1 || device > 2)
+ 		return;
+ 	Told& mine = told[device];
+@@ -125,27 +163,38 @@ inline void HandRead(uint32_t device, const vr::VRControllerState_t& state)
+ 		mine.pulled = false;
+ 		return;
+ 	}
+-	const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+-	if (mine.pulled.exchange(true) || pulls >= 30 || (mine.at && now - mine.at < 2000))
+-		return;
+-	vr::TrackedDevicePose_t head{}, hand{};
+-	BackendManager::Instance().GetSinglePose(vr::TrackingUniverseStanding, 0, &head, ETrackingStateType::TrackingStateType_Now);
+-	BackendManager::Instance().GetSinglePose(vr::TrackingUniverseStanding, device, &hand, ETrackingStateType::TrackingStateType_Now);
+-	if (!head.bPoseIsValid || !hand.bPoseIsValid)
+-		return;
+-	pulls++;
+-	mine.at = now;
+-	const auto& h = head.mDeviceToAbsoluteTracking.m;
+-	const auto& c = hand.mDeviceToAbsoluteTracking.m;
+-	float ahead[3], at[3]; // the hand's -z and its place, in the head's axes
+-	for (int i = 0; i < 3; i++) {
+-		ahead[i] = -(h[0][i] * c[0][2] + h[1][i] * c[1][2] + h[2][i] * c[2][2]);
+-		at[i] = h[0][i] * (c[0][3] - h[0][3]) + h[1][i] * (c[1][3] - h[1][3]) + h[2][i] * (c[2][3] - h[2][3]);
++	if (!mine.pulled.exchange(true))
++		HandPulled(device, "read with GetControllerState");
++}
++
++// A named place on a controller the game asks for (IVRRenderModels::GetComponentState: "tip", "handgrip", "base"), with
++// the render model name it gave and what it got, once each and again when the answer changes. SteamVR's Unity plugin gives the name the device reports for
++// itself, oculus_quest2_controller_right on a Touch controller, and got a stand-in (the hand's own pose) for it until
++// 0035 (Gorilla Tag 703: 'Unknown component tip - returning a fake identity component').
++inline void ComponentGot(const char* model, const std::string& component, int hand, const vr::HmdMatrix34_t& m, bool real)
++{
++	static std::atomic<uint32_t> told[16]{};
++	uint32_t key = 2166136261u;
++	for (const char* p = model ? model : ""; *p; p++)
++		key = (key ^ (uint8_t)*p) * 16777619u;
++	for (const char c : component)
++		key = (key ^ (uint8_t)c) * 16777619u;
++	key = (key ^ (uint32_t)(hand * 2 + real)) * 16777619u; // again when the answer changes (a hand that came later)
++	key |= 1;
++	for (std::atomic<uint32_t>& slot : told) {
++		uint32_t was = 0;
++		if (slot.compare_exchange_strong(was, key)) {
++			// the place in the hand's axes, and how far the component's -z is turned up from the hand's
++			const float up = -m.m[1][2] < -1 ? -1 : -m.m[1][2] > 1 ? 1 : -m.m[1][2];
++			OOVR_LOGF("The game asks render model '%s' for its %s: %s, gets %s (%+.1f right %+.1f up %+.1f back cm, turned %+.0f up)",
++			    model ? model : "(none)", component.c_str(), hand == 0 ? "the left hand" : hand == 1 ? "the right hand" : "no hand of ours",
++			    real ? "its place" : "a stand-in, the hand itself", m.m[0][3] * 100, m.m[1][3] * 100, m.m[2][3] * 100,
++			    asinf(up) * 57.29578f);
++			return;
++		}
++		if (was == key)
++			return;
+ 	}
+-	const float deg = 57.29578f, up = ahead[1] < -1 ? -1 : ahead[1] > 1 ? 1 : ahead[1];
+-	OOVR_LOGF("Trigger pulled: the hand the game gets for device %u points %+.0f right %+.0f up from where the head looks, "
+-	          "%+.2f right %+.2f up %+.2f ahead of it",
+-	    device, atan2f(ahead[0], -ahead[2]) * deg, asinf(up) * deg, at[0], at[1], -at[2]);
+ }
+ 
+ // After the game's 300th, 3000th and 30000th picture: what it had asked by then, when that is more than the last time
+diff --git a/OpenOVR/Reimpl/BaseInput.cpp b/OpenOVR/Reimpl/BaseInput.cpp
+index 51b6681..e79dfd6 100644
+--- a/OpenOVR/Reimpl/BaseInput.cpp
++++ b/OpenOVR/Reimpl/BaseInput.cpp
+@@ -1469,6 +1469,30 @@ EVRInputError BaseInput::UpdateActionState(VR_ARRAY_COUNT(unSetCount) VRActiveAc
+ 		}
+ 	}
+ 
++	// Where the game has a hand when its trigger is pulled, as 699's line for a GetControllerState game: a game with an
++	// action manifest never calls that (Gorilla Tag 703, "offsets are wrong", read its hands with WaitGetPoses only). The
++	// legacy set is synced with the game's own above, so its trigger is the hand's whatever the game binds.
++	for (int side = 0; side < 2; side++) {
++		LegacyControllerActions& ctrl = legacyControllers[side];
++		if (!ctrl.trigger)
++			continue;
++		XrActionStateGetInfo getInfo = { XR_TYPE_ACTION_STATE_GET_INFO };
++		getInfo.action = ctrl.trigger;
++		XrActionStateFloat pull = { XR_TYPE_ACTION_STATE_FLOAT };
++		if (XR_FAILED(xrGetActionStateFloat(xr_session.get(), &getInfo, &pull)))
++			continue;
++		if (!pull.isActive || pull.currentState < 0.5f) {
++			triggerWasPulled[side] = false;
++			continue;
++		}
++		if (triggerWasPulled[side])
++			continue;
++		triggerWasPulled[side] = true;
++		std::shared_ptr<ITrackedDevice> dev = BackendManager::Instance().GetDeviceByHand((ITrackedDevice::TrackedDeviceType)side);
++		if (dev)
++			gv_asks::HandPulled(dev->DeviceIndex(), "read through its actions");
++	}
++
+ 	return VRInputError_None;
+ }
+ 
+diff --git a/OpenOVR/Reimpl/BaseInput.h b/OpenOVR/Reimpl/BaseInput.h
+index bcc4e41..3a706d4 100644
+--- a/OpenOVR/Reimpl/BaseInput.h
++++ b/OpenOVR/Reimpl/BaseInput.h
+@@ -876,6 +876,7 @@ private:
+ 	static int DeviceIndexToHandId(vr::TrackedDeviceIndex_t idx);
+ 
+ 	LegacyControllerActions legacyControllers[2] = {};
++	bool triggerWasPulled[2] = {}; // the legacy trigger at the last UpdateActionState, for gv_asks::HandPulled
+ 
+ 	static bool XrHandJointsToSkeleton(const std::vector<XrHandJointLocationEXT>& joints, bool isRight, VRBoneTransform_t* output, glm::mat4 transform);
+ 	static void ParentSpaceSkeletonToModelSpace(VRBoneTransform_t* joints);
+diff --git a/OpenOVR/Reimpl/BaseRenderModels.cpp b/OpenOVR/Reimpl/BaseRenderModels.cpp
+index 7d9ebf7..a822420 100644
+--- a/OpenOVR/Reimpl/BaseRenderModels.cpp
++++ b/OpenOVR/Reimpl/BaseRenderModels.cpp
+@@ -566,14 +566,32 @@ bool BaseRenderModels::GetComponentState(const char* pchRenderModelName, const c
+ 			hand = ITrackedDevice::GENERIC_TRACKER;
+ 		} else {
+ 			hand = ITrackedDevice::HAND_NONE;
++			// The name a hand reports for itself (Prop_RenderModelName_String), oculus_quest2_controller_right on a Touch
++			// controller, is what SteamVR's Unity plugin gives back here, and SteamVR answers it with that model's place.
++			// renderLeftHand / renderRightHand only come from a profile without a model of its own. Gorilla Tag 703
++			// ("offsets are wrong") got 'Unknown component tip - returning a fake identity component' for it.
++			for (ITrackedDevice::TrackedDeviceType side : { ITrackedDevice::HAND_LEFT, ITrackedDevice::HAND_RIGHT }) {
++				std::shared_ptr<ITrackedDevice> dev = BackendManager::Instance().GetDeviceByHand(side);
++				const InteractionProfile* profile = dev ? dev->GetInteractionProfile() : nullptr;
++				if (!profile)
++					continue;
++				std::optional<const char*> own = side == ITrackedDevice::HAND_LEFT ? profile->GetLeftHandRenderModelName()
++				                                                                   : profile->GetRightHandRenderModelName();
++				if (own && renderModelName == own.value()) {
++					hand = side;
++					break;
++				}
++			}
+ 		}
+ 	}
+ 
+ 	// See if we can get it properly
+ 	gv_asks::AskedNamed(gv_asks::COMPONENT_PLACE, "a controller's", componentName);
+ 	bool success = TryGetComponentState(hand, componentName, pComponentState);
+-	if (success)
++	if (success) {
++		gv_asks::ComponentGot(pchRenderModelName, componentName, hand, pComponentState->mTrackingToComponentLocal, true);
+ 		return true;
++	}
+ 
+ 	// Log a warning about this component, but only do so once
+ 	if (!warnedAboutComponents.contains(componentName)) {
+@@ -588,6 +606,7 @@ bool BaseRenderModels::GetComponentState(const char* pchRenderModelName, const c
+ 	pComponentState->mTrackingToComponentRenderModel = ident;
+ 
+ 	pComponentState->uProperties = VRComponentProperty_IsVisible | VRComponentProperty_IsStatic;
++	gv_asks::ComponentGot(pchRenderModelName, componentName, hand, ident, false);
+ 
+ 	return true;
+ }

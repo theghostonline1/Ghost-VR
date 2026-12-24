@@ -122,6 +122,7 @@ static s32 no_special_pad(s32 u, s32 type, s32 i, const void *p) { return -1; }
 #include "comfort.c"
 #include "buttons.c"
 #include "sense.c"
+#include "standin.c" /* the stand-in headset, off as on every player's console */
 #include "move.c"
 #include "aim.c"
 #include "buttons_src.inc" /* system.c player_pad */

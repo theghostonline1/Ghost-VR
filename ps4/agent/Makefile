@@ -8,12 +8,13 @@ CFLAGS := -target x86_64-unknown-freebsd12 -ffreestanding -fno-builtin -nostdlib
 	-fno-unwind-tables -mno-red-zone -std=gnu11 -fno-omit-frame-pointer -I../../core
 SRCS := core.c table.c defaults.c hmd.c vrtracker.c camera.c move.c system.c sense.c vr.c vr2.c \
 	compose.c gen1.c ps5compat.c mirror.c video.c exitlog.c np_score.c netlog.c waitprof.c aim.c hand.c mods.c \
-	filter.c gaze.c menu.c feel.c comfort.c buttons.c perf.c made.c engine.c graphics.c astro.c astro_pads.c astro_head.c astro_aniso.c calib.c
+	filter.c gaze.c menu.c feel.c comfort.c buttons.c perf.c made.c engine.c graphics.c astro.c astro_pads.c astro_head.c astro_aniso.c calib.c standin.c
 # the payload's shader translator, for libSceVrHand's shaders (hand.c)
 OBJS := $(SRCS:%.c=build/%.o) build/gvr_stats.o build/psvr1_optics.o build/rdna2gcn.o
 CORE := ../../core
 HDRS := agent.h psvr1.h vr.h vr2.h hooks_decl.h nids_gen.h hooks.inc defaults.inc imports.inc \
-	mirror_gcn.h mirror_nv12_gcn.h compose_gcn.h filter_gcn.h made_gcn.h made_plan.h made_out.h warp.h
+	mirror_gcn.h mirror_nv12_gcn.h compose_gcn.h filter_gcn.h made_gcn.h made_plan.h made_out.h warp.h \
+	$(CORE)/fw/firmware.h
 
 all: build/agent.elf
 

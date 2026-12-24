@@ -710,6 +710,7 @@ static double title_setting(const char *tid, const char *name) {
 }
 
 #include "astrobot.c" /* Astro Bot 1.00's title module (AstroBotVR2's changes) */
+#include "standin_srv.c" /* a console run's stand-in headset (core/standin.h) */
 
 static void vr_settings(uint64_t lo);
 static void move_settings(const char *tid, uint64_t lo);
@@ -843,6 +844,7 @@ static int load_agent(pid_t pid) {
   vr_settings(lo);
   move_settings(g_title, lo);
   perf_settings(lo);
+  standin_settings(lo);
   engine_settings(lo);
   astro_settings(pid, g_title, lo);
   if (hdr->gcn && g_gcn.magic == GCN_MAGIC) {
@@ -1593,7 +1595,13 @@ static void tile_watch_tick(void) {
     if (copy)
       memcpy(copy, text, length + 1);
     if (block) {
-      tile_end_block(copy, copy ? length : 0, gone[i].pid, gone[i].title, when, block, 24576);
+      size_t used = tile_end_block(copy, copy ? length : 0, gone[i].pid, gone[i].title, when, block, 24576);
+      /* the tile's settings on trial, by how it ended: PS5XR went down with it and can't (tile_trial_settle) */
+      char dir[64], said[200];
+      snprintf(dir, sizeof dir, "/data/ghostvr/games/%s", gone[i].title);
+      tile_trial_settle(dir, block, said, sizeof said);
+      if (said[0] && used + strlen(said) + 2 < 24576)
+        snprintf(block + used, 24576 - used, "%s\n", said);
       snprintf(path, sizeof path, TILE_ENDS_DIR "/%s.txt", gone[i].title);
       if (tile_end_append(path, block, 32768) == 0)
         chmod(path, 0666);
@@ -1764,6 +1772,7 @@ static void restore_av_service(void) {
 
 static void reset_game_state(void) {
   g_set_at = g_set_ask_at = g_perf_at = g_perf_want_at = 0;
+  standin_reset();
   g_vr_start_ms = 0;
   g_dmem_marked = 0;
   g_looked = 0;
@@ -3192,6 +3201,8 @@ static int serve(pid_t pid, intptr_t proc, int adopted) {
         return 1;
       }
     }
+    step("the stand-in headset");
+    standin_loop(pid);
     g_step = NULL;
     usleep(sh.repatch ? 1000 : 20000);
   }
@@ -3208,6 +3219,7 @@ int main(void) {
     if (pthread_create(&wd, NULL, watchdog, NULL) == 0)
       pthread_detach(wd);
   }
+  standin_server_start();
   unsigned fw = kernel_get_fw_version() >> 16;
   g_fw = fw_profile(fw);
   if (!g_fw || !g_fw->av[0].va) {
@@ -3277,7 +3289,10 @@ int main(void) {
     g_logf = fopen(OUT_DIR "/agent.log", "a");
     memcpy(g_title, tid, sizeof g_title);
     snprintf(g_title_dir, sizeof g_title_dir, OUT_DIR "/titles/%s", g_title);
-    say("game pid %d (%s)", pid, g_title);
+    /* the build again at each game: the app's check (data/tgovr.js tgovrStale) reads only the log's end, and the
+     * resident line is from the console's start, often megabytes back (724 ran 1.0.21's TGOVR on app 1.4.10 and the
+     * app couldn't tell) */
+    say("game pid %d (%s), agent %ld bytes, build %08x", pid, g_title, (long)(agent_elf_end - agent_elf), build);
     int adopted = adopt_agent(pid) == 0;
     if (!adopted) {
       find_sandbox();

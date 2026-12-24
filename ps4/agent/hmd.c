@@ -420,6 +420,16 @@ static void set_pose(struct vr_frame *f, const struct hmd_tracker_state *ts) {
 static s32 submit(struct vr_frame *f, u64 *label, s64 flip_arg, const char *what) {
   u32 n = __atomic_fetch_add(&g_vr.frames_in, 1, __ATOMIC_RELAXED);
   f->handed_us = now_us();
+  /* Frames back after a load: where the game has the head as it starts the new scene (vr_watch_head). SUPERHOT VR
+   * 710 711's hub came after 4 s without a frame and nothing said where the game had the head as it set it up. */
+  static u64 last_handed;
+  if (last_handed && f->handed_us - last_handed > 2000000) {
+    static char why[64];
+    agent_snprintf(why, sizeof why, "its frames came back (%lu ms without one)",
+                   (unsigned long)((f->handed_us - last_handed) / 1000));
+    vr_watch_head(why);
+  }
+  last_handed = f->handed_us;
   f->flip_arg = flip_arg;
   f->label = label;
   f->label_at_start = label ? *(volatile u64 *)label : 0;

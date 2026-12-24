@@ -103,6 +103,55 @@ static struct {
   u32 valid, game_valid;
 } g_head;
 
+/* Where the game had the head and the hands when it set its origin. SUPERHOT VR 710 711 ("first lvl ok but then the
+ * view in the hub is too far. i cant reach the hemlet", Options didn't help): the hub came after a 4 s load, the game
+ * took ResetVrPosition four times in it, two of them from the console itself, which no line named. No line said
+ * where the game had the head at any of them, so where it put its origin was not known. A game counts its origin
+ * from the head it reads at such a moment: the first read after one and the read a second later are logged, with
+ * the seat and the Moves as the game last had them. Up to 48 lines a run. */
+static struct {
+  const char *volatile why;
+  volatile u32 armed;
+  u64 at, again; /* when it was armed; when the second line is due (0 = none due) */
+  u32 lines;
+} g_watch;
+static struct {
+  float pos[3];
+  volatile u32 ok;
+} g_move_game[2]; /* each hand as the game last read it: 0 left, 1 right */
+
+void vr_watch_head(const char *why) {
+  g_watch.why = why;
+  g_watch.at = now_us();
+  g_watch.again = 0;
+  __atomic_store_n(&g_watch.armed, 1, __ATOMIC_RELEASE);
+}
+
+static void watch_line(const char *when, const struct pose *g, u64 now) {
+  if (g_watch.lines >= 48)
+    return;
+  g_watch.lines++;
+  const float *q = g->rot, *l = g_move_game[0].pos, *r = g_move_game[1].pos;
+  char hands[128] = "no Move read yet";
+  if (g_move_game[0].ok || g_move_game[1].ok)
+    agent_snprintf(hands, sizeof hands, "left Move %f %f %f, right %f %f %f", l[0], l[1], l[2], r[0], r[1], r[2]);
+  LOG("vr: the game's head %s %s (%lu ms on): game %f %f %f facing %f %f, lift %f; seat %f %f %f (%s); %s", when,
+      g_watch.why ? g_watch.why : "?", (unsigned long)((now - g_watch.at) / 1000), g->pos[0], g->pos[1], g->pos[2],
+      -2 * (q[0] * q[2] + q[1] * q[3]), -(1 - 2 * (q[0] * q[0] + q[1] * q[1])), g_seat.lift, g_seat.pos[0],
+      g_seat.pos[1], g_seat.pos[2], g_seat.ok ? "set" : "not set yet", hands);
+}
+
+/* each head read the game makes */
+static void head_watch(const struct pose *g, u64 now) {
+  if (__atomic_exchange_n(&g_watch.armed, 0, __ATOMIC_ACQ_REL)) {
+    watch_line("at the first read after", g, now);
+    g_watch.again = now + 1000000;
+  } else if (g_watch.again && now >= g_watch.again) {
+    g_watch.again = 0;
+    watch_line("a second after", g, now);
+  }
+}
+
 /* What a console sends the game when the player resets the view (ResetVrPosition): the game then
  * counts positions from where the head is (its origin). Every seat reset owes the game one, as in
  * AstroQuest, or the game's origin stays where the head was in the old seat: its calibration then
@@ -759,13 +808,25 @@ void vr_get_pose(int hmd, u64 prediction_time, struct tracked *out) {
   }
   if (prediction_time)
     prediction_time += vr2_made_delay(); /* a made picture goes first: the head as the frame itself is shown */
-  float p[3], q[4];
-  if (vr2_head_pose(prediction_time, p, q)) {
+  float p[3], q[4], rel[4];
+  int got = vr2_head_pose(prediction_time, p, q);
+  /* a console run's stand-in head (core/standin.h): its turn from the seat's forward, the place kept */
+  const int stand = standin_head(got, p, rel);
+  if (stand) {
+    if (g_seat.ok)
+      qmul(g_seat.yaw, rel, q);
+    else
+      memcpy(q, rel, 16);
+    qnorm(q);
+    got = 1;
+  }
+  if (got) {
+    standin_head_seen(p, q);
     /* The tracker starts in a provisional frame (IMU only) and moves to its map frame when it
-     * relocalises: a jump no head makes within 100 ms re-seats the player. */
+     * relocalises: a jump no head makes within 100 ms re-seats the player (not the run's head: it turns at once). */
     static u64 lt;
     u64 now = now_us();
-    if (g_seat.ok && lt && now - lt < 100000) {
+    if (g_seat.ok && lt && now - lt < 100000 && !stand) {
       const float *lp = g_head.pos, *lq = g_head.rot;
       float dx = p[0] - lp[0], dy = p[1] - lp[1], dz = p[2] - lp[2];
       float dot = q[0] * lq[0] + q[1] * lq[1] + q[2] * lq[2] + q[3] * lq[3];
@@ -803,6 +864,7 @@ void vr_get_pose(int hmd, u64 prediction_time, struct tracked *out) {
     set_pose(&out->pose, 0.0f, 0.0f, 1.5f);
   }
   out->head = out->pose;
+  head_watch(&out->pose, now_us());
   __atomic_fetch_add(&g_hmd_reads, 1, __ATOMIC_RELAXED);
   pad_follow_head(&out->pose);
   eye_pose(&out->pose, -g_vr.ipd * 0.5f, &out->eye[0]);
@@ -819,6 +881,7 @@ void vr_request_recenter(const char *why) {
 }
 
 int vr_seat_ok(void) { return g_seat.ok; }
+u64 vr_seat_age_ms(void) { return g_seat.changed ? (now_us() - g_seat.changed) / 1000 : 0; }
 
 /* VrTracker2 space -> game space through the seat (as the head) */
 void vr_tracker_to_game(const float pos[3], const float rot[4], struct pose *out) {
@@ -860,15 +923,26 @@ static const float k_move_sphere[3] = {0.0f, 0.0f, -0.10f};
  * its own positions show. Iron Man VR's strikes and Sairento's shake to reload went unseen (Discord
  * 11-04) and no log said whether PS VR2's tracker reports a Sense controller's linear velocity
  * (its angular velocity reads zero, LESSONS). */
+static float len3(const float v[3]) { return fsqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
 static void motion_report(int side, const float vel[3], const float given[3], const float pos[3],
-                          const struct pose *game, u64 now) {
-  static struct { u64 since, last_t; float last[3], vmax, pmax, gmax; u32 n; } m[2];
-  float v = fsqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
-  float g = fsqrt(given[0] * given[0] + given[1] * given[1] + given[2] * given[2]);
+                          const struct sense_state *s, const struct tracked *to, u64 now) {
+  static struct { u64 since, last_t; float last[3], vmax, pmax, gmax, wgame, wtracker, wgyro; u32 n; } m[2];
+  const struct pose *game = &to->pose;
+  float v = len3(vel), g = len3(given);
+  /* and how fast it turned: as the game was told (VrTracker's angular velocity, +0x58), as PS VR2's tracker said, and
+   * as the controller's own gyro felt it. Blood & Truth's lock picks are turned by both wrists and its scripts read
+   * the turn (706 708 715 717: the lock never opened); no line said what the game got. */
+  float wg = len3(to->ang_vel), wt = len3(s->angvel), wi = len3(s->imu_gyro);
   if (v > m[side].vmax)
     m[side].vmax = v;
   if (g > m[side].gmax)
     m[side].gmax = g;
+  if (wg > m[side].wgame)
+    m[side].wgame = wg;
+  if (wt > m[side].wtracker)
+    m[side].wtracker = wt;
+  if (wi > m[side].wgyro)
+    m[side].wgyro = wi;
   if (m[side].last_t && now - m[side].last_t >= 8000 && now - m[side].last_t < 200000) {
     float d[3] = {pos[0] - m[side].last[0], pos[1] - m[side].last[1], pos[2] - m[side].last[2]};
     float p = fsqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) / ((float)(now - m[side].last_t) * 1e-6f);
@@ -880,6 +954,8 @@ static void motion_report(int side, const float vel[3], const float given[3], co
     m[side].last_t = now;
   }
   m[side].n++;
+  memcpy(g_move_game[side].pos, game->pos, 12);
+  g_move_game[side].ok = 1;
   if (!m[side].since)
     m[side].since = now;
   if (now - m[side].since >= 10000000) {
@@ -890,9 +966,12 @@ static void motion_report(int side, const float vel[3], const float given[3], co
     float f[3];
     qrot(game->rot, nz, f);
     LOG("move: %s Sense fastest in 10 s: %f m/s from the tracker, %f m/s from its positions, %f m/s to "
-        "the game (%u reads); game pose %f %f %f aiming %f %f %f", side ? "right" : "left", m[side].vmax,
-        m[side].pmax, m[side].gmax, m[side].n, game->pos[0], game->pos[1], game->pos[2], f[0], f[1], f[2]);
+        "the game (%u reads); game pose %f %f %f aiming %f %f %f; turned up to %.0f deg/s to the game, %.0f from the "
+        "tracker, %.0f by its own gyro", side ? "right" : "left", m[side].vmax,
+        m[side].pmax, m[side].gmax, m[side].n, game->pos[0], game->pos[1], game->pos[2], f[0], f[1], f[2],
+        m[side].wgame * 57.29578f, m[side].wtracker * 57.29578f, m[side].wgyro * 57.29578f);
     m[side].since = now, m[side].vmax = m[side].pmax = m[side].gmax = 0, m[side].n = 0;
+    m[side].wgame = m[side].wtracker = m[side].wgyro = 0;
   }
 }
 
@@ -940,6 +1019,59 @@ static void hand_motion(int slot, const float tracker_vel[3], const float p[3], 
     memcpy(vel, tracker_vel, 3 * sizeof(float));
 }
 
+/* PS VR's camera tracker gave a Move, the aim controller and a DualShock 4 an angular velocity and an angular
+ * acceleration (VrTracker result +0x58, +0x64). PS VR2's tracker reads zero for a Sense controller's turn (LESSONS,
+ * measured 10-31) and TGOVR passed that on, and never gave the acceleration: every game was told its controllers
+ * never turned however the wrists did. Blood & Truth copies both into its record of each Move (1.11 0x100bc24 ..
+ * 0x100bc46, 1.10 in 0x100bee0) beside the velocity and acceleration, for its scripts; its lock picks are turned with
+ * both wrists and didn't open (706 708 715 717). When the tracker has none, both come from the turn of the orientation
+ * the game is given (already in game space), as the headset's does (head_velocity): over at least 8 ms, half-smoothed,
+ * started again after a gap, a new seat, or a turn faster than any wrist (a tracking jump). Slots as derive_motion. */
+#define TURN_JUMP 50.0f /* rad/s, about 2900 deg/s */
+static void derive_turn(int slot, const float q[4], u64 now, float w[3], float aa[3]) {
+  static struct { u64 t; u32 gen; float q[4], w[3], a[3]; } d[3];
+  u32 gen = g_seat.gen;
+  u64 dt_us = d[slot].t ? now - d[slot].t : 0;
+  if (!d[slot].t || dt_us > 200000 || d[slot].gen != gen) {
+    memcpy(d[slot].q, q, sizeof d[slot].q);
+    memset(d[slot].w, 0, sizeof d[slot].w);
+    memset(d[slot].a, 0, sizeof d[slot].a);
+    d[slot].t = now, d[slot].gen = gen;
+  } else if (dt_us >= 8000) {
+    /* the turn since the last one: q_now q_prev* = (sin(a/2) n, cos(a/2)); small angles, as head_velocity */
+    float c[4], dq[4], dt = (float)dt_us * 1e-6f, raw[3];
+    qconj(d[slot].q, c);
+    qmul(q, c, dq);
+    float sgn = dq[3] < 0 ? -1.0f : 1.0f;
+    for (int i = 0; i < 3; i++)
+      raw[i] = 2.0f * sgn * dq[i] / dt;
+    if (len3(raw) > TURN_JUMP) {
+      memset(d[slot].w, 0, sizeof d[slot].w);
+      memset(d[slot].a, 0, sizeof d[slot].a);
+    } else {
+      for (int i = 0; i < 3; i++) {
+        float v = d[slot].w[i] + 0.5f * (raw[i] - d[slot].w[i]);
+        d[slot].a[i] += 0.5f * ((v - d[slot].w[i]) / dt - d[slot].a[i]);
+        d[slot].w[i] = v;
+      }
+    }
+    memcpy(d[slot].q, q, sizeof d[slot].q);
+    d[slot].t = now;
+  }
+  memcpy(w, d[slot].w, sizeof d[slot].w);
+  memcpy(aa, d[slot].a, sizeof d[slot].a);
+}
+
+/* The tracker's turn (VrTracker2 space) when it has one, else the turn of the pose the game gets; the angular
+ * acceleration derived either way. Once the seat is set, as the linear motion. */
+static void hand_turn(int slot, const float tracker_w[3], struct tracked *out) {
+  if (!g_seat.ok)
+    return;
+  derive_turn(slot, out->pose.rot, now_us(), out->ang_vel, out->ang_acc);
+  if (tracker_w[0] != 0 || tracker_w[1] != 0 || tracker_w[2] != 0)
+    qrot(g_seat.yaw_inv, tracker_w, out->ang_vel);
+}
+
 /* The Sense pair as the game's DualShock 4 (aim.c): where the right hand is and the way it points, or the left one's
  * when PS VR2 doesn't see the right. A DualShock 4's pose has its -Z ahead as a Sense controller's does. */
 int sense_pad_pose(u64 time, struct tracked *out) {
@@ -955,8 +1087,8 @@ int sense_pad_pose(u64 time, struct tracked *out) {
   if (g_seat.ok) {
     qrot(g_seat.yaw_inv, mv, out->vel);
     qrot(g_seat.yaw_inv, ma, out->acc);
-    qrot(g_seat.yaw_inv, s.angvel, out->ang_vel);
   }
+  hand_turn(2, s.angvel, out);
   out->head = out->pose;
   out->status = VRT_STATUS_TRACKING;
   out->quality = 9;
@@ -1016,9 +1148,9 @@ void vr_move_pose(int side, u64 time, struct tracked *out) {
   if (g_seat.ok) {
     qrot(g_seat.yaw_inv, mv, out->vel);
     qrot(g_seat.yaw_inv, ma, out->acc);
-    qrot(g_seat.yaw_inv, s.angvel, out->ang_vel);
   }
-  motion_report(side ? 1 : 0, s.vel, mv, s.pos, &out->pose, now_us());
+  hand_turn(side ? 1 : 0, s.angvel, out);
+  motion_report(side ? 1 : 0, s.vel, mv, s.pos, &s, out, now_us());
   out->head = out->pose;
   out->status = VRT_STATUS_TRACKING;
   out->quality = 9;
@@ -1138,8 +1270,8 @@ static void vr_gun_pose(u64 time, struct tracked *out) {
   if (g_seat.ok) {
     qrot(g_seat.yaw_inv, mv, out->vel);
     qrot(g_seat.yaw_inv, ma, out->acc);
-    qrot(g_seat.yaw_inv, r.angvel, out->ang_vel);
   }
+  hand_turn(2, r.angvel, out);
   out->head = out->pose;
   out->status = VRT_STATUS_TRACKING;
   out->quality = 9;

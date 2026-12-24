@@ -36,6 +36,12 @@ const later = ms => new Promise(resolve => { setTimeout(resolve, ms); });
 const readText = path => { try { return FileSystem.readFile(path); } catch { return null; } };
 /** A file a mod keeps under /data, its log for one; null when it isn't there. */
 export const readOwn = path => readText(at(path));
+/** The end of a file a mod keeps under /data, null when it isn't there. On the console through the eboot's tail, as
+ * reports.js reads: FileSystem.readFile refuses a file over 8 MiB, and a mod's log of a long session can grow past that. */
+export const tailOwn = (path, bytes) => {
+  const engine = globalThis.__ghostvr?.tail ? globalThis.__ghostvr : null;
+  try { return engine ? engine.tail(at(path), bytes) : FileSystem.readFile(at(path)).slice(-bytes); } catch { return null; }
+};
 const base = path => path.slice(path.lastIndexOf('/') + 1);
 const stem = name => name.replace(/\.elf$/i, '');
 const at = path => `${env.root}${path}`;
@@ -61,6 +67,9 @@ export const entryOf = asset => `local/${stem(asset)}`;
 /** The release files a recipe installs: the one-time payload when there is one, and the resident one; an app's zip (apps.js). */
 const filesOf = recipe => (recipe.asset ? [recipe.asset] : [recipe.once?.asset, recipe.resident.asset].filter(Boolean));
 const elfOf = asset => `${folderOf(asset)}/${asset}`;
+/** The release file a recipe names: exactly that, or with * for the part that changes (an app's zip: BotW-VR-v*.zip). */
+const isFile = (name, wanted) => (wanted.includes('*')
+  ? new RegExp(`^${wanted.split('*').map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`).test(name) : name === wanted);
 
 /** "13.60" from "13.60", "13.600.000" or "13.600.001"; null for anything else. */
 export function firmwareOf(text) {
@@ -188,17 +197,17 @@ export async function newestRelease(recipe) {
     .sort((a, b) => String(b.published_at || '').localeCompare(String(a.published_at || '')));
   for (const release of releases) {
     if (recipe.tag && release.tag_name !== recipe.tag) continue;   // a community mod installs the release it was checked with
-    const assets = wanted.map(name => (release.assets || []).find(asset => asset.name === name));
+    const assets = wanted.map(name => (release.assets || []).find(asset => isFile(asset.name, name)));
     if (assets.some(asset => !asset)) continue;   // a release with notes only, or other files
     const files = {};
-    for (const asset of assets) {
+    for (const [n, asset] of assets.entries()) {
       const sha256 = /^sha256:([0-9a-f]{64})$/.exec(asset.digest || '')?.[1];
       if (!sha256) throw new Error(`${recipe.repo} ${release.tag_name}: GitHub lists no checksum for ${asset.name}, so it isn’t installed`);
       const pin = (recipe.pins || []).find(item => item.asset === asset.name);
       if (pin && pin.sha256 !== sha256) {
         throw new Error(`${asset.name} in ${release.tag_name} changed since ${recipe.mod} was checked, so it isn’t installed until it’s checked again`);
       }
-      files[asset.name] = {url: asset.browser_download_url, size: asset.size, sha256};
+      files[wanted[n]] = {name: asset.name, url: asset.browser_download_url, size: asset.size, sha256};   // under the recipe's name for it
     }
     return {tag: release.tag_name, published: release.published_at || '', page: release.html_url || recipe.page, files};
   }

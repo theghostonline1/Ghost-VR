@@ -154,6 +154,15 @@ int main(int argc, char **argv)
     /* nothing measured: only what is known is said */
     prf_numbers bare = {.real = 60, .shown = 60, .low = 55, .hz = 120, .gpu_game = -1, .gpu_ours = -1, .cpu_game = -1};
     CHECK(prf_cells(&bare, PRF_ALL, c) == 1 && !strcmp(c[0].v.s, "60 / 120 Hz") && prf_height(&bare, PRF_ALL, 1) == 126 + 27 + 8, "one line (%s)", c[0].v.s);
+    /* made pictures asked for and off this run (707: Frame generation 2x, no room for its buffers): the view says so */
+    prf_numbers off = bare;
+    off.made_off = "off: memory";
+    CHECK(prf_cells(&off, PRF_ALL, c) == 2 && !strcmp(c[1].name, "Made") && !strcmp(c[1].v.s, "off: memory") &&
+              vrm_text_width(&vrm_small, c[1].name, vrm_len(c[1].name)) + 8 + vrm_text_width(&vrm_small, c[1].v.s, c[1].v.n) <= 212,
+          "made pictures off: %s %s", c[1].name, c[1].v.s);
+    off.made = 60;
+    CHECK(prf_cells(&off, PRF_ALL, c) == 2 && !strcmp(c[1].v.s, "60"), "made pictures running: their number (%s)", c[1].v.s);
+    CHECK(prf_cells(&off, PRF_FPS, c) == 0, "frame rate only: no cells");
     char strip[64];
     prf_strip(&big, strip);
     CHECK(strlen(strip) < 63 && vrm_text_width(&vrm_small, strip, vrm_len(strip)) <= VRM_W - 60, "the menu's line fits: %s", strip);

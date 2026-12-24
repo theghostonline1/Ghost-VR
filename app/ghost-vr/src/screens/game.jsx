@@ -56,6 +56,7 @@ import {nextTextures, textureWords, texturesOf} from '../data/textures.js';
 import {knowUpscalers} from '../data/upscaling.js';
 import {upscalingOf, upscalingWords} from '../data/upscalerstate.js';
 import {EYE_METHODS, syncEyes} from '../data/eyes.js';
+import {hasFirstPerson, syncFirstPerson} from '../data/firstperson.js';
 import {entryTextOf, isOnline, onlineBlocker, onlineFeature, setOnline} from '../data/steamonline.js';
 import {customArgsOf, ownGraphics, placeCaptureHelper, setCustomArgs} from '../data/tiles.js';
 import {refreshSteamVersions, steamVersions} from '../data/install.js';
@@ -316,7 +317,7 @@ function ReportDialog({game, failed, color, onClose}) {
         ))}
       </View>
       <Text className="font-inter text-[14px] leading-[20px] text-muted" numberOfLines={2}>
-        {about ? `${about}: ${LOG_ABOUT[about] || 'A log from the run.'}${about === ALWAYS_SENT ? '' : ' Press to leave it out.'}` : 'Press a log to leave it out.'}
+        {about ? `${about}: ${LOG_ABOUT[about] || (about.startsWith('mod-') ? 'One of the mod’s own logs.' : 'A log from the run.')}${about === ALWAYS_SENT ? '' : ' Press to leave it out.'}` : 'Press a log to leave it out.'}
       </Text>
       {words ? (
         <Text className="font-inter text-[15px] leading-[22px] text-white" numberOfLines={3}>{`“${words}”`}</Text>
@@ -1025,7 +1026,8 @@ export function GameScreen({params, hide, covered}) {
           onJob={source => { closeVr(); enqueue(game, source); }} />
           : vrOpen === 'graphics' && vrAt ? <GraphicsPanel info={info} place={vrAt} color={type.color} onClose={closeVr} />
           : vrOpen && vrAt ? <VrPanel key={vrOpen} kind={vrOpen} place={vrAt} pad={takesPad(game)} color={type.color} onClose={closeVr}
-            without={EYE_METHODS.includes(info.method) ? [] : ['eyes']} onSaved={(now, before) => { if (now.eyes !== before.eyes) syncEyes(info.tile); }}
+            without={[...(EYE_METHODS.includes(info.method) ? [] : ['eyes']), ...(hasFirstPerson(game.k, info.method) ? [] : ['firstperson'])]}
+            onSaved={(now, before) => { if (now.eyes !== before.eyes) syncEyes(info.tile); if (now.firstperson !== before.firstperson) syncFirstPerson(info.tile); }}
             hint={(key, value) => (key === 'eyes' && value && upscalingOf(info.tile).on ? 'AI upscaling smears with this on.' : null)} /> : null}
         {sharing && mine ? <ShareFixDialog game={game} mine={mine} color={type.color} onClose={closeSharing} /> : null}
         {reporting ? <ReportDialog game={game} failed={game.t === 'ps5vr' ? modFailed : info ? null : failed} color={type.color} onClose={closeReporting} /> : null}

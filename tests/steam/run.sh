@@ -42,6 +42,27 @@ run depot_installer_test $root/fixtures/steam/appinfo
 # G3 (research/13): the Steam host's handoff, Valve's client install and the host's own core.
 run runtime_online_session_test
 run runtime_steam_client_install_test
+# Keeping a sign-in (session save, reload, device seed) plain and on a simulated 14.23 console, which
+# reports owner 0 for the app's own new file: saved where the file is the app's, refused (with the errno
+# in the storage line) where it really is root's.
+clang++ "${flags[@]/-std=c++17/-std=c++20}" tests/steam/session_storage_test.cpp "$out/libsteam.a" "${libs[@]}" \
+  -o "$out/session_storage_test"
+cc -dynamiclib -O1 -Wall -Wextra -Werror tests/steam/console_1423_sim.c -o "$out/console_1423_sim.dylib"
+storage_case() {
+  local name=$1 expect=$2; shift 2
+  local folder; folder=$(mktemp -d "$out/storage.XXXXXX")
+  if env "$@" "$out/session_storage_test" "$expect" "$folder"; then
+    echo "ok session_storage_test $name"
+  else
+    echo "FAILED session_storage_test $name"; fail=1
+  fi
+  rm -rf "$folder"
+}
+sim=DYLD_INSERT_LIBRARIES=$out/console_1423_sim.dylib
+storage_case plain ok
+storage_case "owner reported 0 (14.23)" ok "$sim" GV_SIM_UID0=1
+storage_case "owner 0, fchmod refused" ok "$sim" GV_SIM_UID0=1 GV_SIM_FCHMOD=1
+storage_case "owner 0 and really root's" fail "$sim" GV_SIM_UID0=1 GV_SIM_ROOTFILE=1
 cc -std=c11 -O1 -Wall -Wextra -Werror -c engine/steam-host/core/shc.c -o "$out/obj/shc.o"
 clang++ -std=c++20 -O1 -g $root/tests/steam_host_core_test.cpp "$out/obj/shc.o" -o "$out/steam_host_core_test"
 if "$out/steam_host_core_test"; then echo "ok steam_host_core_test"; else echo "FAILED steam_host_core_test"; fail=1; fi

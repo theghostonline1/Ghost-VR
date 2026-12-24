@@ -158,7 +158,9 @@ enum { VRP_PICTURE, VRP_COLOUR, VRP_COMFORT, VRP_BUTTONS, VRP_FEEL, VRP_GRAPHICS
     X(COMPARE, "compare", VRSET_BOTH, 0, 1, 0, VRP_PICTURE, "Compare", \
       "0:off|1:right half") \
     X(MENU, "menu", VRSET_BOTH, 0, 1, 1, VRP_APP, "Headset menu", \
-      "1:on|0:off")
+      "1:on|0:off") \
+    X(FIRSTPERSON, "firstperson", VRSET_PC, 0, 1, 1, VRP_APP, "*First person", \
+      "1:on|0:off, third person")
 
 enum {
 #define VRSET_ID(id, key, sides, lo, hi, def, page, name, choices) VRSET_##id,
