@@ -40,11 +40,13 @@ enum {
 enum {
     VRM_EV_SET = 1 /* v changed */, VRM_EV_KEEP = 2 /* write v */, VRM_EV_RECENTRE = 4, VRM_EV_OPEN = 8, VRM_EV_CLOSE = 16,
     VRM_EV_TEST = 32, /* run the rumble test (haptics.h) */
+    VRM_EV_WINDOW = 64, /* show the game's window once the menu has closed (winview.h) */
 };
 
 /* the lines that aren't settings: the preset on the pages Comfort and Graphics, the guide on the page Buttons, the rumble test on the
  * page Feel, the others on the last page */
-enum { VRM_ACT = 1000, VRM_ACT_RECENTRE = VRM_ACT, VRM_ACT_RESET, VRM_ACT_CLOSE, VRM_ACT_TEST, VRM_ACT_PRESET, VRM_ACT_GUIDE };
+enum { VRM_ACT = 1000, VRM_ACT_RECENTRE = VRM_ACT, VRM_ACT_RESET, VRM_ACT_CLOSE, VRM_ACT_TEST, VRM_ACT_PRESET, VRM_ACT_GUIDE,
+       VRM_ACT_WINDOW };
 enum { VRM_PAGES = VRP_N, VRM_ROWS = 8 /* lines a page shows at once */, VRM_LINES = 32 };
 
 typedef struct {
@@ -56,6 +58,7 @@ typedef struct {
     const btn_map *map;              /* the game's, 0: as they come */
     int engine;                      /* GX_*: what the page Graphics can change in this game; GX_NONE: no such page */
     int upscaler;                    /* the game's own upscaler runs on ours (core/upscale.h): its settings have lines */
+    int window;                      /* WV_* (winview.h): the game's window can be shown; first line of the page More */
     float v[VRSET_N], was[VRSET_N];  /* now, and as it was opened */
     uint32_t prev, armed, dirty;
     char strip[64];                  /* the performance view's line (perf.h) in place of the hint, when there is one */
@@ -77,6 +80,8 @@ static inline int vrm_lines(const vrmenu *m, int page, int out[VRM_LINES])
     int n = 0;
     if (page == VRP_GRAPHICS && m->engine == GX_NONE)
         return 0;
+    if (page == VRP_MORE && m->window)
+        out[n++] = VRM_ACT_WINDOW;
     if (page == VRP_MORE)
         out[n++] = VRM_ACT_RECENTRE;
     if (vrset_presets_of(page))
@@ -254,6 +259,8 @@ static inline uint32_t vrmenu_step(vrmenu *m, uint32_t held, const float now[VRS
             m->guide = 1;
         else if (id == VRM_ACT_CLOSE)
             ev = vrm_want_close(m, now_us);
+        else if (id == VRM_ACT_WINDOW) /* closes as Close does: a change is asked about first */
+            ev = VRM_EV_WINDOW | vrm_want_close(m, now_us);
         else if (id == VRM_ACT_RESET) {
             for (int i = 0; i < VRSET_N; i++)
                 if (vrset_defs[i].sides & m->side && vrset_defs[i].page != VRP_APP)
@@ -589,7 +596,8 @@ static inline void vrmenu_draw(vrmenu *m, uint8_t *rgba, int pitch)
         const int id = line[top + r], y = 108 + r * 70, on = top + r == m->sel[m->page] && !m->asking, ty = y + (62 - t->line) / 2;
         if (on)
             vrm_box(&p, 24, y, VRM_W - 48, 62, 20, VRM_LIFT, 255);
-        const char *name = id == VRM_ACT_RECENTRE ? "Centre the view" : id == VRM_ACT_RESET ? "Reset all settings" :
+        const char *name = id == VRM_ACT_WINDOW ? (m->window == 2 ? "REFramework's menu" : "The game's window") :
+                           id == VRM_ACT_RECENTRE ? "Centre the view" : id == VRM_ACT_RESET ? "Reset all settings" :
                            id == VRM_ACT_CLOSE ? "Close" : id == VRM_ACT_TEST ? "Test rumble and triggers" :
                            id == VRM_ACT_PRESET ? (m->page == VRP_GRAPHICS ? "Graphics" : "Comfort") : id == VRM_ACT_GUIDE ? "What each button does" : vrset_defs[id].name;
         const int next_start = *name == '*';

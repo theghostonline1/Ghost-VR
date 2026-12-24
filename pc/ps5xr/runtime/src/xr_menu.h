@@ -15,3 +15,8 @@ void menu_controllers(psvr2_controller c[2]);       /* both hands as read: the m
 bool menu_frame(uint64_t now_us, const psvr2_pose *head, psvr2_pose *pose, bool *redraw, bool *recentre);
 void menu_draw(uint8_t *rgba, int pitch);
 bool menu_open(void);
+/* The game's window on the panel instead of the menu (core/winview.h): shown; its picture drawn; the hands' aim rays
+ * (tracker space: from, along) for this frame, before menu_frame. */
+bool menu_window_shown(void);
+void window_draw(uint8_t *rgba, int pitch);
+void menu_aims(const float ray[2][6], const bool ok[2]);

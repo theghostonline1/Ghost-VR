@@ -358,6 +358,18 @@ static xpose hand_pose(const ps5xr_session *s, int hand, int kind, const psvr2_c
     return p;
 }
 
+bool sess_aim_ray(const ps5xr_session *s, int hand, float ray[6])
+{
+    static const float ahead[3] = {0, 0, -1};
+    const psvr2_controller *c = &s->ctl[hand];
+    if (!c->connected || !c->tracked)
+        return false;
+    const xpose p = hand_pose(s, hand, 1, c);
+    memcpy(ray, p.p, 12);
+    xq_rot(p.q, ahead, ray + 3);
+    return true;
+}
+
 /* Where a pose points from the head: degrees to its right and up. */
 static void from_head(xpose head, xpose p, float deg[2], float at[3])
 {

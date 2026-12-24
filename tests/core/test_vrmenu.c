@@ -324,6 +324,36 @@ int main(int argc, char **argv)
             with += line[i] == VRSET_UPSCALER || line[i] == VRSET_UPWHERE || line[i] == VRSET_UPPART;
         CHECK(with == 3 * on && n < VRM_LINES && line[n - 1] == VRM_ACT_CLOSE, "upscaler %d: %d lines of it, %d in all", on, with, n);
     }
+    /* the game's window (winview.h, chat w27): a line only when wineopenxr.dll offers it, first on the page More; it
+     * closes the menu as Close does (a change asked about first) and says so */
+    for (int kind = 0; kind <= 2; kind++) {
+        vrmenu_init(&M, VRSET_PC);
+        M.window = kind;
+        const int n = vrm_lines(&M, VRP_MORE, line);
+        int at = -1;
+        for (int i = 0; i < n; i++)
+            if (line[i] == VRM_ACT_WINDOW)
+                at = i;
+        CHECK(kind ? at == 0 && line[1] == VRM_ACT_RECENTRE : at < 0, "window %d: its line at %d", kind, at);
+    }
+    memset(now_v, 0, sizeof now_v), vrset_defaults(now_v), now_v[VRSET_MENU] = 1;
+    vrmenu_init(&M, VRSET_PC);
+    M.window = 2;
+    press(VRM_TOGGLE);
+    M.page = VRP_MORE, M.sel[VRP_MORE] = row_of(VRP_MORE, VRM_ACT_WINDOW);
+    picture(dir, "window_line");
+    {
+        const uint32_t ev = press(VRM_OK);
+        CHECK(ev == (VRM_EV_WINDOW | VRM_EV_CLOSE) && !M.open, "the window's line closes the menu: %#x", ev);
+    }
+    press(VRM_TOGGLE);
+    M.page = VRP_COLOUR, M.sel[VRP_COLOUR] = 0;
+    press(VRM_RIGHT);
+    M.page = VRP_MORE, M.sel[VRP_MORE] = row_of(VRP_MORE, VRM_ACT_WINDOW);
+    CHECK(press(VRM_OK) == VRM_EV_WINDOW && M.open && M.asking, "after a change it asks first");
+    press(VRM_BACK);
+    CHECK(!M.open, "undone and closed");
+    memset(now_v, 0, sizeof now_v), vrset_defaults(now_v), now_v[VRSET_MENU] = 1;
     vrmenu_init(&M, VRSET_PS4);
     /* switched off for this game: no shortcut, nothing held back */
     now_v[VRSET_MENU] = 0;

@@ -33,7 +33,7 @@ import {syncEyes} from './eyes.js';
 import {syncFirstPerson} from './firstperson.js';
 import {syncGraphics, unrealLinesOf} from './graphics.js';
 import RELEASE from './runtimes.json';
-import {isOnline, sweepOnline} from './steamonline.js';
+import {directCalls, isOnline, sweepOnline} from './steamonline.js';
 import {lastRunEnd, lastRunFacts} from './reports.js';
 import {cleanArgs} from './launchfile.js';
 import {refreshQuestStorage} from './queststorage.js';
@@ -300,7 +300,7 @@ function mergeInto(from, to) {
 // reinstall: PS5XR (kit runtime-fix.zip, engine/build_kit.sh) over each runtime and each tile's own copy of
 // it, and our OpenComposite over the copy install.js put in each OpenVR game's folder. FIX names the level;
 // a folder's mark says which it has.
-const FIX = '1.4.11-1';
+const FIX = '1.4.12-1';
 const FIX_ZIP = '/app0/data/kit/runtime-fix.zip';
 // The fix zip's ntdll/<size>/ntdll.prx replaces a runtime's ntdll.prx of exactly that many bytes (the one
 // a release shipped), so a build it wasn't made from is never touched (pc/vrtitle/patch_ntdll_unregister.py).
@@ -321,6 +321,7 @@ const REFW_ZIP = '/app0/data/kit/refw-settings.zip';
 const QUEST_FIX_ZIP = '/app0/data/kit/quest-fix.zip';
 const UEVR_SCRIPTS_ZIP = '/app0/data/kit/uevr-scripts.zip';
 const REFW_SETTINGS = 'reframework/autorun/ps5vr_settings.lua';
+const REFW_PLUGIN = 'gvr_window.dll'; // REFramework's menu in the headset (pc/refw/gvr_window.c, install.js REFW_PLUGIN)
 const UEVR_DIR = /(^|\/)uevr$/;
 const FIX_MARK = '.ghostvr-fix';
 const OPENVR_DLL = /(^|\/)openvr_api\.dll$/i;
@@ -629,6 +630,37 @@ export function uevrDpadOnce(title, record = readJson(`${GAMES}/${title}/game.js
   return true;
 }
 
+// UEVR games shook with the head, a heartbeat's worth too (Ace Combat 7 and Stray, 12-18), which native PC VR games don't:
+// Unreal's r.OneFrameThreadLag (default 1) lets the game thread work on the next frame while the render thread draws this
+// one, and setting it to 0 in UEVR's CVars tab stopped the shaking in Ace Combat 7, the heartbeat one too (12-23). That tab
+// keeps what it sets in cvars_data.txt as <module>_<name>=<value> (UEVR src/mods/vr/CVarManager.cpp get_key_name; this one
+// is CVarData(L"Engine", L"r.OneFrameThreadLag") in CVarManager.hpp) and sets it again at every engine tick. Once per tile,
+// in the game's profile and in the copy UEVR reads, as the d-pad above: a profile's own line, or the player's later one
+// from UEVR's tab (1 for the frames it can cost a game the CPU holds back), stays.
+const FRAME_LAG_MARK = '.ghostvr-uevr-framelag';
+export const UEVR_NO_FRAME_LAG = 'Engine_r.OneFrameThreadLag=0';
+export const withoutFrameLag = text => (/^Engine_r\.OneFrameThreadLag[ \t]*=/m.test(text || '') ? text
+  : `${text || ''}${text && !text.endsWith('\n') ? '\n' : ''}${UEVR_NO_FRAME_LAG}\n`);
+
+/** r.OneFrameThreadLag 0 in a UEVR tile's cvars_data.txt files, once; true when it wrote them now. */
+export function uevrFrameLagOnce(title, record = readJson(`${GAMES}/${title}/game.json`)) {
+  const mark = `${GAMES}/${title}/${FRAME_LAG_MARK}`;
+  const homes = record ? uevrHomes(record) : [];
+  if (!homes.length || FileSystem.exists(mark)) return false;
+  const folders = homes.map(home => `${record.dir}/${home ? `${home}/` : ''}${UEVR_PROFILE}`);
+  const persistent = uevrPersistentDir(title);
+  if (persistent && FileSystem.exists(persistent)) folders.push(persistent);
+  for (const folder of folders) {
+    FileSystem.mkdir(folder, {recursive: true});
+    const file = `${folder}/cvars_data.txt`;
+    const text = FileSystem.exists(file) ? FileSystem.readFile(file) : '';
+    const next = withoutFrameLag(text);
+    if (next !== text) FileSystem.writeFile(file, next, {sync: true});
+  }
+  FileSystem.writeFile(mark, `${UEVR_NO_FRAME_LAG}\n`, {sync: true});
+  return true;
+}
+
 /** Brings the files UEVR reads for a tile up to the setup just laid beside its game (install.js): the shell only fills in
  * what is missing there. Another mod's or another maker's profile is moved aside whole, so nothing of the old one runs
  * beside the new one. The same one's next version (a pack with a `rev`) replaces the scripts and plugins, and the settings
@@ -644,7 +676,7 @@ export async function syncUevrProfile(title, record, last = null) {
     const aside = `${persistent}.before`;
     if (FileSystem.exists(aside)) FileSystem.removeTree(aside);
     FileSystem.rename(persistent, aside);
-    if (FileSystem.exists(`${GAMES}/${title}/${DPAD_MARK}`)) FileSystem.remove(`${GAMES}/${title}/${DPAD_MARK}`);
+    for (const mark of [DPAD_MARK, FRAME_LAG_MARK]) if (FileSystem.exists(`${GAMES}/${title}/${mark}`)) FileSystem.remove(`${GAMES}/${title}/${mark}`);
     note(`uevr: ${title} takes the profile of ${whose(laid)}, the earlier one is in ${aside}`);
     return 'new';
   }
@@ -1717,10 +1749,17 @@ async function bringUpToFix() {
         if (refw && game.refw) {
           FileSystem.writeFile(`${game.dir}/${game.refw}`, FileSystem.readFile(`${refw}/ps5vr_settings.lua`), {sync: true});
           parts.push('settings script');
+          if (FileSystem.exists(`${refw}/${REFW_PLUGIN}`)) { // beside the script's reframework folder
+            const plugins = `${game.dir}/${game.refw.slice(0, -REFW_SETTINGS.length)}reframework/plugins`;
+            FileSystem.mkdir(plugins, {recursive: true});
+            await tool('copy', {from: refw, to: plugins, names: REFW_PLUGIN});
+            parts.push('REFramework menu in the headset');
+          }
         }
         if (game.uevr.length) {
           if (writeUevrScripts(game.title)) parts.push(game.own ? 'UEVR settings (the game\u2019s own graphics)' : 'UEVR settings');
           if (uevrDpadOnce(game.title)) parts.push('UEVR d-pad by the head');
+          if (uevrFrameLagOnce(game.title)) parts.push('UEVR r.OneFrameThreadLag 0');
           if (scripts && await layUevrScripts(game.title, readJson(`${GAMES}/${game.title}/game.json`), scripts)) parts.push('UEVR scripts');
         }
         for (const dir of loader ? uevrLoaderDirs(game) : []) {
@@ -1831,7 +1870,7 @@ async function buildTile(game, record, title, progress) {
   // Stream to headset (remote.js) is the player's: a tile made again keeps it, as it does their picture and hands.
   const streaming = streams(title);
   // Steam online (steamonline.js) is the player's too: a tile made again keeps it.
-  const entry = withSteamOnline(makeEntry(game, {...record, tile: title}, RUNTIMES), isOnline(game));
+  const entry = withSteamOnline(makeEntry(game, {...record, tile: title}, RUNTIMES), isOnline(game), directCalls(game, record));
   if ((prefs.tvSound || streaming) && !entry.env.includes(TV_SOUND)) entry.env = [...entry.env, TV_SOUND];
   // First in [env]: the shell keeps at most 12 lines and drops the rest.
   if (streaming && !entry.env.includes(STREAM_ENV)) entry.env = [STREAM_ENV, ...entry.env];

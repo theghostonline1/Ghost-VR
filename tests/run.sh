@@ -25,6 +25,9 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -
 # the settings menu in the headset (core/vrmenu.h, both tracks): the shortcut, every line, keep, undo, its place in the room
 cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_vrmenu" tests/core/test_vrmenu.c -lm &&
     "$out/test_vrmenu" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# the game's window in the headset (core/winview.h, REFramework's menu, w27): the part shown, its pixels, the hand as the mouse
+cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_winview" tests/core/test_winview.c -lm &&
+    "$out/test_winview" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # The player's button map, stay-on buttons, swapped hands, dead zone and crouching (core/buttons.h)
 cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Icore -o "$out/test_buttons" tests/core/test_buttons.c -lm &&
     "$out/test_buttons" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
@@ -519,7 +522,8 @@ cc -std=gnu11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Wno-unused-func
 awk '/^\+\+\+ b\/native\/pw_message_box.h/{p=1;next} /^diff /{p=0} p&&/^\+/{print substr($0,2)}' pc/vrtitle/patches/0013-message-boxes.patch > "$out/pw_message_box.h"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_message_box" tests/pc/test_message_box.c &&
     "$out/test_message_box" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
-# The game's other windows, from Wine's +dialog trace (pc/vrtitle 0021, Silent Hill 3 VR 721's Browse for Folder)
+# The game's other windows, from Wine's +dialog trace (pc/vrtitle 0021, Silent Hill 3 VR 721's Browse for Folder), with
+# what they say and whose they are (+edit, +resource: RoboCop: Rogue City 727's "Dialog")
 awk '/^\+\+\+ b\/native\/pw_game_dialog.h/{p=1;next} /^diff /{p=0} p&&/^\+/{print substr($0,2)}' pc/vrtitle/patches/0021-other-dialogs.patch > "$out/pw_game_dialog.h"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_game_dialog" tests/pc/test_game_dialog.c &&
     "$out/test_game_dialog" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
@@ -565,6 +569,11 @@ sed -n '/^+#define TILE_STEAMVR_DIR/p;/^+static int tile_openxr_manifest/,/^+}/p
     pc/vrtitle/patches/0007-openxr-steamvr.patch | sed 's/^+//' > "$out/openxr_steamvr.inc"
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_openxr_steamvr" tests/pc/test_openxr_steamvr.c &&
     "$out/test_openxr_steamvr" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+# The tile shell's list of Steam's libraries, for games that find SteamVR through it (pc/vrtitle/patches/0022, VR Kanojo w24)
+sed -n '/^+#define TILE_STEAMVR_LIBRARY/,/^ static void tile_registry/p' pc/vrtitle/patches/0022-steam-libraryfolders.patch |
+    grep '^+' | sed 's/^+//' > "$out/steam_libraries.inc"
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_steam_libraries" tests/pc/test_steam_libraries.c &&
+    "$out/test_steam_libraries" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # The tile shell's steam_interfaces.txt for gbe_fork from the game's own Steam API (pc/vrtitle/patches/0008, Dreadhalls 549)
 sed -n '/^+static const char \*const tile_steam_itfs/,/NULL};$/p;/^+static int tile_steam_itf_word/,/^+}/p;/^+static int tile_steam_itf_scan/,/^+}/p;/^+static int tile_steam_interfaces/,/^+}/p' \
     pc/vrtitle/patches/0008-steam-interfaces.patch | sed 's/^+//' > "$out/steam_interfaces.inc"
@@ -631,6 +640,15 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     ASAN_OPTIONS=detect_leaks=0 "$out/test_hand_pose" 2>"$out/test_hand_pose.log" || { tail -5 "$out/test_hand_pose.log"; fail=1; }
+    # the game's window on the panel, PS5XR's half (xr_menu.c, test_window_view.c; REFramework's menu, w27)
+    rm -f "$out/test_window_view"
+    cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-unused-function -Werror \
+        -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
+        -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_window_view" \
+        tests/pc/test_window_view.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_input.c \
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        grep -v 'ld: warning' || true
+    ASAN_OPTIONS=detect_leaks=0 "$out/test_window_view" 2>"$out/test_window_view.log" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
     # what the game's gamepad got of the DualSense and the Sense pair, and why the pair isn't it (test_pad_tell.c; DMC5 700 713)
     rm -f "$out/test_pad_tell"
     cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Werror \
@@ -816,6 +834,14 @@ if [ -x "$oc_wine/bin/wine" ] && [ -f "${GVR_DXVK:-$HOME/.local/opt/dxvk-macOS-1
         { grep -E '^FAIL|error' "$out/gl.txt" | head -20; fail=1; }
 else
     echo "gl: skipped (no Wine at $oc_wine or no DXVK)"
+fi
+# Our REFramework plugin (pc/refw/gvr_window.c, REFramework's menu in the headset, w27) under Wine with Wine's D3D12
+if [ -x "$oc_wine/bin/wine" ]; then
+    r=0; REFW_TEST_OUT="$out/refw" tests/refw/run.sh >"$out/refw.txt" 2>&1 || r=$?
+    if [ $r = 77 ]; then echo "gvr_window: skipped ($(grep SKIP "$out/refw.txt"))"; elif [ $r = 0 ]; then echo "$(tail -1 "$out/refw.txt")"
+    else grep -E '^FAIL|error' "$out/refw.txt" | head -20; fail=1; fi
+else
+    echo "gvr_window: skipped (no Wine at $oc_wine)"
 fi
 # Large textures a size smaller when memory runs low (pc/wineopenxr/pe/texfit.h), on DXVK under Wine, 64- and 32-bit
 if [ -x "$oc_wine/bin/wine" ] && command -v i686-w64-mingw32-gcc >/dev/null &&

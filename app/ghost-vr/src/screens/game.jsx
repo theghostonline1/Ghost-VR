@@ -57,7 +57,7 @@ import {knowUpscalers} from '../data/upscaling.js';
 import {upscalingOf, upscalingWords} from '../data/upscalerstate.js';
 import {EYE_METHODS, syncEyes} from '../data/eyes.js';
 import {hasFirstPerson, syncFirstPerson} from '../data/firstperson.js';
-import {entryTextOf, isOnline, onlineBlocker, onlineFeature, setOnline} from '../data/steamonline.js';
+import {directCalls, entryTextOf, isOnline, onlineBlocker, onlineFeature, setOnline} from '../data/steamonline.js';
 import {customArgsOf, ownGraphics, placeCaptureHelper, setCustomArgs} from '../data/tiles.js';
 import {refreshSteamVersions, steamVersions} from '../data/install.js';
 import {factsOf} from './home.jsx';
@@ -960,6 +960,8 @@ export function GameScreen({params, hide, covered}) {
               </View>
             ) : null}
             {game.drm ? <Text className="font-mid text-[15px] text-warn">{`Has ${game.drm}. Add your own copy.`}</Text> : null}
+            {/* entry.js DIRECT_CALLS: only a copy from the player's Steam account, with Steam online, on kstuff-ng's dispatch. */}
+            {directCalls(game, info) && onlineFeature() ? <Text numberOfLines={2} className="font-mid text-[15px] text-soft">{`${isOnline(game) ? '' : 'Turn on Steam: online for its licence check. '}Experimental: needs kstuff-ng with Syscall User Dispatch.`}</Text> : null}
             {/* research/08-viveport.md: without the Viveport app the SDK's licence check never answers. */}
             {info?.viveport_drm ? <Text className="font-mid text-[15px] text-warn">This copy has Viveport’s licence check, so it may stop before its menu.</Text> : null}
             {/* install.js programOf: Steam's DRM wrapper (SteamStub) where the program starts. install.js unwraps it on a copy downloaded with the player's Steam account (unwrapSteamStub); running Steam's own client in the tile is planned (PLAN G3). */}

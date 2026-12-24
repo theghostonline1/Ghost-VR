@@ -77,18 +77,30 @@ export const STEAM_HOST = {program: 'Z:\\data\\ghostvr\\steam-client\\client\\st
 export const HELPER_RUNTIMES = Array.isArray(RELEASE.helper) ? RELEASE.helper : [];
 export const runsHelper = runtime => HELPER_RUNTIMES.includes(runtime);
 
+// Direct system calls: a program that makes Windows system calls itself (Denuvo does) instead of through ntdll was ended by
+// the PS5 at the first one (klog "directly issued a syscall N", CE-108255-1; Galactic Racer 1/17/29/30/31/87/162/333/432).
+// prospero-win 1050/1053 (kit048 has them) hands those calls to Wine for a process with this line, through kstuff-ng's
+// Syscall User Dispatch (EchoStretch/kstuff-ng#9); without that in the kernel it changes nothing. Never for every game:
+// dispatch hooks each call the process makes (Playden measured Cyberpunk 2077 at 9.2 fps with it, 34.8 without).
+// Only the call is carried over. The game's licence check runs as it is, so the line goes with Steam online (Valve's
+// client answers it) and only on a copy downloaded with Get from Steam, never on a folder or a link (denuvo-legit-copy-ok).
+export const DIRECT_CALLS = 'PW_SYSCALL_DISPATCH=1';
+export const makesDirectCalls = (game, source) => source === 'steam' && /denuvo/i.test(game?.drm || '');
+
 /** The entry with Steam online on or off: `steam = online` (the shell puts the game's own steam_api back in place of
  * gbe_fork and writes steam_appid.txt) and the [helper] that starts the Steam host. Off is the entry as made. A runtime
- * that can't run a helper never gets it. */
-export function withSteamOnline(entry, on) {
+ * that can't run a helper never gets it. direct: the game makes its own system calls (makesDirectCalls); first in
+ * [env], because the shell keeps at most 12 lines and drops the rest. */
+export function withSteamOnline(entry, on, direct = false) {
   const online = Boolean(on && entry.steam_appid && entry.method !== 'quest' && runsHelper(entry.runtime));
-  return {...entry, steam: online ? 'online' : '', helper: online ? STEAM_HOST : null};
+  const env = online && direct ? [DIRECT_CALLS, ...entry.env.filter(line => line !== DIRECT_CALLS)] : entry.env;
+  return {...entry, env, steam: online ? 'online' : '', helper: online ? STEAM_HOST : null};
 }
 
 // Quest games run in Venture (github.com/Villagers654/Venture, GPL-3.0), patched for the console
 // (quest/: its guest arena, the jitmap shim, the APK's Java converted in the game's JVM), shared by
 // every Quest tile the way Wine is: <data>/runtime/<VENTURE>, from runtimes.json like the PC runtime.
-export const VENTURE = 'venture-0251';
+export const VENTURE = 'venture-0323';
 export const VENTURE_EXE = 'venture-runtime.exe';
 const windowsPath = path => `Z:${path.replace(/\//g, '\\')}`;
 const folderOf = path => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
@@ -171,9 +183,13 @@ export function makeEntry(game, found, runtimes = '/data/ghostvr/runtime') {
 }
 
 /** An existing tile's entry.ini with Steam online on or off, the rest of its text left as it is (other refreshes
- * changed lines since it was made): the `steam` line and the [helper] section. */
-export function steamOnlineIni(text, on) {
+ * changed lines since it was made): the `steam` line, the [helper] section and DIRECT_CALLS. The last one is taken out
+ * only of an entry that was online: on an offline one it is the player's own line. */
+export function steamOnlineIni(text, on, direct = false) {
   const lines = String(text || '').replace(/\n+$/, '').split('\n');
+  const value = key => new RegExp(`^${key}[ \\t]*=[ \\t]*(.*)$`, 'm').exec(text || '')?.[1]?.trim() || '';
+  const entry = withSteamOnline({steam_appid: value('steam_appid'), method: value('method'), runtime: value('runtime'), env: []}, on, direct);
+  const ours = value('steam') === 'online' || entry.env.length > 0;
   const out = [];
   let section = '';
   for (const line of lines) {
@@ -181,11 +197,11 @@ export function steamOnlineIni(text, on) {
     if (head) section = head[1];
     if (section === 'helper') continue;
     if (section === 'game' && /^steam[ \t]*=/.test(line)) continue;
+    if (section === 'env' && ours && line.trim() === DIRECT_CALLS) continue;
     out.push(line);
+    if (head && section === 'env') out.push(...entry.env);
   }
   while (out.length && out[out.length - 1] === '') out.pop();
-  const value = key => new RegExp(`^${key}[ \\t]*=[ \\t]*(.*)$`, 'm').exec(text || '')?.[1]?.trim() || '';
-  const entry = withSteamOnline({steam_appid: value('steam_appid'), method: value('method'), runtime: value('runtime')}, on);
   if (entry.steam) {
     const at = out.findIndex(line => /^dlc_prefix[ \t]*=/.test(line));
     out.splice(at >= 0 ? at + 1 : out.length, 0, `steam = ${entry.steam}`);

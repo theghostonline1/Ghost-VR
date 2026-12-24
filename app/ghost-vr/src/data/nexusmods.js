@@ -19,7 +19,7 @@ import {isArchive} from './mods.js';
 import {dropFile, fetchFile, filePaths, isHaptics, recipeFile} from './nexus.js';
 import {baseOf, fomodPlan, overrideOf, planFiles} from './nexuslayout.js';
 import {note} from './state.js';
-import {is32Bit, setAddons, uevrPersistentDir, windowsDir, withHeadDpad, writeUevrScripts} from './tiles.js';
+import {is32Bit, setAddons, uevrPersistentDir, windowsDir, withHeadDpad, withoutFrameLag, writeUevrScripts} from './tiles.js';
 import {UEVR_PROFILE} from './uevr.js';
 
 const LIST = 'ghostvr-mods.json';
@@ -434,6 +434,9 @@ export async function installNexusMod(job, game, report) {
       // PS VR2's controllers have no thumbrest for UEVR's d-pad (tiles.js), and UEVR reads its own copy once the game has started
       const config = plan.files.find(one => low(one.to) === 'config.txt')?.from;
       if (config) FileSystem.writeFile(`${stage}/${config}`, withHeadDpad(FileSystem.readFile(`${stage}/${config}`)));
+      // and a profile's frozen CVars would replace the r.OneFrameThreadLag 0 we set (tiles.js uevrFrameLagOnce), unless it sets its own
+      const cvars = plan.files.find(one => low(one.to) === 'cvars_data.txt')?.from;
+      if (cvars) FileSystem.writeFile(`${stage}/${cvars}`, withoutFrameLag(FileSystem.readFile(`${stage}/${cvars}`)));
       const live = where.at('@uevr');
       if (live && FileSystem.exists(live)) {
         outside = `${live}${STAGE}`;

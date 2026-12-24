@@ -18,7 +18,7 @@
 import {Downloads, FileSystem, Http} from '@ps5-react/core';
 import {ON_CONSOLE, installInfo, installedGames} from './console.js';
 import {DATA_DIR, note, prefs, setPref} from './state.js';
-import {runsHelper, steamOnlineIni} from './entry.js';
+import {makesDirectCalls, runsHelper, steamOnlineIni} from './entry.js';
 import {steamState} from './steam.js';
 import {usesEac} from './console.js';
 
@@ -67,12 +67,15 @@ const entryPath = title => `${GAMES}/${title}/entry.ini`;
 /** The tile's entry.ini text ('' when there is none). */
 export const entryTextOf = title => textOf(entryPath(title));
 
+/** The game makes its own system calls and this copy may have them carried over (entry.js DIRECT_CALLS). */
+export const directCalls = (game, info = installInfo(game)) => makesDirectCalls(game, info?.source);
+
 /** The tile's entry.ini set to Steam online or back; true when it changed. */
-export function applyOnlineEntry(title, on) {
+export function applyOnlineEntry(title, on, direct = false) {
   const path = entryPath(title);
   const text = textOf(path);
   if (!text) return false;
-  const next = steamOnlineIni(text, on);
+  const next = steamOnlineIni(text, on, direct);
   if (next === text) return false;
   FileSystem.writeFile(path, next, {sync: true});
   return true;
@@ -89,7 +92,7 @@ export function setOnline(game, on) {
   setPref('steamOnline', next);
   const info = installInfo(game);
   if (!info?.tile) return;
-  const changed = applyOnlineEntry(info.tile, on);
+  const changed = applyOnlineEntry(info.tile, on, directCalls(game, info));
   if (!on && ON_CONSOLE) clearHandoff(info.tile);
   note(`steam online ${on ? 'on' : 'off'}: ${game.k} ${info.tile}${changed ? ' (entry)' : ''}`);
 }
@@ -169,7 +172,7 @@ export async function prepareOnline(game, progress = () => {}) {
     clearHandoff(info.tile);
     return `${blocker} It starts offline.`;
   }
-  applyOnlineEntry(info.tile, true);
+  applyOnlineEntry(info.tile, true, directCalls(game, info));
   if (!ON_CONSOLE) return '';
   try {
     await ensureSteamClient(progress);
@@ -206,7 +209,7 @@ export function sweepOnline(titles, gameOfTitle = title => installedGames().find
   for (const title of titles) {
     const game = gameOfTitle(title);
     const on = Boolean(game && isOnline(game));
-    if (applyOnlineEntry(title, on)) done.push(`${title} ${on ? 'on' : 'off'}`);
+    if (applyOnlineEntry(title, on, on && directCalls(game))) done.push(`${title} ${on ? 'on' : 'off'}`);
     if ((!on || !keep) && ON_CONSOLE) clearHandoff(title);
   }
   if (!keep && ON_CONSOLE) clientSignOut();

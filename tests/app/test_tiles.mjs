@@ -54,7 +54,7 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {coverOf, loadHero} from '../art.js';", 'const coverOf = () => null, loadHero = () => null;')
   .replace("import {typeOf} from '../theme.js';", 'const typeOf = () => ({color: "#8a8f9c"});')
   .replace("import {DATA_DIR, note, prefs} from './state.js';", "const DATA_DIR = '/data/ghostvr', note = text => globalThis.__gv.notes.push(text), prefs = globalThis.__gv.prefs;")
-  .replace("import {isOnline, sweepOnline} from './steamonline.js';", 'const isOnline = () => false, sweepOnline = () => [];')
+  .replace("import {directCalls, isOnline, sweepOnline} from './steamonline.js';", 'const directCalls = () => false, isOnline = () => false, sweepOnline = () => [];')
   .replace("import {lastRunEnd, lastRunFacts} from './reports.js';", 'const lastRunEnd = tile => globalThis.__gv.runEnd?.[tile] ?? null, lastRunFacts = () => null;')
   .replace("import {cleanArgs} from './launchfile.js';", "const cleanArgs = text => String(text ?? '').replace(/[\\u0000-\\u001f]+/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 500);")
   .replace("import {makeEntry, entryIni, paramJson, withSteamOnline, gameData, programHome, addonFor, addonLines, OLD_WINEDEBUG, WINEDEBUG, OVERRIDES_ADDED, SETTINGS_ADDED, RUNTIME, VENTURE, VENTURE_EXE,\n  DXVK_CONF, DXVK_ENV, OLD_DXVK_ENV, QUEST_RATE} from './entry.js';",
@@ -75,7 +75,7 @@ writeFileSync(join(temp, 'tiles.mjs'), readFileSync(join(source, 'tiles.js'), 'u
   .replace("import {eyesInTurns} from './vrset.js';", 'const eyesInTurns = () => false;').replace("import {syncEyes} from './eyes.js';", 'const syncEyes = () => false;').replace("import {syncFirstPerson} from './firstperson.js';", 'const syncFirstPerson = () => false;').replace("import {syncGraphics, unrealLinesOf} from './graphics.js';", 'const syncGraphics = () => false, unrealLinesOf = () => [];')
   .replace("import RELEASE from './runtimes.json';", 'const RELEASE = {runtimes: {kit020: [], pw020: []}};')
   .replace('async function freeTitle()', 'export async function freeTitle()'));
-const {SHADOWMOUNT_DOWN, UNIX_FIXES, patchDlls, registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshTurns, TURNS, newUnrealCrash, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshExtended, refreshDotnet, DOTNET_CHECK, refreshAddon, uevrLoaderDirs, placeUevrLoaderInPrefix, reclaimTileWine, applyBackdrops, refreshSettings, setPerfView, perfView, nextPerfView, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, PE_FIXES, peFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, openVr32Left, is32Bit, OPENVR_0911, markOpenVr0911, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, syncUevrProfile, layUevrScripts, withHeadDpad, UEVR_DPAD, staleStages, ventureMoves, switchVenture, freshenVenture, retiredVentures, refreshQuestRate, applyRuntimeFix, fixBeforeStart, removeTile, keepPrefix, takeKeptPrefix, savesIn, PREFIX_GAME} = await import(join(temp, 'tiles.mjs'));
+const {SHADOWMOUNT_DOWN, UNIX_FIXES, patchDlls, registration, freeTitle, listTilesInIndex, refreshWinedebug, refreshTurns, TURNS, newUnrealCrash, SEH_TRACE, refreshDxvk, refreshOverrides, refreshSound, refreshLaunchArgs, hmdArgFor, setCustomArgs, customArgsOf, refreshProgramHome, refreshExtended, refreshDotnet, DOTNET_CHECK, refreshAddon, uevrLoaderDirs, placeUevrLoaderInPrefix, reclaimTileWine, applyBackdrops, refreshSettings, setPerfView, perfView, nextPerfView, rumbleStrength, setRumbleStrength, nextRumble, shellBehind, runtimeMoves, switchRuntimes, retiredRuntimes, openRuntimes, ntdllFor, unixFixFor, PE_FIXES, peFixFor, placeCaptureHelper, CAPTURE_DIR, placeOpenVrRuntime, openVr32Left, is32Bit, OPENVR_0911, markOpenVr0911, OPENVR_PATHS_JSON, setOwnGraphics, ownGraphics, writeUevrScripts, uevrDpadOnce, syncUevrProfile, layUevrScripts, withHeadDpad, UEVR_DPAD, uevrFrameLagOnce, withoutFrameLag, UEVR_NO_FRAME_LAG, staleStages, ventureMoves, switchVenture, freshenVenture, retiredVentures, refreshQuestRate, applyRuntimeFix, fixBeforeStart, removeTile, keepPrefix, takeKeptPrefix, savesIn, PREFIX_GAME} = await import(join(temp, 'tiles.mjs'));
 
 let failed = 0;
 const expect = (name, ok) => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); };
@@ -789,6 +789,19 @@ expect('UEVR loader: no version.dll there, nothing laid', uevrLoaderDirs({dir: '
   expect('489: a later pick in UEVR stays', uevrDpadOnce('FAKE79020') === false && files.get(`${persistent}/config.txt`) === 'VR_DPadShiftingMethod=1\n');
   expect('489: a config.txt with no d-pad line gets one', withHeadDpad('VR_A=1') === 'VR_A=1\nVR_DPadShiftingMethod=4\n' && withHeadDpad('') === 'VR_DPadShiftingMethod=4\n');
   expect('489: a game with no UEVR gets none', uevrDpadOnce('FAKE79010') === false);
+  // w20 (Ace Combat 7, Stray): the world shook with the head until r.OneFrameThreadLag 0 in UEVR's CVars tab, which UEVR keeps in
+  // cvars_data.txt; once, in the game's profile and in the copy UEVR reads, beside a frozen CVar of the player's own
+  files.set(`${persistent}/cvars_data.txt`, 'Engine_r.VolumetricCloud=0');
+  expect('w20: r.OneFrameThreadLag 0 written once', uevrFrameLagOnce('FAKE79020') === true
+    && files.get(`${persistent}/cvars_data.txt`) === 'Engine_r.VolumetricCloud=0\nEngine_r.OneFrameThreadLag=0\n'
+    && files.get('/mnt/usb1/ACR/acr/Binaries/Win64/uevr-profile/cvars_data.txt') === `${UEVR_NO_FRAME_LAG}\n`
+    && files.has('/data/ghostvr/games/FAKE79020/.ghostvr-uevr-framelag'));
+  files.set(`${persistent}/cvars_data.txt`, 'Engine_r.OneFrameThreadLag=1\n');   // the player's own pick later, in UEVR's CVars tab
+  expect('w20: a later pick in UEVR stays', uevrFrameLagOnce('FAKE79020') === false && files.get(`${persistent}/cvars_data.txt`) === 'Engine_r.OneFrameThreadLag=1\n');
+  expect('w20: a profile\'s own value stays, a file with none gets ours', withoutFrameLag('Engine_r.OneFrameThreadLag=1\n') === 'Engine_r.OneFrameThreadLag=1\n'
+    && withoutFrameLag('Engine_r.OneFrameThreadLag = 1') === 'Engine_r.OneFrameThreadLag = 1' && withoutFrameLag('') === 'Engine_r.OneFrameThreadLag=0\n'
+    && withoutFrameLag('Renderer_r.OneFrameThreadLag=1') === 'Renderer_r.OneFrameThreadLag=1\nEngine_r.OneFrameThreadLag=0\n');
+  expect('w20: a game with no UEVR gets none', uevrFrameLagOnce('FAKE79010') === false);
 }
 // Ace Combat 7 (12-16): a reinstall's scripts reach the copy UEVR reads, another mod's profile moves the old one aside
 {
@@ -807,11 +820,13 @@ expect('UEVR loader: no version.dll there, nothing laid', uevrLoaderDirs({dir: '
     `/mnt/usb1/AC7/uevr-profile/scripts > ${persistent}/scripts,/mnt/usb1/AC7/uevr-profile/plugins > ${persistent}/plugins`);
   files.set('/mnt/usb1/AC7/uevr-profile/.ghostvr-profile', 'UEVR Compatibility Mod\n');
   files.set('/data/ghostvr/games/FAKE79030/.ghostvr-uevr-dpad', 'x');
+  files.set('/data/ghostvr/games/FAKE79030/.ghostvr-uevr-framelag', 'x');
   const {rename} = globalThis.__gv.FileSystem;
   const moved = [];
   globalThis.__gv.FileSystem.rename = (from, to) => { moved.push([from, to]); dirs.delete(from); dirs.set(to, []); };
   expect('AC7: the cockpit mod\'s profile: the old one moved aside whole, the shell lays the new one',
-    await syncUevrProfile('FAKE79030', record) === 'new' && moved.join() === `${persistent},${persistent}.before` && !files.has('/data/ghostvr/games/FAKE79030/.ghostvr-uevr-dpad'));
+    await syncUevrProfile('FAKE79030', record) === 'new' && moved.join() === `${persistent},${persistent}.before` && !files.has('/data/ghostvr/games/FAKE79030/.ghostvr-uevr-dpad')
+    && !files.has('/data/ghostvr/games/FAKE79030/.ghostvr-uevr-framelag'));
   globalThis.__gv.FileSystem.rename = rename;
   expect('AC7: a game without such a setup is left alone', await syncUevrProfile('FAKE79030', {...record, uevr: undefined}) === null);
   // an app update lays our script in an older install by itself

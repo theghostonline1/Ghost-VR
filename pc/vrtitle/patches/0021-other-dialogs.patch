@@ -1,9 +1,9 @@
 diff --git a/native/pw_game_dialog.h b/native/pw_game_dialog.h
 new file mode 100644
-index 0000000..1e82472
+index 0000000..a404535
 --- /dev/null
 +++ b/native/pw_game_dialog.h
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,271 @@
 +/* SPDX-License-Identifier: LGPL-2.1-or-later */
 +#ifndef PW_GAME_DIALOG_H
 +#define PW_GAME_DIALOG_H
@@ -11,6 +11,7 @@ index 0000000..1e82472
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
++#include <strings.h>
 +#include "pw_message_box.h"
 +
 +/* A window of the game's other than a message box (those are pw_message_box.h's), as Wine's +dialog trace tells it:
@@ -21,19 +22,52 @@ index 0000000..1e82472
 + * and not on the TV either: Silent Hill 3 VR 721 asked for the Silent Hill 3 folder in Wine's Browse for Folder and
 + * stood black for two minutes, until Kill App. The title sends it as a notification with its caption once it has been
 + * up a moment with no message box's text (a message box is a dialog too, and its text comes as its own notification);
-+ * L3 + R3 closes it with Escape. Never by time: only the player knows what the window wants. */
++ * L3 + R3 closes it with Escape. Never by time: only the player knows what the window wants.
++ *
++ * What it says and whose it is, from two more of Wine's channels the title adds beside +dialog (+edit, +resource):
++ *   0024:trace:resource:LdrFindResource_U module 0000000140000000 type #0005 name #0065 lang 0000 level 3
++ *   0024:trace:edit:EDIT_WM_SetText L"The text the game put in the window's field"
++ * RoboCop: Rogue City 727 stood on a 200x80 "Dialog" whose only controls were a read-only Edit field (1005) and OK,
++ * right after Unreal loaded its steam_api64.dll, and so did 483 with Valve's DLL there: the text is set into the field
++ * at run time and no line said what it was or which module's dialog it is. The text goes in the notification, the
++ * resource and its module in the log. A password field's text is never kept. Of these two channels the log keeps only
++ * these lines (and only a few of a dialog's field), the rest of them it leaves out. */
 +enum {
 +    PW_GAME_DIALOG_GRACE_MS = 1500,      /* up this long without a message box's text: one of these */
 +    PW_GAME_DIALOG_FOLDER_TREE = 14145,  /* the tree of Wine shell32's Browse for Folder (IDC_BROWSE_FOR_FOLDER_TREEVIEW) */
++    PW_GAME_DIALOG_FIELD_LINES = 4,      /* lines of what the game puts in a dialog's fields the log keeps, a dialog */
++    PW_GAME_DIALOG_PASSWORD = 0x20,      /* ES_PASSWORD */
++    PW_GAME_DIALOG_MODULES = 256,        /* modules whose names the title keeps (+loaddll) */
 +};
 +
 +typedef struct PwGameDialog {
 +    char thread[16];    /* the Wine thread whose dialog template was read last, "" = none yet */
 +    char caption[160];  /* its caption, UTF-8, "" = none */
++    char text[256];     /* what it says: its Static controls' text and what the game put in its Edit fields, UTF-8 */
++    char resource[24];  /* the dialog resource it came from (#0065, or its name), "" = none was looked up for it */
++    uint64_t module;    /* the module holding that resource, by the address +loaddll gives it; 0 = none */
 +    unsigned serial;    /* templates read so far */
++    unsigned fields;    /* lines of its fields' text kept so far */
 +    uint8_t folder;     /* it is Wine's Browse for Folder (its tree) */
 +    uint8_t message;    /* it became a message box (MSGBOX_OnInit on its thread) */
++    uint8_t edit;       /* it has an Edit field */
++    uint8_t secret;     /* one of its Edit fields is a password field: none of their text is kept */
++    uint8_t cut;        /* text is full and ends in "..." */
++    /* the last dialog resource looked up (FindResource of RT_DIALOG), for the template that follows on its thread */
++    char found_thread[16];
++    char found[24];
++    uint64_t found_module;
 +} PwGameDialog;
++
++/* The modules Wine loaded, by address, for the name of the one holding a dialog's resource:
++ *   0024:trace:loaddll:build_module Loaded L"Z:\\data\\...\\steam_api64.dll" at 0000008DFC350000: native */
++typedef struct PwGameModules {
++    unsigned count;
++    struct {
++        uint64_t base;
++        char name[64];  /* the end of its path, UTF-8 */
++    } list[PW_GAME_DIALOG_MODULES];
++} PwGameModules;
 +
 +/* Past one L"..." of Wine's (its escapes too), or one #xxxx resource number. */
 +static inline const char *pw_game_dialog_skip(const char *at)
@@ -47,24 +81,75 @@ index 0000000..1e82472
 +    return at;
 +}
 +
-+/* One line of Wine's output. 1 when a dialog template began, else 0. */
++/* One more piece of what the dialog says (an L"..." of Wine's), after a space; past the buffer, as much as fits and
++ * "..." (whole characters), and nothing more after that. */
++static inline void pw_game_dialog_add(PwGameDialog *d, const char *quoted)
++{
++    char piece[2 * sizeof(d->text)];
++    size_t used = strlen(d->text), n;
++
++    if (quoted[0] != 'L' || quoted[1] != '"' || d->cut) return;
++    pw_message_box_text(quoted + 2, piece, sizeof(piece));
++    if (!piece[0]) return;
++    snprintf(d->text + used, sizeof(d->text) - used, "%s%s", used ? " " : "", piece);
++    if (used + (used != 0) + strlen(piece) < sizeof(d->text)) return;
++    d->cut = 1;
++    n = sizeof(d->text) - 4;
++    while (n && ((unsigned char)d->text[n] & 0xc0) == 0x80) n--;
++    memcpy(d->text + n, "...", 4);
++}
++
++/* One line of Wine's output. 1 when a dialog template began; -1 for a line of +edit or +resource the log leaves out
++ * (all of theirs but a dialog resource's lookup and a few lines of a dialog's field); else 0. */
 +static inline int pw_game_dialog_line(PwGameDialog *d, const char *line)
 +{
 +    static const char made[] = ":trace:dialog:DIALOG_ParseTemplate32 ", control[] = ":trace:dialog:DIALOG_GetControl32 ",
-+                      box[] = ":trace:msgbox:MSGBOX_OnInit ", tree[] = "L\"SysTreeView32\" ";
++                      box[] = ":trace:msgbox:MSGBOX_OnInit ", tree[] = "L\"SysTreeView32\" ",
++                      edit[] = ":trace:edit:", set[] = ":trace:edit:EDIT_WM_SetText ", resource[] = ":trace:resource:",
++                      lookup[] = ":trace:resource:LdrFindResource_U module ";
 +    const char *at = strchr(line, ':'), *rest;
 +    size_t id;
 +    int same;
 +
 +    if (!at || (id = (size_t)(at - line)) == 0 || id >= sizeof(d->thread) || strncmp(at, ":trace:", 7) != 0) return 0;
 +    same = d->thread[0] && strlen(d->thread) == id && !strncmp(line, d->thread, id);
++    if (!strncmp(at, resource, sizeof(resource) - 1)) {
++        char *end;
++        unsigned long long module;
++
++        if (strncmp(at, lookup, sizeof(lookup) - 1) != 0) return -1;
++        module = strtoull(at + sizeof(lookup) - 1, &end, 16);
++        if (end == at + sizeof(lookup) - 1 || strncmp(end, " type #0005 name ", 17) != 0) return -1;  /* RT_DIALOG */
++        rest = end + 17;
++        memcpy(d->found_thread, line, id);
++        d->found_thread[id] = 0;
++        d->found_module = module;
++        if (rest[0] == 'L' && rest[1] == '"') pw_message_box_text(rest + 2, d->found, sizeof(d->found));
++        else snprintf(d->found, sizeof(d->found), "%.*s", (int)strcspn(rest, " "), rest);
++        return 0;
++    }
++    if (!strncmp(at, edit, sizeof(edit) - 1)) {
++        if (!same || strncmp(at, set, sizeof(set) - 1) != 0 || !d->edit || d->secret || d->message ||
++            d->fields >= PW_GAME_DIALOG_FIELD_LINES)
++            return -1;
++        d->fields++;
++        pw_game_dialog_add(d, at + sizeof(set) - 1);
++        return 0;
++    }
 +    if (!strncmp(at, made, sizeof(made) - 1)) {
 +        rest = at + sizeof(made) - 1;
 +        if (!strncmp(rest, "DIALOG", 6)) {  /* DIALOG or DIALOGEX: a new template */
++            const int found = d->found_thread[0] && strlen(d->found_thread) == id &&
++                              !strncmp(line, d->found_thread, id);
++
 +            memcpy(d->thread, line, id);
 +            d->thread[id] = 0;
-+            d->caption[0] = 0;
-+            d->folder = d->message = 0;
++            d->caption[0] = d->text[0] = d->resource[0] = 0;
++            d->module = found ? d->found_module : 0;
++            if (found) snprintf(d->resource, sizeof(d->resource), "%s", d->found);
++            if (found) d->found_thread[0] = 0;  /* one lookup, one template */
++            d->folder = d->message = d->edit = d->secret = d->cut = 0;
++            d->fields = 0;
 +            d->serial++;
 +            return 1;
 +        }
@@ -74,15 +159,80 @@ index 0000000..1e82472
 +    }
 +    if (!same) return 0;
 +    if (!strncmp(at, control, sizeof(control) - 1)) {
++        const char *name, *numbers;
++        int is_edit;
++
 +        rest = at + sizeof(control) - 1;
 +        while (*rest == ' ') rest++;
-+        if (strncmp(rest, tree, sizeof(tree) - 1) != 0) return 0;
-+        rest = pw_game_dialog_skip(rest + sizeof(tree) - 1);  /* its window name */
-+        if (strtol(rest, NULL, 10) == PW_GAME_DIALOG_FOLDER_TREE) d->folder = 1;
++        if (!strncmp(rest, tree, sizeof(tree) - 1)) {
++            rest = pw_game_dialog_skip(rest + sizeof(tree) - 1);  /* its window name */
++            if (strtol(rest, NULL, 10) == PW_GAME_DIALOG_FOLDER_TREE) d->folder = 1;
++            return 0;
++        }
++        is_edit = !strncasecmp(rest, "L\"Edit\" ", 8);
++        if (!is_edit && strncasecmp(rest, "L\"Static\" ", 10) != 0) return 0;
++        name = pw_game_dialog_skip(rest);
++        while (*name == ' ') name++;
++        if (is_edit) {
++            unsigned long style;
++            int commas = 0;
++
++            /* id, x, y, cx, cy, style: the style is after the fifth comma */
++            for (numbers = pw_game_dialog_skip(name); *numbers && commas < 5; numbers++) commas += *numbers == ',';
++            style = strtoul(numbers, NULL, 16);
++            d->edit = 1;
++            if (style & PW_GAME_DIALOG_PASSWORD) {
++                d->secret = 1;
++                return 0;
++            }
++        }
++        if (!d->secret || !is_edit) pw_game_dialog_add(d, name);
 +        return 0;
 +    }
 +    if (!strncmp(at, box, sizeof(box) - 1)) d->message = 1;
 +    return 0;
++}
++
++/* One line of Wine's output for the modules' names: a module loaded at an address. */
++static inline void pw_game_modules_line(PwGameModules *m, const char *line)
++{
++    static const char loaded[] = ":trace:loaddll:build_module Loaded L\"";
++    const char *at = strstr(line, loaded), *end;
++    char path[512], *base;
++    unsigned long long address;
++    unsigned slot;
++    size_t n;
++
++    if (!at || at - line >= 16) return;
++    pw_message_box_text(at + sizeof(loaded) - 1, path, sizeof(path));
++    for (end = at + sizeof(loaded) - 1; *end && *end != '"'; end++)
++        if (*end == '\\' && end[1]) end++;
++    if (*end != '"' || strncmp(end, "\" at ", 5) != 0) return;
++    address = strtoull(end + 5, &base, 16);
++    if (base == end + 5 || !address) return;
++    for (slot = 0; slot < m->count && m->list[slot].base != address; slot++) {
++    }
++    if (slot == m->count) {
++        if (m->count == PW_GAME_DIALOG_MODULES) return;
++        m->count++;
++    }
++    m->list[slot].base = address;
++    n = strlen(path);
++    if (n < sizeof(m->list[slot].name)) snprintf(m->list[slot].name, sizeof(m->list[slot].name), "%s", path);
++    else {
++        size_t from = n - (sizeof(m->list[slot].name) - 4);
++
++        while (from < n && ((unsigned char)path[from] & 0xc0) == 0x80) from++;  /* whole characters */
++        snprintf(m->list[slot].name, sizeof(m->list[slot].name), "...%s", path + from);
++    }
++}
++
++/* The name of the module at an address, "" when none is known. */
++static inline const char *pw_game_modules_name(const PwGameModules *m, uint64_t address)
++{
++    for (unsigned i = 0; address && i < m->count; i++)
++        if (m->list[i].base == address) return m->list[i].name;
++    return "";
 +}
 +
 +/* 1 when the title tells the player about the window now: it has been up (since up_ms, 0 = no window is up) for the
@@ -98,28 +248,35 @@ index 0000000..1e82472
 +    return 1;
 +}
 +
-+/* What the notification says. keys: Cross and Circle reach the window as Enter and Escape (the kit's dialog keys). */
++/* What the notification says. keys: Cross and Circle reach the window as Enter and Escape (the kit's dialog keys).
++ * The window's own text after its caption, cut to leave the keys room. */
 +static inline void pw_game_dialog_notice(const PwGameDialog *d, int keys, char *out, size_t size)
 +{
-+    const size_t length = strlen(d->caption);
-+    const char last = length ? d->caption[length - 1] : 0;
++    const size_t length = strlen(d->caption), said = strlen(d->text);
++    const char last = length ? d->caption[length - 1] : 0, end = said ? d->text[said - 1] : 0;
 +    const char *stop = last == '.' || last == '!' || last == '?' ? "" : ".";
++    const char *how = keys ? "Cross presses its default button, Circle or L3 + R3 closes it." : "L3 + R3 closes it.";
++    const size_t room = size > 160 + length ? size - 160 - length : 0;
++    int n = (int)(said < room ? said : room);
 +
++    while (n > 0 && n < (int)said && ((unsigned char)d->text[n] & 0xc0) == 0x80) n--;  /* whole characters */
 +    if (d->folder)
 +        snprintf(out, size, "The game wants a folder, in a window the headset can't show (%s). If the game takes the "
 +                 "folder at start, put it in Launch arguments on its page. (%s closes the window.)",
 +                 length ? d->caption : "Browse for Folder", keys ? "Circle or L3 + R3" : "L3 + R3");
++    else if (n > 0)
++        snprintf(out, size, "The game opened a window the headset can't show%s%s: %.*s%s%s (%s)", length ? ", " : "",
++                 d->caption, n, d->text, n < (int)said ? "..." : "",
++                 n < (int)said || strchr(".!?:;,", end) ? "" : ".", how);
 +    else if (length)
-+        snprintf(out, size, "The game opened a window the headset can't show: %s%s (%s)", d->caption, stop,
-+                 keys ? "Cross presses its default button, Circle or L3 + R3 closes it." : "L3 + R3 closes it.");
++        snprintf(out, size, "The game opened a window the headset can't show: %s%s (%s)", d->caption, stop, how);
 +    else
-+        snprintf(out, size, "The game opened a window the headset can't show. (%s)",
-+                 keys ? "Cross presses its default button, Circle or L3 + R3 closes it." : "L3 + R3 closes it.");
++        snprintf(out, size, "The game opened a window the headset can't show. (%s)", how);
 +}
 +
 +#endif
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index a083b1b..fdfde58 100644
+index b491444..7f55156 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
 @@ -55,6 +55,7 @@
@@ -130,24 +287,29 @@ index a083b1b..fdfde58 100644
  #include "pw_shader_cache.h"
  #include "pw_unreal_movies.h"
  #include "pw_ovrplugin.h"
-@@ -778,6 +779,8 @@ static pthread_mutex_t sink_lock = PTHREAD_MUTEX_INITIALIZER;
+@@ -778,6 +779,10 @@ static pthread_mutex_t sink_lock = PTHREAD_MUTEX_INITIALIZER;
  static volatile unsigned long sink_calls;
  /* The message box the game has open, as its trace tells it (native/pw_message_box.h); under sink_lock. */
  static PwMessageBox message_box;
 +/* The game's last dialog template, for a window that isn't a message box (native/pw_game_dialog.h); under sink_lock. */
 +static PwGameDialog game_dialog;
++/* The modules Wine loaded, for the one holding a dialog's resource (native/pw_game_dialog.h); under sink_lock. */
++static PwGameModules game_modules;
  /* Where a driver crash on saved shaders is noted for the next start (native/pw_shader_cache.h); "" outside a tile. */
  static char shader_cache_mark[PATH_MAX];
  
-@@ -790,6 +793,7 @@ static void wine_output_sink(const char *str, size_t len)
+@@ -788,7 +793,9 @@ static void wine_output_sink(const char *str, size_t len)
+     for (size_t i = 0; i < len; i++) {
+         if (str[i] == '\n' || sink_used == sizeof(sink_line) - 1) {
              sink_line[sink_used] = 0;
-             PS5LOG_LOG("WINE %s", sink_line);
+-            PS5LOG_LOG("WINE %s", sink_line);
++            /* +edit and +resource are for the dialog watch: only the lines it reads go in the log */
++            if (pw_game_dialog_line(&game_dialog, sink_line) >= 0) PS5LOG_LOG("WINE %s", sink_line);
++            pw_game_modules_line(&game_modules, sink_line);
              (void)pw_message_box_line(&message_box, sink_line, now_ns() / 1000000u);
-+            (void)pw_game_dialog_line(&game_dialog, sink_line);
              if (shader_cache_mark[0] && pw_shader_cache_crashed(sink_line)) pw_shader_cache_mark(shader_cache_mark);
              sink_used = 0;
-             if (str[i] == '\n') continue;
-@@ -3761,6 +3765,11 @@ int main(int argc, char **argv)
+@@ -3805,6 +3812,11 @@ int main(int argc, char **argv)
       * answers it (native/pw_message_box.h). */
      unsigned box_seen = 0;
      int box_open = 0, box_go = 0;
@@ -159,7 +321,27 @@ index a083b1b..fdfde58 100644
      static PwPadPs5 game_pad;   /* the pad as the game sees it while the menu has it */
      /* A two-finger touchpad click opens the console's own keyboard over
       * the game, and the menu's "Keyboard input" does too; the accepted
-@@ -4850,8 +4859,11 @@ int main(int argc, char **argv)
+@@ -4304,10 +4316,16 @@ int main(int argc, char **argv)
+             }
+             PS5LOG_LOG("PW_WINE64 cpu=%s prefix_cpu=%d", cpu_count ? "native" : "translator", installed);
+         }
+-        /* [debug] winedebug: this game's channels in place of the title's. */
++        /* [debug] winedebug: this game's channels in place of the title's. With +dialog, also what a dialog says and
++         * whose it is (+edit, +resource; native/pw_game_dialog.h, RoboCop: Rogue City 727). */
+         if (game->winedebug[0]) {
+-            extra[0].value = game->winedebug;
+-            PS5LOG_LOG("PW_WINE64 winedebug=%s", game->winedebug);
++            static char winedebug[PW_GAME_WINEDEBUG_CAPACITY + 32];
++
++            snprintf(winedebug, sizeof(winedebug), "%s%s%s", game->winedebug,
++                     strstr(game->winedebug, "+dialog") && !strstr(game->winedebug, "edit") ? ",+edit" : "",
++                     strstr(game->winedebug, "+dialog") && !strstr(game->winedebug, "resource") ? ",+resource" : "");
++            extra[0].value = winedebug;
++            PS5LOG_LOG("PW_WINE64 winedebug=%s", winedebug);
+         }
+         /* [debug] env: diagnostics variables; the parser refuses any the
+          * title sets itself, so these only add (src/pw_game_profile.h). */
+@@ -4894,8 +4912,11 @@ int main(int argc, char **argv)
                  box_seen = message_box.serial;
                  if (message_box.thread[0]) pw_message_box_notice(&message_box, notice, sizeof(notice));
              }
@@ -173,7 +355,7 @@ index a083b1b..fdfde58 100644
              pthread_mutex_unlock(&sink_lock);
              if (notice[0]) {
                  const int rc = title_notify("", notice);
-@@ -4865,8 +4877,15 @@ int main(int argc, char **argv)
+@@ -4909,8 +4930,15 @@ int main(int argc, char **argv)
                  release.down = 0;
                  pressed = post_input(&press);
                  released = post_input(&release);
@@ -191,7 +373,7 @@ index a083b1b..fdfde58 100644
              }
              box_go = 0;
          }
-@@ -5204,6 +5223,30 @@ int main(int argc, char **argv)
+@@ -5248,6 +5276,41 @@ int main(int argc, char **argv)
          if (dialog != dialog_seen) {
              PS5LOG_LOG("PW_WINE64 dialog box %s keys=%d", dialog ? "up" : "gone", dialog_keys);
              dialog_seen = dialog;
@@ -208,16 +390,27 @@ index a083b1b..fdfde58 100644
 +            if (due) told = game_dialog;
 +            pthread_mutex_unlock(&sink_lock);
 +            if (due) {
-+                char notice[600];
++                char notice[600], from[128];
 +                int rc;
 +
 +                pw_game_dialog_notice(&told, dialog_keys, notice, sizeof(notice));
 +                rc = title_notify("", notice);
 +                dialog_other = 1;
++                pthread_mutex_lock(&sink_lock);
++                snprintf(from, sizeof(from), "%s", pw_game_modules_name(&game_modules, told.module));
++                pthread_mutex_unlock(&sink_lock);
 +                PS5LOG_LOG("PW_WINE64 dialog %u up: %s \"%s\" of thread %s, which the headset can't show; notify=%d keys=%d",
 +                           told.serial, told.folder ? "a folder picker" : "a window",
 +                           told.caption[0] ? told.caption : "(no caption)", told.thread[0] ? told.thread : "?", rc,
 +                           dialog_keys);
++                /* whose it is: the dialog resource looked up just before it on its thread, none for a template made in
++                 * memory; and what it says (its Static text, what the game put in its fields) */
++                PS5LOG_LOG("PW_WINE64 dialog %u from: %s%s%s%s%s; says: %s%s%s", told.serial,
++                           told.resource[0] ? "resource " : "no dialog resource looked up for it",
++                           told.resource, told.resource[0] ? " in " : "",
++                           told.resource[0] ? (from[0] ? from : "a module +loaddll didn't name") : "",
++                           told.secret ? " (a password field: its text left out)" : "",
++                           told.text[0] ? "\"" : "nothing", told.text, told.text[0] ? "\"" : "");
 +            }
          }
          if (dialog) loading_done(&loading, "dialog");

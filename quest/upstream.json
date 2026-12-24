@@ -1,11 +1,16 @@
 {
  "_": "What Ghost VR's Quest runtime is built from: Venture's Windows build (github.com/Villagers654/Venture, GPL-3.0), run by prospero-win's Wine. tools/upstream/venture_check.py compares this with Venture's newest release and moves it (and the app's data/entry.js VENTURE); quest/build_venture.sh and engine/release.py read it. name = the runtime folder and package name, build = Ghost VR's build of it (its changes in quest/).",
  "venture": {
-  "version": "0.2.5.1",
-  "tag": "v0.2.5.1",
-  "name": "venture-0251",
-  "build": "gv6",
-  "url": "https://github.com/Villagers654/Venture/releases/download/v0.2.5.1/Venture-windows64.zip",
-  "sha256": "4c7c98c61f566c5ec27eafad83d5e4ec5aeae4d6470e020a3208237c5532452a"
+  "version": "0.3.2.3",
+  "tag": "v0.3.2.3",
+  "name": "venture-0323",
+  "build": "gv7",
+  "url": "https://github.com/Villagers654/Venture/releases/download/v0.3.2.3/Venture-windows64.zip",
+  "sha256": "7c697aea516e09500ddd8dd671135468c7ac21f55b3721f021942a285498dce8",
+  "layoutlib": {
+   "url": "https://github.com/Villagers654/Venture/releases/download/v0.3.2.3/Venture-layoutlib-windows64.zip",
+   "sha256": "a64ada753d21c45592680a35a67c0e24bb616582572fa7b1fdcca90e3428e085",
+   "size": 120638850
+  }
  }
 }

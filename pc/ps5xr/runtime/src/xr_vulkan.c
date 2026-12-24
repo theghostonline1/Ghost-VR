@@ -2022,7 +2022,7 @@ static void inset_job(ps5xr_session *s, int e, const float part[4], const float 
 
 /* -- the menu in the headset (xr_menu.c) and the performance view (xr_perf.c) ------- */
 /* One picture for both: the view's numbers are a line on the menu while that is open. */
-enum { PANEL_NONE, PANEL_MENU, PANEL_PERF };
+enum { PANEL_NONE, PANEL_MENU, PANEL_PERF, PANEL_WINDOW };
 static void menu_free(ps5xr_session *s)
 {
     if (s->mn_sc.views[0])
@@ -2100,6 +2100,8 @@ static void panel_upload(ps5xr_session *s, VkCommandBuffer cb, int what)
     uint32_t rows = VRM_H;
     if (what == PANEL_MENU)
         menu_draw(s->mn_px, VRM_W);
+    else if (what == PANEL_WINDOW)
+        window_draw(s->mn_px, VRM_W);
     else
         rows = (uint32_t)perf_draw(s->mn_px, VRM_W);
     s->mn_state = 2, s->mn_what = what;
@@ -2546,11 +2548,15 @@ XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, 
     /* The player's picture settings (xr_set.h, live): sharpening and smooth edges on the game's own picture,
      * then layer.comp's second pipeline for the rest. */
     psvr2_pose panel;
-    bool redraw = false, recentre = false;
+    bool redraw = false, recentre = false, aimed[2];
+    float rays[2][6];
+    for (int hand = 0; hand < 2; hand++)
+        aimed[hand] = sess_aim_ray(s, hand, rays[hand]);
+    menu_aims(rays, aimed); /* the game's window (core/winview.h): the hand is its mouse */
     const bool menu = menu_frame(psvr2_now_us(), &sess_head(s, info->displayTime)->device, &panel, &redraw, &recentre) &&
                       make_layer_pass(s) && make_menu(s);
     feel_frame(psvr2_now_us());
-    if (menu_open() && !menu)
+    if ((menu_open() || menu_window_shown()) && !menu)
         menu_start(); /* no picture: closed again, the game keeps its controllers */
     if (recentre)
         sess_recenter(s, true);
@@ -2559,7 +2565,7 @@ XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, 
     if (info->layerCount)
         perf_note(s);
     const bool view = !menu && perf_level() && info->layerCount && make_layer_pass(s) && make_menu(s);
-    const int what = menu ? PANEL_MENU : view ? PANEL_PERF : PANEL_NONE;
+    const int what = menu ? (menu_window_shown() ? PANEL_WINDOW : PANEL_MENU) : view ? PANEL_PERF : PANEL_NONE;
     if (what && (s->mn_what != what || (view && perf_new())))
         redraw = true;
     const float *const set = set_values();

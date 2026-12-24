@@ -2,7 +2,9 @@
 // Copyright (C) 2026 theghostonline
 // The tile shell's steam_interfaces.txt for gbe_fork (pc/vrtitle/patches/0008, tile_steam_interfaces): the interface
 // versions come from the game's own DLL kept beside ours (Dreadhalls 549 keeps it as steam_api64.AG), one a line, each
-// once; a DLL naming several SteamClient versions is an emulator and gives none; a file already there stays.
+// once; a DLL naming more than two SteamClient versions is an emulator and gives none; Valve's from Steamworks 1.46 on
+// names SteamClient017 and its own, and gives SteamClient017 only, as gbe_fork's generate_interfaces does (RoboCop:
+// Rogue City 727, Steamv153, was called an emulator); a file already there stays.
 #include <dirent.h>
 #include <limits.h>
 #include <stdio.h>
@@ -99,14 +101,34 @@ int main(void)
     mkdir(api, 0777);
     snprintf(path, sizeof path, "%s/steam_settings", api);
     mkdir(path, 0777);
-    static const char other[] = "SteamClient012\0SteamClient017\0SteamUser019\0another emulator build";
+    static const char other[] = "SteamClient012\0SteamClient017\0SteamClient020\0SteamUser019\0another emulator build";
     snprintf(path, sizeof path, "%s/steam_api64.dll.orig", api);
     put(path, other, sizeof other);
     EXPECT("an emulator as the original gives none", tile_steam_interfaces(api) == 0);
     snprintf(path, sizeof path, "%s/steam_settings/steam_interfaces.txt", api);
     EXPECT("and no file", access(path, F_OK) != 0);
     EXPECT("and says gbe_fork has none, from an emulator",
-           strstr(said, "gbe_fork has no steam_interfaces.txt: steam_api64.dll.orig (66 bytes) is an emulator; a game made for older"));
+           strstr(said, "gbe_fork has no steam_interfaces.txt: steam_api64.dll.orig (81 bytes) is an emulator; a game made for older"));
+    // Valve's own from Steamworks 1.53 (RoboCop: Rogue City 727, Engine/.../Steamv153): SteamClient017 and SteamClient020
+    // in this order, as in Steamworks.NET 20.1.0's steam_api64.dll (295336 bytes); 1.4.10 said "an emulator, -1
+    // interface versions from steam_api64.dll.orig" and wrote none
+    snprintf(api, sizeof api, "%s/sdk153", root);
+    mkdir(api, 0777);
+    snprintf(path, sizeof path, "%s/steam_settings", api);
+    mkdir(path, 0777);
+    static const char sdk153[] = "MZ..SteamUser021\0SteamFriends017\0SteamUtils010\0STEAMUGC_INTERFACE_VERSION016\0"
+        "SteamGameServer014\0SteamGameServerStats001\0..SteamClient017\0....SteamClient020\0SteamAPI_Init";
+    snprintf(path, sizeof path, "%s/steam_api64.dll.orig", api);
+    put(path, sdk153, sizeof sdk153);
+    const int v = tile_steam_interfaces(api);
+    EXPECT("Valve's 1.53 isn't an emulator", v == 1 && strstr(said, "7 interface versions from steam_api64.dll.orig") &&
+           !strstr(said, "emulator"));
+    snprintf(path, sizeof path, "%s/steam_settings/steam_interfaces.txt", api);
+    text = slurp(path);
+    EXPECT("its list has SteamClient017, the one its SteamClient() returns, and not SteamClient020",
+           text && !strcmp(text, "SteamUser021\nSteamFriends017\nSteamUtils010\nSTEAMUGC_INTERFACE_VERSION016\n"
+                                 "SteamGameServer014\nSteamGameServerStats001\nSteamClient017\n"));
+    if (text) printf("%s", text);
     // Borderlands 2 VR 722: the DLL kept as the original is 3.5 MB and names no version (packed), so no list, and the
     // game's own box a second in; 1.4.10 said only "0 interface versions from steam_api64.dll.orig"
     snprintf(api, sizeof api, "%s/packed", root);

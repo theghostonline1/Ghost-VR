@@ -495,6 +495,8 @@ void sess_quad_part(ps5xr_session *s, const head_sample *h, int eye, float tan[4
 void sess_quad_drawn(ps5xr_session *s, XrTime time, int eye, xpose view, float tan[4]);
 void sess_eye_view(ps5xr_session *s, XrTime time, int eye, xpose *pose, float tan[4]);
 int32_t sess_upscale(gvr_upscale *a); /* the bridge's gvrUpscale (core/upscale.h) */
+int32_t menu_window_io(void *io);      /* the bridge's gvrWindow (core/winview.h wv_io, xr_menu.c) */
+bool sess_aim_ray(const ps5xr_session *s, int hand, float ray[6]); /* a hand's aim pose as a ray, tracker space */
 bool sess_upscaler(void);             /* the game's upscaler runs on ours */
 xpose sess_ref_origin(ps5xr_session *s, XrReferenceSpaceType type, XrTime time);
 void sess_recenter(ps5xr_session *s, bool notify);

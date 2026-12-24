@@ -40,7 +40,8 @@ else
     git -C "$root" apply "$here/patches/0006-steam-api-every-copy.patch"
     # every prefix with SteamVR set as the OpenXR runtime, as a PC game expects (VR Kanojo 539, round 48)
     git -C "$root" apply "$here/patches/0007-openxr-steamvr.patch"
-    # gbe_fork told the game's own interface versions (steam_interfaces.txt): Dreadhalls 549, Operation Warcade 474
+    # gbe_fork told the game's own interface versions (steam_interfaces.txt): Dreadhalls 549, Operation Warcade 474;
+    # Valve's DLL from Steamworks 1.46 on (SteamClient017 and its own) isn't an emulator (RoboCop: Rogue City 727)
     git -C "$root" apply "$here/patches/0008-steam-interfaces.patch"
     # a tile's own profile is read whatever the library's size: past 32 games it opened the desktop (Hotel Elera 563)
     git -C "$root" apply "$here/patches/0009-tile-profile-first.patch"
@@ -69,9 +70,13 @@ else
     # the emulator turns on the DLC installed in the folder (DepotDownloader's depot list too) and keeps a
     # configs.app.ini the player changed (Gal*Gun 2 692)
     git -C "$root" apply "$here/patches/0020-steam-dlc-installed.patch"
-    # any other window the game waits on (Wine's Browse for Folder, a launcher's dialog): a notification with its caption,
-    # and L3 + R3 closes it; the headset shows no window of the game's before its VR (Silent Hill 3 VR 721)
+    # any other window the game waits on (Wine's Browse for Folder, a launcher's dialog): a notification with its caption
+    # and text, and L3 + R3 closes it; the headset shows no window of the game's before its VR (Silent Hill 3 VR 721);
+    # the log names its dialog resource and module (+edit, +resource: RoboCop: Rogue City 727)
     git -C "$root" apply "$here/patches/0021-other-dialogs.patch"
+    # Steam's library list (steamapps\libraryfolders.vdf) naming the folder that holds SteamVR's manifest, in the prefix's
+    # Steam folder and, with Steam online, in the Steam host's: games that find SteamVR through it (VR Kanojo w24 636)
+    git -C "$root" apply "$here/patches/0022-steam-libraryfolders.patch"
     # a patch that is in the folder and not above would be missing from the release without a word
     for p in "$here"/patches/*.patch; do
         n=$(basename "$p")

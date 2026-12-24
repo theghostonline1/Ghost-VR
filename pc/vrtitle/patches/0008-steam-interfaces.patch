@@ -1,8 +1,8 @@
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 5ddd53a..4edc9b7 100644
+index 5ddd53a..6ee40fb 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -2507,6 +2507,139 @@ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsig
+@@ -2507,6 +2507,156 @@ static int tile_steam_api(const char *dir, const char *prefix, int *state, unsig
      return status;
  }
  
@@ -45,9 +45,10 @@ index 5ddd53a..4edc9b7 100644
 +}
 +
 +/* The interface versions one DLL names, a line each, into out (which starts with a newline); how many, -1 when it
-+ * names more than one SteamClient (an emulator carries them all), -2 when it can't be read. In pieces from a buffer of
-+ * its own: it was read whole into 64 MB of heap, which a title doesn't have, so on a console the list was never written
-+ * once and the games 549 and 474 were fixed for still stopped on the emulator's box (567 568 600 603 626). */
++ * names more than two SteamClient versions (an emulator carries them all: gbe_fork 001 to 023), -2 when it can't be
++ * read. In pieces from a buffer of its own: it was read whole into 64 MB of heap, which a title doesn't have, so on a
++ * console the list was never written once and the games 549 and 474 were fixed for still stopped on the emulator's box
++ * (567 568 600 603 626). */
 +static int tile_steam_itf_scan(const char *file, char *out, size_t size)
 +{
 +    static unsigned char data[64 * 1024];
@@ -80,7 +81,23 @@ index 5ddd53a..4edc9b7 100644
 +        clients += added == 2;
 +    }
 +    fclose(f);
-+    return bad ? -2 : clients > 1 ? -1 : count;
++    if (bad) return -2;
++    if (clients > 2) return -1;
++    /* Valve's own names two from Steamworks 1.46 on (1.41 and 1.42 one; 1.46 to 1.65 measured): its SteamClient0NN
++     * and SteamClient017, which its exported SteamClient() still returns. gbe_fork's generate_interfaces keeps only
++     * SteamClient017 then, and gbe_fork takes the last SteamClient line it reads. Counted as an emulator, every newer
++     * game's gave none: RoboCop: Rogue City 727 "an emulator, -1 interface versions from steam_api64.dll.orig" from
++     * Valve's Steamv153 (SteamClient017 and SteamClient020). */
++    if (clients == 2 && strstr(out, "\nSteamClient017\n")) {
++        for (char *at = out, *next; (at = strstr(at, "\nSteamClient")) && (next = strchr(at + 1, '\n'));) {
++            if (next - at == 15 && strncmp(at + 1, "SteamClient017", 14) != 0) {
++                memmove(at, next, strlen(next) + 1);
++                count--;
++            } else
++                at = next;
++        }
++    }
++    return count;
 +}
 +
 +/* steam_settings/steam_interfaces.txt beside one copy of the emulator, once, from the game's own DLL there
@@ -142,7 +159,7 @@ index 5ddd53a..4edc9b7 100644
  /* The emulator's settings beside one copy of it (it reads steam_settings next to its own DLL). */
  static int tile_steam_settings(const char *dir, const char *api, unsigned *dlc)
  {
-@@ -2550,6 +2683,7 @@ static int tile_steam_settings(const char *dir, const char *api, unsigned *dlc)
+@@ -2550,6 +2700,7 @@ static int tile_steam_settings(const char *dir, const char *api, unsigned *dlc)
      }
      snprintf(path, sizeof(path), "%s/steam_settings/configs.app.ini", api);
      if (tile_write_text(path, text, 0) < 0) status = -1;

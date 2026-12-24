@@ -1739,6 +1739,22 @@ __declspec(dllexport) INT32 WINAPI gvrUpscale(void *ask)
 #endif
 }
 
+/* For our REFramework plugin (pc/refw/gvr_window.c): the game's window in the headset, PS5XR's half (core/winview.h,
+ * wv_io); below 0 when this PS5XR has none */
+__declspec(dllexport) INT32 WINAPI gvrWindow(void *io);
+__declspec(dllexport) INT32 WINAPI gvrWindow(void *io)
+{
+#ifdef _WIN64
+    static UINT64 fn;
+    if (!fn)
+        fn = native_proc("gvrWindow");
+    return fn ? (INT32)forward(fn, (UINT64)(UINT_PTR)io, 0, 0, 0, 0, 0, 0, 0) : -1;
+#else
+    (void)io; /* REFramework games are 64-bit */
+    return -1;
+#endif
+}
+
 /* For UEVR's loader (pc/uevr_loader): 1 while the game has an OpenXR session, so VR of its own */
 __declspec(dllexport) INT32 WINAPI gvrOwnVr(void);
 __declspec(dllexport) INT32 WINAPI gvrOwnVr(void)

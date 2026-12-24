@@ -28,7 +28,9 @@ zip -qj9X "$kit/opencomposite.zip" pc/opencomposite/out/openvr_api.dll
 ( t=$(mktemp -d) && cp pc/opencomposite/out/openvr_api32.dll "$t/openvr_api.dll" && zip -qj9X "$kit/opencomposite32.zip" "$t/openvr_api.dll" && rm -rf "$t" )
 zip -qj9X "$kit/uevr-loader.zip" pc/uevr_loader/out/version.dll
 zip -qj9X "$kit/quest-fix.zip" quest/jitmap/ghostvr_jitmap.dll
-zip -qj9X "$kit/refw-settings.zip" pc/refw/ps5vr_settings.lua
+# with our REFramework plugin (pc/refw/build.sh): REFramework's menu in the headset (install.js REFW_PLUGIN)
+( t=$(mktemp -d) && bash pc/refw/build.sh "$t" && zip -qj9X "$kit/refw-settings.zip" pc/refw/ps5vr_settings.lua "$t/gvr_window.dll" \
+  && rm -rf "$t" )
 # our own UEVR scripts, a folder per Steam id (uevrpacks.json `kit`, install.js putUevrParts): Ace Combat 7
 ( t=$(mktemp -d) && mkdir "$t/502500" && cp pc/uevr/ac7/GhostVR_AC7.lua "$t/502500/" && ( cd "$t" && zip -qr9X scripts.zip 502500 ) \
   && mv "$t/scripts.zip" "$kit/uevr-scripts.zip" && rm -rf "$t" )

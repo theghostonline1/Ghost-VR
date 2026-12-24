@@ -4,7 +4,7 @@
 
   venture_patch.py IN.exe OUT.exe
 
-1. Its guest arena: Venture reserves 1 TiB for guest memory and libraries
+1. Its guest arena (0.2.5.1 only): Venture reserves 1 TiB for guest memory and libraries
    (core/address_space.cpp, State::arena_size). The console has under 1 TiB of
    address space, so every guest mapping fell back to a reservation of its own:
    Wine's 16 GiB area filled up and then commits failed, and a mapping across two
@@ -19,13 +19,16 @@
    0x8700000000 beside it. Library slots (a quarter of the arena plus
    64 x 4 GiB = 352 GiB) still end inside it. Only the four places that use
    arena_size change; the 1 TiB limits on stack, guard and alignment sizes stay.
+   0.3.x needs none of it: Venture takes the largest free range between 192 and 512 GiB first (at least 128 GiB,
+   address_space.cpp reserve_arena) and its guest heap at 128 GiB (guest_heap.cpp select64), both inside the
+   console's gap, so its 0.3.2.3 table changes no arena site (checked with probe/limit.c, round 20261224-0849).
 2. The jitmap shim: an import of ghostvr_jitmap.dll, so it is loaded before the
    exe runs (quest/jitmap/add_import.py).
 
 Every Venture version's exe has its own table in BUILDS, keyed by its sha256: the offsets are that build's, and an
 exe with no table is refused. A newer Venture (tools/upstream/venture_check.py) gets a table of its own with the same
 changes found in its code, minus any the new version no longer needs; the older tables stay, so their builds can be
-made again. The tables below SITES and CODE are 0.2.5.1's.
+made again. SITES and CODE are 0.2.5.1's, CODE_0323 is 0.3.2.3's.
 """
 import hashlib
 import os
@@ -55,6 +58,14 @@ CODE = {
                 "sync_fd_chain: no export request for the host"),
 }
 
+# 0.3.2.3: the same two checks, found again by their code (xrPollEvent: in the function that names guest.xrPollEvent,
+# 0x140fa9240; sync_fd_chain: the same bytes as 0.2.5.1's). Its xrPollEvent jumps 0xb1 on to the event queue.
+CODE_0323 = {
+    0x0FA8773: ("833810" "750b" "4883780800" "0f84b1000000", "833810" "9090" "4883780800" "90e9b1000000",
+                "xrPollEvent: take the buffer as it comes"),
+    0x0E66CC0: CODE[0x0D3ACF0],
+}
+
 
 def main(src, dst):
     data = bytearray(open(src, "rb").read())
@@ -80,13 +91,15 @@ def main(src, dst):
     subprocess.run([sys.executable, os.path.join(here, "jitmap", "add_import.py"), tmp, dst,
                     "ghostvr_jitmap.dll", "ghostvr_jitmap_sections"], check=True)
     os.remove(tmp)
-    print(f"{dst}: Venture {BUILDS[digest]['version']}, arena {NEW_ARENA >> 30} GiB at {len(sites)} sites, "
+    arena = f"arena {NEW_ARENA >> 30} GiB at {len(sites)} sites" if sites else "arena Venture's own"
+    print(f"{dst}: Venture {BUILDS[digest]['version']}, {arena}, "
           f"{len(code)} code changes, jitmap import added")
 
 
 # venture-runtime.exe's sha256 (the release's release-files.json lists the same) -> what changes in it
 BUILDS = {
     "34d08e88317bc7c4f0a2d3204c301ce06fb8804fa01866eaefb2c185b7339bdf": {"version": "0.2.5.1", "sites": SITES, "code": CODE},
+    "e54a5cb006fcab62175b422cedd05380970e9e2c550d095d9e93487fab7d438e": {"version": "0.3.2.3", "sites": {}, "code": CODE_0323},
 }
 
 if __name__ == "__main__":

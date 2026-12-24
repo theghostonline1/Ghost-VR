@@ -16,12 +16,17 @@
 #   - java/ghostvr-quest.jar: Venture's converter steps run in-process (java/com/venture/dex)
 #   - venture-framework.jar: the Android classes Venture has no version of, from Android's own API files, so a
 #     game that names one starts instead of stopping on NoClassDefFoundError (android/FillAndroid.java)
+#   - layoutlib/: Venture's Android 2D component (0.3.0 on: Android views, menus and set-up pages), pinned in
+#     upstream.json. Venture's launcher downloads it when an app first needs it; a tile has no launcher, so it is staged
+#     where venture-runtime.exe looks first (src/common/layoutlib_component.cpp find: <bin>/layoutlib/layoutlib.jar).
 #   Its launcher (venture.exe) and WebView2 stay out: a tile starts venture-runtime.exe directly.
 # Needs curl, unzip, python3, x86_64-w64-mingw32-gcc, a JDK 21 (javac, jar) and about 400 MB free.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 pin() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["venture"][sys.argv[2]])' "$here/upstream.json" "$1"; }
 version=$(pin version) tag=$(pin tag) url=$(pin url) name=$(pin name) build=$(pin build)
+lib() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["venture"].get("layoutlib", {}).get(sys.argv[2], ""))' "$here/upstream.json" "$1"; }
+lib_url=$(lib url) lib_sha=$(lib sha256)
 zip_sha=${VENTURE_ZIP_SHA256:-$(pin sha256)}
 jdk=${JAVA_HOME:-/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home}
 out=$here/out/$name
@@ -35,6 +40,19 @@ if [[ -n $zip_sha && $got != "$zip_sha" ]]; then echo "Venture zip sha256 $got, 
 rm -rf "$work/unpacked" && mkdir -p "$work/unpacked"
 unzip -q "$work/Venture-windows64.zip" -d "$work/unpacked"
 src=$work/unpacked/Venture
+
+# the Android 2D component, when this Venture has one: the same file its own layoutlib.json names
+if [[ -f $src/layoutlib.json || -n $lib_url ]]; then
+  want=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["sha256"])' "$src/layoutlib.json")
+  if [[ $want != "$lib_sha" ]]; then echo "Venture's layoutlib.json names $want, upstream.json pins '$lib_sha'" >&2; exit 1; fi
+  [[ -f $work/layoutlib.zip ]] && [[ $(shasum -a 256 "$work/layoutlib.zip" | cut -d' ' -f1) == "$lib_sha" ]] ||
+    curl -fsSL -o "$work/layoutlib.zip" "$lib_url"
+  got_lib=$(shasum -a 256 "$work/layoutlib.zip" | cut -d' ' -f1)
+  if [[ $got_lib != "$lib_sha" ]]; then echo "layoutlib zip sha256 $got_lib, expected $lib_sha" >&2; exit 1; fi
+  rm -rf "$work/layoutlib" && mkdir -p "$work/layoutlib"
+  unzip -q "$work/layoutlib.zip" -d "$work/layoutlib"
+  if [[ ! -f $work/layoutlib/layoutlib/layoutlib.jar ]]; then echo "the layoutlib zip has no layoutlib/layoutlib.jar" >&2; exit 1; fi
+fi
 
 # Android's public API (AOSP prebuilts/sdk, Apache-2.0): whole classes from 16, members of Venture's own from 12L,
 # the version it tells games it is
@@ -69,21 +87,28 @@ fill=$work/fill && rm -rf "$fill" && mkdir -p "$fill/tool" "$fill/rt"
 rm -rf "$out" && mkdir -p "$out"
 cp -R "$src/." "$out/"
 rm -f "$out/venture.exe" "$out/WebView2Loader.dll"
-python3 "$here/venture_patch.py" "$src/venture-runtime.exe" "$out/venture-runtime.exe"
+patched=$(python3 "$here/venture_patch.py" "$src/venture-runtime.exe" "$out/venture-runtime.exe") && echo "$patched"
+exe_changes="xrPollEvent takes the game's buffer as it comes, no empty export request in sync_fd_chain, an import of ghostvr_jitmap.dll"
+grep -q "arena Venture's own" <<<"$patched" || exe_changes="guest arena 384 GiB, $exe_changes"
+layoutlib_note=""
+[[ -d $work/layoutlib/layoutlib ]] && layoutlib_note="layoutlib/: Venture's Android 2D component, unchanged, staged so the runtime finds it without the launcher
+(Venture-layoutlib-windows64.zip sha256 $lib_sha).
+"
 cp "$here/jitmap/ghostvr_jitmap.dll" "$out/"
 cp "$work/ghostvr-quest.jar" "$out/java/"
 cp "$fill/framework.jar" "$out/venture-framework.jar"
+[[ -d $work/layoutlib/layoutlib ]] && cp -R "$work/layoutlib/layoutlib" "$out/layoutlib"
 cat > "$out/GHOSTVR-BUILD.txt" <<EOF
 $build
 Venture $version (github.com/Villagers654/Venture, GPL-3.0) for Ghost VR on the PS5, changed as follows.
 Source of the changes: quest/ in Ghost VR's repository (theghostonline.dev/theghostonline/Ghost-VR):
-venture_patch.py (venture-runtime.exe: guest arena 384 GiB, an import of ghostvr_jitmap.dll),
+venture_patch.py (venture-runtime.exe: $exe_changes),
 jitmap/ (ghostvr_jitmap.dll, which also turns off the portable block cache: VENTURE_JIT_PTC=0, sets a Quest 3 eye size:
 VENTURE_RESOLUTION=2064x2208 with VENTURE_EYE_SCALE=off, gives Venture the Ghost VR app's Meta sign-in, answers the
 working-set query Wine lacks, gives Java code Android/obb where Venture can't link it, and logs the Java side of a stall), java/
 (ghostvr-quest.jar, from Venture's own ApkCache.java) and android/ (venture-framework.jar: the Android classes Venture
 has none of, made from Android's API files, AOSP prebuilts/sdk, Apache-2.0).
-Venture's source for this version: https://github.com/Villagers654/Venture/tree/$tag
+${layoutlib_note}Venture's source for this version: https://github.com/Villagers654/Venture/tree/$tag
 Venture-windows64.zip sha256 $got
 EOF
 du -sh "$out"

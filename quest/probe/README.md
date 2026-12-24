@@ -24,3 +24,7 @@ Homebrew's mingw-w64 from Venture's `tests/mock_openxr_runtime` (its DLL links r
 xr_native, capture and environment). `EXTERNAL=<folder>` shows folders to the app the way the app does for a player's
 (`data/queststorage.js`); the probe's `storage` lines say what Java and ARM code found there (12-19: nothing without it,
 everything with it, report 647). `BUILD_TOOLS=35.0.0 PLATFORM=android-34 bash build.sh ...` builds with newer tools.
+`LIMIT=1` is for the box only: every Wine process on this Mac (Apple M2, Rosetta, MoltenVK) has a macOS `Guard` region at
+0xfc0000000-0x7000000000 (63-448 GiB, `vmmap`), so a fixed reservation there fails with error 487 though Wine lists it as
+free. Venture 0.3.x's guest heap (0x2000000000) and low arena (192-512 GiB) therefore land at 15 and 16 TiB on the Mac;
+on the console and the box they fit below 512 GiB (round 20261224-0849).

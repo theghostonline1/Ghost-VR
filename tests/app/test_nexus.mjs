@@ -59,7 +59,7 @@ const GAMES_THERE = {
     mod(22, 'Two sizes', [file('Two sizes', pack('sizes.zip', {'50 percent/Size50_P.pak': '50', '75 percent/Size75_P.pak': '75'}))]),
     mod(23, 'Hands script', [file('Hands script', pack('lua.zip', {'HandsMod/Scripts/main.lua': 'print(1)'}))]),
     mod(24, 'Packed twice', [file('Packed twice', pack('twice.zip', {'inner.zip': readFileSync(join(shelf, 'mask.zip'))}))])]},
-  groundbranch: {id: 4269, mods: [mod(31, 'GroundBranch VR profile', [file('GroundBranch-Win64-Shipping', pack('gb.zip', {'GroundBranch-Win64-Shipping/config.txt': 'VR_WorldScale=1.1\n', 'GroundBranch-Win64-Shipping/scripts/hands.lua': 'x', 'GroundBranch-Win64-Shipping/uobjecthook/a.json': '{}'}))]),
+  groundbranch: {id: 4269, mods: [mod(31, 'GroundBranch VR profile', [file('GroundBranch-Win64-Shipping', pack('gb.zip', {'GroundBranch-Win64-Shipping/config.txt': 'VR_WorldScale=1.1\n', 'GroundBranch-Win64-Shipping/cvars_data.txt': 'Engine_r.AllowOcclusionQueries=0\n', 'GroundBranch-Win64-Shipping/scripts/hands.lua': 'x', 'GroundBranch-Win64-Shipping/uobjecthook/a.json': '{}'}))]),
     mod(32, 'Less VRAM use', [file('vram', pack('vram.zip', {'a.pak': 'x'}))]), mod(33, 'UEVR sights', [file('sights', pack('sights.zip', {'scripts/sight.lua': 's'}))])]},
   residentevilvillage: {id: 3669, mods: [mod(41, 'VR Hands model', [file('VR Hands', pack('re.zip', {'VR Hands/modinfo.ini': 'name=x', 'VR Hands/natives/stm/hands.mesh': 'm', 'VR Hands/reframework/autorun/hands.lua': 'l', 'VR Hands/dinput8.dll': 'another'}))])]},
   skyrimspecialedition: {id: 1704, mods: [mod(51, 'VR Hands FOMOD', [file('Hands', pack('fomod.zip', {'Hands/fomod/ModuleConfig.xml': utf16(FOMOD), 'Hands/Core/Hands.esp': 'TES4', 'Hands/Big/a.nif': 'big', 'Hands/Small/a.nif': 'small'}))]),
@@ -398,6 +398,8 @@ asItWas('an Unreal game', METRO);
 job = await put1(GROUND, 31);
 const PROFILE = `${GROUND.dir}/${BRANCH}/uevr-profile`;
 expect('a UEVR profile goes beside the game and where UEVR reads it', job.state === 'done' && [PROFILE, LIVE].every(dir => there(`${dir}/scripts/hands.lua`) && /VR_WorldScale=1\.1/.test(read(`${dir}/config.txt`)) && /VR_DPadShiftingMethod=4/.test(read(`${dir}/config.txt`))) && there(`${LIVE}/data/kept.json`), job.error);
+// w20: a profile's frozen CVars keep their lines and get r.OneFrameThreadLag 0, which stops the world shaking with the head
+expect('w20: a UEVR profile\'s cvars_data.txt gets r.OneFrameThreadLag 0', [PROFILE, LIVE].every(dir => read(`${dir}/cvars_data.txt`) === 'Engine_r.AllowOcclusionQueries=0\nEngine_r.OneFrameThreadLag=0\n'), [PROFILE, LIVE].map(dir => read(`${dir}/cvars_data.txt`)));
 expect('and UEVR’s own files aren’t touched', read(`${GROUND.dir}/${BRANCH}/version.dll`) === 'v');
 job = await put1(GROUND, 33);
 expect('a script alone joins the profile', job.state === 'done' && there(`${LIVE}/scripts/sight.lua`) && there(`${LIVE}/scripts/hands.lua`), job.error);

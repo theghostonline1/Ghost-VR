@@ -1777,6 +1777,7 @@ static fn_entry kFns[] = {
     LOCAL_ENTRY(xrTextureLimitPS5XR, x_TextureLimitPS5XR)
     LOCAL_ENTRY(xrAddressPS5XR, x_AddressPS5XR)
     LOCAL_ENTRY(gvrUpscale, sess_upscale)
+    LOCAL_ENTRY(gvrWindow, menu_window_io)
     XR_SESSION_FNS(SESSION_ENTRY)
 };
 

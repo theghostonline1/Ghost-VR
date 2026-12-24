@@ -18,7 +18,7 @@ import {gameData} from './entry.js';
 import {UEVR_BASE, UEVR_BUILD, UEVR_PROFILE, UEVR_WHOSE, isOwnDownload, isUevrProfile, profileUrl, setupOf, uevrPack, uevrPicked, uploadedAt,
   withIni, withTopSettings} from './uevr.js';
 import {isArchive, keeps, modRecipe, pickAsset, recipeExe, takes} from './mods.js';
-import {OPENVR_0911, dotnetProgram, is32Bit, publishTile, removeTile, unityVrArg, hmdArgFor, syncUevrProfile, uevrDpadOnce, writeUevrScripts} from './tiles.js';
+import {OPENVR_0911, dotnetProgram, is32Bit, publishTile, removeTile, unityVrArg, hmdArgFor, syncUevrProfile, uevrDpadOnce, uevrFrameLagOnce, writeUevrScripts} from './tiles.js';
 import {syncEyes} from './eyes.js';
 import {syncFirstPerson} from './firstperson.js';
 import {syncGraphics} from './graphics.js';
@@ -281,6 +281,8 @@ async function putOpenComposite(job, game, root, scan, placed) {
 const REFW_STABLE = 'praydog/REFramework';
 
 const REFW_LEGACY_MARK = 'reframework/.ghostvr-legacy';
+/** Our REFramework plugin in refw-settings.zip (pc/refw/gvr_window.c): REFramework's menu in the headset. */
+export const REFW_PLUGIN = 'gvr_window.dll';
 
 /** What REFramework's log beside the program says: the game's type database and whether the build failed on it. */
 export function reframeworkTdb(own) {
@@ -321,6 +323,11 @@ async function putReframework(job, root, home, update, report, placed, exe) {
   await unzip(job, `${KIT}/refw-settings.zip`, settings);
   FileSystem.mkdir(`${own}/reframework/autorun`, {recursive: true});
   place(root, `${settings}/ps5vr_settings.lua`, at('reframework/autorun/ps5vr_settings.lua'), placed);
+  // REFramework's menu in the headset (pc/refw/gvr_window.c, chat w27): our plugin, from Ghost VR's menu, page More.
+  if (FileSystem.exists(`${settings}/${REFW_PLUGIN}`)) {
+    FileSystem.mkdir(`${own}/reframework/plugins`, {recursive: true});
+    place(root, `${settings}/${REFW_PLUGIN}`, at(`reframework/plugins/${REFW_PLUGIN}`), placed);
+  }
   clear(settings);
   // Its movies: Media Foundation's source reader on FFmpeg (pc/nullmedia), beside the program.
   await unzip(job, `${KIT}/mfreadwrite.zip`, settings);
@@ -1441,6 +1448,8 @@ export async function runInstall(job, game, report) {
   if (before?.tile && found.method === 'uevr') writeUevrScripts(record.tile, record);
   // the head-gesture d-pad (tiles.js uevrDpadOnce): a new UEVR tile gets it before its first start
   if (record.tile && found.method === 'uevr') uevrDpadOnce(record.tile, record);
+  // and r.OneFrameThreadLag 0, which stops the world shaking with the head (tiles.js uevrFrameLagOnce)
+  if (record.tile && found.method === 'uevr') uevrFrameLagOnce(record.tile, record);
   if (record.tile) syncEyes(record.tile);   // a player's "one eye at a time" into what was just written
   if (record.tile) syncGraphics(record.tile);
   if (record.tile) syncFirstPerson(record.tile);   // a player's third-person view kept over a reinstall

@@ -1,0 +1,110 @@
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 7f55156..d62ea56 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2958,6 +2958,77 @@ static int tile_openxr_steamvr(const char *prefix)
+     return 1;
+ }
+ 
++/* Steam's list of its library folders, as on a PC where SteamVR is installed in Steam's own folder. Games that check
++ * SteamVR is the OpenXR runtime find SteamVR through it: VR Kanojo (w24, 636) reads SteamPath from the registry, then
++ * <SteamPath>\steamapps\libraryfolders.vdf, then looks in each library for steamapps\common\SteamVR\steamxr_win64.json,
++ * the manifest ActiveRuntime names (0007), and showed "OpenXR runtime must be set to SteamVR" over a running session:
++ * nothing made that file (a player's patch for the Steam host's folder found it and got the game past the box). steam is
++ * the unix folder whose steamapps gets the list. self is its Windows path when it isn't the prefix's Steam folder (the
++ * Steam host's folder with Steam online, which SteamPath names then): library 0, as Steam lists its own folder, and
++ * the prefix's Steam folder, which holds SteamVR, library 1. 1 written, 0 already names SteamVR's library, 2 written
++ * over a list without it (Steam's own list keeps no other library here: the games are in Ghost VR's folders), -1
++ * failed. */
++#define TILE_STEAMVR_LIBRARY "C:\\\\Program Files (x86)\\\\Steam"
++static int tile_steam_libraries(const char *steam, const char *self)
++{
++    static const char fields[] = "\t\t\"label\"\t\t\"\"\n\t\t\"contentid\"\t\t\"0\"\n\t\t\"totalsize\"\t\t\"0\"\n";
++    char dir[PATH_MAX], path[PATH_MAX], tmp[PATH_MAX], old[8192], text[2048], escaped[2 * PW_GAME_HELPER_PATH_CAPACITY];
++    size_t n = 0, j = 0;
++    FILE *f;
++    int there = 0, used = 0;
++
++    snprintf(dir, sizeof(dir), "%s/steamapps", steam);
++    mkdir(dir, 0777);
++    snprintf(path, sizeof(path), "%s/libraryfolders.vdf", dir);
++    if ((f = fopen(path, "rb"))) {
++        n = fread(old, 1, sizeof(old) - 1, f);
++        fclose(f);
++        old[n] = 0;
++        if (strstr(old, "\"path\"\t\t\"" TILE_STEAMVR_LIBRARY "\"")) return 0;
++        there = 1;
++    }
++    used = snprintf(text, sizeof(text), "\"libraryfolders\"\n{\n");
++    if (self) {
++        for (const char *c = self; *c && j + 2 < sizeof(escaped); c++) {
++            if (*c == '\\') escaped[j++] = '\\';
++            escaped[j++] = *c;
++        }
++        escaped[j] = 0;
++        used += snprintf(text + used, sizeof(text) - (size_t)used, "\t\"0\"\n\t{\n\t\t\"path\"\t\t\"%s\"\n%s"
++                         "\t\t\"apps\"\n\t\t{\n\t\t}\n\t}\n", escaped, fields);
++    }
++    used += snprintf(text + used, sizeof(text) - (size_t)used, "\t\"%d\"\n\t{\n\t\t\"path\"\t\t\"" TILE_STEAMVR_LIBRARY
++                     "\"\n%s\t\t\"apps\"\n\t\t{\n\t\t\t\"250820\"\t\t\"0\"\n\t\t}\n\t}\n}\n", self ? 1 : 0, fields);
++    if (used <= 0 || (size_t)used >= sizeof(text)) return -1;
++    snprintf(tmp, sizeof(tmp), "%s.gvr", path);
++    if (!(f = fopen(tmp, "wb"))) return -1;
++    n = fwrite(text, 1, (size_t)used, f);
++    if (fclose(f) != 0 || n != (size_t)used || rename(tmp, path) != 0) { unlink(tmp); return -1; }
++    return there ? 2 : 1;
++}
++
++/* Steam online: the Steam host sets SteamPath to its own folder (engine/steam-host WriteRegistry), so the list goes
++ * there too. program is the [helper]'s Windows path (Z:\data\ghostvr\steam-client\client\steam.exe); Z: is this
++ * process's root. The folder is 0777 (Playden's installer). Same returns, -3 when program isn't on Z:. */
++#ifndef TILE_Z_ROOT
++#define TILE_Z_ROOT ""
++#endif
++static int tile_steam_host_libraries(const char *program, char *where, size_t where_size)
++{
++    char self[PW_GAME_HELPER_PATH_CAPACITY], unix_dir[PATH_MAX];
++    char *cut;
++
++    snprintf(self, sizeof(self), "%s", program);
++    if (!(cut = strrchr(self, '\\'))) return -3;
++    *cut = 0;
++    if ((self[0] != 'Z' && self[0] != 'z') || self[1] != ':' || self[2] != '\\') return -3;
++    snprintf(unix_dir, sizeof(unix_dir), "%s%s", TILE_Z_ROOT, self + 2);
++    for (char *c = unix_dir + strlen(TILE_Z_ROOT); *c; c++)
++        if (*c == '\\') *c = '/';
++    snprintf(where, where_size, "%s", unix_dir);
++    return tile_steam_libraries(unix_dir, self);
++}
++
+ static void tile_registry(const char *prefix)
+ {
+     const int media = tile_reg_ensure(prefix, "user.reg", "Software\\\\Wine\\\\MediaFoundation",
+@@ -2969,8 +3040,13 @@ static void tile_registry(const char *prefix)
+     const int active = tile_reg_ensure(prefix, "user.reg", "Software\\\\Valve\\\\Steam\\\\ActiveProcess",
+                                        "\"pid\"=dword:00000000\n\"ActiveUser\"=dword:00000000");
+     const int openxr = tile_openxr_steamvr(prefix);
++    char steam_dir[PATH_MAX];
++    snprintf(steam_dir, sizeof(steam_dir), "%s/drive_c/Program Files (x86)/Steam", prefix);
++    const int libraries = tile_steam_libraries(steam_dir, NULL);
+     PS5LOG_LOG("PW_WINE64 tile registry: media=%d steam=%d active=%d openxr=%d (1 added, 0 there, -1 failed)", media,
+                steam, active, openxr);
++    PS5LOG_LOG("PW_WINE64 tile steam libraries: %s/steamapps/libraryfolders.vdf %d (1 written, 0 names SteamVR's "
++               "library, 2 written over a list without it, -1 failed)", steam_dir, libraries);
+ }
+ 
+ static int tile_uevr_profile(const char *dir, const char *prefix, unsigned *copied)
+@@ -3102,6 +3178,13 @@ static void tile_setup(void)
+         if (tile_steam_is_online()) {
+             if (tile_steam_online(dir, &state) != 0) status = -1;
+             PS5LOG_LOG("PW_WINE64 tile steam: online state=%d helper=%s", state, entry.helper_program[0] ? "yes" : "no");
++            if (entry.helper_program[0]) {
++                char where[PATH_MAX] = "";
++                const int libraries = tile_steam_host_libraries(entry.helper_program, where, sizeof(where));
++                PS5LOG_LOG("PW_WINE64 tile steam libraries: Steam host %s %s/steamapps/libraryfolders.vdf %d (1 written, 0 "
++                           "names SteamVR's library, 2 written over a list without it, -1 failed, -3 not on Z:)",
++                           entry.helper_program, where, libraries);
++            }
+         } else {
+             if (tile_steam_api(dir, dst, &state, &dlc) != 0) status = -1;
+             PS5LOG_LOG("PW_WINE64 tile steam: state=%d dlc=%u", state, dlc);

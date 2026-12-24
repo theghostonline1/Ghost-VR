@@ -118,12 +118,15 @@ expect 'the count in the log'             grep -q 'tile steam: state=1 dlc=4' "$
 expect 'where they came from in the log'  grep -q "DLC installed: 0 from dlc/\*.pak, 4 from DepotDownloader's depot.config$" "$work/gg1.log"
 expect 'the other copy has the same list' "cmp -s '$ini' '$game/GalGun2/Binaries/Win64/steam_settings/configs.app.ini'"
 expect 'no notice that it failed'        "! grep -q 'notify: Can' '$work/gg1.log' && grep -q 'status=0' '$work/gg1.log'"
+# Steam's library list in the prefix's Steam folder, naming the folder with SteamVR's manifest (0022, VR Kanojo w24)
+expect "Steam's library list written"     "grep -q 'tile steam libraries: .*/drive_c/Program Files (x86)/Steam/steamapps/libraryfolders.vdf 1 ' '$work/gg1.log' && grep -rqF '\"250820\"' '$root' --include=libraryfolders.vdf"
 
 # The player turned the DLC on by hand and made the file read-only (692): it stays, with no notice.
 printf '[app::dlcs]\nunlock_all=1\n' > "$ini"; chmod 444 "$ini"
 "$work/harness" FAKE79006 "$work/none" > "$work/gg2.log"
 expect "the player's file stays"          "grep -q '^unlock_all=1$' '$ini' && ! grep -q '^920010=' '$ini'"
 expect 'said in the log'                  grep -q "the player's own configs.app.ini kept in $api" "$work/gg2.log"
+expect "Steam's library list kept"        grep -q 'tile steam libraries: .*libraryfolders.vdf 0 ' "$work/gg2.log"
 expect 'no write, no notice'              "! grep -q 'configs.app.ini failed' '$work/gg2.log' && ! grep -q 'notify: Can' '$work/gg2.log' && grep -q 'status=0' '$work/gg2.log'"
 chmod 644 "$ini"
 # A DLC the player named by hand, in a file that can be written: it stays too.

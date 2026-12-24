@@ -57,12 +57,12 @@
     "url": "https://theghostonline.dev/theghostonline/Ghost-VR/releases/download/v1.0.5/runtime-kit028-2.zip"
    }
   ],
-  "venture-0251": [
+  "venture-0323": [
    {
-    "name": "venture-0251-gv6-1.zip",
-    "bytes": 78440234,
-    "sha256": "119a7f391704f0c67344cab672354222d4cb0cae36fe31ce78c00a3a450fb91e",
-    "url": "https://theghostonline.dev/theghostonline/Ghost-VR/releases/download/v1.0.27/venture-0251-gv6-1.zip"
+    "name": "venture-0323-gv7-1.zip",
+    "bytes": 177253141,
+    "sha256": "12ad13a0e6d75bb159b3e9f625f121049b2ceb9b312ec66d35827e13997dc9bd",
+    "url": "https://theghostonline.dev/theghostonline/Ghost-VR/releases/download/v1.4.12/venture-0323-gv7-1.zip"
    }
   ]
  },

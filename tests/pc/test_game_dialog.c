@@ -2,7 +2,8 @@
  * a message box. The lines are Wine's own trace from players' reports, run through the title loop's steps as
  * wine64_main.c takes them each tick (0013's message box first, then the kit's dialog check and 0021's notice), with
  * the kit's dialog check coming up when the report's "PW_WINE64 dialog box up" did.
- *   cc ... -DOLD: the title before 0021 (only the message boxes), so the checks the change is for fail */
+ *   cc ... -DOLD: the title before 0021 (only the message boxes), so the checks the change is for fail
+ *   cc ... -DBEFORE_0022 with 0021's header: the window's text isn't in the notice, so 727's checks fail */
 #include "pw_message_box.h"
 #ifndef OLD
 #include "pw_game_dialog.h"
@@ -51,6 +52,33 @@ static const Line box_722[] = {
     { 1000, "0024:trace:dialog:DIALOG_ParseTemplate32  FONT: Using message box font" },
     { 1001, "0024:trace:dialog:DIALOG_GetControl32     L\"Button\" L\"OK\" 1, 248, 56, 50, 14, 50010000, 00000000, 00000000" },
     { 1008, "0024:trace:msgbox:MSGBOX_OnInit L\"No optimal timer widgets have installed the explicit log in storage, title exiting down.\"" },
+    { 0, NULL },
+};
+
+/* RoboCop: Rogue City 727 (1.4.10): a 200x80 "Dialog" with a read-only Edit field and OK, 40 ms after Unreal loaded
+ * Engine/.../Steamv153/Win64/steam_api64.dll, then "dialog box up keys=1" and frames_put=4 shown=0 last=548x178 to the
+ * end. Its +dialog lines as the report has them; the +resource and +edit lines are how Wine 11.17 prints them
+ * (ntdll/resource.c LdrFindResource_U, user32/edit.c EDIT_WM_SetText), with a stand-in module and text: what the
+ * game's are is what 727's log didn't say. */
+static const Line robocop_727[] = {
+    { 1000, "0024:trace:loaddll:build_module Loaded L\"Z:\\\\data\\\\ghostvr\\\\pc\\\\steam-1681430\\\\Game\\\\Binaries\\\\Win64\\\\RoboCop-Win64-Shipping.exe\" at 0000000140000000: native" },
+    { 2000, "0024:trace:resource:LdrFindResource_U module 0000000140000000 type #0018 name #0001 lang 0000 level 3" },
+    { 2000, "0024:trace:resource:find_entry_by_id root 0000000141000000 dir 0000000141000010 id 0018 ret 0000000141000020" },
+    { 2001, "0024:trace:resource:LdrFindResource_U module 0000000140000000 type #0005 name #0065 lang 0000 level 3" },
+    { 2001, "0024:trace:dialog:DIALOG_ParseTemplate32 DIALOGEX 0, 0, 200, 80, 0" },
+    { 2001, "0024:trace:dialog:DIALOG_ParseTemplate32  STYLE 0x82cc08cb" },
+    { 2001, "0024:trace:dialog:DIALOG_ParseTemplate32  EXSTYLE 0x00000000" },
+    { 2001, "0024:trace:dialog:DIALOG_ParseTemplate32  CAPTION L\"Dialog\"" },
+    { 2001, "0024:trace:dialog:DIALOG_ParseTemplate32  FONT 8, L\"MS Shell Dlg\", 400, FALSE" },
+    { 2002, "0024:trace:dialog:DIALOG_CreateIndirect units = 6,13" },
+    { 2003, "0024:trace:dialog:DIALOG_CreateControls32  BEGIN" },
+    { 2003, "0024:trace:dialog:DIALOG_GetControl32     L\"Edit\" L\"\" 1005, 15, 15, 170, 20, 50310ac4, 00000000, 00000000" },
+    { 2004, "0024:trace:loaddll:build_module Loaded L\"C:\\\\windows\\\\winsxs\\\\amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef\\\\comctl32.dll\" at 0000008DFC1D0000: builtin" },
+    { 2011, "0024:trace:dialog:DIALOG_GetControl32     L\"Button\" L\"OK\" 1000, 150, 50, 50, 14, 50010001, 00000000, 00000000" },
+    { 2011, "0024:trace:dialog:DIALOG_CreateControls32  END" },
+    { 2012, "0024:trace:edit:EditWndProc_common hwnd=0x10062 msg=c (WM_SETTEXT) wparam=0 lparam=1017d9f000" },
+    { 2012, "0024:trace:edit:EDIT_WM_SetText L\"Stand-in: what the game puts in the field.\\r\\nA second line, \\\"quoted\\\".\"" },
+    { 2013, "0024:trace:edit:EditWndProc_common hwnd=0x10062 msg=c (WM_SETTEXT) -- 0x00000001" },
     { 0, NULL },
 };
 
@@ -195,6 +223,119 @@ int main(void)
     /* a window the kit sees with no template Wine traced */
     run = simulate((const Line[]){ { 0, NULL } }, 600, 0, 0, 0, 0, 5000);
     CHECK("a window without a template is told too", run.notices == 1 && strstr(run.first, "a window the headset can't show. (L3 + R3"));
+
+    /* 727: the window's field text is in the notice (before 0022 it said only "Dialog.") */
+    run = simulate(robocop_727, 2028, 0, 0, 0, 1, 10000);
+    puts(run.first);
+    CHECK("727: the player is told, once, and nothing is pressed by time", run.notices == 1 && run.keys == 0);
+    CHECK("727: the notice has the caption and what the field says",
+          strstr(run.first, "can't show, Dialog: Stand-in: what the game puts in the field. A second line, \"quoted\". (Cross"));
+
+#if !defined(OLD) && !defined(BEFORE_0022)
+    /* 727's lines through the parser: whose resource, what it says, and which lines the log keeps */
+    {
+        static PwGameDialog d;
+        static PwGameModules m;
+        int kept = 0, left = 0;
+
+        memset(&d, 0, sizeof(d));
+        memset(&m, 0, sizeof(m));
+        for (const Line *l = robocop_727; l->line; l++) {
+            const int r = pw_game_dialog_line(&d, l->line);
+
+            pw_game_modules_line(&m, l->line);
+            kept += r >= 0;
+            left += r < 0;
+        }
+        printf("727: the log keeps %d of its lines, leaves out %d\n", kept, left);
+        CHECK("727: the dialog resource looked up just before it", !strcmp(d.resource, "#0065") && d.module == 0x140000000ull);
+        CHECK("727: and the module holding it, by the end of its path",
+              !strcmp(pw_game_modules_name(&m, d.module), "...steam-1681430\\Game\\Binaries\\Win64\\RoboCop-Win64-Shipping.exe"));
+        CHECK("727: a path that fits is whole", !strcmp(pw_game_modules_name(&m, 0x8DFC1D0000ull), "") ||
+              strstr(pw_game_modules_name(&m, 0x8DFC1D0000ull), "comctl32.dll"));
+        CHECK("727: no name for an address nothing loaded at", !pw_game_modules_name(&m, 0x150000000ull)[0] &&
+              !pw_game_modules_name(&m, 0)[0]);
+        CHECK("727: it has a field, not a password one", d.edit && !d.secret);
+        CHECK("727: the log leaves out the manifest lookup, the resource walk and the field's messages, keeps the rest",
+              left == 4 && kept == 14);
+    }
+    /* a password field's text is never kept, not in the notice and not in the log */
+    {
+        static const Line login[] = {
+            { 500, "0030:trace:dialog:DIALOG_ParseTemplate32 DIALOGEX 0, 0, 200, 90, 0" },
+            { 500, "0030:trace:dialog:DIALOG_ParseTemplate32  CAPTION L\"Sign in\"" },
+            { 500, "0030:trace:dialog:DIALOG_GetControl32     L\"Static\" L\"Password:\" 1001, 5, 5, 50, 10, 50020000, 00000000, 00000000" },
+            { 500, "0030:trace:dialog:DIALOG_GetControl32     L\"Edit\" L\"\" 1002, 60, 5, 100, 12, 50810020, 00000000, 00000000" },
+            { 501, "0030:trace:edit:EDIT_WM_SetText L\"hunter2\"" },
+            { 0, NULL },
+        };
+        static PwGameDialog d;
+        int kept = 0;
+
+        memset(&d, 0, sizeof(d));
+        for (const Line *l = login; l->line; l++) kept += pw_game_dialog_line(&d, l->line) >= 0;
+        CHECK("a password field: its text isn't kept, the label is", d.secret && !strcmp(d.text, "Password:"));
+        CHECK("a password field: its text line isn't in the log", kept == 4);
+        run = simulate(login, 600, 0, 0, 0, 1, 5000);
+        CHECK("a password field: the notice has the label only", strstr(run.first, "Sign in: Password: (") && !strstr(run.first, "hunter2"));
+    }
+    /* a field's text on another thread, or past the few a dialog gets, isn't the dialog's and isn't logged */
+    {
+        static PwGameDialog d;
+
+        memset(&d, 0, sizeof(d));
+        (void)pw_game_dialog_line(&d, "0024:trace:dialog:DIALOG_ParseTemplate32 DIALOG 0, 0, 100, 50, 0");
+        assert(pw_game_dialog_line(&d, "0024:trace:edit:EDIT_WM_SetText L\"no field yet\"") == -1 && !d.text[0]);
+        (void)pw_game_dialog_line(&d, "0024:trace:dialog:DIALOG_GetControl32     L\"EDIT\" L\"start\" 7, 1, 1, 9, 9, 50010000, 0, 0");
+        assert(d.edit && !strcmp(d.text, "start"));
+        assert(pw_game_dialog_line(&d, "0040:trace:edit:EDIT_WM_SetText L\"other thread\"") == -1);
+        for (int i = 0; i < PW_GAME_DIALOG_FIELD_LINES; i++) assert(pw_game_dialog_line(&d, "0024:trace:edit:EDIT_WM_SetText L\"x\"") == 0);
+        assert(pw_game_dialog_line(&d, "0024:trace:edit:EDIT_WM_SetText L\"one too many\"") == -1);
+        assert(!strcmp(d.text, "start x x x x"));
+        /* a template made in memory: no lookup before it on its thread, so none is named */
+        (void)pw_game_dialog_line(&d, "0040:trace:resource:LdrFindResource_U module 0000000180000000 type #0005 name L\"ABOUT\" lang 0000 level 3");
+        (void)pw_game_dialog_line(&d, "0024:trace:dialog:DIALOG_ParseTemplate32 DIALOG 0, 0, 100, 50, 0");
+        assert(!d.resource[0] && !d.module && !d.text[0] && d.fields == 0);
+        /* the other thread's own template does get it, by name */
+        (void)pw_game_dialog_line(&d, "0040:trace:dialog:DIALOG_ParseTemplate32 DIALOG 0, 0, 100, 50, 0");
+        assert(!strcmp(d.resource, "ABOUT") && d.module == 0x180000000ull);
+        /* a long text stays in its buffer, cut at a whole character, and the notice in its */
+        {
+            char longest[1024] = "0040:trace:dialog:DIALOG_GetControl32     L\"Static\" L\"";
+            size_t n = strlen(longest);
+            char notice[600];
+
+            while (n + 12 < sizeof(longest)) { memcpy(longest + n, "\\4f60", 5); n += 5; }
+            memcpy(longest + n, "\" 1, 1, 1", 9);
+            longest[n + 9] = 0;
+            (void)pw_game_dialog_line(&d, longest);
+            (void)pw_game_dialog_line(&d, longest);
+            assert(strlen(d.text) < sizeof(d.text) && strstr(d.text, "...") && !strstr(d.text, "\xe4\xbd..."));
+            for (size_t size = 1; size < sizeof(notice); size++) {
+                pw_game_dialog_notice(&d, 1, notice, size);
+                assert(strlen(notice) < size);
+            }
+        }
+    }
+    /* the modules: one loaded again at an address takes its place; a full list keeps what it has */
+    {
+        static PwGameModules m;
+
+        memset(&m, 0, sizeof(m));
+        pw_game_modules_line(&m, "0024:trace:loaddll:build_module Loaded L\"C:\\\\a.dll\" at 0000000180000000: builtin");
+        pw_game_modules_line(&m, "0024:trace:loaddll:build_module Loaded L\"C:\\\\b.dll\" at 0000000180000000: native");
+        assert(m.count == 1 && !strcmp(pw_game_modules_name(&m, 0x180000000ull), "C:\\b.dll"));
+        for (unsigned i = 0; i < PW_GAME_DIALOG_MODULES + 4; i++) {
+            char line[160];
+
+            snprintf(line, sizeof(line), "0024:trace:loaddll:build_module Loaded L\"C:\\\\m%u.dll\" at %016X: builtin", i, 0x1000000u + i);
+            pw_game_modules_line(&m, line);
+        }
+        assert(m.count == PW_GAME_DIALOG_MODULES && !strcmp(pw_game_modules_name(&m, 0x180000000ull), "C:\\b.dll"));
+        pw_game_modules_line(&m, "0024:trace:loaddll:build_module Loaded L\"C:\\\\broken.dll");
+        pw_game_modules_line(&m, "0024:warn:module:load_dll Loaded L\"x\" at 0000000190000000: builtin");
+    }
+#endif
 
 #ifndef OLD
     /* the parser on its own */

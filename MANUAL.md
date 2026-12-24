@@ -205,6 +205,9 @@ Games from your own Steam account start without the Steam client: Ghost VR puts 
 place, and knows the launch options Steam would use for over 1,100 VR games (like the `-vr` some need
 to start in VR). Your saves stay yours.
 
+Some games look for SteamVR through Steam's library list (`steamapps\libraryfolders.vdf`), like VR Kanojo with its
+"OpenXR runtime must be set to SteamVR". Ghost VR writes that list for every PC game, with Steam online and offline.
+
 #### DLC
 
 DLC that's in the game's folder is turned on: Resident Evil's `dlc` files, and the DLC a folder downloaded with
@@ -294,6 +297,7 @@ and starts it with Unity's own VR switch when it needs one, so it opens straight
 Some PC games start in an ordinary desktop window and wait there for a choice, such as VR or desktop. When a game
 has shown nothing in VR for a few seconds, Ghost VR puts that window on a screen in front of you in the headset. Point
 a Sense controller at it and pull the trigger to click. The screen goes away when the game starts to draw in VR.
+A notification tells you when a window like that is up, with what it says, so you know what the game is asking.
 
 ### 32-bit games
 
@@ -328,6 +332,26 @@ Good to know:
 - Easy Anti-Cheat games still don't run, Steam or not.
 
 The Steam host that runs Valve's client next to the game is Playden's (leolobato), the same one Playden uses.
+
+#### Denuvo games (experimental)
+
+Games with Denuvo, such as STAR WARS: Galactic Racer, make Windows system calls straight from their own code. The PS5
+closes a game that does that (CE-108255-1). Ghost VR can now hand those calls to Wine instead, with a kstuff that has
+Syscall User Dispatch (SUD).
+
+**This is untested in Ghost VR.** The SUD kstuff is for firmware 13.60 and lower and my console is on a newer one, so I
+can't run it myself. Playden's developer got other Denuvo games into gameplay with it on 13.60.
+
+1. After each boot, load
+   [kstuff-ng-e065672.elf](https://github.com/leolobato/playden-ps5/releases/download/v0.14.0-beta.8/kstuff-ng-e065672.elf)
+   from Playden's release **in place of** your usual kstuff, not on top of it.
+2. Download the game with **Get from Steam**. The game's own licence check still runs, so a copy added from a folder
+   doesn't get this.
+3. Turn on Steam online as above, press **Steam: offline** on the game's page so it says **Steam: online**, then
+   **Play**.
+
+If it runs, or if it doesn't, press **Report** on its page so I know. It's only on for these games, because it slows a
+game down. The kernel side is by youss17x and drakmor (kstuff-ng), the Wine side by leolobato (prospero-win).
 
 ### Viveport games
 
@@ -1455,10 +1479,16 @@ OpenGL games like Google Earth VR.
 
 - **UEVR** is normally injected by a second program, and Wine on the PS5 can't start one. Ghost VR
   loads it through its own small loader that the game picks up by itself.
+  UEVR games start with r.OneFrameThreadLag at 0, which stops the world shaking with small head
+  movements. If a game runs slower with it, set it back to 1 in UEVR's CVars tab and Ghost VR leaves it.
 - **REFramework** runs Resident Evil games in VR. On the PS5 its normal stereo mode lost Leon's body in
   RE2's right eye (only his head was drawn there), so RE2 draws one eye per frame, and RE2 and RE3
   start in REFramework's first-person mode. To play one in its own third-person view, turn
   **Comfort > First person** off on the game's page; it counts from the next start.
+- **REFramework's menu** only opens with a hand gesture under OpenVR, and here REFramework runs on OpenXR
+  and draws its menu into a window nobody sees. So Ghost VR's own menu (page More) has a line **REFramework's
+  menu**: it opens it on a panel in front of you. Point with either hand, the trigger clicks, the right stick
+  scrolls, Circle closes it.
 
 ### Quest games: Venture
 
@@ -1469,7 +1499,7 @@ Wine like a PC game and PS5XR answers. Getting it to run on a PS5 took a layer o
 | | |
 |---|---|
 | **Translated code in one pool** | Venture asks for 1 GB of memory for every thread it translates. On the PS5 that ran out after a dozen threads, so Ghost VR hands translated code out of one shared pool instead |
-| **A guest memory area that fits** | Venture wants 1 TB for the game's memory, more than a PS5 title can reserve. Ghost VR sizes it to the largest gap Wine leaves (384 GB) |
+| **A guest memory area that fits** | Venture wants 1 TB for the game's memory, more than a PS5 title can reserve. Up to Venture 0.2.5.1 Ghost VR sized it to the largest gap Wine leaves (384 GB). Since 0.3.2.3 Venture looks for a smaller area below 512 GB by itself, inside that gap |
 | **Java on the console** | Venture converts a game's Java with a second program, which Wine on the PS5 can't start. Ghost VR does the conversion inside the game's own Java machine |
 | **All of Android's classes** | Venture has its own copy of the parts of Android its tested games use, about a fifth of it. A game that only mentioned another part stopped with "NoClassDefFoundError", as The Thrill of the Fight 2 did over a camera listener. Ghost VR adds the other 3,700 from Android's own published API: they do nothing and answer as on a device without that feature, and Venture's log names each one a game calls |
 | **Writing into itself** | Venture writes the game's signal frames through a call that fails in the PS5's single-process Wine, so Ghost VR copies them directly |
