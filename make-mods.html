@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Add your VR mod | Ghost VR manual</title>
+<meta name="description" content="Made a VR mod for a PS5, PS4 or PC game? Put it in Ghost VR and players install it with one press. It stays
+your mod: your repository, your releases, your name,">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="manual.css">
+</head>
+<body>
+<header class="top">
+  <button class="menu" aria-label="Menu" aria-expanded="false"><svg class="ic" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+  <a class="brand" href="index.html"><img src="logo.svg" alt="" width="28" height="28"><span>Ghost VR <em>manual</em></span></a>
+  <nav class="toplinks">
+    <a href="https://github.com/theghostonline1/Ghost-VR/releases">Download <svg class="ic ext" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>
+    <a href="https://theghostonline.dev/gvr">What works <svg class="ic ext" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>
+    <a href="https://discord.gg/EDgef9yqbF">Discord <svg class="ic ext" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>
+  </nav>
+</header>
+<div class="wrap">
+<aside class="side"><div class="sg">Playing</div><ul><li><a href="index.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l9-7 9 7"/><path d="M5 10v10h5v-6h4v6h5V10"/></svg><span>Start here</span></a></li><li><a href="requirements.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9.5"/></svg><span>What you need</span></a></li><li><a href="install.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="M7 10l5 5 5-5"/><path d="M4 19h16"/></svg><span>Installing</span></a></li><li><a href="ps4-games.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8h12a4 4 0 0 1 4 4l-1 4a3 3 0 0 1-5 1l-1.5-2h-5L8 17a3 3 0 0 1-5-1l-1-4a4 4 0 0 1 4-4z"/><path d="M7 11v4M5 13h4"/><circle cx="16" cy="12" r=".6"/><circle cx="18" cy="14" r=".6"/></svg><span>PS4 PS VR games</span></a></li><li><a href="pc-games.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><span>PC VR games</span></a></li><li><a href="flat-games.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></svg><span>Flat PC games in VR</span></a></li><li><a href="game-settings.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Picture, comfort and buttons</span></a></li><li><a href="ps5-mods.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8h12a4 4 0 0 1 4 4l-1 4a3 3 0 0 1-5 1l-1.5-2h-5L8 17a3 3 0 0 1-5-1l-1-4a4 4 0 0 1 4-4z"/><path d="M7 11v4M5 13h4"/><circle cx="16" cy="12" r=".6"/><circle cx="18" cy="14" r=".6"/></svg><span>PS5 games with VR mods</span></a></li><li><a href="nexus-mods.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg><span>Nexus Mods</span></a></li><li><a href="quest-games.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8h12a4 4 0 0 1 4 4l-1 4a3 3 0 0 1-5 1l-1.5-2h-5L8 17a3 3 0 0 1-5-1l-1-4a4 4 0 0 1 4-4z"/><path d="M7 11v4M5 13h4"/><circle cx="16" cy="12" r=".6"/><circle cx="18" cy="14" r=".6"/></svg><span>Quest games</span></a></li><li><a href="stream-to-headset.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 3L10 14"/><path d="M21 3l-7 18-4-7-7-4 18-7z"/></svg><span>Stream to a Quest</span></a></li><li><a href="stream-from-pc.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v5M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0V8z"/><path d="M12 17v4"/></svg><span>Stream from a PC</span></a></li><li><a href="app.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg><span>The app</span></a></li><li><a href="settings.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Settings</span></a></li><li><a href="troubleshooting.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M5.6 5.6l3.6 3.6M14.8 14.8l3.6 3.6M18.4 5.6l-3.6 3.6M9.2 14.8l-3.6 3.6"/></svg><span>When something goes wrong</span></a></li><li><a href="reports.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 3L10 14"/><path d="M21 3l-7 18-4-7-7-4 18-7z"/></svg><span>Sending a report</span></a></li></ul><div class="sg">Making mods</div><ul><li><a href="make-mods.html" class="on" aria-current="page"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8h4a2.5 2.5 0 1 1 5 0h5v4.5a2.5 2.5 0 1 0 0 5V21H5z"/></svg><span>Add your VR mod</span></a></li></ul><div class="sg">How it works</div><ul><li><a href="how-it-works.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4v5a4 4 0 0 0 4 4h6a4 4 0 0 1 4 4v3"/><path d="M5 20v-7"/><circle cx="5" cy="4" r="1.6"/></svg><span>Two tracks</span></a></li><li><a href="tgovr.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v5M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0V8z"/><path d="M12 17v4"/></svg><span>The PS4 track: TGOVR</span></a></li><li><a href="tracking.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><span>Tracking without lights</span></a></li><li><a href="pc-track.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg><span>The PC track</span></a></li><li><a href="resolution.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span>Resolution</span></a></li><li><a href="behind-the-app.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7l9-4 9 4v10l-9 4-9-4V7z"/><path d="M3 7l9 4 9-4M12 11v10"/></svg><span>Behind the app</span></a></li></ul></aside>
+<main>
+  <div class="crumb">Making mods <span>/</span> Add your VR mod</div>
+  <article><h1 id="add-your-vr-mod">Add your VR mod</h1>
+<p>Made a VR mod for a PS5, PS4 or PC game? Put it in Ghost VR and players install it with one press. It stays
+your mod: your repository, your releases, your name, your links.</p>
+<div class="cards"><a class="card" href="app.html"><svg class="ic cic" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="M7 10l5 5 5-5"/><path d="M4 19h16"/></svg><span class="ct">One press to install</span><span class="cx">Ghost VR gets your release, puts every file where it goes and takes it out again.</span></a><a class="card" href="app.html"><svg class="ic cic" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 3L10 14"/><path d="M21 3l-7 18-4-7-7-4 18-7z"/></svg><span class="ct">Updates reach players</span><span class="cx">Publish a release on GitHub as you always do. Ghost VR shows your players there's a new version.</span></a><a class="card" href="app.html"><svg class="ic cic" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><span class="ct">Your name on it</span><span class="cx">"by you" everywhere, your own page in the app, and codes to your Discord, donation page and source.</span></a><a class="card" href="reports.html"><svg class="ic cic" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9.5"/></svg><span class="ct">Players who tell you</span><span class="cx">What works on which firmware, and your mod's log with a report when the player agrees.</span></a></div>
+
+<h2 id="how-it-goes">How it goes</h2>
+<div class="steps">
+<ol>
+<li><strong>Put a file called <code>ghostvr.json</code> in your repository</strong>, next to your README. It says which game the mod is for
+   and where the files go. There's one for each kind of mod below.</li>
+<li><strong>Send the repository in</strong> at <a href="https://theghostonline.dev/gvr/mods/submit">theghostonline.dev/gvr/mods/submit</a>, or
+   with <strong>Add a mod</strong> in #make-mods on Discord. With no file yet, it writes you one to begin with.</li>
+<li><strong>It's checked at once.</strong> Anything to put right is listed, with the line it's about. Change it and send it in again.</li>
+<li><strong>A reviewer looks at it</strong>, then it's in the app for everyone.</li>
+</ol>
+</div>
+<p>Your repository has to be on GitHub and public, with the mod's files attached to a release.</p>
+<div class="admonition note">
+<p class="admonition-title">Is your mod in Ghost VR already?</p>
+<p>Some mods were added before this existed. Send your repository in all the same: you get a <code>ghostvr.json</code> that says
+what Ghost VR does now, and once it's in your repository the entry is yours to change.</p>
+</div>
+<h2 id="a-pc-vr-mod">A PC VR mod</h2>
+<p>Files that go beside the game's program. Ghost VR puts them there when a player adds the game.</p>
+<pre><code class="language-json">{
+  &quot;schema&quot;: 1,
+  &quot;name&quot;: &quot;Example VR&quot;,
+  &quot;author&quot;: &quot;you&quot;,
+  &quot;discord&quot;: &quot;yourname&quot;,
+  &quot;summary&quot;: &quot;Full VR with motion controls and a holster on your hip.&quot;,
+  &quot;games&quot;: [&quot;1465360&quot;],
+  &quot;kind&quot;: &quot;pcfiles&quot;,
+  &quot;install&quot;: {
+    &quot;exe&quot;: &quot;SnowRunner.exe&quot;,
+    &quot;vr&quot;: &quot;openxr&quot;,
+    &quot;overrides&quot;: [&quot;dxgi&quot;],
+    &quot;log&quot;: &quot;ExampleVR/log.txt&quot;,
+    &quot;downloads&quot;: [{ &quot;asset&quot;: &quot;ExampleVR-*.zip&quot;, &quot;keep&quot;: [&quot;ExampleVR/settings.ini&quot;] }]
+  },
+  &quot;banner&quot;: &quot;media/banner.jpg&quot;,
+  &quot;links&quot;: { &quot;discord&quot;: &quot;https://discord.gg/example&quot;, &quot;donate&quot;: &quot;https://ko-fi.com/example&quot; },
+  &quot;license&quot;: &quot;MIT&quot;
+}
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>In <code>install</code></th>
+<th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>exe</code></td>
+<td>The game's program, like <code>Game.exe</code>. Your files go in its folder</td>
+</tr>
+<tr>
+<td><code>vr</code></td>
+<td>What your mod talks to: <code>openxr</code> or <code>openvr</code></td>
+</tr>
+<tr>
+<td><code>downloads</code></td>
+<td>The release files to put there, in order. See <a href="#downloads">Downloads</a></td>
+</tr>
+<tr>
+<td><code>overrides</code></td>
+<td>DLLs of yours the game has to load instead of Windows' own, without <code>.dll</code>: <code>["dxgi"]</code>, <code>["winhttp"]</code></td>
+</tr>
+<tr>
+<td><code>args</code></td>
+<td>Launch arguments the game needs</td>
+</tr>
+<tr>
+<td><code>log</code></td>
+<td>The log your mod writes in the game's folder. It goes with a report, see <a href="#reports-from-players">Reports from players</a></td>
+</tr>
+</tbody>
+</table>
+<h2 id="a-uevr-profile">A UEVR profile</h2>
+<pre><code class="language-json">{
+  &quot;schema&quot;: 1,
+  &quot;name&quot;: &quot;Example first person&quot;,
+  &quot;author&quot;: &quot;you&quot;,
+  &quot;summary&quot;: &quot;First person with your own hands, and menus that stay put.&quot;,
+  &quot;games&quot;: [&quot;1013140&quot;],
+  &quot;kind&quot;: &quot;uevr&quot;,
+  &quot;install&quot;: { &quot;profile&quot;: &quot;Example-*.zip&quot; }
+}
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>In <code>install</code></th>
+<th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>profile</code></td>
+<td>The release file with the profile, as UEVR exports it. Scripts and plugins can be in it</td>
+</tr>
+<tr>
+<td><code>uevr</code></td>
+<td>Only when the profile needs one certain UEVR build: <code>{"repo": "praydog/UEVR-nightly", "tag": "...", "asset": "uevr.zip"}</code>. Left out, it gets the newest</td>
+</tr>
+<tr>
+<td><code>says</code></td>
+<td>One line for the game's page on what the setup does</td>
+</tr>
+<tr>
+<td><code>downloads</code></td>
+<td>More files that go in the profile's folder. See <a href="#downloads">Downloads</a></td>
+</tr>
+</tbody>
+</table>
+<p>An update replaces your scripts and plugins. UEVR settings the player changed themselves stay, the others follow your new
+version. What your scripts save in <code>data/</code> stays too.</p>
+<h2 id="a-ps4-ps-vr-games-files">A PS4 PS VR game's files</h2>
+<p>Files that take the place of the game's own while it plays: models, textures, sounds. The game itself isn't changed,
+and the player can turn your mod off.</p>
+<pre><code class="language-json">{
+  &quot;schema&quot;: 1,
+  &quot;name&quot;: &quot;Example skins&quot;,
+  &quot;author&quot;: &quot;you&quot;,
+  &quot;summary&quot;: &quot;New colours for the whole crew.&quot;,
+  &quot;games&quot;: [&quot;CUSA12431&quot;],
+  &quot;kind&quot;: &quot;ps4files&quot;,
+  &quot;install&quot;: { &quot;asset&quot;: &quot;example-skins-*.zip&quot;, &quot;label&quot;: &quot;Skins&quot; }
+}
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>In <code>install</code></th>
+<th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>asset</code></td>
+<td>The zip in your release. The folders in it are the ones in the game, from the top (beside <code>eboot.bin</code>), with only the files you made</td>
+</tr>
+<tr>
+<td><code>label</code></td>
+<td>What its switch is called, up to 40 letters. Left out, it's the mod's name</td>
+</tr>
+</tbody>
+</table>
+<p>List every region your files fit in <code>games</code>: the ids can differ, and so can the files.</p>
+<h2 id="a-ps5-games-files">A PS5 game's files</h2>
+<p>A mod that changes or adds files of a PS5 game. Players keep their own copy of the game, and your mod is only what you made:
+never put the game, or a repack of it, on a release.</p>
+<p><a href="https://github.com/theghostonline1/Ghost-VR/blob/main/tools/gvmod.py">gvmod.py</a> makes the zip for your
+release on Windows, Mac or Linux. It needs Python 3.8 or newer and nothing else:</p>
+<pre><code>python3 gvmod.py make &quot;the game's folder&quot; &quot;your modded folder&quot; Example-1.0.zip
+python3 gvmod.py try Example-1.0.zip &quot;the game's folder&quot; &quot;a new folder&quot;
+</code></pre>
+<p>The modded folder can be a whole copy of the game or only the files you changed and added. gvmod.py looks for pieces of the
+game in your files. Your new data goes in the zip, and the rest is a list of what to take from the player's copy. <code>try</code>
+puts the files together the way the console does, so you can see they come out right.</p>
+<pre><code class="language-json">{
+  &quot;schema&quot;: 1,
+  &quot;name&quot;: &quot;Example PS5 files&quot;,
+  &quot;author&quot;: &quot;you&quot;,
+  &quot;summary&quot;: &quot;Native PS VR2 with Sense controls.&quot;,
+  &quot;games&quot;: [&quot;PPSA04405&quot;],
+  &quot;gameName&quot;: &quot;Example Game&quot;,
+  &quot;gameVersions&quot;: [&quot;01.000.000&quot;],
+  &quot;kind&quot;: &quot;ps5files&quot;,
+  &quot;install&quot;: { &quot;asset&quot;: &quot;Example-*.zip&quot; }
+}
+</code></pre>
+<p><code>asset</code> is the zip gvmod.py made. It writes a first <code>ghostvr.json</code> beside it too, with the title and version filled in.</p>
+<p>Good to know:</p>
+<ul>
+<li>It goes in with the game version you made it from, and with the same files. Another region or version that has the same
+  files can be added: <code>--title PPSA12345</code>, <code>--version 01.002.000</code>.</li>
+<li>A mod can change and add files. It can't take one away.</li>
+<li>A changed <code>eboot.bin</code> is fine as a change to the player's own. A whole new one isn't taken.</li>
+<li>Programs for the console, changed or yours, are looked at by theghostonline as well.</li>
+<li>Mods that change files need the game as a folder or an image in ShadowMount. One that only adds files works with an
+  installed package too, up to 256 of them.</li>
+</ul>
+<h2 id="a-ps5-payload-mod">A PS5 payload mod</h2>
+<p>A payload that runs beside a PS5 game. Ghost VR puts it in Payload Manager, starts it now and with every console start,
+and knows from its log whether that worked.</p>
+<pre><code class="language-json">{
+  &quot;schema&quot;: 1,
+  &quot;name&quot;: &quot;Example PS5 VR&quot;,
+  &quot;author&quot;: &quot;you&quot;,
+  &quot;summary&quot;: &quot;Stereo 3D at 90 Hz with head tracking.&quot;,
+  &quot;games&quot;: [&quot;PPSA38500&quot;],
+  &quot;gameVersions&quot;: [&quot;01.002.001&quot;],
+  &quot;firmware&quot;: [&quot;13.60&quot;],
+  &quot;kind&quot;: &quot;payload&quot;,
+  &quot;install&quot;: {
+    &quot;once&quot;: {
+      &quot;asset&quot;: &quot;example-setup.elf&quot;,
+      &quot;log&quot;: &quot;/data/example/setup.txt&quot;,
+      &quot;undo&quot;: &quot;/data/example/setup-undo&quot;,
+      &quot;done&quot;: [&quot;setup finished&quot;, &quot;setup failed&quot;],
+      &quot;ok&quot;: [&quot;setup finished&quot;]
+    },
+    &quot;resident&quot;: {
+      &quot;asset&quot;: &quot;example-vr.elf&quot;,
+      &quot;log&quot;: &quot;/data/example/vr.txt&quot;,
+      &quot;ready&quot;: &quot;waiting for the game&quot;,
+      &quot;stop&quot;: &quot;/data/example/stop&quot;,
+      &quot;lock&quot;: &quot;/data/example/vr.pid&quot;,
+      &quot;closed&quot;: &quot;the game closed&quot;
+    },
+    &quot;play&quot;: [&quot;Turn the PS VR2 on before you start the game.&quot;],
+    &quot;fix&quot;: [&quot;The game stays flat: start it again with the headset already on.&quot;]
+  }
+}
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>In <code>resident</code></th>
+<th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>asset</code></td>
+<td>The payload that stays running beside the game</td>
+</tr>
+<tr>
+<td><code>log</code></td>
+<td>The log it writes. Ghost VR deletes the last one before it starts the payload</td>
+</tr>
+<tr>
+<td><code>ready</code></td>
+<td>Text in that log that says it's up. With no <code>log</code> and <code>ready</code>, Ghost VR starts it and can't tell whether it worked</td>
+</tr>
+<tr>
+<td><code>stop</code>, <code>lock</code></td>
+<td>How it's told to end when the player removes the mod: Ghost VR makes the <code>stop</code> file and deletes the <code>lock</code> file your payload keeps while it runs. It needs both</td>
+</tr>
+<tr>
+<td><code>closed</code></td>
+<td>Text in the log for the end of a game, so the mod's page can say how the last one went</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>In <code>once</code></th>
+<th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>asset</code></td>
+<td>A payload that runs one time with the game closed, when yours needs it. Leave <code>once</code> out if it doesn't</td>
+</tr>
+<tr>
+<td><code>log</code></td>
+<td>The log it writes</td>
+</tr>
+<tr>
+<td><code>done</code></td>
+<td>Any of these in the log means it finished, well or not</td>
+</tr>
+<tr>
+<td><code>ok</code></td>
+<td>Any of these in the log means it worked</td>
+</tr>
+<tr>
+<td><code>undo</code></td>
+<td>A file Ghost VR makes before running it again to undo the step, when the player removes the mod</td>
+</tr>
+</tbody>
+</table>
+<p><code>play</code> is how to play, a line each, and <code>fix</code> is what to do when it doesn't work. Both are on the game's page.</p>
+<p>The <a href="https://github.com/theghostonline1/Ghost-VR-Kit">Ghost VR kit</a> has Ghost VR's own PS VR2 code and the places it needs
+in each firmware, a small sample that also runs on your computer, and a log writer whose lines fit <code>ready</code> and <code>closed</code>. New
+firmwares come to it with each Ghost VR version, so you don't have to find them yourself.</p>
+<p>Every path has to sit in one folder of your own, like <code>/data/example/</code>. Fill in <code>firmware</code> as well: a player on another one
+is told before they install.</p>
+<h2 id="every-other-line">Every other line</h2>
+<table>
+<thead>
+<tr>
+<th>Line</th>
+<th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>schema</code></td>
+<td>Always <code>1</code></td>
+</tr>
+<tr>
+<td><code>name</code></td>
+<td>The mod's name, up to 60 letters</td>
+</tr>
+<tr>
+<td><code>author</code></td>
+<td>Your name as you want it shown</td>
+</tr>
+<tr>
+<td><code>summary</code></td>
+<td>One line on what it does for the player, up to 140 letters</td>
+</tr>
+<tr>
+<td><code>games</code></td>
+<td>The title id (<code>PPSA12345</code>, <code>CUSA12345</code>) or the number in the game's Steam page's address. Up to 12 games</td>
+</tr>
+<tr>
+<td><code>kind</code></td>
+<td><code>pcfiles</code>, <code>uevr</code>, <code>ps4files</code>, <code>ps5files</code> or <code>payload</code></td>
+</tr>
+<tr>
+<td><code>id</code></td>
+<td>The mod's address, like <code>example-vr</code>. Left out, it's made from the name</td>
+</tr>
+<tr>
+<td><code>discord</code></td>
+<td>Your Discord username. You get your own thread for questions, your players' logs and the VR Creator role</td>
+</tr>
+<tr>
+<td><code>gameVersions</code></td>
+<td>The game versions it works with, shown on the mod's page. A payload mod names one</td>
+</tr>
+<tr>
+<td><code>firmware</code></td>
+<td>The firmwares it was tested on, like <code>13.60</code></td>
+</tr>
+<tr>
+<td><code>gameName</code></td>
+<td>Only for a PS5 game Ghost VR doesn't have yet: what it's called</td>
+</tr>
+<tr>
+<td><code>banner</code></td>
+<td>A wide picture in your repository, 16:9, 1280x720 or bigger. It fills the top of the Mods tab, so a shot from the game without text looks best</td>
+</tr>
+<tr>
+<td><code>card</code></td>
+<td>A picture for the small card, 16:9. Left out, it's the banner</td>
+</tr>
+<tr>
+<td><code>shots</code></td>
+<td>Up to 6 screenshots for the mod's page</td>
+</tr>
+<tr>
+<td><code>links</code></td>
+<td><code>source</code>, <code>discord</code>, <code>donate</code> and <code>page</code>, each an https address. Players get them as a code for their phone</td>
+</tr>
+<tr>
+<td><code>credits</code></td>
+<td>People who helped: <code>{"name": "...", "for": "...", "url": "..."}</code></td>
+</tr>
+<tr>
+<td><code>license</code></td>
+<td>Your licence, like <code>GPL-3.0-or-later</code></td>
+</tr>
+</tbody>
+</table>
+<p>Pictures are JPEG, PNG or WebP, up to 8 MB each.</p>
+<h2 id="downloads">Downloads</h2>
+<p>Each one is a file of a release. <code>*</code> stands for the part of its name that changes, so a new version still fits.</p>
+<table>
+<thead>
+<tr>
+<th>Line</th>
+<th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>asset</code></td>
+<td>The file's name in the release, like <code>ExampleVR-*.zip</code>. A zip is unpacked, any other file is placed as it is</td>
+</tr>
+<tr>
+<td><code>from</code></td>
+<td>Only this folder of the zip: what's in it goes in, without the folder itself</td>
+</tr>
+<tr>
+<td><code>only</code></td>
+<td>Only these files or folders of it</td>
+</tr>
+<tr>
+<td><code>keep</code></td>
+<td>Files a player changes, like your settings. An update leaves them as they are. Not for a UEVR profile</td>
+</tr>
+<tr>
+<td><code>repo</code>, <code>tag</code></td>
+<td>A file from someone else's repository, like BepInEx, with the release you tested</td>
+</tr>
+</tbody>
+</table>
+<p>For a PC VR mod, a zip with everything in one folder is opened as that folder.</p>
+<h2 id="check-it-on-your-own-pc">Check it on your own PC</h2>
+<p>With Python 3.8 or newer and nothing else to install, <a href="https://github.com/theghostonline1/Ghost-VR/blob/main/tools/gvr_recipes.py">gvr_recipes.py</a>
+does the same checks as the site. For a PS5 game's files, keep gvmod.py beside it:</p>
+<pre><code>python3 gvr_recipes.py --start you/your-mod            a ghostvr.json to begin with
+python3 gvr_recipes.py you/your-mod my/ghostvr.json    checks a file that isn't in the repository yet
+python3 gvr_recipes.py you/your-mod                    checks the one that is
+</code></pre>
+<h2 id="when-you-release">When you release</h2>
+<p>Publish a release on GitHub as usual. Ghost VR looks every 10 minutes and checks the new files the same way. Then the mod shows
+a new version to everyone who has it, and one press installs it.</p>
+<p>A reviewer looks first when:</p>
+<ul>
+<li>files changed under a release tag that was already out,</li>
+<li>the mod installs in another way than before,</li>
+<li>it has code that runs on the console itself, until theghostonline trusts your updates.</li>
+</ul>
+<p>Until then, players keep getting the version that's live. Players install the exact files that were checked, never
+something that changed afterwards.</p>
+<h2 id="reports-from-players">Reports from players</h2>
+<p>When something goes wrong, the player can send a report from the game's page. Ghost VR asks them, every time, whether you may
+have it too. With a yes, your thread on Discord gets your mod's own log, what they wrote, their firmware and the versions.
+Nothing else goes to you.</p>
+<p>For this, put your username in <code>discord</code>, and say where the mod's log is (<code>log</code>). A UEVR profile needs no <code>log</code>: UEVR
+writes its own.</p>
+<h2 id="taking-it-down">Taking it down</h2>
+<p>Your thread on Discord has <strong>Take it off the list</strong>. It works at once and needs nobody's yes. Players who have the mod see
+what you write there and keep it until they remove it. Deleting your repository or the <code>ghostvr.json</code> does the same a day later.</p>
+<h2 id="what-cant-go-in">What can't go in</h2>
+<ul>
+<li>A full game, or files that are the game's own.</li>
+<li>A game's program. A PS5 game's files are the one exception: there the zip has your changes to it, never the program.</li>
+<li>Keys, licence files, firmware files and the console's own libraries.</li>
+<li>Someone else's mod without their OK, or a licence that allows it.</li>
+</ul>
+<h2 id="no-repository">No repository?</h2>
+<p>If you only changed a game's settings to make it work, press <strong>Share my fix</strong> on the game's page in the app. See
+<a href="app.html">The app</a>.</p>
+<p>Just starting on a mod? Ask in #workshop on <a href="https://discord.gg/PU9Er858Qp">Discord</a>. People there can help and test it.</p></article>
+  <nav class="pn"><a class="pv" href="reports.html"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span><small>Previous</small>Sending a report</span></a><a class="nx" href="how-it-works.html"><span><small>Next</small>Two tracks</span><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></a></nav>
+  <footer>Ghost VR, by theghostonline. Something wrong or missing here? Tell me on <a href="https://discord.gg/EDgef9yqbF">Discord</a>.</footer>
+</main>
+<aside class="toc"><div class="tt">On this page</div><ul><li><a href="#how-it-goes">How it goes</a></li><li><a href="#a-pc-vr-mod">A PC VR mod</a></li><li><a href="#a-uevr-profile">A UEVR profile</a></li><li><a href="#a-ps4-ps-vr-games-files">A PS4 PS VR game&#x27;s files</a></li><li><a href="#a-ps5-games-files">A PS5 game&#x27;s files</a></li><li><a href="#a-ps5-payload-mod">A PS5 payload mod</a></li><li><a href="#every-other-line">Every other line</a></li><li><a href="#downloads">Downloads</a></li><li><a href="#check-it-on-your-own-pc">Check it on your own PC</a></li><li><a href="#when-you-release">When you release</a></li><li><a href="#reports-from-players">Reports from players</a></li><li><a href="#taking-it-down">Taking it down</a></li><li><a href="#what-cant-go-in">What can&#x27;t go in</a></li><li><a href="#no-repository">No repository?</a></li></ul></aside>
+</div>
+<script src="manual.js"></script>
+</body>
+</html>

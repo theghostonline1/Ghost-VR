@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="theghostonline">
+  <defs>
+    <linearGradient id="t" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8f74ff"/>
+      <stop offset="1" stop-color="#6a4cf2"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#t)"/>
+  <path d="M16 31a16 16 0 0 1 32 0v21.5l-5.33-4-5.34 4-5.33-4-5.33 4-5.34-4L16 52.5Z" fill="#fff"/>
+  <rect x="24" y="26" width="5.5" height="11" rx="2.75" fill="#6f52f4"/>
+  <rect x="34.5" y="26" width="5.5" height="11" rx="2.75" fill="#6f52f4"/>
+</svg>
