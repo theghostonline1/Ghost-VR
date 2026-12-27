@@ -49,7 +49,9 @@ from a menu) it does this:</p>
 <div class="admonition note">
 <p class="admonition-title">One profile per firmware</p>
 <p>Every firmware moves things around inside the kernel and the system libraries. TGOVR carries a
-profile for each of the 31 supported firmware versions, built from that firmware's own files.
+profile for each of 32 firmware versions, built from that firmware's own files. On 14.42,
+and on the other 14.xx firmwares before it, it looks up what it needs in the console's own files, and stops if
+anything doesn't match.
 The libraries it builds from them, hand tracking's too, are tied to the firmware they came from, so after a
 firmware update TGOVR builds them again by itself.</p>
 </div>
