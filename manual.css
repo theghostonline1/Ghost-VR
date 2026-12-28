@@ -119,6 +119,9 @@ td:first-child { color: var(--text); }
 .dg { margin: 26px 0; padding: 18px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); }
 .dg svg { display: block; width: 100%; height: auto; }
 .dg figcaption { margin-top: 10px; text-align: center; color: var(--muted); font-size: 13px; }
+.shot { margin: 26px 0; }
+.shot img { display: block; width: 100%; height: auto; border-radius: 14px; border: 1px solid var(--line); background: var(--panel); }
+.shot figcaption { margin-top: 10px; text-align: center; color: var(--muted); font-size: 13px; }
 .dg .bx { fill: var(--card-hi); stroke: var(--line); stroke-width: 1.5; }
 .dg .bx.hi { fill: var(--accent-bg); stroke: var(--accent); }
 .dg .t1 { fill: var(--text); font: 600 16px var(--sans); }
