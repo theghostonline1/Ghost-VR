@@ -126,7 +126,7 @@ export const LibraryScreen = memo(function LibraryScreen({hide, covered}) {
   return (
     <FocusScope restoreFocus focusKey="screen-library" inert={covered} onAction={onAction} onBack={() => { focusKey('tab:library'); return true; }}>
       <View className="absolute inset-0">
-        <Shade kind="grid" />
+        <Shade kind="grid" barHeight={look === 'lens' ? 0 : ROW} />
         <View className="absolute flex-row items-center gap-[14px]" style={{left: px(CONTENT_X), right: px(CONTENT_X), top: px(TOP), height: px(ROW)}}>
           <View className="flex-1">
             <ChipRow options={options} value={part} prefix="lib" onPick={setPart} onEnter={outside} name="lib-chips" nextFocusDown={down}

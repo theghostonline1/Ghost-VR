@@ -12,8 +12,38 @@ enum { LOFT_SIDE=2560, LOFT_DEPTH=256 };
 enum { WINDOW_SIZE=360, WINDOW_LEFT=GH_WIDTH-120-WINDOW_SIZE };
 typedef struct {
     uint16_t depth[6][LOFT_DEPTH][LOFT_DEPTH];
+    // Keep an unmodified visibility atlas after the parallax atlas.
+    uint16_t visibility[6][LOFT_DEPTH][LOFT_DEPTH];
     uint32_t colour[6*LOFT_SIDE*LOFT_SIDE];
 } loft_map;
+
+/* The bake has no pixels hidden behind the PS5. Keep the console,
+ * its stand and the first few cm around its silhouette on a common plane
+ * instead of pulling the wall through the outline as the head moves. Work
+ * in seat coordinates so the plane is continuous across cube boundaries. */
+static inline void loft_console_depth(loft_map *map)
+{
+    for(int face=0;face<2;face++){
+        for(int y=LOFT_DEPTH/2;y<LOFT_DEPTH;y++)for(int x=0;x<LOFT_DEPTH;x++){
+            float u=(2*x+1.f)/LOFT_DEPTH-1,v=(2*y+1.f)/LOFT_DEPTH-1;
+            float dx=face==0?u:1,dz=face==0?-1:u;
+            const float cx=3.28f,cz=-1.64f;
+            float dot=dx*cx+dz*cz;
+            if(dot<1)continue;
+            float z=(cx*cx+cz*cz)/dot;
+            float side=hypotf(dx*z-cx,dz*z-cz);
+            // The console is narrower than its round stand. Taper before
+            // reaching the hardware display above and behind the PS5.
+            float halfWidth=.15f+.26f*gp_clip((v*z-.67f)/.14f,0,1);
+            float fade=fmaxf((side-halfWidth)/.24f,(fabsf(v*z-.8f)-.43f)/.14f);
+            if(fade>=1)continue;
+            fade=fmaxf(0,fade);
+            fade=fade*fade*(3-2*fade);
+            uint16_t *d=&map->depth[face][y][x];
+            *d=(uint16_t)lroundf(1000/((1-fade)/z+fade/fmaxf(.65f,.001f * (*d))));
+        }
+    }
+}
 
 /* The package stores RGB without dropping any bits. Decode directly into
  * direct memory and expand backwards for aligned one-word texture reads. */
@@ -42,6 +72,8 @@ static inline bool loft_read(FILE *f,loft_map *map)
                   && fgetc(f)==EOF && !ferror(f);
     inflateEnd(&stream);
     if(!ok)return false;
+    memcpy(map->visibility,map->depth,sizeof map->depth);
+    loft_console_depth(map);
     for(unsigned i=count;i-->0;){
         const uint8_t *p=raw+3*i;
         map->colour[i]=0xff000000u|p[0]|((unsigned)p[1]<<8)|((unsigned)p[2]<<16);
@@ -174,6 +206,9 @@ static inline loft_layout loft_panels(int section,int header,int shortcuts,int s
         return (loft_layout){{
             {header,shortcuts,1.66f,0},{0,header,1.51f,.025f},
             {shortcuts,shelves,1.39f,0},{shelves,GH_HEIGHT,1.26f,-.018f}},4};
+    if(section==3 && header>0 && header<shortcuts && shortcuts<GH_HEIGHT)
+        return (loft_layout){{{0,header,1.56f,.018f},{header,shortcuts,1.42f,0},
+                               {shortcuts,GH_HEIGHT,1.29f,-.016f}},3};
     if(section==2 && header>0 && header<GH_HEIGHT)
         return (loft_layout){{{0,header,1.51f,.025f},{header,GH_HEIGHT,1.36f,0}},2};
     return (loft_layout){{{0,GH_HEIGHT,GH_AWAY,0}},1};

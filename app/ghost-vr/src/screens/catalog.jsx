@@ -148,7 +148,7 @@ const Browser = memo(function Browser({store, name, heading, hide, covered}) {
   const lead = <ChipButton icon="sort" label="Sort and filter" count={active.length} name={`${name}-sort`} onPress={openSort} onFocus={outside} nextFocusDown={second ? undefined : down} />;
   return (
     <FocusScope onAction={onAction}>
-      <Shade kind="grid" />
+      <Shade kind="grid" barHeight={mods ? 0 : top - TOP - 10} />
       <View className="absolute flex-row items-center gap-[14px]" style={{left: px(CONTENT_X), right: px(CONTENT_X), top: px(TOP), height: px(ROW)}}>
         {heading ? <>{heading}{lead}<View className="flex-1" /></>
           : <View className="flex-1"><ChipRow options={SECTIONS} value={at.section} prefix={name} onPick={pick} onEnter={outside} lead={lead} name={`${name}-chips`} nextFocusDown={second ? undefined : down} /></View>}

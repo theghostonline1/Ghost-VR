@@ -102,7 +102,8 @@ export function Navigator({screens, initialTab = 'home', initialPages = [], onTa
   while (from > 0 && screens[pages[from - 1].name]?.overlay) from -= 1;
   const covered = pages.length > 0;
   const loft = useLoft();
-  useLayoutEffect(() => loft ? bindSurfaces(tab, covered) : undefined, [loft, tab, covered]);
+  const page = pages.at(-1)?.name;
+  useLayoutEffect(() => loft ? bindSurfaces(tab, page) : undefined, [loft, tab, page]);
   // L1/R1 move between the tabs from anywhere on a main screen (focusing a tab opens it).
   const onTabs = useCallback(action => {
     if (action !== 'l1' && action !== 'r1') return false;

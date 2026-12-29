@@ -3,7 +3,8 @@
  * No game, second title, separate camera owner or external surface. */
 #include <stdatomic.h>
 #include <pthread.h>
-#include "draw.h"
+#include "focus.h"
+#include "agc/loft_gpu.h"
 #include "handoff.h"
 #include "scanout.h"
 #define GW_HEADSET_LOG "/data/ghostvr/headset.log"
@@ -31,6 +32,9 @@ void gv_home_select(int automatic)
 }
 static const char *gv_home_display(void){return gh_display_name(atomic_load(&app.display));}
 
+static atomic_int gaze_enabled=1;
+static int gpu_failure;
+void gv_loft_tracking(int enabled){atomic_store(&gaze_enabled,!!enabled);}
 static loft_layout layouts[3];
 static const loft_map *loft;
 /* Single producer (React), single consumer (headset). Never block the
@@ -42,6 +46,7 @@ static struct {
     atomic_int middle;
     atomic_uint generation;
     unsigned ticket[3];
+    uint64_t serial[3],sequence;
     bool have_picture,dirty;
     uint64_t published;
     unsigned last_ticket;
@@ -70,6 +75,7 @@ void gv_home_publish(const uint32_t *pixels,int width,int height,int section,int
     memcpy(ui_pixels[surface.back],pixels,sizeof ui_pixels[0]);
     layouts[surface.back]=loft_panels(section,header,shortcuts,shelves);
     surface.ticket[surface.back]=ticket;
+    surface.serial[surface.back]=++surface.sequence;
     surface.back=atomic_exchange(&surface.middle,surface.back|GW_DIRTY)&3;
     surface.published=now;
     surface.last_ticket=ticket;
@@ -167,6 +173,11 @@ typedef struct {
     uint64_t frame,started,last_note,placed,submitted,tracked[2],connected[2],late;
     unsigned centers;
     int workers;
+    loft_gpu *gpu;
+    int gpu_rc;
+    uint64_t gaze_frames,fixed_frames,full_frames,attempts;
+    uint64_t rendered_pixels,gaze_draw_us,fixed_draw_us;
+    bool timed_out;
     float fov[2][4];
     unsigned errors;
     bool active;
@@ -235,6 +246,15 @@ static void headset_report(const gw_output *out,const gw_video *v,const char *st
             (unsigned long long)(out->draw_count?out->draw_sum/out->draw_count:0),
             (unsigned long long)out->draw_peak,(unsigned long long)out->draw_over,
             (unsigned long long)out->draw_count,(unsigned long long)(out->draw_last-out->draw_first));
+    fprintf(f,"renderer=%s\ngpu_rc=%d\ngaze_enabled=%d\ngaze_frames=%llu\nfixed_frames=%llu\nfull_frames=%llu\nmean_pixels_per_pair=%llu\n",
+            out->gpu?"agc":"software",out->gpu_rc,atomic_load(&gaze_enabled),
+            (unsigned long long)out->gaze_frames,(unsigned long long)out->fixed_frames,
+            (unsigned long long)out->full_frames,
+            (unsigned long long)(out->attempts?out->rendered_pixels/out->attempts:0));
+    fprintf(f,"gaze_rc=%d\ngaze_mean_us=%llu\nfixed_mean_us=%llu\n",
+            gv_loft_gaze_status(),
+            (unsigned long long)(out->gaze_frames?out->gaze_draw_us/out->gaze_frames:0),
+            (unsigned long long)(out->fixed_frames?out->fixed_draw_us/out->fixed_frames:0));
     fprintf(f,"library_late=%llu\n",(unsigned long long)out->late);
     const gh_presentation *p=&out->presentation;
     fprintf(f,"owner=%s\nui_overlay=%d\nvr_screen=%d\noutside=%d\ndevice_status=%u\n"
@@ -389,9 +409,20 @@ static int submit_black(gw_output *out,int index,uint64_t frame,uint64_t display
                         const psvr2_pose *head)
 {
     if(out->has_image[index]){
-        const psvr2_pose eye={.quat={0,0,0,1}};
-        gw_view views[2]={output_view(out,out->images[index],0,eye),output_view(out,out->images[index],1,eye)};
-        draw_stereo(out->pool,views,NULL,NULL);
+        if(out->gpu){
+            int rc=loft_gpu_draw(out->gpu,index,NULL,NULL,NULL,NULL,0);
+            if(rc){
+                out->gpu_rc=rc;
+                out->timed_out=rc==LOFT_GPU_TIMEOUT;
+                gpu_failure=out->gpu_rc;
+                out->failed=true;
+                return rc;
+            }
+        }else{
+            const psvr2_pose eye={.quat={0,0,0,1}};
+            gw_view views[2]={output_view(out,out->images[index],0,eye),output_view(out,out->images[index],1,eye)};
+            draw_stereo(out->pool,views,NULL,NULL);
+        }
         out->has_image[index]=false;
     }
     return psvr2_submit(index,frame,display,head,out->fov[0],out->fov[1]);
@@ -414,6 +445,13 @@ static void close_output(gw_output *out,gw_video *v)
         atomic_store(&app.automatic,0);
         atomic_store(&app.display,GH_NO_OUTPUT);
         headset_report(out,v,"detach-failed");
+        return;
+    }
+    if(out->timed_out){
+        // Never free a target, descriptor or texture an unretired DCB may read.
+        headset_report(out,v,"gpu-timeout");
+        atomic_store(&app.automatic,0);
+        atomic_store(&app.display,GH_NO_OUTPUT);
         return;
     }
     if(out->base){
@@ -449,10 +487,12 @@ static int open_output(gw_output *out,gw_video *v)
     }
     const size_t one=(size_t)GW_EYE*GW_STEREO*4;
     // Keep the room in the same direct allocation as scanout, away from the React heap.
-    out->bytes=GW_SLOTS*one+((sizeof(loft_map)+65535)&~(size_t)65535);
-    rc=sceKernelAllocateDirectMemory(0,(int64_t)sceKernelGetDirectMemorySize(),out->bytes,65536,12,&out->offset);
+    const size_t aligned_map=(sizeof(loft_map)+65535)&~(size_t)65535;
+    const size_t boundary=2u*1024*1024; // AGC tiled surface alignment
+    out->bytes=GW_SLOTS*one+aligned_map+loft_gpu_bytes();
+    rc=sceKernelAllocateDirectMemory(0,(int64_t)sceKernelGetDirectMemorySize(),out->bytes,boundary,12,&out->offset);
     if(gw_status(v,"vr-memory",rc))return P_DISPLAY;
-    rc=sceKernelMapDirectMemory(&out->base,out->bytes,0x33,0,out->offset,65536);
+    rc=sceKernelMapDirectMemory(&out->base,out->bytes,0x33,0,out->offset,boundary);
     if(gw_status(v,"vr-map",rc)){
         out->base=NULL;
         sceKernelReleaseDirectMemory(out->offset,out->bytes);
@@ -467,17 +507,39 @@ static int open_output(gw_output *out,gw_video *v)
     memset(out->base,0,one*GW_SLOTS);
     for(int i=0;i<GW_SLOTS;i++)out->images[i]=(uint8_t*)out->base+i*one;
 
-    gw_status(v,"vr-worker",0);
-    out->pool=calloc(1,sizeof *out->pool);
-    if(!out->pool)return P_DISPLAY;
-    start_pool(out->pool);
-    out->workers=out->pool->running+1;
+    out->gpu_rc=gpu_failure;
+    if(!gpu_failure){
+        gw_status(v,"agc-start",0);
+        gv_flush_display(out->base,one*GW_SLOTS);
+        out->gpu=(loft_gpu *)((uint8_t*)map+aligned_map);
+        out->gpu_rc=loft_gpu_start(out->gpu,map,out->images);
+        if(out->gpu_rc){
+            gpu_failure=out->gpu_rc;
+            out->timed_out=out->gpu_rc==LOFT_GPU_TIMEOUT;
+            if(out->timed_out)return P_DISPLAY;
+            out->gpu=NULL;
+        }
+    }
     for(int i=0;i<2;i++)gw_density_init(out->density+i);
     if(!atomic_load(&app.automatic) || atomic_load(&app.quit))return P_IDLE;
     gw_status(v,"vr-start",0);
-    if(psvr2_output_start(GW_EYE,GW_EYE,out->images,GW_SLOTS,PSVR2_MODE_120_HALF))return P_DISPLAY;
-    out->warped=!v->linear_output;
+    if(gv_loft_output_start(GW_EYE,GW_EYE,out->images,GW_SLOTS,PSVR2_MODE_120_HALF,out->gpu!=NULL)){
+        if(!out->gpu || v->disable_rc || v->port_rc || v->unbind_rc)return P_DISPLAY;
+        out->gpu_rc=-16;
+        out->gpu=NULL;
+        gpu_failure=out->gpu_rc;
+        if(gv_loft_output_start(GW_EYE,GW_EYE,out->images,GW_SLOTS,PSVR2_MODE_120_HALF,false))return P_DISPLAY;
+    }
+    // From here even allocation failure must detach before freeing scanout.
     v->output_ready=out->active=true;
+    if(!out->gpu){
+        gw_status(v,"vr-worker",0);
+        out->pool=calloc(1,sizeof *out->pool);
+        if(!out->pool)return P_DISPLAY;
+        start_pool(out->pool);
+        out->workers=out->pool->running+1;
+    }
+    out->warped=!v->linear_output;
     out->started=psvr2_now_us();
     gv_presenter_started(out->started,true);
     /* Enable the private UI exchange. The TV keeps ownership until the
@@ -500,6 +562,32 @@ static int start_if_worn(gw_output *out,gw_video *v,int worn)
     }
     return result;
 }
+static int place_density(gw_output *out,int slot,const gw_view views[2],
+                          const psvr2_pose *head,const psvr2_pose eyes[2],uint64_t now)
+{
+    out->attempts++;
+    if(!out->warped){
+        out->rendered_pixels+=2ULL*GW_EYE*GW_EYE;
+        return VR_DENSITY_OFF;
+    }
+    float focus[2][2];
+    bool enabled=atomic_load(&gaze_enabled)!=0;
+    bool tracked=enabled && gv_loft_gaze(now,head,eyes,out->fov,focus);
+    if(!enabled)gv_loft_end_gaze();
+    for(int e=0;e<2;e++){
+        const float centre[2]={.5f,.5f};
+        vr_density_eye plan;
+        vr_density_plan(GW_EYE,GW_EYE,tracked?focus[e]:centre,&plan);
+        // Keep the text at 1:1 across its entire footprint on the GPU.
+        // On CPU keep the previous pixel budget if the GPU is unavailable.
+        if(out->gpu)loft_cover_text(&plan,views+e,&layouts[surface.front]);
+        gw_density_apply(&out->density[e],plan,!out->gpu);
+        gv_loft_write_density(slot,e,&plan);
+        out->rendered_pixels+=(uint64_t)vr_density_used(plan.x)*vr_density_used(plan.y);
+    }
+    return tracked?VR_DENSITY_GAZE:VR_DENSITY_FIXED;
+}
+
 static bool library_frame(gw_output *out,gw_video *v)
 {
 
@@ -525,7 +613,7 @@ static bool library_frame(gw_output *out,gw_video *v)
     const uint64_t now=psvr2_now_us();
     psvr2_pose head={.quat={0,0,0,1}},eyes[2]={0};
     const bool tracked=sample_view(out,display,present,&head,eyes);
-    if(!tracked)gh_suspend_input(home);
+    if(!tracked){gh_suspend_input(home);gv_loft_end_gaze();}
     psvr2_controller c[2]={0};
     bool requested=false;
     if(tracked){
@@ -561,13 +649,31 @@ static bool library_frame(gw_output *out,gw_video *v)
         out->last_view=position;
         out->have_view=true;
         uint64_t begin=psvr2_now_us();
-        draw_stereo(out->pool,views,home,picture);
+        const int density_mode=place_density(out,idx,views,&head,eyes,now);
+        if(out->gpu){
+            int draw_rc=loft_gpu_draw(out->gpu,idx,views,home,&layouts[surface.front],picture,surface.serial[surface.front]);
+            if(draw_rc){
+                out->gpu_rc=draw_rc;
+                out->timed_out=draw_rc==LOFT_GPU_TIMEOUT;
+                gpu_failure=out->gpu_rc;
+                out->failed=true;
+                gw_status(v,"agc-draw",draw_rc);
+                return false;
+            }
+        }else draw_stereo(out->pool,views,home,picture);
         out->has_image[idx]=true; // Even if a late system screen requires blanking this slot.
         const uint64_t elapsed=psvr2_now_us()-begin;
         if(!out->draw_count)out->draw_first=begin;
         out->draw_last=begin+elapsed;
         out->draw_count++;
         out->draw_sum+=elapsed;
+        if(density_mode==VR_DENSITY_GAZE){
+            out->gaze_frames++;
+            out->gaze_draw_us+=elapsed;
+        }else if(density_mode==VR_DENSITY_FIXED){
+            out->fixed_frames++;
+            out->fixed_draw_us+=elapsed;
+        }else out->full_frames++;
         if(elapsed>out->draw_peak)out->draw_peak=elapsed;
         if(elapsed>16667)out->draw_over++;
         if(!gv_loft_visible(v) || atomic_load(&app.quit) ||
@@ -583,6 +689,7 @@ static bool library_frame(gw_output *out,gw_video *v)
               :submit_black(out,idx,frame,display,&head);
     if(rc){
         gw_status(v,"vr-submit",rc);
+        if(out->failed)return false;
         atomic_store(&app.immersive,0);
         gh_suspend_input(home);
         publish_pointer(NULL,0);

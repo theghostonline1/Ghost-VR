@@ -11,6 +11,7 @@ import {useNav} from '../ui/nav.jsx';
 import {focusKey} from '../ui/focus.jsx';
 import {GameCard} from '../ui/card.jsx';
 import {playGame} from '../ui/play.js';
+import {useLoft, SURPRISE_HEADER, surpriseShelf} from '../ui/loft.js';
 import {view} from '../ui/look.js';
 import {HintBar} from '../../ui.jsx';
 import {cue, sound} from '../../sounds.js';
@@ -39,6 +40,7 @@ export const surprise = nav => { if (!appEvents.emit('surprise')) { cue('surpris
 
 export const SurpriseScreen = memo(function SurpriseScreen({hide, covered}) {
   const nav = useNav();
+  const loft = useLoft();
   const choices = useMemo(() => Object.entries(FROM).filter(([, [, list]]) => list().length).map(([value, [label]]) => ({value, label})), []);
   const [from, setFrom] = useState(choices[0]?.value || 'all');
   const [game, setGame] = useState(() => other(FROM[choices[0]?.value || 'all'][1]()));
@@ -52,23 +54,29 @@ export const SurpriseScreen = memo(function SurpriseScreen({hide, covered}) {
   useEffect(() => (covered ? undefined : appEvents.on('surprise', again)), [covered, again]);
   if (!game) return null;
   const cover = coverOf(game), {color} = typeOf(game), here = installedVersion(game);
-  const width = 260, height = cover?.square ? width : cover?.aspect >= 1 ? Math.round(width / cover.aspect) : 390;
-  const y = (view.h - 470 - STRIP_H) / 2 + 24, across = Math.floor((view.w - 2 * CONTENT_X + 12) / (STRIP_W + 12));
+  const bodyH = surpriseShelf() - SURPRISE_HEADER;
+  const width = loft ? Math.min(290, Math.floor((bodyH - 28) / 1.5)) : 260;
+  const stripW = loft ? 104 : STRIP_W, stripH = loft ? 156 : STRIP_H;
+  const infoW = loft ? Math.min(690, view.w - width - 190) : 640;
+  const height = cover?.square ? width : cover?.aspect >= 1 ? Math.round(width / cover.aspect) : Math.round(width * 1.5);
+  const y = loft ? SURPRISE_HEADER : (view.h - 470 - STRIP_H) / 2 + 24, across = Math.floor((view.w - 2 * CONTENT_X + 12) / (stripW + 12));
   return (
     <FocusScope autoFocus trap focusKey="surprise" inert={covered} onBack={() => { nav.pop(); return true; }}
       onAction={action => { if (action !== 'square') return false; cue(null); again(); return true; }}>
       <View className="absolute inset-0">
-        <Shade />
-        <View className="absolute" style={{left: px(CONTENT_X), top: px(40)}}><Segmented options={choices} value={from} onPick={pick} pickOnFocus width={130} keyPrefix="from" /></View>
-        <View className="absolute flex-row items-center gap-[44px]" style={{left: px(CONTENT_X + 20), top: px(y), height: px(430)}}>
+        {loft ? null : <Shade />}
+        <View className="absolute" style={loft ? {left: px((view.w - choices.length * 130 - 10) / 2), top: px(26),
+          backgroundColor: COLOR.ink + 'fa', borderRadius: px(16)} : {left: px(CONTENT_X), top: px(40)}}><Segmented options={choices} value={from} onPick={pick} pickOnFocus width={130} keyPrefix="from" /></View>
+        <View className="absolute flex-row items-center gap-[44px]" style={{left: px(loft ? (view.w - width - infoW - 44) / 2 : CONTENT_X + 20), top: px(y), height: px(loft ? bodyH : 430)}}>
           <motion.View key={`${game.k}-${turn}`} initial={{opacity: 0, x: unit(-60)}} animate={{opacity: 1, x: 0}} transition={transitions.pop}
             className="rounded-2xl overflow-hidden border-2" style={{width: px(width), height: px(height), borderColor: color, backgroundColor: COLOR.raised}}>
             {cover ? <Image source={{uri: cover.uri}} resizeMode="cover" style={{width: px(width - 4), height: px(height - 4), borderRadius: px(14)}} /> : null}
           </motion.View>
-          <View className="w-[640px] gap-[14px]">
+          <View className="gap-[14px]" style={{width: px(infoW), ...(loft ? {padding: px(24), backgroundColor: COLOR.panel + 'fa',
+              borderRadius: px(24), borderWidth: 2, borderColor: color + '88'} : {})}}>
             <Badges game={game} here={isInstalled(game)} size="lg" />
-            <Text numberOfLines={3} className="font-heavy text-[44px] leading-[50px] text-snow tracking-[-0.5px]">{game.n}</Text>
-            <Text numberOfLines={1} className="font-mid text-[16px] text-soft">{factsOf(game)}</Text>
+            <Text numberOfLines={3} className={loft ? 'font-heavy text-[38px] leading-[43px] text-snow' : 'font-heavy text-[44px] leading-[50px] text-snow tracking-[-0.5px]'}>{game.n}</Text>
+            <Text numberOfLines={1} className={loft ? 'font-mid text-[19px] text-soft' : 'font-mid text-[16px] text-soft'}>{factsOf(game)}</Text>
             <View className="flex-row gap-[12px] mt-[8px]">
               {here ? <Button primary color={color} icon="play" label="Play" autoFocus focusKey="surprise-go" onPress={() => { nav.pop(); playGame(here); }} />
                 : <Button primary color={color} icon="info" label="Open its page" autoFocus focusKey="surprise-go" onPress={() => nav.replace('game', {key: game.k})} />}
@@ -79,12 +87,12 @@ export const SurpriseScreen = memo(function SurpriseScreen({hide, covered}) {
         </View>
         {more.length > 2 ? (
           <FocusScope focusKey="surprise-more">
-            <View className="absolute flex-row gap-[12px]" style={{left: px(CONTENT_X), top: px(view.h - STRIP_H - 40)}}>
-              {more.slice(0, across).map((one, i) => <GameCard key={one.k} game={one} width={STRIP_W} height={STRIP_H} focusKey={`surprise-more:${i}`} open={take} dormant={hide} />)}
+            <View className="absolute flex-row gap-[12px]" style={{left: px(loft ? (view.w - Math.min(across, more.length) * (stripW + 12) + 12) / 2 : CONTENT_X), top: px(loft ? surpriseShelf() + 11 : view.h - stripH - 40)}}>
+              {more.slice(0, across).map((one, i) => <GameCard key={one.k} game={one} width={stripW} height={stripH} focusKey={`surprise-more:${i}`} open={take} dormant={hide} />)}
             </View>
           </FocusScope>
         ) : null}
-        <HintBar items={[['r3', 'Another one'], ['circle', 'Back']]} />
+        <HintBar items={[[loft ? 'square' : 'r3', 'Another one'], ['circle', 'Back']]} />
       </View>
     </FocusScope>
   );

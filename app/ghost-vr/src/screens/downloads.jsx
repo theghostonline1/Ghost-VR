@@ -13,6 +13,7 @@ import {WidePic} from '../ui/widepic.jsx';
 import {lightFor} from '../ui/backdrop.jsx';
 import {useNav} from '../ui/nav.jsx';
 import {focusKey} from '../ui/focus.jsx';
+import {useLoft} from '../ui/loft.js';
 import {view} from '../ui/look.js';
 import {HintBar} from '../../ui.jsx';
 import {cue} from '../../sounds.js';
@@ -211,12 +212,17 @@ export const DownloadsScreen = memo(function DownloadsScreen({hide, covered}) {
     return true;
   }, []);
   const width = view.w - 2 * CONTENT_X - SIDE_W - GAP;
+  const loft = useLoft();
   const nothing = !running && !waiting.length && !failed.length && !finished.length;
   const chosen = space.length ? preferredDrive(space) : null;
   return (
     <FocusScope restoreFocus focusKey="screen-downloads" inert={covered} onAction={onAction} onBack={() => { focusKey('tab:downloads'); return true; }}>
       <View className="absolute inset-0">
-        <Shade kind="grid" />
+        {loft ? <>
+          {nothing ? null : <View pointerEvents="none" className="absolute rounded-[22px] bg-ink/95" style={{left: px(CONTENT_X - 12), width: px(width + 24), top: px(TOP - 6), bottom: 0}} />}
+          <View pointerEvents="none" className="absolute rounded-[22px] bg-panel/95" style={{right: px(CONTENT_X - 12), width: px(SIDE_W + 24), top: px(TOP - 6),
+            height: px(Math.min(view.h - TOP, 72 + Math.max(1, space.length) * 92 + (updates.length ? 48 + updates.length * 90 : 0)))}} />
+        </> : <Shade kind="grid" />}
         <FocusScope focusKey="downloads-list">
           <ScrollView className="absolute bottom-0" style={{left: px(CONTENT_X), top: px(TOP), width: px(width + 4)}}>
             <View className="gap-[8px] pb-[90px]">

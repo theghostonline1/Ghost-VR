@@ -370,6 +370,7 @@ JSValue js_pointer(JSContext *ctx, JSValueConst, int, JSValueConst *) {
 // Four integers describe the visible screen in framebuffer pixels.
 JSValue js_loft(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   if (argc == 1 && JS_IsBool(argv[0])) gv_home_select(JS_ToBool(ctx, argv[0]) == 1);
+  if (argc == 2 && JS_IsBool(argv[1])) gv_loft_tracking(JS_ToBool(ctx, argv[1]) == 1);
   if (argc == 4) {
     int32_t next[4];
     for (int i = 0; i < 4; ++i)

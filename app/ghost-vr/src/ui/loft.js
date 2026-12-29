@@ -7,7 +7,7 @@ import {manager} from '@ps5-react/core/../focus/runtime.js';
 import {shownIn} from '@ps5-react/core/../focus/frames.js';
 import {senseNavigation} from './sensepointer.js';
 import {prefs, setPref} from '../data/state.js';
-import {px} from './look.js';
+import {px, view} from './look.js';
 
 export const HOME_SPOT = 86, HOME_BAR = 288, HOME_ROWS = 340;
 const listeners = new Set();
@@ -21,9 +21,18 @@ export function selectLoft(on) {
   globalThis.__ghostvr?.loft?.(on);
 }
 
+export function selectGaze(on) {
+  setPref('loftGaze', on);
+  globalThis.__ghostvr?.loft?.('gaze', on);
+}
+
+export const SURPRISE_HEADER = 94;
+export const surpriseShelf = () => view.h - 202;
+
 export function followHeadset() {
   const host = globalThis.__ghostvr;
   if (!host?.loft) return undefined;
+  host.loft('gaze', prefs.loftGaze !== false);
   host.loft(prefs.autoVr !== false);
   const point = senseNavigation(manager, shownIn, screen.width, screen.height);
   return onFrame(elapsed => {
@@ -39,18 +48,23 @@ export function followHeadset() {
 
 // Keep sheets, game details, alerts and keyboards whole. A seam must never
 // run through the middle of a modal, including one opened outside Navigator.
-export function setSurfaces(tab, covered, focused) {
+export function setSurfaces(tab, page, focused) {
   const host = globalThis.__ghostvr;
   if (!host?.loft) return;
-  let modal = covered;
+  const surprise = page === 'surprise';
+  let modal = Boolean(page) && !surprise;
   for (let scope = focused?.scope; scope; scope = scope.parent) {
-    if (scope.props.trap) modal = true;
+    if (scope.props.trap && !(surprise && scope.props.focusKey === 'surprise')) modal = true;
+  }
+  if (surprise && !modal) {
+    host.loft(3, px(SURPRISE_HEADER), px(surpriseShelf()), 0);
+    return;
   }
   host.loft(modal ? 0 : tab === 'home' ? 1 : 2, px(72), px(HOME_BAR - 4), px(HOME_ROWS - 4));
 }
 
-export function bindSurfaces(tab, covered) {
-  const update = () => setSurfaces(tab, covered, manager.focused);
+export function bindSurfaces(tab, page) {
+  const update = () => setSurfaces(tab, page, manager.focused);
   update();
   return manager.subscribe(update);
 }

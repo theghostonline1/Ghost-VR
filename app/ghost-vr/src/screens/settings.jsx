@@ -4,7 +4,7 @@
 // the line in focus does. Look and sound come first; what belongs to one kind of game has that kind's colour.
 import {memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore} from 'react';
 import {View, Text, Image, FocusScope, ScrollView} from '@ps5-react/core';
-import {selectLoft} from '../ui/loft.js';
+import {selectLoft, selectGaze, useLoft} from '../ui/loft.js';
 import {lightFor} from '../ui/backdrop.jsx';
 import {COLOR, CONTENT_X, Icon, Shade, Switch, px, size} from '../ui/kit.jsx';
 import {SIDE_W, SideCards} from '../ui/sidecards.jsx';
@@ -148,6 +148,7 @@ export const SettingsScreen = memo(function SettingsScreen({hide, covered}) {
   const nav = useNav();
   const {prefs} = useSyncExternalStore(subscribe, getState);
   const steam = useSyncExternalStore(subscribeSteam, steamState), meta = useSyncExternalStore(subscribeMeta, metaState), nexus = useSyncExternalStore(subscribeNexus, nexusState);
+  const loft = useLoft();
   const [section, setSection] = useState(last.section);
   const [about, setAbout] = useState(null);
   const [linking, setLinking] = useState(false);
@@ -239,6 +240,9 @@ export const SettingsScreen = memo(function SettingsScreen({hide, covered}) {
       globalThis.__ghostvr?.loft ? {key: 'auto-vr', icon: 'vr2', label: 'Twilight Loft', on: prefs.autoVr !== false,
         about: 'Put on PS VR2 to browse in the loft. Hold Options on Sense to recenter. Turn off to stay on TV.',
         onPress: () => selectLoft(prefs.autoVr === false)} : null,
+      globalThis.__ghostvr?.loft ? {key: 'loft-gaze', icon: 'eye', label: 'Eye-tracked detail', on: prefs.loftGaze !== false,
+        about: 'Keep detail where you look. Uses a fixed centre if gaze is unavailable. Your eyes never select controls.',
+        onPress: () => selectGaze(prefs.loftGaze === false)} : null,
       {key: 'perf', icon: 'speed', label: 'Performance view', choices: PERF_WORDS.map((label, value) => ({value, label: label[0].toUpperCase() + label.slice(1)})), at: helper.perf, onSet: value => attempt(() => setPerfView(value)), about: 'In every game.'},
       {key: 'rumble', icon: 'rumble', label: 'Rumble in games', choices: [...RUMBLE_STEPS].reverse().map(value => ({value, label: value ? `${value}%` : 'Off'})), at: helper.rumble, onSet: value => attempt(() => setRumbleStrength(value)), about: 'From the next game you start.'},
     ],
@@ -268,7 +272,10 @@ export const SettingsScreen = memo(function SettingsScreen({hide, covered}) {
   return (
     <FocusScope restoreFocus focusKey="screen-settings" inert={covered} onBack={() => { focusKey('tab:settings'); return true; }}>
       <View className="absolute inset-0">
-        <Shade kind="list" />
+        {loft ? <>
+          <View pointerEvents="none" className="absolute rounded-[22px] bg-ink/95" style={{left: px(CONTENT_X - 9), top: px(TOP - 4), width: px(SIDE_W + 18), bottom: px(HINTS_H - 8)}} />
+          <View pointerEvents="none" className="absolute rounded-[22px] bg-panel/95" style={{left: px(paneX - 10), top: px(TOP - 4), width: px(paneW + 20), height: px(Math.min(view.h - TOP, 58 + shown.length * (ROW_H + 8)))}} />
+        </> : <Shade kind="list" />}
         <FocusScope focusKey="settings-rail" restoreFocus>
           <View className="absolute" style={{left: px(CONTENT_X), top: px(TOP)}}>
             <SideCards groups={GROUPS} values={values} selected={section} onPick={pick} prefix="setside" entry={shown[0] ? `set:${shown[0].key}` : undefined} room={view.h - TOP - HINTS_H} />

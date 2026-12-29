@@ -1,9 +1,55 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <assert.h>
-#include "../../engine/psvr2/draw.h"
+#include "../../engine/psvr2/focus.h"
+
+static void check_focus(void)
+{
+    psvr2_pose head={.quat={0,0,0,1}};
+    psvr2_pose eyes[2]={head,{.quat={0,0,0,-1}}};
+    const float fov[2][4]={{1.1f,.9f,1,1},{.9f,1.1f,1,1}};
+    uint8_t sample[56]={56};
+    float uv[2][2];
+    vr_density_clock clock={0};
+    sample[8]=42;
+    sample[16]=1;
+    memcpy(sample+20,(float[]){.6f,0,-.8f},12);
+    assert(loft_gaze_focus(sample,&clock,70000,&head,eyes,fov,uv));
+    assert(fabsf(uv[0][0]-.925f)<.001f && fabsf(uv[1][0]-.825f)<.001f);
+    assert(!loft_gaze_focus(sample,&clock,120000,&head,eyes,fov,uv));
+    sample[8]++;
+    sample[16]=0;
+    assert(!loft_gaze_focus(sample,&clock,130000,&head,eyes,fov,uv));
+    sample[16]=1;
+    assert(loft_gaze_focus(sample,&clock,130100,&head,eyes,fov,uv));
+    loft_layout layout=loft_panels(3,188,1216,0);
+    assert(layout.count==3 && loft_panels(3,188,0,0).count==1);
+    for(int e=0;e<2;e++){
+        vr_density_eye plan;
+        assert(vr_density_plan(4096,4096,uv[e],&plan));
+        gw_view v=gw_view_of(NULL,4096,4096,4096,fov[e],eyes[e]);
+        int old_left=plan.x.lo;
+        loft_cover_text(&plan,&v,&layout);
+        assert(plan.x.lo<old_left && plan.x.hi==4096);
+        for(int i=0;i<layout.count;i++)for(int k=0;k<4;k++){
+            loft_plane p=layout.plane[i];
+            gw_xy pt=gw_linear_pixel(&v,loft_at(p,k&1,(k&2?p.bottom:p.top)/(float)GH_HEIGHT));
+            assert(pt.x>=plan.x.lo && pt.x<=plan.x.hi && pt.y>=plan.y.lo && pt.y<=plan.y.hi);
+        }
+        gw_density d;
+        gw_density_apply(&d,plan,true);
+        v.density=&d;
+        for(int axis=0;axis<2;axis++)for(int j=d.first[axis];j<d.end[axis];j++)
+            assert(gw_stored(&v,axis,d.rect[axis][j])==j+.5f);
+    }
+}
 
 int main(void)
 {
+    check_focus();
+    const uint32_t hub=0xff786534;
+    assert(loft_intake(hub,0,0,1,1)==hub);
+    assert(loft_intake(hub,.45f,0,1,0)!=loft_intake(hub,.45f,0,1,.3f));
+    assert(loft_intake(hub,.735f,0,1,0)!=loft_intake(hub,.735f,0,3,0));
     FILE *f=fopen("app/ghost-vr/data/loft/twilight.bin","rb");
     loft_map *map=malloc(sizeof *map);
     assert(map && loft_read(f,map));
@@ -20,6 +66,12 @@ int main(void)
         loft_uv uv=loft_sample(map,gw_at(0,0,0),axes[i]);
         assert(uv.face==i && uv.u==0 && uv.v==0);
         assert(map->depth[i][64][64]>=650);
+    }
+    assert(!memcmp(map->depth[3],map->visibility[3],sizeof map->depth[3]));
+    {
+        float x=3.28f,z=-1.64f;
+        loft_uv uv=loft_sample(map,gw_at(.1f,0,0),gw_at(x,-.78f,z));
+        assert(uv.face==1 && fabsf(uv.u-z/(x+.1f))<.001f);
     }
     assert(loft_project(gw_at(.2f,1,-.4f)).v>0);
     assert(loft_project(gw_at(.2f,-1,-.4f)).v<0);
@@ -107,13 +159,17 @@ int main(void)
     memcpy(lit,out,1024*1024*4);
     memset(out,0,1024*1024*4);
     loft_practicals(&lamp,map,7);
-    int fan=0,spill=0;
+    int fan=0,spill=0,upper=0,lower=0;
     for(int y=0;y<1024;y++)for(int x=0;x<1024;x++){
         if(lit[y*1024+x]==out[y*1024+x])continue;
-        if(x<48 && y>470 && y<580)fan++;
+        if(x<48 && y>470 && y<580){
+            fan++;
+            if(y>=512 && y<525)upper++;
+            if(y>=542 && y<558)lower++;
+        }
         if(x>270 && x<760 && y>660 && y<750)spill++;
     }
-    assert(fan>10 && spill>100);
+    assert(fan>100 && upper>30 && lower>30 && spill>100);
     // Compare the same dense strip to a full-size buffer with absolute row indices.
     free(lit);
     int width=GW_EYE_SIZE;

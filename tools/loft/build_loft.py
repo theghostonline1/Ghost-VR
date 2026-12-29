@@ -405,33 +405,69 @@ def visor(n,p,s,color,version,angle=0):
     for x in [-.135,.135]:
         cyl('Pivot',(x,-.024,.095),.027,.013,pearl if color==snow else ink,Y)
     parent=old
-visor("PC VR",(-.544,-.258,.845),1.13,rubber,'pc',-13)
-group("05   |   PS4 • first generation PS VR")
-parent=root("PS4 station",(-1.846,1.851,0),14)
-# U-shaped bent plywood cabinet.
-for x in [-.349,.349]:
-    box("Cheek",(x,0,.253),(.06,.497,.424),walnut,.026)
-for z in [.066,.455]:
-    box("Bullnose",(0,0,z),(.752,.51,.077),oak,.035)
-box('Recess liner',(0,.231,.262),(.666,.028,.342),ink)
-panel('Cabinet back',(0,.21,.261),.61,.3,.012,.042,rubber)
-for side in [-1,1]:
-    box("PS4 • felt foot",(side*.281,.015,.017),(.105,.32,.034),rubber,.012)
-    for k in range(25):
-        box("PS4 • side vent",(side*.26-.019,-.164+k*.014,.178),(.008,.006,.02),obsidian,.001)
-for i in range(2):
-    box("PS4 • tier",(-.019,.008*i,.146+.064*i),(.53,.397,.055),rubber if i==0 else ink,.008)
-    box("PS4 • accent",(-.121,.008*i,.175+.064*i),(.006,.397,.0028),blue)
-box('PS4 • disc opening',(-.129,-.196,.177),(.288,.007,.009),obsidian,.002)
-box('PS4 • disc lip',(-.129,-.198,.185),(.288,.004,.002),silver,.0005)
-box('Front LED',(-.121,-.188,.209),(.006,.007,.06),blue)
-for x in [.12,.177]:
-    box("USB • bezel",(x,-.192,.21),(.039,.009,.017),silver)
-    box("USB • socket",(x,-.199,.21),(.033,.007,.013),obsidian)
-visor("PS VR • original",(-.104,-.041,.494),1.39,snow,'psvr',-9)
+visor("PC VR",(-.364,-.239,.845),1.03,rubber,'pc',12)
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import station
+group("05   |   Hardware gallery")
+parent=root("Hardware gallery",(3.077,2.733,0),-44)
+gallery=parent
+violet=mat("Velour","56396a",.78)
+box("Carcass",(0,.056,1.158),(1.473,.568,2.305),walnut,.064)
+for i in range(3):
+    z=.63+.51*i
+    panel("Soft cove",(0,-.235,z+.237),1.344,.455,.03,.075,violet)
+    box("Display ledge",(0,-.49,z-.018),(1.407,.55,.055),oak,.026)
+    box("Underlight",(0,-.50,z+.454),(.953,.035,.01),lilac)
+    light("Orchid pool",(0,-.535,z+.422),("72aaff","9b8cff","c889ff")[i],4,.72,(0,-.45,z),.16)
+    if i==0:continue
+    for j in [-1,1]:
+        cyl("Display • base",(-.25+j*.084,-.456,z+.015),.084,.014,ink)
+    box("Display • charging rail",(.30,-.508,z+.017),(.493,.274,.018),rubber,.008)
+    box("Display • charge",(.30,-.647,z+.017),(.064,.002,.003),cyan)
+    if i==1 and '--quest3' in sys.argv:
+        station.quest3(sys.argv[sys.argv.index('--quest3')+1],obj,ink,z)
+        continue
+    if i==2 and '--quest3s' in sys.argv:
+        station.quest3s(sys.argv[sys.argv.index('--quest3s')+1],obj,snow,rubber,obsidian,z)
+    else:
+        visor('Quest 3' if i==1 else 'Quest 3S',(-.25,-.46,z+.022),1.16,snow,3 if i==1 else 2)
+    for sign in [-1,1]:
+        x=.30+sign*.116
+        cyl("Charging dock",(x,-.518,z+.039),.075,.026,ink)
+        rod("Touch grip",(x,-.52,z+.05),(x+sign*.031,-.55,z+.195),.032,snow)
+        cyl("Touch pad",(x+sign*.03,-.547,z+.196),.052,.042,snow,(.65,0,0))
+        cyl("Thumb disk",(x+sign*.03,-.559,z+.218),.046,.009,rubber,(.65,0,0))
+        cyl("Thumbstick",(x+sign*.014,-.58,z+.236),.012,.024,ink,(.65,0,0))
+box("Top cap",(0,-.49,2.16),(1.414,.56,.069),oak,.033)
+parent=root("PS4 station",(-.326,-.49,.535))
+if '--ps4' in sys.argv:
+    station.console(sys.argv[sys.argv.index('--ps4')+1],mesh,rubber,silver,brass)
+    light("PS4 • shelf wash",(.05,-.225,.388),"9ebcff",.53,.32,(0,-.116,.13),.14)
+else:
+    for side in [-1,1]:
+        for k in range(25):
+            box("PS4 • side vent",(side*.26-.019,-.164+k*.014,.178),(.008,.006,.02),obsidian,.001)
+    for i in range(2):
+        box("PS4 • tier",(-.019,.008*i,.146+.064*i),(.53,.397,.055),rubber if i==0 else ink,.008)
+        box("PS4 • accent",(-.121,.008*i,.175+.064*i),(.006,.397,.0028),blue)
+    box('PS4 • disc opening',(-.129,-.196,.177),(.288,.007,.009),obsidian,.002)
+    box('PS4 • disc lip',(-.129,-.198,.185),(.288,.004,.002),silver,.0005)
+    box('Front LED',(-.121,-.188,.209),(.006,.007,.06),blue)
+    for x in [.12,.177]:
+        box("USB • bezel",(x,-.192,.21),(.039,.009,.017),silver)
+        box("USB • socket",(x,-.199,.21),(.033,.007,.013),obsidian)
+parent=gallery
+parent=root("PS VR station",(.285,-.494,.147))
+if '--psvr' in sys.argv:
+    station.headset(sys.argv[sys.argv.index('--psvr')+1],obj)
+else:
+    visor("PS VR • original",(-.104,-.041,.494),1.39,snow,'psvr',-9)
 for i in range(2):
     x=.155+.109*i
     cyl("Move • cradle",(x,0,.509),.056,.032,ink)
+    if '--psvr' in sys.argv:
+        light('Beacon glow',(x,-.03,.718),'ff58af' if not i else '49baff',.24,.037)
+        continue
     lathe("Move • wand",(x,0,.52),[(.025,0),(.025,.046),(.019,.152),(.028,.22),(.027,.239),(.018,.245)],rubber)
     for z in [.555,.726,.749]:
         loop("Move • grip seam",(x,0,z),.025,.0018,ink)
@@ -441,33 +477,9 @@ for i in range(2):
     light('Beacon glow',(x,-.03,.798),'ff58af' if not i else '49baff',.38,.056)
 
 
-group("06   |   Quest • three generations")
-parent=root("Quest display",(2.861,3.35,0),-34)
-violet=mat("Velour","56396a",.78)
-box("Carcass",(0,.056,1.158),(1.473,.568,2.305),walnut,.064)
-for i in range(3):
-    z=.319+.626*i
-    panel("Soft cove",(0,-.235,z+.286),1.344,.564,.03,.107,violet)
-    box("Display ledge",(0,-.399,z-.018),(1.407,.419,.055),oak,.026)
-    box("Underlight",(0,-.48,z+.541),(.953,.035,.01),lilac)
-    light("Orchid pool",(0,-.447,z+.502),"bd72ff",6,.72,(0,-.399,z),.16)
-    for j in [-1,1]:
-        cyl("Display • base",(-.284+j*.106,-.408,z+.008),.091,.02,ink)
-    box("Display • charging rail",(.314,-.418,z+.012),(.483,.206,.025),rubber,.012)
-    box("Display • charge",(.314,-.522,z+.012),(.064,.002,.003),cyan)
-    color=rubber if i==2 else snow
-    visor(['Quest 3','Quest 2','Quest'][i],(-.284,-.418,z+.012),1.51,color,3-i)
-    for sign in [-1,1]:
-        x=.313+sign*.136
-        cyl("Charging dock",(x,-.418,z+.031),.09,.04,ink)
-        rod("Touch grip",(x,-.42,z+.05),(x+sign*.031,-.45,z+.215),.035,color)
-        cyl("Touch pad",(x+sign*.03,-.447,z+.216),.061,.045,color,(.65,0,0))
-        cyl("Thumb disk",(x+sign*.03,-.459,z+.24),.054,.009,rubber,(.65,0,0))
-        cyl("Thumbstick",(x+sign*.014,-.48,z+.256),.014,.028,ink,(.65,0,0))
-        if i>0:loop("Tracking ring",(x+sign*.031,-.428,z+.248),.083,.014,color,(1.04,sign*.15,0))
-box("Top cap",(0,-.402,2.18),(1.414,.45,.069),oak,.033)
 group("07   |   PS5 • front USB-C & launch light")
-parent=root("PS5 • dock",(2.013,1.864,0),-9)
+dock_yaw=-46
+parent=root("PS5 • dock",(3.28,1.16,0),dock_yaw)
 dock=parent
 lathe("Turned oak side table",O,[(.275,.003),(.31,.03),(.296,.07),(.28,.319),(.309,.356),(.34,.363),(.354,.375),(.354,.412),(.34,.429)],oak,steps=96)
 loop("Solid brass inlay",(0,0,.37),.344,.005,brass)
@@ -475,8 +487,10 @@ for j in range(48):
     theta=tau*j/48
     rod("Pedestal • fluting",(.305*cos(theta),.305*sin(theta),.049),
         (.286*cos(theta),.286*sin(theta),.335),.006,walnut)
-loop("PS5 • plinth trim",(0,0,.435),.148,.002,silver)
-cyl("PS5 • plinth",(0,0,.44),.147,.022,rubber,e=.009)
+# Original disc edition, modelled in metres. The foot is centred on the
+# asymmetrical enclosure rather than on the USB port.
+cyl("PS5 • plinth",(.013,0,.436),.0745,.014,rubber,e=.004)
+loop("PS5 • plinth trim",(.013,0,.433),.073,.0007,silver)
 lightmat=mat("PS5 • light guide","318aff",emit=3)
 dock['launch']=0.0
 dock.id_properties_ui('launch').update(min=0.,max=1.,description='Idle blue to launch white')
@@ -489,65 +503,83 @@ em=lightmat.node_tree.nodes.get('Principled BSDF').inputs
 for idx,exp in [(0,'.03 + .97*value'),(1,'.25 + .75*value'),(2,'1.0')]:
     driven(em['Emission Color'],'default_value',idx,dock,'launch',exp)
 driven(em['Emission Strength'],'default_value',None,dock,'launch','3+2*value')
-# Rest position profile of the flared faceplates, in dock-local coordinates.
-def shell(z,side):
-    return .051+.027*z**4+.011*(1-z)**3 + (.017*max(0,1-z*2.7)**.6 if side==1 else 0)
-def nose(t):return -.171+.024*t-.053*t**5
+# Swept side plates. Independent profiles for the front and back edges
+# twist in opposite directions. The drive widens only the lower right.
+base_z=.443
+def plate(t,a,side):
+    f=.5-.5*cos(pi*t)
+    width=.0415-.021*((1-f)*(1-a)**4+f*a**4)+.0015*cos(2*pi*t)+.002*cos(pi*a)
+    if side==1:
+        drive=.0688-.0248*(t*t*(3-2*t))
+        lip=min(1.,a/.091)
+        back=min(1.,(1-a)/.44)
+        width+=max(0,drive-width)*lip*lip*(3-2*lip)*back*back*(3-2*back)
+    return side*width
+def height(t):return base_z+.390*t
+def core_width(t):return .017+.010*t*t
 rows=[]
 for j in range(25):
-    t=j/24;w=.047+.015*t**4
-    rows.append([(-w,nose(t),.46+.48*t),(w,nose(t),.46+.48*t),(w,.145,.46+.48*t),(-w,.145,.46+.48*t)])
-rings('PS5 • black central chassis',rows,obsidian,bevel=.008,smooth=False)
-for s in [-1,1]:
+    t=j/24;w=core_width(t)
+    rows.append([(-w,-.120,height(t)),(w,-.120,height(t)),(w,.120,height(t)),(-w,.120,height(t))])
+rings('PS5 • black central chassis',rows,obsidian,bevel=.004,smooth=False)
+for side in [-1,1]:
     verts=[];fs=[]
     for j in range(33):
         t=j/32
-        for i in range(17):
-            a=i/16
-            x=s*(shell(t,s)+.019*(1-a)*t**3+.005*sin(pi*a))
-            y=(nose(t)-.009)*(1-a)+.169*a
-            z=.451+.544*t-.036*t**3*a+.009*sin(pi*a)
-            verts.append((x,y,z))
+        for i in range(41):
+            a=i/40
+            x=plate(t,a,side)-side*.0014
+            verts.append((x,.26*a-.13,height(t)))
             if i*j:
                 k=len(verts)-1
-                fs.append((k-18,k-17,k,k-1))
+                face=(k-42,k-41,k,k-1)
+                fs.append(face if side>0 else tuple(reversed(face)))
     o=mesh("PS5 • flowing porcelain",verts,fs,snow,smooth=True)
-    mod=o.modifiers.new("Plate thickness","SOLIDIFY");mod.thickness=.009;mod.offset=0
-    mod=o.modifiers.new("Soft edge","BEVEL");mod.width=.003;mod.segments=3
-    path("PS5 • status strip",[(s*(.047+.015*t**4),nose(t)-.002,.46+.48*t) for t in (0,.18,.36,.56,.73,.81,.9,1)],.0033,lightmat)
-    # Tapered dark trim inside each lip, between the chassis and flared crown.
-    vs=[];quads=[]
-    for j in range(33):
-        t=j/32
-        a=.047+.015*t**4
-        vs.extend([(s*a,nose(t)+.001,.46+.48*t),(s*(shell(t,s)+.019*t**3),nose(t)-.007,.451+.544*t)])
-        if j:quads.append((j*2-2,j*2-1,j*2+1,j*2))
-    mesh("PS5 • inset trim",vs,quads,ink)
-    for i in range(16):
-        box("Top vent",(s*.059,-.181+.019*i,.941),(.025,.007,.012),rubber,.001)
-box("PS5 • disc slot",(.055,-.174,.566),(.006,.004,.125),obsidian,.001)
-box("USB-A • surround",(0,-.165,.706),(.017,.009,.034),silver)
-box("USB-A • port",(0,-.172,.706),(.013,.009,.029),rubber)
-box("USB-C • rim",(0,-.167,.646),(.023,.016,.018),silver)
-box("USB-C • plug",(0,-.189,.646),(.024,.048,.019),rubber)
-cyl("Strain relief",(0,-.219,.646),.008,.033,rubber,X)
+    mod=o.modifiers.new("Plate thickness","SOLIDIFY");mod.thickness=.0028;mod.offset=0
+    mod=o.modifiers.new("Soft edge","BEVEL");mod.width=.001;mod.segments=3
+    # Dark backing and fins stop at the inside of the front lip, before
+    # the drive shoulder flares out. A wide fin would pierce the drive.
+    if side<0:
+        inner=[]
+        for j in range(25):
+            t=j/24
+            w=abs(plate(t,0,side))-.002
+            inner.append([(-w,-.108,height(t)),(w,-.108,height(t)),(w,-.096,height(t)),(-w,-.096,height(t))])
+        rings("PS5 • vent liner",inner,rubber,bevel=.001,smooth=False)
+    for j in range(32):
+        t=(j+.5)/32
+        w=abs(plate(t,0,side))-.0022
+        box("PS5 • intake",(side*w*.5,-.112,height(t)),(w,.014,.006),rubber,.001)
+        w=abs(plate(t,1,side))-.004
+        box("PS5 • exhaust",(side*w*.5,.111,height(t)),(w,.013,.005),ink,.0007)
+    for i in range(27):
+        a=(i+1)/28
+        w=abs(plate(1,a,side))-.004
+        box("PS5 • crown fin",(side*w*.5,.252*a-.126,height(1)-.006),(w,.004,.009),ink,.0008)
+    path("PS5 • status strip",[(side*core_width(t),-.120,height(t)) for t in (.5,.61,.74,.87,.96,.985)]+
+        [(side*.027,y,height(1)-.002) for y in (-.116,-.094,-.046,0)],.00175,lightmat)
+# Recess the optical drive slit on the chamfered face. Keep it attached to
+# the changing side contour at every height.
+path("PS5 • disc slot",[(plate(t,.044,1),-.1192,height(t)) for t in (.046,.12,.20,.29,.37)],.0019,obsidian)
+for z in [.042,.066]:box("Power & eject",(0,-.121,base_z+z),(.0024,.002,.014),silver,.0008)
+box("USB-A • surround",(0,-.121,base_z+.186),(.007,.003,.016),silver)
+box("USB-A • port",(0,-.123,base_z+.186),(.005,.002,.013),rubber)
+box("USB-A • tongue",(-.001,-.124,base_z+.186),(.0015,.001,.010),blue,.0004)
+port_z=base_z+.1665
+box("USB-C • rim",(0,-.121,port_z),(.008,.003,.013),silver)
+box("USB-C • plug",(0,-.135,port_z),(.009,.026,.014),rubber,.002)
+cyl("Strain relief",(0,-.155,port_z),.0045,.017,rubber,X)
 for i in range(4):
-    loop("USB-C • grip",(0,-.213-i*.005,.646),.008,.0012,ink,X)
-box("USB-A • tongue",(0,-.177,.703),(.007,.002,.019),blue,.001)
-for i in range(18):
-    t=.052+i*.048
-    for side in (-1,1):
-        box("PS5 • rear vents",(side*.044,.145,.46+t*.48),(.015,.006,.006),ink,.001)
-for z in [.49,.515]:box("Power & eject",(0,-.174,z),(.004,.003,.016),silver)
-light("Console • cast",(-.06,-.192,.791),"287aff",.47,.08)
+    loop("USB-C • grip",(0,-.149-i*.003,port_z),.0045,.00055,ink,X)
+light("Console • cast",(-.035,-.139,.754),"287aff",.17,.055)
 def to_room(p):
-    return dock.location+Matrix.Rotation(deg(-9),3,'Z')@Vector(p)
+    return dock.location+Matrix.Rotation(deg(dock_yaw),3,'Z')@Vector(p)
 group("08   |   PS VR2 • tether rig")
 # Ground contact from the pedestal to the edge of the viewer, with slack below the camera.
 eye=Vector((0,-.48,1.24))
-pts=[to_room(p) for p in [(0,-.226,.646),(0,-.26,.636),(0,-.318,.54),(0,-.359,.446),(0,-.372,.398),(0,-.378,.268),(0,-.394,.108),(-.019,-.422,.043),(-.081,-.459,.013),(-.158,-.471,.009)]]
+pts=[to_room(p) for p in [(0,-.161,port_z),(0,-.195,port_z-.002),(0,-.288,.562),(0,-.358,.446),(0,-.372,.398),(0,-.378,.268),(0,-.394,.108),(-.019,-.422,.043),(-.081,-.459,.013),(-.158,-.471,.009)]]
 # Drape over the rug edge. The pile sits 32 mm above the boards.
-pts.extend([(1.556,1.399,.009),(1.376,1.388,.009),(1.311,1.371,.016),(1.264,1.355,.036),
+pts.extend([(2.56,.963,.009),(2.233,1.078,.009),(1.89,1.26,.009),(1.556,1.399,.009),(1.376,1.388,.009),(1.311,1.371,.016),(1.264,1.355,.036),
             (1.216,1.343,.046),(1.131,1.334,.049),(1.027,1.328,.045),(.828,1.279,.044),
             (.68,1.159,.044),(.626,1.047,.048),(.6,.993,.044),(.569,.953,.023),(.543,.927,.01),
             (.495,.828,.009),(.462,.638,.009),(.492,.414,.009),(.584,.125,.009),(.596,-.182,.009),
@@ -571,7 +603,7 @@ mix=nodes.new("ShaderNodeMixShader");clear=nodes.new("ShaderNodeBsdfTransparent"
 wire(fade.outputs[0],mix.inputs[0]);wire(clear.outputs[0],mix.inputs[1])
 wire(nodes.get('Principled BSDF').outputs[0],mix.inputs[2])
 wire(mix.outputs[0],nodes.get('Material Output').inputs[0])
-tether=path("PS VR2 • continuous tether",pts,.0075,tether_mat)
+tether=path("PS VR2 • continuous tether",pts,.004,tether_mat)
 target=root("HMD • move tether end",pts[-1])
 target.empty_display_type='SPHERE';target.empty_display_size=.047
 target['hint']="Small headset adjustments only • independent of camera to allow room inspection"
@@ -720,8 +752,10 @@ def camera(name,p,look,lens):
     return obj(name,data,p,(Vector(look)-Vector(p)).to_track_quat('-Z','Y').to_euler())
 front=camera('01 • Player',eye,(0,4.15,.783),15.85)
 reverse=camera('02 • Behind the player',eye,(0,-3.48,1.0),16.7)
-detail=camera('03 • PS5 cable',(.956,.52,.86),(2.01,1.91,.55),29)
-left=camera('04 • PlayStation VR',(-.381,.158,1.13),(-2.024,2.375,.605),22)
+detail=camera('03 • PS5 cable',(2.42,.542,.865),(3.28,1.16,.618),49)
+left=camera('04 • PlayStation VR',(1.32,.82,1.35),(3.077,2.733,1.385),34)
+camera('10 • Seated right',eye,(3.08,1.884,.96),30)
+camera('09 • Workbench',(-1.69,1.11,1.49),(-2.74,3.34,1.095),34)
 down=camera('05 • Look down',eye,(.6,.495,.116),16.2)
 pano=camera('06 • Seated 360',eye,eye+Vector((0,1,0)),18)
 pano.data.type='PANO'

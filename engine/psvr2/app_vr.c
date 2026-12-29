@@ -4,7 +4,8 @@
  * on one thread opens and samples the actual device, paces stereo, and
  * leaves VR mode before releasing any registered images. No guest session.
  */
-#include "geometry.h"
+#include "focus.h"
+#include "agc/loft_gpu.h"
 #include "ghostlight/vr_sense_contact.h"
 #include "sense_seen.h"
 #include "device.h"
@@ -61,6 +62,46 @@ static void loft_stage(const char *name,int rc)
     if (loft_request) gw_status(loft_request,name,rc);
 }
 
+// Optional device functions. Failure never makes the display unavailable.
+static int (*sceHmd2GazeGetResult)(const void *,void *);
+static int (*sceHmd2InternalGazeStart)(void);
+static int (*sceHmd2InternalGazeStop)(void);
+static slot_t gaze_slots[]={
+    {"sceHmd2GazeGetResult",(void **)&sceHmd2GazeGetResult},
+    {"sceHmd2InternalGazeStart",(void **)&sceHmd2InternalGazeStart},
+    {"sceHmd2InternalGazeStop",(void **)&sceHmd2InternalGazeStop}
+};
+static bool gaze_available,gaze_started;
+static uint64_t retry_gaze;
+static vr_density_clock gaze_clock;
+static int gaze_rc;
+
+// Keep only the device return code. Invalid or stale samples are counted
+// as fixed frames, even if the device call succeeded.
+int gv_loft_gaze_status(void){return gaze_available?gaze_rc:-1;}
+
+void gv_loft_end_gaze(void)
+{
+    if(gaze_started && !sceHmd2InternalGazeStop())gaze_started=false;
+    gaze_clock=(vr_density_clock){0};
+}
+
+bool gv_loft_gaze(uint64_t now,const psvr2_pose *head,const psvr2_pose eyes[2],
+                  const float fov[2][4],float uv[2][2])
+{
+    if(!gaze_available || !H.active || !H.density || now<retry_gaze)return false;
+    if(!gaze_started){
+        gaze_rc=sceHmd2InternalGazeStart();
+        if(gaze_rc){retry_gaze=now+1000000;return false;}
+        gaze_started=true;
+    }
+    _Alignas(8) uint8_t result[56]={56};
+    _Alignas(8) uint32_t request[4]={16,(uint32_t)H.hmd,0,0};
+    gaze_rc=sceHmd2GazeGetResult(request,result);
+    return !gaze_rc &&
+           loft_gaze_focus(result,&gaze_clock,now,head,eyes,fov,uv);
+}
+
 void gv_loft_preload(void)
 {
     if (loft_modules.attempted) return;
@@ -69,6 +110,9 @@ void gv_loft_preload(void)
     loft_modules.hmd_ready = loft_modules.hmd >= 0 &&
         !resolve_module(loft_modules.hmd, "libSceHmd2.sprx", kHmd2Slots, COUNT(kHmd2Slots),
                         klibSceHmd2Tables, COUNT(klibSceHmd2Tables));
+    gaze_available = loft_modules.hmd_ready &&
+        !resolve_module(loft_modules.hmd,"libSceHmd2.sprx",gaze_slots,COUNT(gaze_slots),
+                        klibSceHmd2Tables,COUNT(klibSceHmd2Tables));
     loft_modules.tracker = load_sysmodule(SYSMODULE_VRTRACKER2, "libSceVrTracker2");
     loft_modules.tracker_ready = loft_modules.tracker >= 0 &&
         !resolve_module(loft_modules.tracker, "libSceVrTracker2.sprx", kVrTracker2Slots, COUNT(kVrTracker2Slots),
@@ -350,8 +394,8 @@ void psvr2_get_controller(int side,uint64_t at,psvr2_controller *c)
     c->tracked=sense_has_place(quality,P.quality_seen,c->pose.pos,c->pose.quat);
 }
 
-/* The native canvas provides linear RGBA and four immutable per-eye
- * density maps. Reuse the PS5VR linear-image descriptor format. */
+/* Linear software targets and per-slot HMD density maps. AGC colour
+ * buffers use a separate tiled descriptor. */
 static void image_descriptor(uint32_t out[8],const void *address,uint32_t w,uint32_t h,bool table)
 {
     const uintptr_t gpu=(uintptr_t)address;
@@ -363,8 +407,19 @@ static void image_descriptor(uint32_t out[8],const void *address,uint32_t w,uint
     if(table)out[5]=0x00700000;
 }
 
-/* Each registered buffer owns both axes for both eyes. The fixed centre
- * uses the same corrected density band as the software compositor. */
+/* Update only the slot associated with the current BeginFrame, never a
+ * single global mapping table shared with an in-flight stereo pair. */
+void gv_loft_write_density(int slot,int eye,const vr_density_eye *plan)
+{
+    if(!H.density)return;
+    for(int axis=0;axis<2;axis++){
+        float *table=(float *)H.tables+((slot*2+eye)*2+axis)*16384;
+        vr_density_axis band=axis?plan->y:plan->x;
+        vr_density_table(table,band);
+        gv_flush_display(table,(size_t)band.size*sizeof(float));
+    }
+}
+
 static bool density_maps(uint32_t width,uint32_t height)
 {
     vr_density_eye plan;
@@ -385,6 +440,7 @@ static bool density_maps(uint32_t width,uint32_t height)
  * keep tracker and compositor until application shutdown. */
 void psvr2_output_stop(void)
 {
+    gv_loft_end_gaze();
     suspend_buttons();
     H.active=false;
     H.frame_open=false;
@@ -417,7 +473,7 @@ void psvr2_output_stop(void)
 /* Ghostlight app_vr_start with PS5VR's checked configure + half-rate
  * transition. An unsuccessful density registration retries standard layers
  * in the same session, without toggling the headset on and off. */
-int psvr2_output_start(uint32_t w,uint32_t h,void *const *images,int count,int mode)
+int gv_loft_output_start(uint32_t w,uint32_t h,void *const *images,int count,int mode,bool tiled)
 {
     if(!H.loaded || H.active || H.vh>=0 || H.enabled || count!=VR_IMAGES ||
        mode!=PSVR2_MODE_120_HALF || !w || !h || w>8192 || h>16384)return -1;
@@ -432,7 +488,9 @@ int psvr2_output_start(uint32_t w,uint32_t h,void *const *images,int count,int m
     for(int i=0;i<count;i++){
         uint8_t *layer=H.layers[i];
         *(uint32_t *)layer=0x10;
-        image_descriptor((uint32_t *)(layer+0x04),images[i],2*w,h,false);
+        if(tiled){
+            if(loft_gpu_target((uint32_t *)(layer+0x04),images[i])){loft_stage("agc-target",-1);goto fail;}
+        }else image_descriptor((uint32_t *)(layer+0x04),images[i],2*w,h,false);
         memcpy(layer+0x24,layer+0x04,32);
         if(H.density){
             layer[0x44]=1;
@@ -554,6 +612,7 @@ void psvr2_shutdown(void)
         loft_modules.initialized=0;
     }
     if(loft_request)loft_request->headset_open=false;
+    gaze_started=false;retry_gaze=0;
     H.next_try=0;
     loft_request=NULL;
 }

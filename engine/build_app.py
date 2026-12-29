@@ -97,7 +97,9 @@ def loft_objects(flags, env, logs):
     """Launcher display only. Do not link the guest runtime or a camera."""
     ps5xr = ENGINE.parent / 'pc/ps5xr'
     runtime = ps5xr / 'runtime/src'
-    sources = [ENGINE / 'psvr2/session.c', ENGINE / 'psvr2/app_vr.c']
+    agc = ENGINE / 'psvr2/agc'
+    sources = [ENGINE / 'psvr2/session.c', ENGINE / 'psvr2/app_vr.c',
+               agc / 'loft_gpu.c', agc / 'eng_agc_shader_header.c', agc / 'eng_agc_writer.c']
     plain = [f for f in flags if f not in ('-fno-exceptions', '-fno-rtti', '-Werror') and not f.startswith('-std=')]
     presenter = logs / 'obj' / 'gv-presenter.o'
     original(mapped([*flags, str(ENGINE / 'psvr2/presenter.cpp'), '-o', str(presenter)]),
@@ -109,7 +111,7 @@ def loft_objects(flags, env, logs):
                          '-fdata-sections', '-Wno-unreachable-code-generic-assoc',
                          '-Wno-unused-function', '-Wno-unused-parameter', '-Wno-missing-field-initializers',
                          '-I', str(ENGINE.parent / 'core'),
-                         '-I', str(runtime), str(source), '-o', str(target)]),
+                         '-I', str(agc), '-I', str(runtime), str(source), '-o', str(target)]),
                  env=env, log=logs / f'compile-loft-{source.stem}.log')
         result.append(target)
     return result
@@ -144,8 +146,43 @@ def helper_command(parts, env):
     return None
 
 
+def loft_tv(parts):
+    """Replace only the TV present step in a build-local copy of the pinned host."""
+    index = parts.index('-c') + 1
+    src = Path(parts[index]).read_text()
+    edits = {
+        '  GlPresenter presenter;': '  GlPresenter presenter;\n  LoftSaver loft_saver;',
+        '      ok = gpu ? canvas.flush() && presenter.draw_texture': """
+      const bool saving = !gpu && gv_home_immersive();
+      bool swap_tv = true;
+      if (saving) {
+        swap_tv = loft_saver.paint(now, display.width(), display.height());
+      } else if (loft_saver.active && !gpu) {
+        // The GL mirror missed all the VR damage. Re-upload it in full once.
+        loft_saver.active = false;
+        ok = presenter.draw(er_software_framebuffer(), display.width(), display.height());
+      } else ok = gpu ? canvas.flush() && presenter.draw_texture""",
+        '      ok = ok && display.swap();': """      if (swap_tv) ok = ok && display.swap();
+      if (saving) {
+        const auto remaining = 16667 - static_cast<std::int64_t>(hui::sys::monotonic_us() - now);
+        if (remaining > 0) usleep(static_cast<unsigned>(remaining));
+      }""",
+        '  presenter.release();': '  loft_saver.release();\n  presenter.release();',
+        '  ps5_react_stop_images();': '  gv_home_shutdown();\n  ps5_react_stop_images();',
+    }
+    for old, new in edits.items():
+        if src.count(old) != 1:
+            raise SystemExit(f'PS5 React TV hook changed: {old}')
+        src = src.replace(old, new)
+    target = Path(parts[parts.index('-o') + 1]).with_name('gv_native_host.cpp')
+    target.write_text('#include "psvr2/tv.hpp"\n' + src)
+    return [*parts[:index], str(target), *parts[index + 1:], '-I', str(ENGINE)]
+
+
 def run(command, env=None, log=None, cwd=None):
     parts = [str(part) for part in command]
+    if '-c' in parts and parts[parts.index('-c') + 1].endswith('/native/ps5/native_host.cpp'):
+        return original(mapped(loft_tv(parts)), env=env, log=log, cwd=cwd)
     if '-c' in parts and parts[parts.index('-c') + 1].endswith('/runtime/app_heap.c'):
         return original(mapped(ghost_heap(parts)), env=env, log=log, cwd=cwd)
     helper = helper_command(parts, env)

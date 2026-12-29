@@ -9,8 +9,35 @@ typedef struct {
     float rx,ry;
 } loft_light;
 
+// A travelling RGB wave lights the diffusion ring, swept translucent blades
+// and bezel. Blade phase is independent of the LED controller. Leave the
+// brass hub and bearing in the bake. Match environment() in loft.pipe.
+static inline uint32_t loft_intake(uint32_t base,float u,float v,float phase,float rotor)
+{
+    float radius=hypotf(u,v);
+    if(radius<.168f || radius>=1)return base;
+    float angle=atan2f(v,u);
+    float wave=angle-phase;
+    float spot=powf(.5f+.5f*cosf(wave),8);
+    float edge=fabsf(radius-.735f);
+    float ring=gp_clip((.082f-edge)*32,0,1);
+    float bleed=gp_clip(1-edge*3.9f,0,1);
+    float blade=gp_clip(.66f+1.6f*cosf(9*(angle-rotor+.68f*radius)),0,1);
+    float mask=gp_clip((radius-.168f)*32,0,1)*gp_clip((.69f-radius)*24,0,1);
+    float intensity=.16f+.84f*blade;
+    float alpha=mask + (1-mask)*gp_clip(ring+.58f*bleed*bleed,0,1);
+    float power=(.78f+.22f*spot)*(1-mask+mask*intensity*(.38f+.57f*radius));
+    uint32_t rgb=0xff000000u;
+    for(int k=0;k<3;k++){
+        float led=.54f+.46f*cosf(wave+2.0943951f*k);
+        float c=power*led+(.13f+.42f*spot)*ring;
+        rgb|=(unsigned)(gp_clip(c,0,1)*255+.5f)<<(k*8);
+    }
+    return loft_mix(base,rgb,(unsigned)(alpha*256));
+}
+
 static inline void loft_light_patch(const gw_view *v,const loft_map *map,loft_light l,
-                                    bool fan,float phase)
+                                    bool fan,float phase,float rotor)
 {
     // Project the patch bounds first. A light crossing the near plane
     // can still be visible at a frustum edge, so fall back to clipping rays.
@@ -59,12 +86,13 @@ static inline void loft_light_patch(const gw_view *v,const loft_map *map,loft_li
                 // Soft moonlight through the round window, crossing the far
                 // edge of the rug. Preserve its pile, colour and stitched rings.
                 float falloff=(1-radius)*(1-radius);
-                float light=falloff*(.68f+.22f*ca+.1f*(u*sa-t*ca));
+                float stripe=u-.46f*sa+.27f*t;
+                float light=falloff*(.32f+.26f*ca+.82f*gp_clip(1-2.7f*stripe*stripe,0,1));
                 uint32_t c=row[x];
                 unsigned red=(c&255),green=(c>>8)&255,blue=(c>>16)&255;
-                red+=(unsigned)((255-red)*.092f*light);
-                green+=(unsigned)((255-green)*.185f*light);
-                blue+=(unsigned)((255-blue)*.38f*light);
+                red+=(unsigned)((255-red)*.23f*light);
+                green+=(unsigned)((255-green)*.44f*light);
+                blue+=(unsigned)((255-blue)*.68f*light);
                 row[x]=0xff000000u|(blue<<16)|(green<<8)|red;
                 continue;
             }
@@ -72,13 +100,8 @@ static inline void loft_light_patch(const gw_view *v,const loft_map *map,loft_li
             // hidden behind the nearby visor, using baked axial depth.
             gw_pos hit=gw_plus(origin,gw_scale(gw_plus(base,gw_scale(dx,r)),distance/z));
             loft_uv q=loft_project(hit);
-            if(map->depth[q.face][loft_index(q.v,LOFT_DEPTH)][loft_index(q.u,LOFT_DEPTH)]+74<q.axis*1000)continue;
-            float radial=sqrtf(radius),edge=fabsf(radial-.735f);
-            float blend=.5f+.5f*(u*ca+t*sa);
-            unsigned red=27+(unsigned)(159*blend),green=233-(unsigned)(126*blend);
-            unsigned alpha=(unsigned)(245*gp_clip((.055f-edge)*54,0,1)+
-                45*gp_clip(1-edge*3.6f,0,1));
-            if(alpha)row[x]=loft_mix(row[x],0xffff0000u|(green<<8)|red,alpha>256?256:alpha);
+            if(map->visibility[q.face][loft_index(q.v,LOFT_DEPTH)][loft_index(q.u,LOFT_DEPTH)]+74<q.axis*1000)continue;
+            row[x]=loft_intake(row[x],u,t,phase,rotor);
         }
     }
 }
@@ -86,13 +109,13 @@ static inline void loft_light_patch(const gw_view *v,const loft_map *map,loft_li
 static inline void loft_practicals(const gw_view *v,const loft_map *map,float seconds)
 {
     const gw_pos x=gw_at(1,0,0),y=gw_at(0,1,0),z=gw_at(0,0,1);
-    // Faint 36-second cycle. Keep the whole footprint away from the shelves.
-    loft_light spill={gw_at(.04f,-1.205f,-3.25f),x,z,y,1.10f,.56f};
-    loft_light_patch(v,map,spill,false,seconds*.17453293f);
+    // Moving pool of window light. Keep the whole footprint away from the shelves.
+    loft_light spill={gw_at(.04f,-1.205f,-3.25f),x,z,y,1.42f,.74f};
+    loft_light_patch(v,map,spill,false,seconds*.72f,0);
     const float a=gr_rad(22);
     loft_light fan={gw_at(-3.30597f,-.249438f,-3.38297f),
                     gw_at(cosf(a),0,-sinf(a)),y,gw_at(sinf(a),0,cosf(a)),.125f,.125f};
-    loft_light_patch(v,map,fan,true,seconds*.51f);
+    loft_light_patch(v,map,fan,true,seconds*2.35f,seconds*3.17f);
     fan.centre.y=-.019317f;
-    loft_light_patch(v,map,fan,true,seconds*.51f+1.57f);
+    loft_light_patch(v,map,fan,true,seconds*2.35f+1.35f,seconds*3.48f+.31f);
 }

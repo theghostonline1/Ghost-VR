@@ -3,7 +3,7 @@
 #include "home.h"
 
 typedef struct { float x,y; } gw_xy;
-/* Ghostlight's fixed central band. Keep the logical projection intact
+/* Ghostlight's full-rate band. Keep the logical projection intact
  * and rasterize the periphery at half rate. Use the same edges for the
  * HMD2 lookup tables, panel samples, lines and loft. */
 #include "ghostlight/eng_vr_density.h"
@@ -13,18 +13,24 @@ typedef struct {
     float rect[2][GW_EYE_SIZE];
     int first[2],end[2];
 } gw_density;
-static inline void gw_density_init(gw_density *m)
+static inline void gw_density_apply(gw_density *m,vr_density_eye plan,bool software)
 {
     for(int k=0;k<2;k++){
-        const vr_density_axis a=vr_density_band(GW_EYE_SIZE,.5f);
+        const vr_density_axis a=k?plan.y:plan.x;
         m->band[k]=a;
         m->first[k]=(a.lo/2)&~15;
         m->end[k]=((a.size+a.hi)/2+15)&~15;
+        if(!software)continue;
         for(int i=0;i<a.size;i++){
             const float p=i+.5f;
             m->rect[k][i]=p<a.lo?2*p-a.lo:p>a.hi?2*p-a.hi:p;
         }
     }
+}
+static inline void gw_density_init(gw_density *m)
+{
+    vr_density_axis a=vr_density_band(GW_EYE_SIZE,.5f);
+    gw_density_apply(m,(vr_density_eye){a,a},true);
 }
 typedef struct {
     uint32_t *pixels;

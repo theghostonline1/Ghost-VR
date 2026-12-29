@@ -5,6 +5,7 @@
 extern "C" {
 #endif
 void gv_loft_preload(void);
+void gv_loft_tracking(int enabled);
 int gv_home_start(const char *path);
 void gv_home_shutdown(void);
 void gv_home_select(int automatic);

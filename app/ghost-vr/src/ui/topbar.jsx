@@ -100,13 +100,14 @@ function useActiveJobs() {
 }
 
 const Tab = memo(function Tab({name, open, onFocus, onBlur, badge}) {
+  const loft = useLoft();
   const target = `screen-${name}`;
   return (
     <View focusKey={`tab:${name}`} onFocus={() => onFocus(name)} onBlur={() => onBlur(name)}
       onPress={() => focusKey(target)} nextFocusDown={target}
       className="h-[38px] flex-row items-center justify-center gap-[8px]" style={{width: px(tabW())}}>
       {open && !badge ? <Icon name={ICONS[name]} size={16} color={PANE_INK} /> : null}
-      <Text className={open ? 'font-semi text-[15px]' : 'font-mid text-[15px]'} style={{color: open ? PANE_INK : COLOR.soft}}>{LABELS[name]}</Text>
+      <Text className={loft ? 'font-semi text-[17px]' : open ? 'font-semi text-[15px]' : 'font-mid text-[15px]'} style={{color: open ? PANE_INK : COLOR.soft}}>{LABELS[name]}</Text>
       {badge ? (
         <View className="min-w-[20px] h-[20px] px-[5px] rounded-md items-center justify-center" style={{backgroundColor: open ? PANE_INK : COLOR.accent}}>
           <Text className="font-heavy text-[12px] text-white">{String(badge)}</Text>
