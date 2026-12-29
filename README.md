@@ -164,6 +164,8 @@ run the jailbreak again.
 
 ## Building
 
+For the launcher and its PS VR2 environment, see [Twilight Loft](engine/psvr2/README.md). Run `python3 engine/prepare_app.py` to restore the bundled PS5 React revision, apply the Ghost VR patch and prepare the matching kit.
+
 It builds on a Mac (Apple silicon) against the
 [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk). The app runs on
 [PS5 React](https://github.com/half144/ps5-react), with the changes in `engine/ps5-react/`: `engine/ps5_react.py get`

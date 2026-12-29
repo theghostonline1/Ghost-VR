@@ -7,6 +7,7 @@ import {createContext, memo, useCallback, useContext, useLayoutEffect, useMemo, 
 import {View, FocusScope, ReleaseImages, motion} from '@ps5-react/core';
 import {focusKey} from './focus.jsx';
 import {cue} from '../../sounds.js';
+import {bindSurfaces, useLoft} from './loft.js';
 import {prefs} from '../data/state.js';
 import {px} from './look.js';
 
@@ -100,6 +101,8 @@ export function Navigator({screens, initialTab = 'home', initialPages = [], onTa
   let from = pages.length;
   while (from > 0 && screens[pages[from - 1].name]?.overlay) from -= 1;
   const covered = pages.length > 0;
+  const loft = useLoft();
+  useLayoutEffect(() => loft ? bindSurfaces(tab, covered) : undefined, [loft, tab, covered]);
   // L1/R1 move between the tabs from anywhere on a main screen (focusing a tab opens it).
   const onTabs = useCallback(action => {
     if (action !== 'l1' && action !== 'r1') return false;

@@ -1207,8 +1207,11 @@ the one you're on.
 
 ### In the headset
 
+With **Twilight Loft** on, wear PS VR2 to browse the same five tabs in VR. Look ahead while the loft settles. Point with either Sense controller and pull its trigger to select, or use the sticks and Cross. Hold Options on Sense to recenter. Take off the headset for two seconds to return to the same page on TV.
+
 | Setting | What it does |
 |---|---|
+| **Twilight Loft** | Switch to PS VR2 when worn. Turn this off to keep the launcher on TV. |
 | **Performance view** | Frames a second, or everything: sizes, times and temperatures, in front of you in every game. One game only: on its page. See [Picture, comfort and buttons](game-settings.html#performance-view) |
 | **Rumble in games** | How strong the Sense controllers rumble in games: 100%, 75%, 50%, 25% or off. Some PS4 games rumble harder than you'd like next to PS VR2 games, so turn it down here. PS4 games take it from their next start |
 

@@ -19,6 +19,7 @@ import {coverOf, loadHero} from '../art.js';
 import {typeOf} from '../theme.js';
 import {prefs} from '../data/state.js';
 import {theme} from './look.js';
+import {useLoft} from './loft.js';
 import {createStore} from './store.js';
 
 /** {game, color, hero, banner, bright}: the game the light comes from, its art colour, its hero art (or a mod's own
@@ -95,11 +96,30 @@ function Art({uri, base}) {
   );
 }
 
+// Separate artwork slot for the native window surface. Its 224 × 224 crop
+// fits above the shortcuts even at Small. Keep the title to its left.
+export function LoftWindow({top}) {
+  const {game, color, hero, bright} = useSyncExternalStore(ambient.subscribe, ambient.get);
+  if (!hero || !bright || prefs.art === false) return null;
+  return (
+    <View key={hero} className="absolute items-center justify-center overflow-hidden" pointerEvents="none"
+      style={{right: 80, top: top + 4, width: 224, height: 224, borderRadius: 112, backgroundColor: color || typeOf(game).color}}>
+      <Image source={{uri: hero}} resizeMode="cover" onError={failedHero} style={{width: 218, height: 218, borderRadius: 109}} />
+    </View>
+  );
+}
+
 export const Backdrop = memo(function Backdrop() {
   const {game, color, hero, bright} = useSyncExternalStore(ambient.subscribe, ambient.get);
   const type = typeOf(game), {night: starry, wash} = theme();
   const art = hero && bright && prefs.art !== false;
+  const loft = useLoft();
   useEffect(() => () => { try { Controller.resetLightBar(); } catch { /* a nicety */ } }, []);
+  if (loft) {
+    // The pinned software renderer clears a cutout to premultiplied transparent
+    // black. The native stereo compositor fills those pixels from the loft.
+    return <View className="absolute inset-0" style={{cutout: true}} pointerEvents="none" />;
+  }
   return (
     <View className="absolute inset-0 bg-ink overflow-hidden" pointerEvents="none">
       <Art uri={art ? hero : null} base={starry ? night : black} />

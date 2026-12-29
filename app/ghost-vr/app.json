@@ -26,6 +26,7 @@
   "networking": true,
   "resources": [
     "data/kit",
+    "data/loft",
     "data/music"
   ],
   "filesystemAccess": "console"

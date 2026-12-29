@@ -21,6 +21,7 @@ import {ambient} from './backdrop.jsx';
 import {PANE_INK, ownAccent, view} from './look.js';
 import {Pane} from './pane.jsx';
 import {paletteFor, shadesOf} from '../theme.js';
+import {useLoft} from './loft.js';
 import {TABS, useNav} from './nav.jsx';
 import {getJobs, subscribeJobs} from '../data/jobs.js';
 import {steamState, subscribeSteam} from '../data/steam.js';
@@ -115,6 +116,7 @@ const Tab = memo(function Tab({name, open, onFocus, onBlur, badge}) {
 export const TopBar = memo(function TopBar({tab, onSelect}) {
   const [focused, setFocused] = useState(null);
   const [finding, setFinding] = useState(false);
+  const loft = useLoft();
   const active = useActiveJobs();
   const steam = useSyncExternalStore(subscribeSteam, steamState);
   const nav = useNav();
@@ -125,7 +127,9 @@ export const TopBar = memo(function TopBar({tab, onSelect}) {
   const index = Math.max(0, TABS.indexOf(tab));
   return (
     <>
-      <View className="absolute left-0 right-0 top-0 h-[90px] bg-gradient-to-b from-ink/70 via-ink/30 to-transparent" pointerEvents="none" />
+      {loft ? <View className="absolute" pointerEvents="none" style={{top: px(10), left: px(28), right: px(28),
+        height: px(61), borderRadius: px(31), backgroundColor: COLOR.panel + 'f5', borderColor: COLOR.line, borderWidth: 2}} />
+        : <View className="absolute left-0 right-0 top-0 h-[90px] bg-gradient-to-b from-ink/70 via-ink/30 to-transparent" pointerEvents="none" />}
       <View className="absolute left-[48px] right-[48px] top-[16px] h-[50px] flex-row items-center gap-[10px]">
         <Brand tab={tab} />
         <View className="flex-1" />

@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#pragma once
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+void gv_loft_preload(void);
+int gv_home_start(const char *path);
+void gv_home_shutdown(void);
+void gv_home_select(int automatic);
+int gv_home_wants_picture(void);
+int gv_home_immersive(void);
+int gv_home_controls(uint32_t *buttons,uint8_t *x,uint8_t *y);
+int gv_home_pointer(float *u,float *v,int *hand,int *press);
+void gv_home_publish(const uint32_t *pixels,int w,int h,int section,int header,int shortcuts,int shelves);
+#ifdef __cplusplus
+}
+#endif

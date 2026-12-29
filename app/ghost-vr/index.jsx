@@ -10,6 +10,7 @@ import {Ground, Splash} from './splash.jsx';
 import {applyVolumes, cue, sound, startMusic, useFeedback} from './sounds.js';
 import {Navigator, useNav} from './src/ui/nav.jsx';
 import {TopBar} from './src/ui/topbar.jsx';
+import {followHeadset} from './src/ui/loft.js';
 import {FocusBridge} from './src/ui/focus.jsx';
 import {Backdrop} from './src/ui/backdrop.jsx';
 import {Toast, useToast} from './src/ui/kit.jsx';
@@ -253,6 +254,7 @@ function useChores() {
 const START_TABS = new Set(['home', 'catalog', 'library']);
 
 function Shell() {
+  useEffect(followHeadset, []);
   const [toast, showToast] = useToast();
   useStubChecks();
   useChores();

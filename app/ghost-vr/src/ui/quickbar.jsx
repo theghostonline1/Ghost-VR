@@ -4,6 +4,7 @@
 import {memo, useState} from 'react';
 import {View, Text, FocusScope} from '@ps5-react/core';
 import {COLOR, CONTENT_X, Icon, px} from './kit.jsx';
+import {useLoft} from './loft.js';
 import {Pane} from './pane.jsx';
 import {PANE_INK, view} from './look.js';
 
@@ -12,7 +13,7 @@ export const BAR_H = 42;
 const Quick = memo(function Quick({item, down}) {
   const [focused, setFocused] = useState(false);
   // Equal widths, or by its words where there's no room for that (size Large)
-  const dress = {backgroundColor: COLOR.glass, flexGrow: 1, flexBasis: view.w > 1300 ? 0 : 'auto'};
+  const dress = {backgroundColor: useLoft() ? COLOR.panel + 'fa' : COLOR.glass, flexGrow: 1, flexBasis: view.w > 1300 ? 0 : 'auto'};
   return (
     <View focusKey={`quick:${item.key}`} onPress={item.onPress} nextFocusDown={down} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
       className="flex-row items-center justify-center h-[42px] gap-[9px] rounded-xl" style={dress}>

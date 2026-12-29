@@ -27,6 +27,7 @@
 #include <unistd.h>
 #include <vector>
 
+#include "psvr2/loft.h"
 #include "gv_nexus.hpp"
 #include "gv_showcase.hpp"
 #include "gv_steam.hpp"
@@ -34,6 +35,8 @@
 #include "payload_loader.hpp"
 extern "C" {
 #include "quickjs.h"
+#include "er_scene.h"
+#include "software_backend.h"
 
 #define GV_TITLE_ID "PPSA99480"  // app/ghost-vr/app.json
 }
@@ -43,6 +46,33 @@ extern "C" {
 #define WRAP_INSTALL __wrap__Z26ps5_react_install_host_apiP9JSContext
 extern "C" void REAL_INSTALL(JSContext *ctx);
 extern "C" void WRAP_INSTALL(JSContext *ctx);
+
+// Load the VR libraries while the normal app module paths are available.
+// No headset, tracker or camera session is started here. A missing VR
+// library must not block opening Ghost VR's TV interface.
+extern "C" int __real_main(void);
+extern "C" int __wrap_main(void) {
+  gv_loft_preload();
+  return __real_main();
+}
+
+// Updated by React's layout effect and consumed after the same frame's
+// commit. The presenter never retains a pointer into React's storage.
+static int bands[4] = {};
+extern "C" const ERLayer *__real_er_get_layers(int *count);
+extern "C" const ERLayer *__wrap_er_get_layers(int *count) {
+  const ERLayer *layers = __real_er_get_layers(count);
+  if (gv_home_wants_picture() && count && *count == 0)
+    gv_home_publish(er_software_framebuffer(), er_software_fb_width(), er_software_fb_height(),
+                    bands[0], bands[1], bands[2], bands[3]);
+  return layers;
+}
+
+extern "C" void __real_er_runtime_shutdown(void);
+extern "C" void __wrap_er_runtime_shutdown(void) {
+  gv_home_shutdown();
+  __real_er_runtime_shutdown();
+}
 
 // PS VR2 Sense controllers drive the app like a DualSense, for players in the headset. PS5 React reads the
 // DualSense with scePadRead (ps5-homebrew-ui Pad::read, once a frame); each sample gets both Sense
@@ -196,7 +226,20 @@ extern "C" int __wrap_scePadRead(int handle, RawPadSample *samples, int count) {
     sense_log(line);
   }
   if (got > 0) last_pad = samples[got - 1];
-  const SenseState s = sense_read();
+  static bool was_headset = false, release = false;
+  const bool headset = gv_home_wants_picture();
+  if (was_headset != headset) {
+    was_headset = headset;
+    release = true;
+    if (got <= 0) last_pad = {};
+  }
+  SenseState s;
+  if (headset) s.active = gv_home_controls(&s.buttons, &s.stick_x, &s.stick_y) != 0;
+  else s = sense_read();
+  if (release) {
+    if (s.active) release = s.buttons || s.l2 > 32 || s.r2 > 32 || deflection(s.stick_x, s.stick_y) > 30;
+    return got;
+  }
   if (!s.active || count < 1) return got;
   if (got <= 0) {   // no new DualSense sample this frame: the last one, with the Sense controllers on it
     samples[0] = last_pad;
@@ -310,6 +353,31 @@ JSValue js_call(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   return JS_NewStringLen(ctx, reply.data(), reply.size());
 }
 
+JSValue js_pointer(JSContext *ctx, JSValueConst, int, JSValueConst *) {
+  float u, v;
+  int hand, press;
+  if (!gv_home_pointer(&u, &v, &hand, &press)) return JS_NULL;
+  JSValue hit = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, hit, "u", JS_NewFloat64(ctx, u));
+  JS_SetPropertyStr(ctx, hit, "v", JS_NewFloat64(ctx, v));
+  JS_SetPropertyStr(ctx, hit, "hand", JS_NewInt32(ctx, hand));
+  JS_SetPropertyStr(ctx, hit, "press", JS_NewBool(ctx, press));
+  return hit;
+}
+
+// No arguments polls the display handoff. A boolean chooses auto/TV.
+// Four integers describe the visible screen in framebuffer pixels.
+JSValue js_loft(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+  if (argc == 1 && JS_IsBool(argv[0])) gv_home_select(JS_ToBool(ctx, argv[0]) == 1);
+  if (argc == 4) {
+    int32_t next[4];
+    for (int i = 0; i < 4; ++i)
+      if (JS_ToInt32(ctx, next+i, argv[i]) < 0) return JS_EXCEPTION;
+    std::memcpy(bands, next, sizeof bands);
+  }
+  return JS_NewBool(ctx, gv_home_wants_picture());
+}
+
 JSValue js_tail(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   const char *path = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
   int32_t limit = 1024 * 1024;
@@ -386,6 +454,13 @@ void WRAP_INSTALL(JSContext *ctx) {
   if (ca[0]) gv_showcase::configure(ca);
   if (ca[0]) gv_nexus::configure(ca);
   JSValue ghost = JS_NewObject(ctx);
+  char loft[1024] = {};
+  if (!host::resolve_path("/app0/data/loft/twilight.bin", loft, sizeof loft) || !readable(loft))
+    snprintf(loft, sizeof loft, "/mnt/sandbox/%s_000/app0/data/loft/twilight.bin", GV_TITLE_ID);
+  if (readable(loft) && !gv_home_start(loft)) {
+    JS_SetPropertyStr(ctx, ghost, "loft", JS_NewCFunction(ctx, js_loft, "loft", 0));
+    JS_SetPropertyStr(ctx, ghost, "pointer", JS_NewCFunction(ctx, js_pointer, "pointer", 0));
+  } else sense_log("Twilight Loft unavailable, using TV");
   JS_SetPropertyStr(ctx, ghost, "start", JS_NewCFunction(ctx, js_start, "start", 1));
   JS_SetPropertyStr(ctx, ghost, "poll", JS_NewCFunction(ctx, js_poll, "poll", 1));
   JS_SetPropertyStr(ctx, ghost, "call", JS_NewCFunction(ctx, js_call, "call", 2));

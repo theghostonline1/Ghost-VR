@@ -4,6 +4,7 @@
 // the line in focus does. Look and sound come first; what belongs to one kind of game has that kind's colour.
 import {memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore} from 'react';
 import {View, Text, Image, FocusScope, ScrollView} from '@ps5-react/core';
+import {selectLoft} from '../ui/loft.js';
 import {lightFor} from '../ui/backdrop.jsx';
 import {COLOR, CONTENT_X, Icon, Shade, Switch, px, size} from '../ui/kit.jsx';
 import {SIDE_W, SideCards} from '../ui/sidecards.jsx';
@@ -235,6 +236,9 @@ export const SettingsScreen = memo(function SettingsScreen({hide, covered}) {
       {key: 'sfpc-address', icon: 'globe', label: 'PC to stream from', value: prefs.sfpcAddress || 'Finds it on its own', about: 'Only needed when it isn’t found.', onPress: () => { askPcAddress(nav, prefs.sfpcAddress || ''); }},
     ],
     view: () => [
+      globalThis.__ghostvr?.loft ? {key: 'auto-vr', icon: 'vr2', label: 'Twilight Loft', on: prefs.autoVr !== false,
+        about: 'Put on PS VR2 to browse in the loft. Hold Options on Sense to recenter. Turn off to stay on TV.',
+        onPress: () => selectLoft(prefs.autoVr === false)} : null,
       {key: 'perf', icon: 'speed', label: 'Performance view', choices: PERF_WORDS.map((label, value) => ({value, label: label[0].toUpperCase() + label.slice(1)})), at: helper.perf, onSet: value => attempt(() => setPerfView(value)), about: 'In every game.'},
       {key: 'rumble', icon: 'rumble', label: 'Rumble in games', choices: [...RUMBLE_STEPS].reverse().map(value => ({value, label: value ? `${value}%` : 'Off'})), at: helper.rumble, onSet: value => attempt(() => setRumbleStrength(value)), about: 'From the next game you start.'},
     ],

@@ -11,6 +11,7 @@ import btnSquare from './assets/btn-square.png';
 import {BUTTON} from './art.js';
 import {BETA} from './src/version.js';
 import {px} from './src/ui/look.js';
+import {useLoft} from './src/ui/loft.js';
 
 export const rise = {
   hidden: {opacity: 0, y: 12},
@@ -70,6 +71,11 @@ export function Hints({items}) {
 
 /** What the buttons do on this screen right now, in the bottom right corner over a soft fade. */
 export function HintBar({items}) {
+  if (useLoft()) return (
+    <View pointerEvents="none" className="absolute right-[48px] bottom-[10px] rounded-xl bg-ink/95 px-[12px] py-[6px]">
+      <Hints items={items} />
+    </View>
+  );
   return (
     <>
       <View pointerEvents="none" className="absolute left-0 right-0 bottom-0 h-[84px] bg-gradient-to-t from-ink via-ink/75 to-transparent" />

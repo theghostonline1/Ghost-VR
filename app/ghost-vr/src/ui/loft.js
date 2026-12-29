@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Share one navigation stack across the TV and headset. Only the backdrop
+// and surface boundaries change. The display owner is sampled on the JS thread.
+import {useSyncExternalStore} from 'react';
+import {onFrame} from '@ps5-react/core/../frame.js';
+import {manager} from '@ps5-react/core/../focus/runtime.js';
+import {shownIn} from '@ps5-react/core/../focus/frames.js';
+import {senseNavigation} from './sensepointer.js';
+import {prefs, setPref} from '../data/state.js';
+import {px} from './look.js';
+
+export const HOME_SPOT = 86, HOME_BAR = 288, HOME_ROWS = 340;
+const listeners = new Set();
+const subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener); };
+let active = false;
+const current = () => active;
+export const useLoft = () => useSyncExternalStore(subscribe, current);
+
+export function selectLoft(on) {
+  setPref('autoVr', on);
+  globalThis.__ghostvr?.loft?.(on);
+}
+
+export function followHeadset() {
+  const host = globalThis.__ghostvr;
+  if (!host?.loft) return undefined;
+  host.loft(prefs.autoVr !== false);
+  const point = senseNavigation(manager, shownIn, screen.width, screen.height);
+  return onFrame(elapsed => {
+    const next = host.loft();
+    if (active !== next) {
+      active = next;
+      point(null, 0);
+      for (const listener of listeners) listener();
+    }
+    if (active) point(host.pointer(), elapsed);
+  });
+}
+
+// Keep sheets, game details, alerts and keyboards whole. A seam must never
+// run through the middle of a modal, including one opened outside Navigator.
+export function setSurfaces(tab, covered, focused) {
+  const host = globalThis.__ghostvr;
+  if (!host?.loft) return;
+  let modal = covered;
+  for (let scope = focused?.scope; scope; scope = scope.parent) {
+    if (scope.props.trap) modal = true;
+  }
+  host.loft(modal ? 0 : tab === 'home' ? 1 : 2, px(72), px(HOME_BAR - 4), px(HOME_ROWS - 4));
+}
+
+export function bindSurfaces(tab, covered) {
+  const update = () => setSurfaces(tab, covered, manager.focused);
+  update();
+  return manager.subscribe(update);
+}
