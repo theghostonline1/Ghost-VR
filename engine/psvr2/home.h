@@ -15,7 +15,7 @@ typedef struct {
     gw_ray ray;
     gw_pos end;
     int plane;
-    bool tracked,hit,armed,down,press;
+    bool tracked,hit,armed,down,press,cycle;
     float u,v;
 } gh_pointer;
 

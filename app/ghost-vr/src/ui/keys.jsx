@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
 // The on-screen keyboard: a field with its caret and the keys under it, for Search and for every question the app asks.
-// The buttons do the same in both: Square deletes one (held: more, faster and faster), R2 is a space, L2 capitals (then
+// Outside the loft Search keyboard: Square deletes one (held: more, faster and faster), R2 is a space, L2 capitals (then
 // symbols), L1 and R1 move the caret, Triangle jumps to the field and back. Each key a button does carries its glyph.
 import {memo, useCallback, useEffect, useReducer, useRef, useState} from 'react';
 import {View, Text, FocusScope} from '@ps5-react/core';
@@ -60,7 +60,7 @@ export function useTyping(value, onChange) {
 }
 
 /** The field: the text around its caret. In focus, left and right move the caret. */
-export function TypeField({typing, name, width, height = 50, icon, placeholder, hidden, down, note}) {
+export function TypeField({typing, name, width, height = 50, icon, placeholder, hidden, down, note, fieldShortcut = true}) {
   const {state, dispatch} = typing;
   const [focused, setFocused] = useState(false);
   const show = part => (hidden ? '•'.repeat([...part].length) : part);
@@ -82,7 +82,7 @@ export function TypeField({typing, name, width, height = 50, icon, placeholder, 
             : <Text numberOfLines={1} className="font-mid text-[16px] text-muted">{placeholder || ''}</Text>}
         </View>
         {note ? <Text className="font-semi text-[13px] text-muted">{note}</Text> : null}
-        <KeyGlyph name="triangle" />
+        {fieldShortcut ? <KeyGlyph name="triangle" /> : null}
       </View>
       {wall('right', 1)}
     </View>
@@ -93,19 +93,21 @@ export function TypeField({typing, name, width, height = 50, icon, placeholder, 
  * The keys. `more`: ready texts above them ('.com'); `capitals`: whether L2 makes capitals first; `extra`: [{key, label,
  * icon, onPress}] on the bottom line; `done`: {label, icon, onPress}. `right`: where Right from the last column goes.
  */
-export const Keys = memo(function Keys({typing, width, keyH = 44, gap = 6, prefix, more, capitals, start, extra, done, right}) {
+export const Keys = memo(function Keys({typing, width, keyH = 44, gap = 6, prefix, more, capitals, start, extra, done, right, vrSymbols, onSymbols}) {
   const {state, type, erase, dispatch} = typing;
   const [face, setFace] = useState(start === 'number' ? 'symbols' : null);   // null: the player's letters
   const [layout, setLayout] = useState(LAYOUTS[prefs.keys] && prefs.keys !== 'symbols' ? prefs.keys : 'abc');
-  const rows = LAYOUTS[face || layout];
+  const floating = vrSymbols !== undefined;
+  const rows = LAYOUTS[floating ? (vrSymbols ? 'symbols' : layout) : face || layout];
   const keyW = (width - 9 * gap) / 10;
   const shift = useCallback(() => {
     cue('shift');
+    if (floating) { if (!vrSymbols) dispatch({type: 'shift'}); return; }
     if (!capitals) setFace(f => (f ? null : 'symbols'));
     else if (face) setFace(null);
     else if (state.shift) { dispatch({type: 'shift'}); setFace('symbols'); }
     else dispatch({type: 'shift'});
-  }, [capitals, face, state.shift, dispatch]);
+  }, [capitals, face, state.shift, dispatch, floating, vrSymbols]);
   const other = useCallback(() => { const next = layout === 'abc' ? 'qwerty' : 'abc'; cue('shift'); setPref('keys', next); setLayout(next); }, [layout]);
   const onAction = useCallback(action => { if (action !== 'l2') return false; shift(); return true; }, [shift]);
   const wide = n => keyW * n + gap * (n - 1);
@@ -126,6 +128,16 @@ export const Keys = memo(function Keys({typing, width, keyH = 44, gap = 6, prefi
             ))}
           </View>
         ))}
+        {floating ? (
+          <View className="flex-row" style={{gap: px(gap)}}>
+            <Key label={state.shift ? 'abc' : 'ABC'} glyph="l2" name={`${prefix}-shift`} width={wide(1.9)} height={keyH} active={state.shift} onPress={shift} />
+            <Key label={vrSymbols ? 'abc' : '#+='} name={`${prefix}-symbols`} width={wide(1.25)} height={keyH} active={vrSymbols} onPress={onSymbols} />
+            <Key icon="space" glyph="triangle" name={`${prefix}-space`} width={wide(2.15)} height={keyH} onPress={() => type(' ')} />
+            <Key icon="backspace" glyph="square" name={`${prefix}-delete`} width={wide(1.65)} height={keyH} onPress={erase} />
+            <Key label={layout === 'abc' ? 'QWERTY' : 'A to Z'} name={`${prefix}-layout`} width={wide(1.85)} height={keyH} onPress={other} />
+            {extra?.map(one => <Key key={one.key} icon={one.icon} name={`${prefix}-${one.key}`} width={wide(1.2)} height={keyH} onPress={one.onPress} nextFocusRight={right} />)}
+          </View>
+        ) : (
         <View className="flex-row" style={{gap: px(gap)}}>
           <Key label={face ? 'abc' : state.shift ? '#+=' : capitals ? 'ABC' : '#+='} glyph="l2" name={`${prefix}-shift`} width={wide(2)} height={keyH} active={state.shift || Boolean(face)} onPress={shift} />
           <Key icon="space" glyph="r2" name={`${prefix}-space`} width={wide(Math.max(1.5, free))} height={keyH} onPress={() => type(' ')} />
@@ -134,6 +146,7 @@ export const Keys = memo(function Keys({typing, width, keyH = 44, gap = 6, prefi
           {(extra || []).map(one => <Key key={one.key} icon={one.icon} label={one.label || ''} name={`${prefix}-${one.key}`} width={wide(1.5)} height={keyH} onPress={one.onPress} nextFocusRight={!done ? right : undefined} />)}
           {done ? <Key icon={done.icon || 'check'} glyph="options" accent name={`${prefix}-done`} width={wide(2)} height={keyH} onPress={done.onPress} nextFocusRight={right} /> : null}
         </View>
+        )}
       </View>
     </FocusScope>
   );

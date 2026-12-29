@@ -114,7 +114,7 @@ function LoftWindow({game, hero}) {
     return () => { live = false; clearTimeout(timer); };
   }, [target, hero]);
   if (!target) return null;
-  const uri = hero || (loaded?.key === target.k && loaded.uri) || coverOf(target)?.uri;
+  const uri = hero || (loaded?.key === target.k && loaded.uri);
   return uri ? <Image key={uri} layer source={{uri}} resizeMode="cover" onError={failedHero}
     style={{position: 'absolute', left: 0, top: 0, width: 640, height: 640}} /> : null;
 }

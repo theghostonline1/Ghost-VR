@@ -62,7 +62,7 @@ static void fill_eye(loft_uniforms *u,const gw_view *v,const gh_home *h,const lo
     u->frame[0]=h->seconds;
     u->frame[1]=h->window?1:0;
     u->frame[2]=1;
-    u->map[0]=GH_W;u->map[1]=GH_AWAY;u->map[2]=GH_H;u->map[3]=.1f;
+    u->map[0]=GH_W;u->map[1]=GH_AWAY;u->map[2]=GH_H;u->map[3]=layout->split;
     for(int i=0;i<layout->count;i++){
         const loft_plane p=layout->plane[i];
         u->planes[i][0]=p.top;u->planes[i][1]=p.bottom;

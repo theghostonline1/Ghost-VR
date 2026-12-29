@@ -112,9 +112,9 @@ static struct {
 } controls;
 
 /* A single Sense reader in immersive mode. Let the native menu-hold
- * recognizer distinguish an Options tap from a recenter. Triggers are
- * pointer clicks, never simultaneous shortcuts to a different control. */
-static void publish_controls(const psvr2_controller *c,uint64_t now)
+ * recognizer distinguish an Options tap from a recenter. Only trigger
+ * pulls started off the panels can become category shortcuts. */
+static void publish_controls(const psvr2_controller *c,const gh_home *home,uint64_t now)
 {
     uint32_t buttons=0;
     float x=0,y=0,strength=0;
@@ -122,6 +122,7 @@ static void publish_controls(const psvr2_controller *c,uint64_t now)
     for(int i=0;c && i<2;i++){
         if(!c[i].connected || c[i].source!=1)continue;
         connected=true;
+        if(home->hand[i].cycle)buttons|=i?0x200u:0x100u;
         buttons|=loft_buttons(i,c[i].buttons)&(VRM_PAD_L1|VRM_PAD_R1|VRM_PAD_CROSS|
                   VRM_PAD_CIRCLE|VRM_PAD_SQUARE|VRM_PAD_TRIANGLE);
         if(c[i].buttons&PSVR2_BTN_MENU)buttons|=0x8u;
@@ -215,7 +216,7 @@ static gv_handoff display_tick(gw_output *out,gw_video *v,bool *visible)
 
     if(!*visible || owner.stop){
         publish_pointer(NULL,0);
-        publish_controls(NULL,0);
+        publish_controls(NULL,NULL,0);
     }
     return owner;
 }
@@ -441,7 +442,7 @@ static void close_output(gw_output *out,gw_video *v)
     atomic_store(&app.exchange,0);
     forget_picture();
     publish_pointer(NULL,0);
-    publish_controls(NULL,0);
+    publish_controls(NULL,NULL,0);
     if(out->pool){stop_pool(out->pool);free(out->pool);out->pool=NULL;}
     if(out->active)headset_report(out,v,"leaving");
     if(out->active || v->disable_rc || v->port_rc)psvr2_output_stop();
@@ -609,7 +610,7 @@ static bool library_frame(gw_output *out,gw_video *v)
     uint64_t display=0;
     int rc=psvr2_begin_frame(frame,&display);
     if(rc){
-        publish_controls(NULL,0);publish_pointer(NULL,0);gh_suspend_input(home);
+        publish_controls(NULL,NULL,0);publish_pointer(NULL,0);gh_suspend_input(home);
         atomic_store(&app.immersive,0);
         gv_loft_mirror(false);
         gw_status(v,"begin-frame",rc);
@@ -696,7 +697,7 @@ static bool library_frame(gw_output *out,gw_video *v)
         if(!tracked || home->placed)gh_suspend_input(home);
         atomic_store(&app.immersive,0);
         publish_pointer(NULL,0);
-        publish_controls(NULL,0);
+        publish_controls(NULL,NULL,0);
     }
     rc=picture?psvr2_submit(idx,frame,display,&head,out->fov[0],out->fov[1])
               :submit_black(out,idx,frame,display,&head);
@@ -707,7 +708,7 @@ static bool library_frame(gw_output *out,gw_video *v)
         atomic_store(&app.immersive,0);
         gh_suspend_input(home);
         publish_pointer(NULL,0);
-        publish_controls(NULL,0);
+        publish_controls(NULL,NULL,0);
         if(!out->errors)headset_report(out,v,"submit-failed");
         if(++out->errors>=60){out->failed=true;return false;}
         return true;
@@ -734,10 +735,10 @@ static bool library_frame(gw_output *out,gw_video *v)
     }else if(present)gw_status(v,!tracked?"headset-pose":!home->placed?"centering":"waiting-ui",0);
     if(entered){
         publish_pointer(home,done);
-        publish_controls(c,done);
+        publish_controls(c,home,done);
     }else{
         publish_pointer(NULL,0);
-        publish_controls(NULL,0);
+        publish_controls(NULL,NULL,0);
     }
     const enum gh_display state=!v->worn?GH_RETURNING:v->outside?GH_BOUNDARY:
         v->system_screen?GH_SYSTEM:entered?GH_LIBRARY:picture?GH_ENTERING:GH_LOCATING;

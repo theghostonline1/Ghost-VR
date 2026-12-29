@@ -199,19 +199,23 @@ typedef struct {
     int top,bottom;
     float distance,offset;
 } loft_plane;
-typedef struct { loft_plane plane[4]; int count; } loft_layout;
+typedef struct { loft_plane plane[4]; int count,split; bool categories; } loft_layout;
 static inline loft_layout loft_panels(int section,int header,int shortcuts,int shelves)
 {
     if(section==1 && header>0 && header<GH_HEIGHT && header<shortcuts && shortcuts<shelves && shelves<GH_HEIGHT)
         return (loft_layout){{
             {header,shortcuts,1.66f,0},{0,header,1.51f,.025f},
-            {shortcuts,shelves,1.39f,0},{shelves,GH_HEIGHT,1.26f,-.018f}},4};
+            {shortcuts,shelves,1.39f,0},{shelves,GH_HEIGHT,1.26f,-.018f}},4,0,false};
     if(section==3 && header>0 && header<shortcuts && shortcuts<GH_HEIGHT)
         return (loft_layout){{{0,header,1.56f,.018f},{header,shortcuts,1.42f,0},
-                               {shortcuts,GH_HEIGHT,1.29f,-.016f}},3};
-    if(section==2 && header>0 && header<GH_HEIGHT)
-        return (loft_layout){{{0,header,1.51f,.025f},{header,GH_HEIGHT,1.36f,0}},2};
-    return (loft_layout){{{0,GH_HEIGHT,GH_AWAY,0}},1};
+                               {shortcuts,GH_HEIGHT,1.29f,-.016f}},3,0,false};
+    // Search splits horizontally in source pixels. The keyboard is closer
+    // than the results. Both keep their original angular extent.
+    if(section==4 && header>0 && header<GH_WIDTH)
+        return (loft_layout){{{0,GH_HEIGHT,1.46f,0},{0,GH_HEIGHT,1.20f,0}},2,header,false};
+    if((section==2 || section==5) && header>0 && header<GH_HEIGHT)
+        return (loft_layout){{{0,header,1.51f,.025f},{header,GH_HEIGHT,1.36f,0}},2,0,section==5};
+    return (loft_layout){{{0,GH_HEIGHT,GH_AWAY,0}},1,0,false};
 }
 static inline void loft_coords(loft_plane p,gw_pos at,float *u,float *v)
 {
@@ -232,6 +236,7 @@ static inline int loft_hit(const loft_layout *layout,gw_ray ray,float *u,float *
         float t=(-p.distance-ray.o.z)/ray.d.z;
         if(t<=0 || t>8)continue;
         loft_coords(p,gw_plus(ray.o,gw_scale(ray.d,t)),u,v);
+        if(layout->split && ((*u*GH_WIDTH<layout->split)!=(i==1)))continue;
         if(*u>=0 && *u<1 && *v*GH_HEIGHT>=p.top && *v*GH_HEIGHT<p.bottom)return i;
     }
     return -1;
@@ -264,6 +269,10 @@ static inline void loft_point(gh_home *h,const loft_layout *layout,const psvr2_c
         }
         ptr->down=c[i].trigger>=.60f || (fresh && old.down && c[i].trigger>.35f);
         ptr->armed=c[i].trigger<.35f || (fresh && old.tracked && old.armed && !ptr->down);
+        // A trigger started off the panels can change sections. Latch its
+        // role through release so crossing a panel cannot also click it.
+        ptr->cycle=layout->categories && fresh && ptr->down &&
+                   (old.cycle || (!old.down && old.armed && !old.hit && !ptr->hit));
         ptr->press=ptr->hit && fresh && old.hit && old.armed && ptr->down && !old.down;
     }
     if(!h->hand[h->primary].hit)h->primary^=1;
@@ -375,7 +384,8 @@ static inline void loft_draw(const gw_view *v,const loft_map *map,const loft_lay
         loft_draw_panel(v,portal,h->window,0,GV_ART_SIZE,true);
     }
     for(int i=0;i<layout->count;i++)
-        loft_draw_panel(v,layout->plane[i],pixels,0,GH_WIDTH,false);
+        loft_draw_panel(v,layout->plane[i],pixels,i==0?layout->split:0,
+                        i==1 && layout->split?layout->split:GH_WIDTH,false);
     for(int i=0;i<2;i++){
         const gh_pointer *ptr=h->hand+i;
         if(!ptr->tracked)continue;

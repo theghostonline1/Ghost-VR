@@ -6,7 +6,7 @@
 import {memo, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {View, Text, FocusScope} from '@ps5-react/core';
 import {COLOR, CONTENT_X, Icon, Shade, px} from '../ui/kit.jsx';
-import {ChipButton, ChipRow, Dropper} from '../ui/chips.jsx';
+import {ChipButton, ChipRow, Dropper, SectionRow} from '../ui/chips.jsx';
 import {Empty} from '../ui/empty.jsx';
 import {Grid, columnsFor} from '../ui/grid.jsx';
 import {GameCard} from '../ui/card.jsx';
@@ -65,7 +65,7 @@ export function openCatalog(nav, what) {
 }
 
 const ORDERED = Object.fromEntries(SECTIONS.map(one => [one.key, one]));
-const keyOf = item => item.k || item.id || item.slug;
+const keyOf = item => item.k || item.id || `creator:${item.slug}`;
 
 const Browser = memo(function Browser({store, name, heading, hide, covered}) {
   const nav = useNav();
@@ -154,7 +154,7 @@ const Browser = memo(function Browser({store, name, heading, hide, covered}) {
       <Shade kind="grid" barTop={barY} barHeight={top - barY - 10} />
       <View className="absolute flex-row items-center gap-[14px]" style={{left: px(CONTENT_X), right: px(CONTENT_X), top: px(barY), height: px(ROW)}}>
         {heading ? <>{heading}{lead}<View className="flex-1" /></>
-          : <View className="flex-1"><ChipRow options={SECTIONS} value={at.section} prefix={name} onPick={pick} onEnter={outside} lead={lead} name={`${name}-chips`} nextFocusDown={second ? undefined : down} /></View>}
+          : <View className="flex-1"><SectionRow active={!covered && !hide} options={SECTIONS} value={at.section} prefix={name} onPick={pick} onEnter={outside} lead={lead} name={`${name}-chips`} nextFocusDown={second ? undefined : down} /></View>}
         <Text className="font-semi text-[14px] text-muted">{`${plural(items.length, noun)}  ·  ${(mods ? MOD_ORDERS : ORDERS)[shown.order]}`}</Text>
       </View>
       {second ? (
@@ -173,12 +173,12 @@ const Browser = memo(function Browser({store, name, heading, hide, covered}) {
       {items.length ? (
         <Grid items={items} list={`${shown.section}:${shown.part}:${shown.order}:${JSON.stringify(shown.filters)}`} prefix={`${name}-box`} columns={columns} itemW={itemW} itemH={itemH}
           gap={GAP} rowGap={mods ? 14 : 18} left={CONTENT_X} top={top} up={up} keyOf={keyOf} render={render} letterOf={!mods && shown.order === 'name' ? letterOf : undefined}
-          dormant={hide} covered={covered} place={place} onFocusItem={onFocusItem} grid={grid} enter />
+          dormant={hide} covered={covered} place={place} onFocusItem={onFocusItem} grid={grid} enter sectionKeys={!heading} />
       ) : (
         <Empty icon={mods ? 'addon' : 'search'} title={shown.part === 'yours' && mods ? 'No mods for the games on this PS5 yet' : 'Nothing fits all of that'} top={top + 60}
           action={active.length ? {label: 'Clear all filters', icon: 'close', onPress: () => { change({filters: {}}); setTimeout(() => focusKey(`${name}-sort`), 0); }} : null} />
       )}
-      <HintBar items={[['square', 'Options'], ['triggers', shown.order === 'name' && !mods ? 'Next letter' : 'Page'], ['triangle', 'Search']]} />
+      {heading ? <HintBar items={[['square', 'Options'], ['triggers', shown.order === 'name' && !mods ? 'Next letter' : 'Page'], ['triangle', 'Search']]} /> : null}
     </FocusScope>
   );
 });

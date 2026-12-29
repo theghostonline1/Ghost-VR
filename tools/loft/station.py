@@ -189,7 +189,7 @@ def quest3s(folder, obj, white, black, trim, z):
 
 
 def touch_pair(folder, obj, white, z):
-    """Stand the supplied right-hand scan on the charging rail, then mirror it."""
+    """Rest the supplied right-hand scan on the charging rail, then mirror it."""
     from math import radians
     from tempfile import TemporaryDirectory
     name = 'Q3_controller_full_100k_right'
@@ -217,5 +217,5 @@ def touch_pair(folder, obj, white, z):
     left.transform(Matrix.Diagonal((-1.,1.,1.,1.)))
     left.flip_normals()
     for sign, data in [(-1, left), (1, right)]:
-        obj(data.name, data, (.30+sign*.106, -.505, z+.042), (0,0,sign*.23))
+        obj(data.name, data, (.30+sign*.108, -.505, z+.026), (0,0,sign*.10))
     bpy.data.objects.remove(source, do_unlink=True)

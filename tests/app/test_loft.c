@@ -46,6 +46,9 @@ static void check_focus(void)
 int main(void)
 {
     check_focus();
+    assert(gv_window_layer(1,640,640) && gv_window_layer(1,620,620));
+    assert(!gv_window_layer(1,1920,1080) && !gv_window_layer(2,640,640));
+    assert(!gv_window_layer(0,0,0));
     const uint32_t hub=0xff786534;
     assert(loft_intake(hub,0,0,1,1)==hub);
     assert(loft_intake(hub,.45f,0,1,0)!=loft_intake(hub,.45f,0,1,.3f));
@@ -91,6 +94,13 @@ int main(void)
             assert(fabsf(u-a)<1e-5f && fabsf(v-b)<1e-5f);
         }
     }
+    loft_layout search=loft_panels(4,1117,0,0);
+    assert(search.split==1117 && search.plane[1].distance<search.plane[0].distance);
+    for(int k=0;k<2;k++){
+        float x=k?.18f:.7f,u,v;
+        gw_ray ray={.o={0,0,0},.d=loft_at(search.plane[k],x,.5f)};
+        assert(loft_hit(&search,ray,&u,&v)==k && fabsf(u-x)<.0001f);
+    }
     gh_home home={.center.base={0,0,0,1}};
     psvr2_controller c[2]={{.source=1,.connected=1,.tracked=1,.pose.quat={.242f,0,0,.9703f},.trigger=1}};
     loft_point(&home,&layout,c,20000);
@@ -105,6 +115,17 @@ int main(void)
     gh_suspend_input(&home);
     loft_point(&home,&layout,c,100000);
     assert(!home.hand[0].press);
+    loft_layout library=loft_panels(5,143,562,665);
+    gh_suspend_input(&home);
+    c[0].pose.quat[0]=.7071068f;
+    c[0].pose.quat[3]=.7071068f;
+    c[0].trigger=0;
+    loft_point(&home,&library,c,120000);
+    c[0].trigger=1;
+    loft_point(&home,&library,c,140000);
+    assert(home.hand[0].cycle && !home.hand[0].press);
+    loft_point(&home,&layout,c,160000);
+    assert(!home.hand[0].cycle && !home.hand[0].press);
     uint32_t *pixels=calloc(GH_WIDTH*GH_HEIGHT,4),*out=calloc(1024*1024,4);
     assert(pixels && out);
     assert(loft_ui(pixels,layout.plane[0],0,0,0xffaabbcc)==0xffaabbcc);

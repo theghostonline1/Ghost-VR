@@ -14,8 +14,9 @@ import {px, view} from './look.js';
 // or a page dedicated to one game gets to replace the sky in the loft.
 export const windowSelected = createStore(false);
 export function hasSelection(page, key) {
-  if (['game', 'mod', 'surprise', 'nexus', 'nexusmod'].includes(page)) return true;
-  return /^(home:[^:]+:[0-9]+$|[^:]+-box:|job:|update:|maker-mod:)/.test(key || '');
+  if (['game', 'mod', 'options', 'surprise', 'nexus', 'nexusmod'].includes(page)) return true;
+  if (key?.startsWith('cat-box:creator:')) return false;
+  return /^(home:(?!(?:makers|genres):).+:[0-9]+$|[^:]+-box:|job:|update:|maker-mod:)/.test(key || '');
 }
 
 export const HOME_SPOT = 86, HOME_BAR = 288, HOME_ROWS = 340;
@@ -35,6 +36,8 @@ export function selectGaze(on) {
   globalThis.__ghostvr?.loft?.('gaze', on);
 }
 
+// The keyboard ends at x=556, the results panel begins at x=572.
+export const SEARCH_SPLIT = 564;
 export const SURPRISE_HEADER = 94;
 export const surpriseShelf = () => view.h - 202;
 
@@ -61,16 +64,21 @@ export function setSurfaces(tab, page, focused) {
   const host = globalThis.__ghostvr;
   if (!host?.loft) return;
   windowSelected.set(hasSelection(page, focused?.props?.focusKey));
-  const surprise = page === 'surprise';
-  let modal = Boolean(page) && !surprise;
+  const surprise = page === 'surprise', search = page === 'search';
+  let modal = Boolean(page) && !surprise && !search;
   for (let scope = focused?.scope; scope; scope = scope.parent) {
-    if (scope.props.trap && !(surprise && scope.props.focusKey === 'surprise')) modal = true;
+    if (scope.props.trap && !((surprise || search) && scope.props.focusKey === page)) modal = true;
+  }
+  if (search && !modal) {
+    host.loft(4, px(SEARCH_SPLIT), 0, 0);
+    return;
   }
   if (surprise && !modal) {
     host.loft(3, px(SURPRISE_HEADER), px(surpriseShelf()), 0);
     return;
   }
-  host.loft(modal ? 0 : tab === 'home' ? 1 : 2, px(72), px(HOME_BAR - 4), px(HOME_ROWS - 4));
+  const categories = tab === 'library' || tab === 'catalog';
+  host.loft(modal ? 0 : tab === 'home' ? 1 : categories ? 5 : 2, px(72), px(HOME_BAR - 4), px(HOME_ROWS - 4));
 }
 
 export function bindSurfaces(tab, page) {

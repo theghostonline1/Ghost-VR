@@ -62,7 +62,7 @@ export const LensView = memo(function LensView({items, prefix, start, top, up, d
   const wide = wideOf(game), {color} = typeOf(game), ring = paletteFor(game, null), art = (wide !== failed && wide) || coverOf(game)?.uri;
   const colors = ring.map((one, i) => ({color: one, offset: i / (ring.length - 1)}));
   return (
-    <FocusScope focusKey={`${prefix}-grid`} onAction={action => (action === 'l2' ? jump(index - 6) : action === 'r2' ? jump(index + 6) : false)}>
+    <FocusScope focusKey={`${prefix}-grid`}>
       <View className="absolute left-0 right-0 overflow-hidden" style={{top: px(top), height: px(height)}} pointerEvents="none">
         <View className="absolute flex-row items-center gap-[40px]" style={{left: px(loft ? 56 : view.w / 2 - 470), top: px(6), width: px(loft ? view.w - 112 : 940), height: px(LENS)}}>
           <View className="rounded-full overflow-hidden items-center justify-center" style={{width: px(LENS), height: px(LENS), backgroundColor: `${COLOR.panel}`, borderGradient: {type: 'conic', width: 6, stops: colors}}}>

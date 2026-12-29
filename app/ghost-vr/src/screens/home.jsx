@@ -15,7 +15,6 @@ import {useNav} from '../ui/nav.jsx';
 import {focusKey} from '../ui/focus.jsx';
 import {createStore, useStore} from '../ui/store.js';
 import {paleOf, view} from '../ui/look.js';
-import {HintBar} from '../../ui.jsx';
 import {GENRES} from '../catalog/filter.js';
 import {subscribeCharts} from '../data/charts.js';
 import {iconHere, modsFor, titleOf, creditOf} from '../data/community.js';
@@ -118,9 +117,6 @@ const Shelf = memo(function Shelf({row, first, dormant, actions, height}) {
   const name = index => `home:${row.key}:${index}`;
   return (
     <View scrollAnchor className="w-screen" style={{height: px(rowHeight(height))}}>
-      {height > H ? <View pointerEvents="none" className="absolute" style={{top: px(TITLE_H + height - 4),
-        left: px(22), right: px(22), height: px(29), borderRadius: px(15), borderBottomWidth: 3,
-        borderColor: row.color || COLOR.accentHi, backgroundColor: COLOR.panel + 'ee'}} /> : null}
       <View style={{marginLeft: px(CONTENT_X), height: px(TITLE_H), ...(height > H ?
         {alignSelf: 'flex-start', borderRadius: px(12), backgroundColor: COLOR.ink + 'ed', paddingHorizontal: px(12), justifyContent: 'center'} : {})}}>
         <SectionTitle title={row.title} count={row.kind === 'genres' ? null : row.total} color={row.color} />
@@ -250,7 +246,6 @@ export const HomeScreen = memo(function HomeScreen({hide, covered}) {
             <View style={{height: px(Math.max(0, view.h - ROWS_Y - (loft ? rowHeight(height) : 2 * ROW_H)))}} />
           </ScrollView>
         </FocusScope>
-        <HintBar items={[['square', 'Options'], ...(loft ? [] : [['r3', 'Surprise me']]), ['options', 'Downloads']]} />
       </View>
     </FocusScope>
   );

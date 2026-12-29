@@ -24,7 +24,7 @@ layout(set=0,binding=0,std140) uniform Loft {
     vec4 tanLRUD;
     vec4 band;             // start xy, end xy, in logical eye pixels
     vec4 frame;            // time, window enabled, pass (-1 probe, 0 black, 1 scene), eye width
-    vec4 mapping;          // panel width, distance, height, centre drop
+    vec4 mapping;          // panel width, distance, height, keyboard split in pixels
     vec4 panels[4];        // first row, exclusive end, distance, offset
     vec4 beams[2];         // start and end in logical eye pixels
     vec4 hands[2];         // visible, hit, primary, pressed
@@ -119,11 +119,12 @@ vec3 menu(vec3 rgb,vec3 ray){
         vec4 part=v.panels[i];
         if(part.z<=0. || part.z+v.eye.z<=.05)continue;
         vec2 at=v.eye.xy+slope*(part.z+v.eye.z)-vec2(0.,part.w);
-        vec2 uv=.5+(at*v.mapping.y/part.z+vec2(0.,v.mapping.w))/vec2(v.mapping.x,-v.mapping.z);
+        vec2 uv=.5+(at*v.mapping.y/part.z+vec2(0.,.10))/vec2(v.mapping.x,-v.mapping.z);
         vec2 px=uv*canvas;
-        float limit=canvas.x;
-        if(px.x>=0. && px.x<limit && px.y>=part.x && px.y<part.y)
-            rgb=over(rgb,readUI(px,vec2(0.,part.x),vec2(limit,part.y)));
+        float left=i==0?v.mapping.w:0.;
+        float limit=i==1 && v.mapping.w>0.?v.mapping.w:canvas.x;
+        if(px.x>=left && px.x<limit && px.y>=part.x && px.y<part.y)
+            rgb=over(rgb,readUI(px,vec2(left,part.x),vec2(limit,part.y)));
     }
     return rgb;
 }

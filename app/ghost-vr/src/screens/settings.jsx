@@ -13,7 +13,6 @@ import {ACCENTS, SIZES, THEMES, accentKey, setLook, sizeKey, themeKey, view} fro
 import {useNav} from '../ui/nav.jsx';
 import {openCatalog} from './catalog.jsx';
 import {focusKey} from '../ui/focus.jsx';
-import {HintBar} from '../../ui.jsx';
 import {applyVolumes, sound, startMusic} from '../../sounds.js';
 import {yourGames} from '../data/homerows.js';
 import {GAMES, BUILT, gameByKey} from '../catalog/index.js';
@@ -288,7 +287,6 @@ export const SettingsScreen = memo(function SettingsScreen({hide, covered}) {
           </ScrollView>
         </FocusScope>
         <View className="absolute" style={{right: px(CONTENT_X), top: px(TOP + 40)}} pointerEvents="none"><About row={card} /></View>
-        <HintBar items={[['shoulders', 'Tabs'], ['triangle', 'Search']]} />
         {linking ? <LinkDiscordDialog onClose={stopLinking} /> : null}
       </View>
     </FocusScope>

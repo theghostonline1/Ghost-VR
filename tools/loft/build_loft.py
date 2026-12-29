@@ -433,8 +433,6 @@ for i in range(3):
         visor('Quest 3' if i==1 else 'Quest 3S',(-.25,-.46,z+.022),1.16,snow,3 if i==1 else 2)
     if i==2 and '--touch' in sys.argv:
         station.touch_pair(sys.argv[sys.argv.index('--touch')+1],obj,snow,z)
-        for side in (-1,1):
-            cyl("Touch Plus • cradle",(.30+side*.106,-.505,z+.036),.059,.024,ink,e=.008)
         continue
     for sign in [-1,1]:
         x=.30+sign*.116

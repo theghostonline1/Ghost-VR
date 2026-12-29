@@ -66,8 +66,7 @@ extern "C" const ERLayer *__wrap_er_get_layers(int *count) {
   // The loft uses one marker layer, rendered into a window texture by the
   // headset worker. Ordinary TV layers must never reach the loft.
   if (gv_home_wants_picture() && count) {
-    const ERLayer *art = *count == 1 && layers[0].dst.w == GV_ART_SIZE &&
-                         layers[0].dst.h == GV_ART_SIZE ? layers : nullptr;
+    const ERLayer *art = layers && *count && gv_window_layer(*count, layers[0].dst.w, layers[0].dst.h) ? layers : nullptr;
     if (*count == 0 || art) {
       static std::string image;
       static uint64_t id;

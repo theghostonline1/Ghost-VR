@@ -22,7 +22,7 @@ import {ambient} from './backdrop.jsx';
 import {PANE_INK, ownAccent, view} from './look.js';
 import {Pane} from './pane.jsx';
 import {paletteFor, shadesOf} from '../theme.js';
-import {useLoft} from './loft.js';
+import {hasSelection, useLoft} from './loft.js';
 import {TABS, useNav} from './nav.jsx';
 import {getJobs, subscribeJobs} from '../data/jobs.js';
 import {steamState, subscribeSteam} from '../data/steam.js';
@@ -33,7 +33,7 @@ const ICONS = {home: 'home', catalog: 'globe', library: 'library', downloads: 'd
 const GAP = 2;
 // At size Large everything on the bar is wider and the screen isn't: narrower tabs, and no name beside the account's icon.
 const roomy = () => view.w > 1300;
-const tabW = () => (roomy() ? 126 : 114);
+const tabW = () => (roomy() ? 119 : 102);
 
 const MARK = fromHD(HD_MARK);
 const AT = {position: 'absolute', left: 0, top: 0, width: MARK, height: MARK};
@@ -117,11 +117,19 @@ const Tab = memo(function Tab({name, open, onFocus, onBlur, badge}) {
   );
 });
 
+// Read focus itself so a stale card reference never advertises Square on
+// a category, shortcut, creator, or another tab. Reserve space to avoid jumps.
+function offersOptions() {
+  const key = focusKey.at() || '';
+  return /^(home:|cat-box:|lib-box:)/.test(key) && hasSelection(null, key);
+}
+
 export const TopBar = memo(function TopBar({tab, onSelect}) {
   const [focused, setFocused] = useState(null);
   const [finding, setFinding] = useState(false);
   const loft = useLoft();
   const active = useActiveJobs();
+  const options = useSyncExternalStore(focusKey.watch, offersOptions);
   const steam = useSyncExternalStore(subscribeSteam, steamState);
   const nav = useNav();
   const enter = useCallback(key => { setFocused(key); onSelect(key); }, [onSelect]);
@@ -152,6 +160,9 @@ export const TopBar = memo(function TopBar({tab, onSelect}) {
         </FocusScope>
         <KeyGlyph name="r1" />
         <View className="flex-1" />
+        <View pointerEvents="none" className="flex-row items-center justify-center gap-[7px]" style={{width: px(96)}}>
+          {options ? <><KeyGlyph name="square" /><Text className="font-mid text-[15px] text-soft">Options</Text></> : null}
+        </View>
         <View focusKey="top-search" onPress={() => nav.search()} nextFocusDown={`screen-${tab}`} onFocus={() => setFinding(true)} onBlur={() => setFinding(false)}
           className="flex-row items-center gap-[9px] h-[36px] px-[14px] rounded-[10px] bg-raised/60">
           {finding ? <Pane radius={10} focused follow={GAME_TABS.has(tab)} /> : null}
@@ -162,7 +173,7 @@ export const TopBar = memo(function TopBar({tab, onSelect}) {
         {steam.signedIn ? (
           <View className="flex-row items-center gap-[8px] h-[36px] px-[12px] rounded-[10px] bg-raised/60">
             <Icon name="person" size={16} color={COLOR.soft} />
-            {roomy() ? <Text numberOfLines={1} className="font-mid text-[14px] text-soft">{steam.account}</Text> : null}
+            {view.w > 1500 ? <Text numberOfLines={1} className="font-mid text-[14px] text-soft" style={{maxWidth: px(102)}}>{steam.account}</Text> : null}
           </View>
         ) : null}
         <Clock />

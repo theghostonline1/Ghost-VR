@@ -8,7 +8,7 @@ import {COLOR, CONTENT_X, Icon, Shade, px, soft} from '../ui/kit.jsx';
 import {Pane} from '../ui/pane.jsx';
 import {PANE_INK} from '../ui/look.js';
 import {StoreBadge, TypeBadge, GlassIcon, STATUS_ICON} from '../ui/badges.jsx';
-import {ChipButton, ChipRow} from '../ui/chips.jsx';
+import {ChipButton, SectionRow} from '../ui/chips.jsx';
 import {Empty} from '../ui/empty.jsx';
 import {Grid, columnsFor} from '../ui/grid.jsx';
 import {GameCard} from '../ui/card.jsx';
@@ -19,7 +19,6 @@ import {useNav} from '../ui/nav.jsx';
 import {focusKey} from '../ui/focus.jsx';
 import {view} from '../ui/look.js';
 import {useLoft} from '../ui/loft.js';
-import {HintBar} from '../../ui.jsx';
 import {cue} from '../../sounds.js';
 import {WidePic} from '../ui/widepic.jsx';
 import {gameByKey, inOrder, letterOf, statusOf} from '../catalog/index.js';
@@ -132,7 +131,7 @@ export const LibraryScreen = memo(function LibraryScreen({hide, covered}) {
         <Shade kind="grid" barHeight={ROW} barTop={barY} />
         <View className="absolute flex-row items-center gap-[14px]" style={{left: px(CONTENT_X), right: px(CONTENT_X), top: px(barY), height: px(ROW)}}>
           <View className="flex-1">
-            <ChipRow options={options} value={part} prefix="lib" onPick={setPart} onEnter={outside} name="lib-chips" nextFocusDown={down}
+            <SectionRow active={!covered && !hide} options={options} value={part} prefix="lib" onPick={setPart} onEnter={outside} name="lib-chips" nextFocusDown={down}
               lead={<ChipButton icon="sort" label={ORDER[order]} name="lib-order" onPress={nextOrder} onFocus={outside} nextFocusDown={down} />} />
           </View>
           <FocusScope focusKey="lib-views">
@@ -148,9 +147,8 @@ export const LibraryScreen = memo(function LibraryScreen({hide, covered}) {
           <LensView key={`${part}:${order}`} items={items} prefix="lib-box" start={focused.current?.k} top={barY + ROW + 10} up={`lib:${part}`} dormant={hide} onFocusItem={onFocusItem} onOpen={open} grid={grid} />
         ) : (
           <Grid items={items} list={`${part}:${order}:${look}`} prefix="lib-box" columns={columns} itemW={itemW} itemH={itemH} gap={GAP} rowGap={look === 'list' ? 10 : 18} left={CONTENT_X}
-            top={barY + ROW + 10} up={`lib:${part}`} keyOf={keyOf} render={render} letterOf={order === 'name' ? letterOf : undefined} dormant={hide} covered={covered} place={place} onFocusItem={onFocusItem} grid={grid} enter />
+            top={barY + ROW + 10} up={`lib:${part}`} keyOf={keyOf} render={render} letterOf={order === 'name' ? letterOf : undefined} dormant={hide} covered={covered} place={place} onFocusItem={onFocusItem} grid={grid} enter sectionKeys />
         )}
-        <HintBar items={[['square', 'Options'], ['triggers', order === 'name' && look !== 'lens' ? 'Next letter' : 'Page'], ['triangle', 'Search']]} />
       </View>
     </FocusScope>
   );

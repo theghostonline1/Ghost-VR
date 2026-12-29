@@ -5,7 +5,8 @@
 // results pick a part of them. Under the keys are names to finish with, or the last searches while nothing is typed;
 // the genres and what is popular then stand where the results will be.
 import {memo, useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {View, Text, FocusScope} from '@ps5-react/core';
+import {onFrame} from '@ps5-react/core/../frame.js';
+import {Controller, View, Text, FocusScope} from '@ps5-react/core';
 import {COLOR, CONTENT_X, Icon, Shade, px} from '../ui/kit.jsx';
 import {ChipRow, Toggle} from '../ui/chips.jsx';
 import {Empty} from '../ui/empty.jsx';
@@ -18,7 +19,8 @@ import {useNav} from '../ui/nav.jsx';
 import {focusKey} from '../ui/focus.jsx';
 import {view} from '../ui/look.js';
 import {plural} from '../ui/nexus.jsx';
-import {HintBar} from '../../ui.jsx';
+import {HintBar, KeyGlyph} from '../../ui.jsx';
+import {SEARCH_SPLIT, useLoft} from '../ui/loft.js';
 import {cue, setSoftPress} from '../../sounds.js';
 import {allGames, familyOf} from '../catalog/index.js';
 import {GENRES, SECTIONS} from '../catalog/filter.js';
@@ -28,8 +30,7 @@ import {isInstalled} from '../data/console.js';
 import {countSections, findGames, findMods, forgetSearch, recentSearches, rememberSearch, suggestions} from '../data/find.js';
 import {around} from './catalog.jsx';
 
-const TOP = 34, KEYS_W = 430, GAP = 14;
-const PANE_X = CONTENT_X + KEYS_W + 34;
+const GAP = 14;
 const SETTLE_MS = 70;
 const GENRE_W = 1560;   // all the genres' chips in one line
 
@@ -50,8 +51,16 @@ const Title = ({children}) => <Text className="font-mid text-[14px] text-muted">
 
 export const SearchScreen = memo(function SearchScreen({params, hide, covered}) {
   const nav = useNav();
+  const loft = useLoft();
+  const TOP = loft ? 105 : 34, KEYS_W = loft ? 484 : 430;
+  const PANE_X = loft ? SEARCH_SPLIT + 24 : CONTENT_X + KEYS_W + 34;
   const typing = useTyping(params.query || '');
   const {text, dispatch} = typing;
+  const [symbols, setSymbols] = useState(false);
+  const changePage = useCallback(() => {
+    cue('shift');
+    setSymbols(value => !value);
+  }, []);
   const [query, setQuery] = useState(text);
   const [section, setSection] = useState('all');
   const [recents, setRecents] = useState(recentSearches);
@@ -62,6 +71,21 @@ export const SearchScreen = memo(function SearchScreen({params, hide, covered}) 
     return () => clearTimeout(id);
   }, [text, query]);
   useEffect(() => { focusKey('find-keys'); }, []);
+  // Ghostlight's touchpad press is a held pad bit in the React host.
+  // Read its rising edge only while the floating keyboard owns focus.
+  useEffect(() => {
+    if (!loft || covered) return undefined;
+    const down = () => Controller.getState().buttons.includes('touchpad');
+    let held = down();
+    return onFrame(() => {
+      const pressed = down();
+      if (pressed && !held && place.current === 'keys') changePage();
+      held = pressed;
+    });
+  }, [loft, covered, changePage]);
+  useEffect(() => {
+    if (symbols && typing.state.shift) dispatch({type: 'shift'});
+  }, [symbols, typing.state.shift, dispatch]);
   useEffect(() => { if (covered) setSoftPress(false); }, [covered]);
   useEffect(() => () => setSoftPress(false), []);
 
@@ -94,7 +118,23 @@ export const SearchScreen = memo(function SearchScreen({params, hide, covered}) 
   const again = useCallback(words => { cue('search'); dispatch({type: 'set', text: words}); setQuery(words); setSection('all'); setTimeout(() => focusKey('find-keys'), 0); }, [dispatch]);
   const all = useCallback(() => { keep(); nav.push('list', {title: `“${text.trim()}”`, icon: 'search', filters: {query: text.trim()}, section: section === 'all' ? 'all' : section}); }, [keep, nav, text, section]);
 
+  const finish = useRef(false);
+  useEffect(() => {
+    if (!finish.current || query !== text) return;
+    finish.current = false;
+    if (!covered && !results()) focusKey('empty-action');
+  }, [query, text, covered, results]);
+
   const onKeys = useCallback(action => {
+    if (loft) {
+      if (action === 'triangle') { typing.type(' '); return true; }
+      if (action === 'l2') { if (!symbols) { cue('shift'); dispatch({type: 'shift'}); } return true; }
+      if (action === 'r2' || action === 'options') {
+        if (query !== typing.text) { finish.current = true; setQuery(typing.text); }
+        else if (!results()) focusKey('empty-action');
+        return true;
+      }
+    }
     if (action === 'triangle') { nav.pop(); return true; }
     if (action === 'options') return results();
     const at = focusKey.at() || '';
@@ -106,7 +146,7 @@ export const SearchScreen = memo(function SearchScreen({params, hide, covered}) 
       return true;
     }
     return typingAction(action, typing, {field: 'find-field', keys: 'find-keys'});
-  }, [typing, nav, results, recents]);
+  }, [typing, nav, results, recents, loft, symbols, dispatch, query]);
   const onPane = useCallback(action => {
     if (action === 'triangle') { cue('jump'); return focusKey('find-keys'); }
     if (action !== 'square') return false;
@@ -123,28 +163,48 @@ export const SearchScreen = memo(function SearchScreen({params, hide, covered}) 
   const render = useCallback(({item, focusKey: box, nextFocusUp, onFocus, dormant}) => (item.k
     ? <GameCard game={item} width={itemW} height={itemH} installed={isInstalled(item)} focusKey={box} nextFocusUp={nextFocusUp} onFocus={onFocus} open={open} dormant={dormant} />
     : <ModCard mod={item} on={iconHere(item)} width={itemW} height={itemH - CAPTION_H} focusKey={box} nextFocusUp={nextFocusUp} onFocus={onFocus} open={open} dormant={dormant} />), [itemW, itemH, open]);
-  const lines = Math.ceil(GENRE_W / width), gridTop = TOP + (typed ? 58 : 74 + lines * 42);
+  const across = Math.max(1, Math.floor((width + 8) / 156));
+  const genreWidth = loft ? Math.floor((width + 8) / across) - 9 : undefined;
+  const lines = loft ? Math.ceil(Object.keys(GENRES).length / across) : Math.ceil(GENRE_W / width);
+  const gridTop = TOP + (typed ? (loft ? 82 : 58) : (loft ? 108 : 74) + lines * 42);
+  const keyH = loft ? 48 : 42;
+  const wordLimit = Math.max(0, Math.floor((view.h - TOP - 416) / 37));
+  const shownWords = loft ? words.slice(0, wordLimit) : words;
   const over = items.length ? 'find-box-grid' : undefined;
   return (
     <FocusScope autoFocus trap focusKey="search" inert={covered} onBack={() => { nav.pop(); return true; }}>
       <View className="absolute inset-0">
-        <Shade kind="search" />
+        {loft ? (
+          <View pointerEvents="none" className="absolute flex-row items-center gap-[14px] rounded-2xl bg-panel/95 px-[18px] h-[48px]"
+            style={{top: px(19), left: px(CONTENT_X - 12)}}>
+            <Icon name="search" color={COLOR.accentHi} size={22} />
+            <Text className="font-heavy text-[22px] text-snow">Search</Text>
+            <KeyGlyph name="circle" /><Text className="font-mid text-[16px] text-soft">Back</Text>
+            <KeyGlyph name="r2" /><Text className="font-mid text-[16px] text-soft">Results</Text>
+          </View>
+        ) : <Shade kind="search" />}
         <FocusScope onAction={onKeys}>
-          <View className="absolute gap-[14px]" style={{left: px(CONTENT_X - 4), top: px(TOP)}}>
-            <TypeField typing={typing} name="find-field" icon="search" width={KEYS_W} placeholder="Search games and mods" down="find-keys" note={typed ? plural(items.length, 'result') : ''} />
+          <View className="absolute gap-[14px]" style={loft ? {
+            left: px(CONTENT_X - 24), top: px(TOP - 20), padding: px(20), width: px(KEYS_W + 48),
+            borderRadius: px(24), backgroundColor: COLOR.panel + 'f5', borderWidth: 2, borderColor: COLOR.line,
+          } : {left: px(CONTENT_X - 4), top: px(TOP)}}>
+            <TypeField typing={typing} name="find-field" icon="search" fieldShortcut={!loft} width={KEYS_W} placeholder="Search games and mods" down="find-keys" note={typed ? plural(items.length, 'result') : ''} />
             <View style={{marginLeft: px(4)}}>
-              <FocusArea onEnter={atKeys}><Keys typing={typing} prefix="find" width={KEYS_W} keyH={42} gap={5} right={over}
+              <FocusArea onEnter={atKeys}><Keys typing={typing} prefix="find" width={KEYS_W} keyH={keyH} gap={5} right={over}
+                vrSymbols={loft ? symbols : undefined} onSymbols={changePage}
                 extra={[{key: 'clear', icon: 'close', onPress: () => { cue('delete'); dispatch({type: 'clear'}); }}]} /></FocusArea>
             </View>
-            {words.length ? (
+            {shownWords.length ? (
               <View className="gap-[1px]" style={{marginLeft: px(4), width: px(KEYS_W)}}>
                 <View className="ml-[12px] mb-[5px]"><Title>{typed ? 'Finish with' : 'Last searches'}</Title></View>
-                {words.map((one, i) => <Words key={one} text={one} past={!typed} index={i} onPick={again} right={over} />)}
+                {shownWords.map((one, i) => <Words key={one} text={one} past={!typed} index={i} onPick={again} right={over} />)}
               </View>
             ) : null}
           </View>
         </FocusScope>
         <FocusScope onAction={onPane}>
+          {loft ? <View className="absolute rounded-[22px] bg-ink/95" pointerEvents="none"
+            style={{top: px(TOP - 16), height: px(gridTop - TOP - 4), left: px(PANE_X - 16), right: px(CONTENT_X - 16)}} /> : null}
           {typed ? (
             <View className="absolute flex-row items-center gap-[10px]" style={{left: px(PANE_X), right: px(CONTENT_X), top: px(TOP), height: px(50)}}>
               <View className="flex-1"><ChipRow options={options} value={section} prefix="find-part" onPick={setSection} onEnter={outside} name="find-parts" nextFocusDown={over} /></View>
@@ -155,7 +215,7 @@ export const SearchScreen = memo(function SearchScreen({params, hide, covered}) 
               <Title>Genres</Title>
               <View className="flex-row flex-wrap gap-[8px]" style={{width: px(width)}}>
                 {Object.entries(GENRES).map(([letter, {label, icon, color}]) => (
-                  <Toggle key={letter} id={letter} prefix="find-genre" label={label} icon={icon} color={color} onPress={() => nav.push('list', {title: label, icon, color, filters: {genre: [letter]}})} />))}
+                  <Toggle key={letter} id={letter} prefix="find-genre" width={genreWidth} label={label} icon={icon} color={color} onPress={() => nav.push('list', {title: label, icon, color, filters: {genre: [letter]}})} />))}
               </View>
               <View className="h-[2px]" />
               <Title>{trendingGames().length > 5 ? 'Trending this week' : 'Most played'}</Title>
@@ -171,7 +231,7 @@ export const SearchScreen = memo(function SearchScreen({params, hide, covered}) 
             </View>
           )}
         </FocusScope>
-        <Hint />
+        {loft ? null : <Hint />}
       </View>
     </FocusScope>
   );
