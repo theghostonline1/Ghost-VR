@@ -342,11 +342,22 @@ oval('Mouse',(.386,-.21,.873),(.042,.065,.028),pearl)
 box("Tower",(-.727,.084,1.162),(.31,.53,.628),ink,.026)
 panel("Intake",(-.727,-.188,1.162),.273,.565,.024,.024,obsidian)
 for z in [1.046,1.289]:
-    loop("Cooling • halo",(-.727,-.204,z),.097,.005,cyan,X)
+    # Neutral rings catch room reflections. The runtime projects live LED strips onto them.
+    loop("Cooling • halo",(-.727,-.204,z),.097,.005,pearl,X)
+    loop("Intake • bevel",(-.727,-.204,z),.108,.003,silver,X)
+    for k in range(4):
+        t=tau*(k+.5)/4
+        cyl("Intake • mounting bolt",(-.727+.136*cos(t),-.207,z+.136*sin(t)),.004,.008,silver,X,N=12)
     for j in range(9):
         a=j*tau/9
         oval('Impeller',(-.727+.056*cos(a),-.21,z+.056*sin(a)),(.042,.007,.015),felt,(0,-a+.36,0))
     cyl("Hub",(-.727,-.219,z),.023,.014,ink,X)
+    loop("Bearing",(-.727,-.228,z),.0175,.0018,brass,X)
+    cyl("Rotor",(-.727,-.23,z),.009,.004,silver,X,N=24)
+for i in range(22):
+    box("Exhaust grille",(-.568,-.11+.017*i,1.278),(.005,.007,.277),rubber,.002)
+for x in [-.842,-.816]:
+    panel("USB • PC",(x,-.206,1.389),.014,.028,.008,.003,rubber)
 box("Status",(-.727,-.21,1.394),(.08,.013,.008),cyan)
 light("Monitor wash",(.05,.074,1.18),"53cfff",7,.51,(.07,-.38,.8),.27)
 def plant(p,s):
@@ -404,9 +415,15 @@ for z in [.066,.455]:
     box("Bullnose",(0,0,z),(.752,.51,.077),oak,.035)
 box('Recess liner',(0,.231,.262),(.666,.028,.342),ink)
 panel('Cabinet back',(0,.21,.261),.61,.3,.012,.042,rubber)
+for side in [-1,1]:
+    box("PS4 • felt foot",(side*.281,.015,.017),(.105,.32,.034),rubber,.012)
+    for k in range(25):
+        box("PS4 • side vent",(side*.26-.019,-.164+k*.014,.178),(.008,.006,.02),obsidian,.001)
 for i in range(2):
     box("PS4 • tier",(-.019,.008*i,.146+.064*i),(.53,.397,.055),rubber if i==0 else ink,.008)
     box("PS4 • accent",(-.121,.008*i,.175+.064*i),(.006,.397,.0028),blue)
+box('PS4 • disc opening',(-.129,-.196,.177),(.288,.007,.009),obsidian,.002)
+box('PS4 • disc lip',(-.129,-.198,.185),(.288,.004,.002),silver,.0005)
 box('Front LED',(-.121,-.188,.209),(.006,.007,.06),blue)
 for x in [.12,.177]:
     box("USB • bezel",(x,-.192,.21),(.039,.009,.017),silver)
@@ -416,6 +433,9 @@ for i in range(2):
     x=.155+.109*i
     cyl("Move • cradle",(x,0,.509),.056,.032,ink)
     lathe("Move • wand",(x,0,.52),[(.025,0),(.025,.046),(.019,.152),(.028,.22),(.027,.239),(.018,.245)],rubber)
+    for z in [.555,.726,.749]:
+        loop("Move • grip seam",(x,0,z),.025,.0018,ink)
+    cyl("Move • select",(x,-.026,.689),.012,.011,rubber,X)
     for z in [.708,.666]:cyl("Button",(x,-.027,z),.009,.008,silver,X)
     oval("Move • beacon",(x,0,.801),(.045,)*3,pink if not i else cyan)
     light('Beacon glow',(x,-.03,.798),'ff58af' if not i else '49baff',.38,.056)
@@ -431,6 +451,10 @@ for i in range(3):
     box("Display ledge",(0,-.399,z-.018),(1.407,.419,.055),oak,.026)
     box("Underlight",(0,-.48,z+.541),(.953,.035,.01),lilac)
     light("Orchid pool",(0,-.447,z+.502),"bd72ff",6,.72,(0,-.399,z),.16)
+    for j in [-1,1]:
+        cyl("Display • base",(-.284+j*.106,-.408,z+.008),.091,.02,ink)
+    box("Display • charging rail",(.314,-.418,z+.012),(.483,.206,.025),rubber,.012)
+    box("Display • charge",(.314,-.522,z+.012),(.064,.002,.003),cyan)
     color=rubber if i==2 else snow
     visor(['Quest 3','Quest 2','Quest'][i],(-.284,-.418,z+.012),1.51,color,3-i)
     for sign in [-1,1]:
@@ -447,6 +471,11 @@ parent=root("PS5 • dock",(2.013,1.864,0),-9)
 dock=parent
 lathe("Turned oak side table",O,[(.275,.003),(.31,.03),(.296,.07),(.28,.319),(.309,.356),(.34,.363),(.354,.375),(.354,.412),(.34,.429)],oak,steps=96)
 loop("Solid brass inlay",(0,0,.37),.344,.005,brass)
+for j in range(48):
+    theta=tau*j/48
+    rod("Pedestal • fluting",(.305*cos(theta),.305*sin(theta),.049),
+        (.286*cos(theta),.286*sin(theta),.335),.006,walnut)
+loop("PS5 • plinth trim",(0,0,.435),.148,.002,silver)
 cyl("PS5 • plinth",(0,0,.44),.147,.022,rubber,e=.009)
 lightmat=mat("PS5 • light guide","318aff",emit=3)
 dock['launch']=0.0
@@ -502,6 +531,13 @@ box("USB-A • port",(0,-.172,.706),(.013,.009,.029),rubber)
 box("USB-C • rim",(0,-.167,.646),(.023,.016,.018),silver)
 box("USB-C • plug",(0,-.189,.646),(.024,.048,.019),rubber)
 cyl("Strain relief",(0,-.219,.646),.008,.033,rubber,X)
+for i in range(4):
+    loop("USB-C • grip",(0,-.213-i*.005,.646),.008,.0012,ink,X)
+box("USB-A • tongue",(0,-.177,.703),(.007,.002,.019),blue,.001)
+for i in range(18):
+    t=.052+i*.048
+    for side in (-1,1):
+        box("PS5 • rear vents",(side*.044,.145,.46+t*.48),(.015,.006,.006),ink,.001)
 for z in [.49,.515]:box("Power & eject",(0,-.174,z),(.004,.003,.016),silver)
 light("Console • cast",(-.06,-.192,.791),"287aff",.47,.08)
 def to_room(p):

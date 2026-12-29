@@ -58,7 +58,9 @@ static inline vr_density_axis vr_density_band(int size, float centre)
     /* Quantize to even pixel edges so both neighbouring viewports
      * meet on an integer sample boundary. Allow room for gaze error. */
     const int span=2*((size+2)/5);
-    int start=2*(int)floorf((centre*size-span)*.5f+.5f);
+    // Centre is the midpoint of the dense interval. Subtracting a full
+    // span here put the low-resolution boundary at the viewer's gaze.
+    int start=2*(int)floorf((centre*size-span*.5f)*.5f+.5f);
     if (start<0) start=0;
     if (start>size-span) start=size-span;
     vr_density_axis band={size,start,start+span};

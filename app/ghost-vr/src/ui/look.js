@@ -6,8 +6,7 @@
 // app again from its root. Numbers written in a style go through px(), colours through COLOR or tint().
 import {prefs, setPref} from '../data/state.js';
 import {TEXT_SIZES, TITLE_SIZES} from './sizes.js';
-
-const BASE = 1920 / 1280;   // render pixels to a logical one at size Large
+import {WIDTH, HEIGHT, PER_UNIT as BASE} from './resolution.js';   // render pixels to a logical one at size Large
 
 export const SIZES = {
   small: {label: 'Small', scale: 0.78},
@@ -39,7 +38,7 @@ export const ACCENTS = {
   gold: {label: 'Gold', color: '#e0a422'}, rose: {label: 'Rose', color: '#f0528f'}, violet: {label: 'Violet', color: '#9a6bff'},
 };
 
-const SMALLEST = 15;   // render px: below this a TV across the room loses the letters
+const SMALLEST = 24;   // render px: below this a TV across the room loses the letters
 
 let scale = 1;
 let palette = new Map();   // Night's colour -> the theme's
@@ -83,7 +82,7 @@ const LENGTHS = new Set(['width', 'height', 'minWidth', 'minHeight', 'maxWidth',
   'gap', 'rowGap', 'columnGap', 'borderRadius', 'borderTopLeftRadius', 'borderTopRightRadius', 'borderBottomLeftRadius',
   'borderBottomRightRadius', 'letterSpacing', 'flexBasis']);
 const BORDERS = new Set(['borderWidth', 'borderTopWidth', 'borderBottomWidth', 'borderLeftWidth', 'borderRightWidth']);
-const SCREEN = {width: 1920, height: 1080, minWidth: 1920, minHeight: 1080, maxWidth: 1920, maxHeight: 1080};
+const SCREEN = {width: WIDTH, height: HEIGHT, minWidth: WIDTH, minHeight: HEIGHT, maxWidth: WIDTH, maxHeight: HEIGHT};
 
 function fit(style) {
   const out = {};

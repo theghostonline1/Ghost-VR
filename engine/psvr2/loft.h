@@ -12,7 +12,7 @@ int gv_home_wants_picture(void);
 int gv_home_immersive(void);
 int gv_home_controls(uint32_t *buttons,uint8_t *x,uint8_t *y);
 int gv_home_pointer(float *u,float *v,int *hand,int *press);
-void gv_home_publish(const uint32_t *pixels,int w,int h,int section,int header,int shortcuts,int shelves);
+void gv_home_publish(const uint32_t *pixels,int w,int h,int section,int header,int shortcuts,int shelves,int dirty);
 #ifdef __cplusplus
 }
 #endif

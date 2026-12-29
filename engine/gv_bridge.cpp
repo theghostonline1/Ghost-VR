@@ -32,6 +32,7 @@
 #include "gv_showcase.hpp"
 #include "gv_steam.hpp"
 #include "host_api.hpp"
+#include "damage_tracker.hpp"
 #include "payload_loader.hpp"
 extern "C" {
 #include "quickjs.h"
@@ -64,7 +65,7 @@ extern "C" const ERLayer *__wrap_er_get_layers(int *count) {
   const ERLayer *layers = __real_er_get_layers(count);
   if (gv_home_wants_picture() && count && *count == 0)
     gv_home_publish(er_software_framebuffer(), er_software_fb_width(), er_software_fb_height(),
-                    bands[0], bands[1], bands[2], bands[3]);
+                    bands[0], bands[1], bands[2], bands[3], damage_tracker_area() != 0);
   return layers;
 }
 

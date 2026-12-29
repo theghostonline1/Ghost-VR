@@ -8,6 +8,13 @@ int main(void)
     loft_map *map=malloc(sizeof *map);
     assert(map && loft_read(f,map));
     fclose(f);
+    f=tmpfile();
+    assert(f && fwrite("GVRLOFT1",1,8,f)==8);
+    rewind(f);
+    assert(!loft_read(f,map));
+    fclose(f);
+    assert(GH_WIDTH==2880 && GH_HEIGHT==1620 && GW_EYE_SIZE==4096);
+    assert(LOFT_SIDE==2560 && LOFT_DEPTH==256);
     gw_pos axes[]={{0,0,-1},{1,0,0},{0,0,1},{-1,0,0},{0,1,0},{0,-1,0}};
     for(int i=0;i<6;i++){
         loft_uv uv=loft_sample(map,gw_at(0,0,0),axes[i]);
@@ -16,8 +23,8 @@ int main(void)
     }
     assert(loft_project(gw_at(.2f,1,-.4f)).v>0);
     assert(loft_project(gw_at(.2f,-1,-.4f)).v<0);
-    loft_layout layout=loft_panels(1,95,375,444);
-    assert(layout.count==4 && loft_panels(0,95,375,444).count==1);
+    loft_layout layout=loft_panels(1,143,562,665);
+    assert(layout.count==4 && loft_panels(0,143,562,665).count==1);
     assert(loft_panels(1,-1,380,441).count==1);
     assert(loft_panels(2,95,0,0).count==2);
     for(int i=0;i<layout.count;i++){
@@ -56,8 +63,8 @@ int main(void)
     // a whole scanline, and a known image marker in both projections.
     memset(&home,0,sizeof home);
     uint32_t line[1024];
-    for(int y=500;y<=580;y++)for(int x=956;x<=964;x++)pixels[y*GH_WIDTH+x]=0xffff0000;
-    for(int y=104;y<319;y++)for(int x=WINDOW_LEFT;x<WINDOW_LEFT+WINDOW_SIZE;x++)pixels[y*GH_WIDTH+x]=0xff00ff00;
+    for(int y=GH_HEIGHT/2-40;y<=GH_HEIGHT/2+40;y++)for(int x=GH_WIDTH/2-4;x<=GH_WIDTH/2+4;x++)pixels[y*GH_WIDTH+x]=0xffff0000;
+    for(int y=147;y<147+WINDOW_SIZE;y++)for(int x=WINDOW_LEFT;x<WINDOW_LEFT+WINDOW_SIZE;x++)pixels[y*GH_WIDTH+x]=0xff00ff00;
     for(int i=0;i<2;i++){
         psvr2_pose eye={.pos={i?.032f:-.032f,0,0},.quat={0,0,0,1}};
         gw_view view=gw_view_of(out,1024,1024,1024,fov,eye);
@@ -72,6 +79,55 @@ int main(void)
         assert(i?mark.x<512:mark.x>512);
         assert(out[(int)mark.y*1024+(int)mark.x]==0xff0000ff);
     }
+    // The full-density centre must survive exactly, even when streamed in
+    // short strips. Keep the practical lights independent of UI content.
+    gw_density density;
+    gw_density_init(&density);
+    assert(density.rect[0][2048]==2048.5f && density.rect[1][2048]==2048.5f);
+    vr_density_eye plan;
+    float table[GW_EYE_SIZE];
+    const float centre[2]={.5f,.5f};
+    assert(vr_density_plan(GW_EYE_SIZE,GW_EYE_SIZE,centre,&plan));
+    for(int k=0;k<2;k++){
+        vr_density_axis axis=k?plan.y:plan.x;
+        assert(axis.lo==density.band[k].lo && axis.hi==density.band[k].hi);
+        assert(abs(axis.lo+axis.hi-axis.size)<=2);
+        vr_density_table(table,axis);
+        for(int i=1400;i<2700;i++){
+            assert(density.rect[k][i]==i+.5f);
+            assert(table[i]*axis.size==i+.5f);
+        }
+        for(int i=1;i<axis.size;i++)assert(table[i]>table[i-1]);
+    }
+    gw_view lamp=gw_view_of(out,1024,1024,1024,fov,(psvr2_pose){.quat={0,0,0,1}});
+    memset(out,0,1024*1024*4);
+    loft_practicals(&lamp,map,0);
+    uint32_t *lit=malloc(1024*1024*4);
+    assert(lit);
+    memcpy(lit,out,1024*1024*4);
+    memset(out,0,1024*1024*4);
+    loft_practicals(&lamp,map,7);
+    int fan=0,spill=0;
+    for(int y=0;y<1024;y++)for(int x=0;x<1024;x++){
+        if(lit[y*1024+x]==out[y*1024+x])continue;
+        if(x<48 && y>470 && y<580)fan++;
+        if(x>270 && x<760 && y>660 && y<750)spill++;
+    }
+    assert(fan>10 && spill>100);
+    // Compare the same dense strip to a full-size buffer with absolute row indices.
+    free(lit);
+    int width=GW_EYE_SIZE;
+    uint32_t *full=calloc((size_t)width*width,4),*strip=calloc(width*16,4);
+    assert(full && strip);
+    gw_view band=gw_view_of(full,width,width,width,fov,(psvr2_pose){.quat={0,0,0,1}});
+    band.density=&density;
+    band.from=2043;band.to=band.from+16;
+    loft_draw(&band,map,&layout,&home,pixels);
+    band.first_row=band.from;band.pixels=strip;
+    loft_draw(&band,map,&layout,&home,pixels);
+    assert(!memcmp(full+width*band.from,strip,width*16*4));
+    assert(strip[5*width+width/2]>>24==255);
+    free(full);free(strip);
     free(map);free(out);free(pixels);
     puts("Loft resource, stereo projection, hit coordinates and trigger gating OK");
 }

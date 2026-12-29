@@ -54,7 +54,7 @@ export function coverOf(game) {
   if (game.a?.startsWith('=')) return coverOf(gameByKey(game.a.slice(1)));   // a better picture of another version
   if (tmdb(game)) return {uri: `${SONY}${game.a}/i/icon0.png`, square: true};
   if (game.t === 'psvr' || game.t === 'ps5vr') {
-    const [uri, , square] = storeArt(storeText(game), 440);
+    const [uri, , square] = storeArt(storeText(game), 640);
     return uri ? {uri, square} : null;
   }
   const appid = steamId(game);
@@ -70,11 +70,11 @@ export function coverOf(game) {
     return uri ? (square ? {uri, square} : {uri, aspect: 16 / 9}) : null;
   }
   if (game.a.startsWith('q:')) {
-    const uri = vrdbArt(game, 0, 440);
+    const uri = vrdbArt(game, 0, 640);
     return uri ? (game.a[2] === '#' ? {uri, square: true} : {uri}) : null;
   }
   const app = game.a.startsWith('o:') ? game.a.slice(2) : game.a === 'o' && (game.i?.meta || game.i?.quest);
-  return app ? {uri: `${META_JPEG}${app}&w=440`, square: true} : null;
+  return app ? {uri: `${META_JPEG}${app}&w=640`, square: true} : null;
 }
 
 /** A game's landscape picture, small enough for a page of them: Steam's 616x353 capsule (landscape.json has the ones

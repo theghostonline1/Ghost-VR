@@ -115,6 +115,24 @@ def loft_objects(flags, env, logs):
     return result
 
 
+def ghost_heap(parts):
+    """Keep the pinned platform's allocator, counters, locking and flexible fallback.
+
+    The platform exposes a reserve knob but no hook for a direct backing
+    store. Adapt only its initial mapping choice in the app's build folder.
+    Refuse to silently ship the original small heap if that code changes.
+    """
+    index = parts.index('-c') + 1
+    src = Path(parts[index]).read_text()
+    loop = '    for (size_t i = 0; i < sizeof hui_heap_sizes / sizeof *hui_heap_sizes; ++i)'
+    if src.count(loop) != 1:
+        raise SystemExit('PS5 React heap initialization changed. Review the Ghost VR mapping hook.')
+    target = Path(parts[parts.index('-o') + 1]).with_name('gv_app_heap.c')
+    guard = '    if (!gv_direct_heap(&hui_heap_base, &hui_heap_size, &hui_heap_mspace))\n'
+    target.write_text('#include "gv_direct_heap.h"\n' + src.replace(loop, guard + loop))
+    return [*parts[:index], str(target), *parts[index + 1:], '-I', str(ENGINE)]
+
+
 def helper_command(parts, env):
     """A helper's build command with the helper SDK in place of PS5 React's; None for any other command."""
     sdk = str(helper_sdk.folder())
@@ -128,6 +146,8 @@ def helper_command(parts, env):
 
 def run(command, env=None, log=None, cwd=None):
     parts = [str(part) for part in command]
+    if '-c' in parts and parts[parts.index('-c') + 1].endswith('/runtime/app_heap.c'):
+        return original(mapped(ghost_heap(parts)), env=env, log=log, cwd=cwd)
     helper = helper_command(parts, env)
     if helper:
         return original(mapped(helper[0]), env=helper[1], log=log, cwd=cwd)

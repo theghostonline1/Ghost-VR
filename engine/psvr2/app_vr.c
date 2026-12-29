@@ -364,7 +364,7 @@ static void image_descriptor(uint32_t out[8],const void *address,uint32_t w,uint
 }
 
 /* Each registered buffer owns both axes for both eyes. The fixed centre
- * uses the unmodified density plan and table builder from Ghostlight. */
+ * uses the same corrected density band as the software compositor. */
 static bool density_maps(uint32_t width,uint32_t height)
 {
     vr_density_eye plan;

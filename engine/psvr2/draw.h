@@ -5,19 +5,48 @@
 #pragma once
 #include "view.h"
 
-enum { LOFT_SIDE=1280, LOFT_DEPTH=128 };
+#include <zlib.h>
+
+enum { LOFT_SIDE=2560, LOFT_DEPTH=256 };
 // See LoftWindow. A non-interactive texture slot inside the Home spotlight.
-enum { WINDOW_SIZE=224, WINDOW_LEFT=GH_WIDTH-80-WINDOW_SIZE };
+enum { WINDOW_SIZE=360, WINDOW_LEFT=GH_WIDTH-120-WINDOW_SIZE };
 typedef struct {
-    char magic[8];
     uint16_t depth[6][LOFT_DEPTH][LOFT_DEPTH];
-    uint8_t rgb[6][LOFT_SIDE][LOFT_SIDE][3];
+    uint32_t colour[6*LOFT_SIDE*LOFT_SIDE];
 } loft_map;
 
+/* The package stores RGB without dropping any bits. Decode directly into
+ * direct memory and expand backwards for aligned one-word texture reads. */
 static inline bool loft_read(FILE *f,loft_map *map)
 {
-    return f && fread(map,1,sizeof *map,f)==sizeof *map && !memcmp(map->magic,"GVRLOFT1",8)
-        && fgetc(f)==EOF && !ferror(f);
+    char magic[8];
+    if(!f || fread(magic,1,8,f)!=8 || memcmp(magic,"GVRLOFT2",8) ||
+       fread(map->depth,1,sizeof map->depth,f)!=sizeof map->depth)return false;
+    uint8_t input[65536],*raw=(uint8_t*)map->colour;
+    const unsigned count=6*LOFT_SIDE*LOFT_SIDE;
+    z_stream stream={0};
+    if(inflateInit(&stream)!=Z_OK)return false;
+    stream.next_out=raw;
+    stream.avail_out=sizeof map->colour;
+    int rc=Z_OK;
+    while(rc==Z_OK){
+        if(!stream.avail_in){
+            stream.avail_in=(unsigned)fread(input,1,sizeof input,f);
+            if(!stream.avail_in)break;
+            stream.next_in=input;
+        }
+        rc=inflate(&stream,Z_NO_FLUSH);
+        if(stream.total_out>3u*count)break;
+    }
+    const bool ok=rc==Z_STREAM_END && !stream.avail_in && stream.total_out==3u*count
+                  && fgetc(f)==EOF && !ferror(f);
+    inflateEnd(&stream);
+    if(!ok)return false;
+    for(unsigned i=count;i-->0;){
+        const uint8_t *p=raw+3*i;
+        map->colour[i]=0xff000000u|p[0]|((unsigned)p[1]<<8)|((unsigned)p[2]<<16);
+    }
+    return true;
 }
 
 typedef struct { int face; float u,v,axis; } loft_uv;
@@ -40,21 +69,49 @@ static inline int loft_index(float a,int n)
 static inline loft_uv loft_sample(const loft_map *map,gw_pos eye,gw_pos dir)
 {
     loft_uv q=loft_project(dir);
-    float x=gp_clip((q.u+1)*64-.5f,0,126.999f),y=gp_clip((q.v+1)*64-.5f,0,126.999f);
+    float x=gp_clip((q.u+1)*(LOFT_DEPTH*.5f)-.5f,0,LOFT_DEPTH-1.001f),y=gp_clip((q.v+1)*(LOFT_DEPTH*.5f)-.5f,0,LOFT_DEPTH-1.001f);
     int ix=(int)x,iy=(int)y;
-    const uint16_t (*d)[128]=map->depth[q.face];
+    const uint16_t (*d)[LOFT_DEPTH]=map->depth[q.face];
     const float a=d[iy][ix]+(x-ix)*(d[iy][ix+1]-d[iy][ix]);
     const float b=d[iy+1][ix]+(x-ix)*(d[iy+1][ix+1]-d[iy+1][ix]);
     float depth=fmaxf(.65f,.001f*(a+(y-iy)*(b-a)));
     return loft_project(gw_plus(dir,gw_scale(eye,q.axis/depth)));
 }
 
-static inline uint32_t loft_colour(const loft_map *m,loft_uv uv)
+static inline uint32_t loft_mix(uint32_t a,uint32_t b,unsigned k)
 {
-    const uint8_t *p=m->rgb[uv.face][loft_index(uv.v,LOFT_SIDE)][loft_index(uv.u,LOFT_SIDE)];
-    return 0xff000000u|p[0]|((unsigned)p[1]<<8)|((unsigned)p[2]<<16);
+    const uint32_t mask=0x00ff00ff;
+    return (((((a&mask)*(256-k)+(b&mask)*k)>>8)&mask) |
+            (((((a>>8)&mask)*(256-k)+((b>>8)&mask)*k))&0xff00ff00));
+}
+/* Subpixel bilinear filtering. Fixed-point steps keep texture fetches
+ * cheap. At an edge stay within the last texel of this particular face. */
+static inline uint32_t loft_filter(const uint32_t *face,int u,int v)
+{
+    const int limit=(LOFT_SIDE-1)*256-1;
+    u=u<0?0:u>limit?limit:u;
+    v=v<0?0:v>limit?limit:v;
+    const uint32_t *a=face+(v>>8)*LOFT_SIDE+(u>>8);
+    return loft_mix(loft_mix(a[0],a[1],u&255),
+                    loft_mix(a[LOFT_SIDE],a[LOFT_SIDE+1],u&255),v&255);
+}
+static inline int loft_fixed(float u)
+{
+    return gr_round((u+1)*(LOFT_SIDE*128.f)-128);
+}
+static inline int loft_edge(const gw_view *v,int axis,int i,int end)
+{
+    if(v->density){
+        const vr_density_axis b=v->density->band[axis];
+        if(i<b.lo && end>b.lo)return b.lo;
+        if(i<b.hi && end>b.hi)return b.hi;
+    }
+    return end;
 }
 
+/* Subdivide at the density boundaries, never interpolate coordinates
+ * across a cube seam. One depth projection grid per small strip replaces
+ * millions of identical ray setup operations in the full-size stereo pair. */
 static inline void loft_background(const gw_view *v,const loft_map *map)
 {
     const gw_pos xaxis=gw_scale(gw_qturn(v->eye.quat,gw_at(1,0,0)),1/v->fx);
@@ -63,28 +120,45 @@ static inline void loft_background(const gw_view *v,const loft_map *map)
     if(shift>.18f)eye=gw_scale(eye,.18f/shift);
     const int first=v->density?v->density->first[0]:0;
     const int end=v->density?v->density->end[0]:v->width;
-    for(int y=v->from;y<v->to;y++){
-        uint32_t *row=v->pixels+(size_t)y*v->pitch;
-        gw_pos base=gw_qturn(v->eye.quat,gw_at(0,(v->cy-gw_rect(v,1,y))/v->fy,-1));
+    for(int y=v->from;y<v->to;){
+        int next=loft_edge(v,1,y,y+8<v->to?y+8:v->to);
+        const gw_pos top=gw_qturn(v->eye.quat,gw_at(0,(v->cy-gw_rect(v,1,y))/v->fy,-1));
+        const gw_pos bottom=gw_qturn(v->eye.quat,gw_at(0,(v->cy-gw_rect(v,1,next-1))/v->fy,-1));
         for(int x=first;x<end;){
-            int n=end-x<12?end-x:12;
-            const float x0=gw_rect(v,0,x),x1=gw_rect(v,0,x+n-1);
-            const loft_uv a=loft_sample(map,eye,gw_plus(base,gw_scale(xaxis,x0-v->cx)));
-            const loft_uv b=loft_sample(map,eye,gw_plus(base,gw_scale(xaxis,x1-v->cx)));
-            if(a.face!=b.face){
-                row[x++]=loft_colour(map,a);
-                continue;
+            const int last=loft_edge(v,0,x,x+12<end?x+12:end);
+            const gw_pos left=gw_scale(xaxis,gw_rect(v,0,x)-v->cx);
+            const gw_pos right=gw_scale(xaxis,gw_rect(v,0,last-1)-v->cx);
+            const loft_uv a=loft_sample(map,eye,gw_plus(top,left));
+            const loft_uv b=loft_sample(map,eye,gw_plus(top,right));
+            const loft_uv c=loft_sample(map,eye,gw_plus(bottom,left));
+            const loft_uv d=loft_sample(map,eye,gw_plus(bottom,right));
+            const bool seam=a.face!=b.face || a.face!=c.face || a.face!=d.face;
+            float ix=last-x>1?1.f/(last-x-1):0,iy=next-y>1?1.f/(next-y-1):0;
+            for(int j=y;j<next;j++){
+                uint32_t *row=gw_row(v,j);
+                if(seam){
+                    gw_pos base=gw_qturn(v->eye.quat,gw_at(0,(v->cy-gw_rect(v,1,j))/v->fy,-1));
+                    for(int i=x;i<last;i++){
+                        loft_uv p=loft_sample(map,eye,gw_plus(base,gw_scale(xaxis,gw_rect(v,0,i)-v->cx)));
+                        row[i]=loft_filter(map->colour+p.face*LOFT_SIDE*LOFT_SIDE,loft_fixed(p.u),loft_fixed(p.v));
+                    }
+                    continue;
+                }
+                const float f=(j-y)*iy;
+                float u=a.u+(c.u-a.u)*f,t=a.v+(c.v-a.v)*f;
+                int du=gr_round((b.u+(d.u-b.u)*f-u)*ix*(128*LOFT_SIDE));
+                int dv=gr_round((b.v+(d.v-b.v)*f-t)*ix*(128*LOFT_SIDE));
+                int pu=loft_fixed(u),pv=loft_fixed(t);
+                const uint32_t *face=map->colour+a.face*LOFT_SIDE*LOFT_SIDE;
+                for(int i=x;i<last;i++,pu+=du,pv+=dv)row[i]=loft_filter(face,pu,pv);
             }
-            const float inv=n>1?1.f/(x1-x0):0;
-            const float du=(b.u-a.u)*inv,dv=(b.v-a.v)*inv;
-            for(int i=0;i<n;i++){
-                float s=gw_rect(v,0,x+i)-x0;
-                row[x+i]=loft_colour(map,(loft_uv){a.face,a.u+s*du,a.v+s*dv,0});
-            }
-            x+=n;
+            x=last;
         }
+        y=next;
     }
 }
+
+#include "practicals.h"
 
 /* Source rectangles are half-open. The same geometry drives eye rendering
  * and trigger queries. Separate planes preserve the original type scale
@@ -163,12 +237,6 @@ static inline void loft_point(gh_home *h,const loft_layout *layout,const psvr2_c
     else if(h->hand[0].press)h->hand[0].press=h->hand[1].press=false;
 }
 
-static inline uint32_t loft_mix(uint32_t a,uint32_t b,unsigned k)
-{
-    const uint32_t mask=0x00ff00ff;
-    return (((((a&mask)*(256-k)+(b&mask)*k)>>8)&mask) |
-            (((((a>>8)&mask)*(256-k)+((b>>8)&mask)*k))&0xff00ff00));
-}
 static inline uint32_t loft_ui(const uint32_t *pixels,loft_plane plane,float x,float y,uint32_t bg)
 {
     x=gp_clip(x-.5f,0,GH_WIDTH-1);y=gp_clip(y-.5f,plane.top,plane.bottom-1);
@@ -218,12 +286,13 @@ static inline void loft_draw_panel(const gw_view *v,loft_plane p,const uint32_t 
         loft_clip(b*GH_HEIGHT-p.top*w,dv*GH_HEIGHT-p.top*dw,&lo,&hi);
         loft_clip(p.bottom*w-b*GH_HEIGHT,p.bottom*dw-dv*GH_HEIGHT,&lo,&hi);
         if(!(lo<hi))continue;
-        uint32_t *row=v->pixels+y*v->pitch;
+        uint32_t *row=gw_row(v,y);
         int stop=(int)ceilf(gw_stored(v,0,hi));
         for(int x=(int)gw_stored(v,0,lo);x<stop;x++){
             float r=gw_rect(v,0,x),denom=w+dw*r;
             if(denom<=.0001f)continue;
-            float a=(u+du*r)*GH_WIDTH/denom,t=(b+dv*r)*GH_HEIGHT/denom;
+            float inv=1.f/denom;
+            float a=(u+du*r)*GH_WIDTH*inv,t=(b+dv*r)*GH_HEIGHT*inv;
             if(a>=left && a<right && t>=p.top && t<p.bottom)row[x]=loft_ui(pixels,p,a,t,row[x]);
         }
     }
@@ -233,12 +302,13 @@ static inline void loft_dot(const gw_view *v,int x,int y,int r,uint32_t colour)
 {
     for(int j=-r;j<=r;j++)if(y+j>=v->from && y+j<v->to)
         for(int i=-r;i<=r;i++)if(i*i+j*j<=r*r && x+i>=0 && x+i<v->width)
-            v->pixels[(y+j)*v->pitch+x+i]=colour;
+            gw_row(v,y+j)[x+i]=colour;
 }
 static inline void loft_draw(const gw_view *v,const loft_map *map,const loft_layout *layout,
                              const gh_home *h,const uint32_t *pixels)
 {
     loft_background(v,map);
+    loft_practicals(v,map,h->seconds);
     const bool home=layout->count==4;
     if(home){
         int top=layout->plane[0].top+4;
@@ -256,6 +326,8 @@ static inline void loft_draw(const gw_view *v,const loft_map *map,const loft_lay
         gw_xy end=gw_pixel(v,tip);
         if(start.z>-.05f)start=gw_plus(start,gw_scale(gw_minus(tip,start),(-.05f-start.z)/(tip.z-start.z)));
         gw_xy a=gw_linear_pixel(v,start),b=gw_linear_pixel(v,tip);
+        float y0=gw_stored(v,1,a.y);
+        if(fminf(y0,end.y)>v->to+16 || fmaxf(y0,end.y)<v->from-16)continue;
         float len=fmaxf(fabsf(b.x-a.x),fabsf(b.y-a.y));
         int steps=(int)fminf(len,2*v->width);
         for(int j=0;j<steps;j++){
@@ -263,14 +335,14 @@ static inline void loft_draw(const gw_view *v,const loft_map *map,const loft_lay
             int x=gr_round(gw_stored(v,0,a.x+t*(b.x-a.x)));
             int y=gr_round(gw_stored(v,1,a.y+t*(b.y-a.y)));
             if(y>=v->from && y<v->to && x>=0 && x<v->width){
-                uint32_t *dst=v->pixels+y*v->pitch+x;
+                uint32_t *dst=gw_row(v,y)+x;
                 *dst=loft_mix(*dst,ink,ptr->hit?162:65);
             }
         }
         if(!ptr->hit)continue;
         int x=gr_round(end.x),y=gr_round(end.y);
-        loft_dot(v,x,y,i==h->primary?9:7,0xff211206);
-        loft_dot(v,x,y,i==h->primary?7:5,ptr->down?0xff67c5ff:ink);
-        loft_dot(v,x,y,3,0xff22172c);
+        loft_dot(v,x,y,i==h->primary?16:12,0xff211206);
+        loft_dot(v,x,y,i==h->primary?13:9,ptr->down?0xff67c5ff:ink);
+        loft_dot(v,x,y,5,0xff22172c);
     }
 }

@@ -16,10 +16,12 @@ cam.data.type = 'PERSP'
 cam.data.sensor_fit = 'HORIZONTAL'
 cam.data.lens = cam.data.sensor_width / 2
 cam.location = eye
-scene.render.resolution_x = scene.render.resolution_y = 1280
+scene.render.resolution_x = scene.render.resolution_y = 2560
 scene.render.resolution_percentage = 100
 scene.render.image_settings.file_format = 'PNG'
-scene.cycles.samples = 32
+scene.cycles.samples = 48
+scene.cycles.adaptive_threshold = .012
+scene.cycles.filter_width = 1.0
 if sys.platform == 'darwin':
     prefs = bpy.context.preferences.addons['cycles'].preferences
     prefs.compute_device_type = 'METAL'
@@ -53,9 +55,9 @@ with (out/'depth').open('wb') as file:
         f, u = Vector(forward), Vector(up)
         right = f.cross(u)
         cam.rotation_euler = Matrix((right, u, -f)).transposed().to_euler()
-        for y in range(128):
-            for x in range(128):
-                direction = f + right*((x+.5)/64-1) + u*(1-(y+.5)/64)
+        for y in range(256):
+            for x in range(256):
+                direction = f + right*((x+.5)/128-1) + u*(1-(y+.5)/128)
                 hit = bvh.ray_cast(eye, direction.normalized())[0]
                 depth = (hit-eye).dot(f) if hit else 20
                 file.write(struct.pack('<H', round(max(.65,min(20,depth))*1000)))

@@ -6,7 +6,8 @@
 // a tab opens it, Cross or Down enters it; L1/R1 switch tabs from anywhere. Downloads has the number that wait or run.
 import {memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore} from 'react';
 import {View, Text, Image, FocusScope, motion, transitions} from '@ps5-react/core';
-import {MARK, WORD_PARTS} from '../../art.js';
+import {fromHD} from './resolution.js';
+import {MARK as HD_MARK, WORD_PARTS} from '../../art.js';
 import markVisor from '../../assets/mark-visor.png';
 import markRing from '../../assets/mark-ring.png';
 import markRingFade from '../../assets/mark-ring-fade.png';
@@ -34,6 +35,7 @@ const GAP = 2;
 const roomy = () => view.w > 1300;
 const tabW = () => (roomy() ? 126 : 114);
 
+const MARK = fromHD(HD_MARK);
 const AT = {position: 'absolute', left: 0, top: 0, width: MARK, height: MARK};
 
 // These follow the focused game; Downloads and Settings have none, so they show the app's colours instead of
@@ -50,7 +52,8 @@ function usePalette(tab) {
  * light line in its shell take the colours, the headset stays white. */
 function Brand({tab}) {
   const palette = usePalette(tab);
-  const {ghost, vr, vrLeft} = WORD_PARTS;
+  const ghost = WORD_PARTS.ghost.map(fromHD), vr = WORD_PARTS.vr.map(fromHD);
+  const vrLeft = fromHD(WORD_PARTS.vrLeft);
   return (
     <View className="flex-row items-center gap-[10px]">
       <View style={{width: MARK, height: MARK}}>

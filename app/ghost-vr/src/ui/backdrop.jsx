@@ -19,6 +19,7 @@ import {coverOf, loadHero} from '../art.js';
 import {typeOf} from '../theme.js';
 import {prefs} from '../data/state.js';
 import {theme} from './look.js';
+import {WIDTH, HEIGHT, fromHD} from './resolution.js';
 import {useLoft} from './loft.js';
 import {createStore} from './store.js';
 
@@ -66,8 +67,8 @@ export function lightFor(game, {banner = '', bright = false} = {}) {
   }, () => colors.set(game.k, null));
 }
 
-const FULL = {position: 'absolute', left: 0, top: 0, width: 1920, height: 1080};
-const ART = {position: 'absolute', right: 0, top: 0, width: 1500, height: 850};   // clear of what bg-veil covers
+const FULL = {position: 'absolute', left: 0, top: 0, width: WIDTH, height: HEIGHT};
+const ART = {position: 'absolute', right: 0, top: 0, width: fromHD(1500), height: fromHD(850)};   // clear of what bg-veil covers
 const FADE = {type: 'tween', duration: 0.3, ease: 'easeOut'};
 
 /** The night with the game's art over it: the next picture fades in over the last once it's there, then the last one goes.
@@ -96,15 +97,15 @@ function Art({uri, base}) {
   );
 }
 
-// Separate artwork slot for the native window surface. Its 224 × 224 crop
+// Separate artwork slot for the native window surface. Its 360 × 360 crop
 // fits above the shortcuts even at Small. Keep the title to its left.
 export function LoftWindow({top}) {
   const {game, color, hero, bright} = useSyncExternalStore(ambient.subscribe, ambient.get);
   if (!hero || !bright || prefs.art === false) return null;
   return (
     <View key={hero} className="absolute items-center justify-center overflow-hidden" pointerEvents="none"
-      style={{right: 80, top: top + 4, width: 224, height: 224, borderRadius: 112, backgroundColor: color || typeOf(game).color}}>
-      <Image source={{uri: hero}} resizeMode="cover" onError={failedHero} style={{width: 218, height: 218, borderRadius: 109}} />
+      style={{right: 120, top: top + 4, width: 360, height: 360, borderRadius: 180, backgroundColor: color || typeOf(game).color}}>
+      <Image source={{uri: hero}} resizeMode="cover" onError={failedHero} style={{width: 352, height: 352, borderRadius: 176}} />
     </View>
   );
 }

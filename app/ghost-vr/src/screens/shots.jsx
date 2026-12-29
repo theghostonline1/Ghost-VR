@@ -8,8 +8,9 @@ import {useNav} from '../ui/nav.jsx';
 import {focusKey} from '../ui/focus.jsx';
 import {HintBar} from '../../ui.jsx';
 import {cue, sound} from '../../sounds.js';
+import {WIDTH, HEIGHT} from '../ui/resolution.js';
 
-const FULL = {position: 'absolute', left: 0, top: 0, width: 1920, height: 1080};
+const FULL = {position: 'absolute', left: 0, top: 0, width: WIDTH, height: HEIGHT};
 
 export const ShotsScreen = memo(function ShotsScreen({params, covered}) {
   const {title, shots, at = 0} = params;
@@ -25,7 +26,7 @@ export const ShotsScreen = memo(function ShotsScreen({params, covered}) {
   const close = useCallback(() => { nav.pop(); return true; }, [nav]);
   const wall = by => () => { go(by, true); focusKey('shots-view'); };
   // The ones beside it are fetched behind the one in view, so going on doesn't wait.
-  useEffect(() => { for (const shot of [shots[index + 1], shots[index - 1]]) if (shot) Image.prefetch(shot.full, {width: 1920, height: 1080, resizeMode: 'contain'}).catch(() => { /* asked for again when it's shown */ }); }, [index, shots]);
+  useEffect(() => { for (const shot of [shots[index + 1], shots[index - 1]]) if (shot) Image.prefetch(shot.full, {width: WIDTH, height: HEIGHT, resizeMode: 'contain'}).catch(() => { /* asked for again when it's shown */ }); }, [index, shots]);
   return (
     <FocusScope autoFocus trap focusKey="shots" inert={covered} onBack={close}
       onAction={action => { if (action !== 'l1' && action !== 'r1') return false; go(action === 'r1' ? 1 : -1); return true; }}>

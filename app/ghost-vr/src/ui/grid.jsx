@@ -8,6 +8,7 @@ import {View, Text, FocusScope, ScrollView, VirtualList} from '@ps5-react/core';
 import {px, unit} from './kit.jsx';
 import {createStore, useStore} from './store.js';
 import {focusKey} from './focus.jsx';
+import {HEIGHT} from './resolution.js';
 
 const LIFT = 10;
 
@@ -83,7 +84,7 @@ export const Grid = memo(function Grid({items, list, prefix, columns, itemW, ite
       letter.set({text: letterFor(all[to])});
       return go(to);
     }
-    const rows = Math.max(1, Math.floor((1080 - px(now.current.top)) / px(h + rg)));
+    const rows = Math.max(1, Math.floor((HEIGHT - px(now.current.top)) / px(h + rg)));
     const to = Math.max(0, Math.min(all.length - 1, from + by * rows * across));
     if (to === from) return false;
     return go(to);

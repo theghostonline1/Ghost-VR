@@ -12,6 +12,7 @@ import {ICONS2} from '../../icons2.js';
 import {FocusLight} from '../../ui.jsx';
 import {COLOR, PANE_INK, paleOf, px, tint} from './look.js';
 import {useLoft} from './loft.js';
+import {PER_UNIT} from './resolution.js';
 import {Pane} from './pane.jsx';
 
 export {COLOR, px, tint} from './look.js';
@@ -19,7 +20,7 @@ export const CONTENT_X = 48;   // the screens' left edge, logical px
 export const CONTENT_Y = 84;   // below the top bar
 
 /** Lengths a VirtualList takes: it scales them itself, for a 1280-wide screen. */
-export const unit = value => px(value) / 1.5;   // motion's x and y take these too
+export const unit = value => px(value) / PER_UNIT;   // motion's x and y take these too
 
 const ALIAS = {add: 'plus', chevronRight: 'chevron', history: 'clock', link: 'globe'};
 

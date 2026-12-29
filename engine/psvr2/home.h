@@ -6,8 +6,8 @@
 #include "ghostlight/vr_wear_center.h"
 #include "ghostlight/vr_pose_gap.h"
 
-enum { GH_WIDTH=1920, GH_HEIGHT=1080 };
-#define GH_W 1.84f
+enum { GH_WIDTH=2880, GH_HEIGHT=1620 };
+#define GH_W 2.04f
 #define GH_H (GH_W*9.f/16.f)
 #define GH_AWAY 1.38f
 
@@ -56,6 +56,7 @@ typedef struct {
     bool placed;
     int primary;
     uint64_t last_sample;
+    float seconds;  /* One shared lighting instant for both eyes. */
 } gh_home;
 
 /* Ghostlight centre_on and view_pose. The front is established once from

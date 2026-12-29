@@ -42,7 +42,7 @@ static struct {
     atomic_int middle;
     atomic_uint generation;
     unsigned ticket[3];
-    bool have_picture;
+    bool have_picture,dirty;
     uint64_t published;
     unsigned last_ticket;
 } surface={.back=0,.front=1,.middle=2};
@@ -58,12 +58,15 @@ static void forget_picture(void)
 
 int gv_home_wants_picture(void){return atomic_load(&app.exchange);}
 int gv_home_immersive(void){return atomic_load(&app.immersive);}
-void gv_home_publish(const uint32_t *pixels,int width,int height,int section,int header,int shortcuts,int shelves)
+void gv_home_publish(const uint32_t *pixels,int width,int height,int section,int header,int shortcuts,int shelves,int dirty)
 {
     const unsigned ticket=atomic_load(&surface.generation);
     if(!pixels || width!=GH_WIDTH || height!=GH_HEIGHT || !gv_home_wants_picture())return;
     const uint64_t now=psvr2_now_us();
-    if(surface.last_ticket==ticket && surface.published && now-surface.published<15000)return;
+    // A final paint inside the throttle window still has to reach the eyes.
+    surface.dirty|=dirty!=0;
+    if(surface.last_ticket==ticket && surface.published && (!surface.dirty || now-surface.published<15000))return;
+    surface.dirty=false;
     memcpy(ui_pixels[surface.back],pixels,sizeof ui_pixels[0]);
     layouts[surface.back]=loft_panels(section,header,shortcuts,shelves);
     surface.ticket[surface.back]=ticket;
@@ -158,11 +161,12 @@ int gv_home_pointer(float *u,float *v,int *hand,int *press)
 
 typedef struct {
     void *base,*images[GW_SLOTS];
-    uint32_t *raster;
+    uint64_t draw_sum,draw_peak,draw_count,draw_over,draw_first,draw_last;
     int64_t offset;
     size_t bytes;
     uint64_t frame,started,last_note,placed,submitted,tracked[2],connected[2],late;
     unsigned centers;
+    int workers;
     float fov[2][4];
     unsigned errors;
     bool active;
@@ -226,6 +230,11 @@ static void headset_report(const gw_output *out,const gw_video *v,const char *st
     FILE *f=fopen(GW_HEADSET_LOG,"w");
     if(!f)return;
     fprintf(f,"eye_pixels=%d\nlibrary_width=%d\ndensity=%d\n",GW_EYE,GH_WIDTH,out->warped);
+    fprintf(f,"face_pixels=%d\ndepth_samples=%d\nworkers=%d\ndraw_mean_us=%llu\ndraw_peak_us=%llu\ndraw_over_16667=%llu\ndraws=%llu\ndraw_interval_us=%llu\n",
+            LOFT_SIDE,LOFT_DEPTH,out->workers,
+            (unsigned long long)(out->draw_count?out->draw_sum/out->draw_count:0),
+            (unsigned long long)out->draw_peak,(unsigned long long)out->draw_over,
+            (unsigned long long)out->draw_count,(unsigned long long)(out->draw_last-out->draw_first));
     fprintf(f,"library_late=%llu\n",(unsigned long long)out->late);
     const gh_presentation *p=&out->presentation;
     fprintf(f,"owner=%s\nui_overlay=%d\nvr_screen=%d\noutside=%d\ndevice_status=%u\n"
@@ -247,6 +256,7 @@ static void headset_report(const gw_output *out,const gw_video *v,const char *st
             (unsigned)v->register_rc[0],(unsigned)v->register_rc[1],
             (unsigned)v->controller_rc[0],(unsigned)v->controller_rc[1]);
     fclose(f);
+    if(out->draw_count && strcmp(state,"tv")==0)rename(GW_HEADSET_LOG,"/data/ghostvr/loft-last.log");
 #else
     (void)out;(void)v;(void)state;
 #endif
@@ -265,8 +275,6 @@ typedef struct {
     gw_view view;
     const gh_home *home;
     const uint32_t *picture;
-    const uint32_t *copy;
-    int x;
 } gw_band;
 struct gw_pool {
     pthread_mutex_t lock;
@@ -278,10 +286,25 @@ struct gw_pool {
 };
 static void draw_band(gw_band *task)
 {
-    if(task->copy){
-        const gw_view *v=&task->view;
-        gv_stream_rows(v->pixels,task->copy,v->pitch,task->x,v->width,v->from,v->to);
-    }else loft_draw(&task->view,loft,&layouts[surface.front],task->home,task->picture);
+    // Compose into a cache-sized strip, then stream it once to the registered
+    // display image. Never read scanout or allocate a fourth 128 MiB pair.
+    enum { ROWS=16 };
+    _Alignas(64) uint32_t stripe[GW_EYE*ROWS];
+    const gw_view *dest=&task->view;
+    gw_view view=*dest;
+    const int first=view.density?view.density->first[0]:0;
+    const int end=view.density?view.density->end[0]:view.width;
+    view.pixels=stripe;
+    view.pitch=GW_EYE;
+    if(!task->picture)memset(stripe,0,sizeof stripe);
+    for(int y=dest->from;y<dest->to;y+=ROWS){
+        view.first_row=view.from=y;
+        view.to=y+ROWS<dest->to?y+ROWS:dest->to;
+        if(task->picture)loft_draw(&view,loft,&layouts[surface.front],task->home,task->picture);
+        for(int j=y;j<view.to;j++)
+            gv_stream_line(gw_row(dest,j)+first,gw_row(&view,j)+first,end-first);
+    }
+    gv_stream_finish();
 }
 /* Lock held at entry and return. A band has a unique writer, even
  * when fewer threads than requested were available. */
@@ -334,47 +357,6 @@ static void run_bands(struct gw_pool *p,int count)
         pthread_mutex_unlock(&p->lock);
     }else for(int i=0;i<count;i++)draw_band(&p->jobs[i]);
 }
-/* Keep all CPU drawing off the display surfaces. Disjoint writers
- * stream only the part of each eye sampled by HMD2. Their completion
- * fences are joined before handing the device its actual render pose. */
-static void stage_picture(gw_output *out,int index)
-{
-
-    out->has_image[index]=true;
-    for(int i=0;i<GW_JOBS;i++){
-        const int e=i%2;
-        const gw_density *d=&out->density[e];
-        int x=out->warped?d->first[0]:0;
-        int y=out->warped?d->first[1]:0;
-        int w=out->warped?d->end[0]-x:GW_EYE;
-        int h=out->warped?d->end[1]-y:GW_EYE;
-        out->pool->jobs[i]=(gw_band){.copy=out->raster,.x=e*GW_EYE+x,
-            .view={.pixels=out->images[index],.pitch=GW_STEREO,.width=w,
-                   .from=y+(i/2)*h/(GW_JOBS/2),.to=y+(i/2+1)*h/(GW_JOBS/2)}};
-    }
-    run_bands(out->pool,GW_JOBS);
-}
-
-static int submit_picture(gw_output *out,int index,uint64_t frame,uint64_t display,
-                          const psvr2_pose *head)
-{
-    stage_picture(out,index);
-    return psvr2_submit(index,frame,display,head,out->fov[0],out->fov[1]);
-}
-
-static int submit_black(gw_output *out,int index,uint64_t frame,uint64_t display,
-                        const psvr2_pose *head)
-{
-    /* Behind a system screen keep submitting with the current pose, but
-     * never keep clearing and uploading an already black 32 MiB pair. */
-    if(!out->has_image[index])
-        return psvr2_submit(index,frame,display,head,out->fov[0],out->fov[1]);
-    memset(out->raster,0,(size_t)GW_EYE*GW_STEREO*4);
-    int rc=submit_picture(out,index,frame,display,head);
-    if(!rc)out->has_image[index]=false;
-    return rc;
-}
-
 /* Jobs pop from the end. Schedule centre bands first and give each
  * band a share of the pixels actually sampled by the headset. */
 static void band_rows(gw_view *v,int index)
@@ -403,6 +385,17 @@ static gw_view output_view(const gw_output *out,uint32_t *buffer,int side,psvr2_
     if(out->warped)v.density=&out->density[side];
     return v;
 }
+static int submit_black(gw_output *out,int index,uint64_t frame,uint64_t display,
+                        const psvr2_pose *head)
+{
+    if(out->has_image[index]){
+        const psvr2_pose eye={.quat={0,0,0,1}};
+        gw_view views[2]={output_view(out,out->images[index],0,eye),output_view(out,out->images[index],1,eye)};
+        draw_stereo(out->pool,views,NULL,NULL);
+        out->has_image[index]=false;
+    }
+    return psvr2_submit(index,frame,display,head,out->fov[0],out->fov[1]);
+}
 static void close_output(gw_output *out,gw_video *v)
 {
     atomic_store(&app.display,GH_RETURNING);
@@ -424,7 +417,7 @@ static void close_output(gw_output *out,gw_video *v)
         return;
     }
     if(out->base){
-        memset(out->base,0,out->bytes);
+        loft=NULL;
         sceKernelMunmap(out->base,out->bytes);
         sceKernelReleaseDirectMemory(out->offset,out->bytes);
         out->base=NULL;
@@ -456,7 +449,7 @@ static int open_output(gw_output *out,gw_video *v)
     }
     const size_t one=(size_t)GW_EYE*GW_STEREO*4;
     // Keep the room in the same direct allocation as scanout, away from the React heap.
-    out->bytes=(GW_SLOTS+1)*one+((sizeof(loft_map)+65535)&~(size_t)65535);
+    out->bytes=GW_SLOTS*one+((sizeof(loft_map)+65535)&~(size_t)65535);
     rc=sceKernelAllocateDirectMemory(0,(int64_t)sceKernelGetDirectMemorySize(),out->bytes,65536,12,&out->offset);
     if(gw_status(v,"vr-memory",rc))return P_DISPLAY;
     rc=sceKernelMapDirectMemory(&out->base,out->bytes,0x33,0,out->offset,65536);
@@ -465,19 +458,20 @@ static int open_output(gw_output *out,gw_video *v)
         sceKernelReleaseDirectMemory(out->offset,out->bytes);
         return P_DISPLAY;
     }
-    loft_map *map=(loft_map *)((uint8_t*)out->base+(GW_SLOTS+1)*one);
+    loft_map *map=(loft_map *)((uint8_t*)out->base+GW_SLOTS*one);
     FILE *asset=fopen(app.path,"rb");
     const bool loaded=loft_read(asset,map);
     if(asset)fclose(asset);
     if(!loaded){gw_status(v,"loft-asset",-1);return P_DISPLAY;}
     loft=map;
-    memset(out->base,0,one*(GW_SLOTS+1));
+    memset(out->base,0,one*GW_SLOTS);
     for(int i=0;i<GW_SLOTS;i++)out->images[i]=(uint8_t*)out->base+i*one;
-    out->raster=(uint32_t *)((uint8_t*)out->base+GW_SLOTS*one);
+
     gw_status(v,"vr-worker",0);
     out->pool=calloc(1,sizeof *out->pool);
     if(!out->pool)return P_DISPLAY;
     start_pool(out->pool);
+    out->workers=out->pool->running+1;
     for(int i=0;i<2;i++)gw_density_init(out->density+i);
     if(!atomic_load(&app.automatic) || atomic_load(&app.quit))return P_IDLE;
     gw_status(v,"vr-start",0);
@@ -556,8 +550,9 @@ static bool library_frame(gw_output *out,gw_video *v)
     }
     const uint32_t *picture=tracked && home->placed?home_picture():NULL;
     const int idx=(int)(frame%GW_SLOTS);
-    uint32_t *buffer=out->raster;
+    uint32_t *buffer=out->images[idx];
     if(picture){
+        home->seconds=(float)((now-out->started)*.000001);
         loft_point(home,&layouts[surface.front],c,now);
         gw_view views[2]={output_view(out,buffer,0,gh_local_eye(&home->center,eyes[0])),
                           output_view(out,buffer,1,gh_local_eye(&home->center,eyes[1]))};
@@ -565,7 +560,16 @@ static bool library_frame(gw_output *out,gw_video *v)
         if(out->have_view && gw_length(gw_minus(position,out->last_view))>.0001f)out->view_changes++;
         out->last_view=position;
         out->have_view=true;
+        uint64_t begin=psvr2_now_us();
         draw_stereo(out->pool,views,home,picture);
+        out->has_image[idx]=true; // Even if a late system screen requires blanking this slot.
+        const uint64_t elapsed=psvr2_now_us()-begin;
+        if(!out->draw_count)out->draw_first=begin;
+        out->draw_last=begin+elapsed;
+        out->draw_count++;
+        out->draw_sum+=elapsed;
+        if(elapsed>out->draw_peak)out->draw_peak=elapsed;
+        if(elapsed>16667)out->draw_over++;
         if(!gv_loft_visible(v) || atomic_load(&app.quit) ||
            !atomic_load(&app.automatic))picture=NULL;
     }
@@ -575,7 +579,8 @@ static bool library_frame(gw_output *out,gw_video *v)
         publish_pointer(NULL,0);
         publish_controls(NULL,0);
     }
-    rc=picture?submit_picture(out,idx,frame,display,&head):submit_black(out,idx,frame,display,&head);
+    rc=picture?psvr2_submit(idx,frame,display,&head,out->fov[0],out->fov[1])
+              :submit_black(out,idx,frame,display,&head);
     if(rc){
         gw_status(v,"vr-submit",rc);
         atomic_store(&app.immersive,0);

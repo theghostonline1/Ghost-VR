@@ -7,7 +7,7 @@ typedef struct { float x,y; } gw_xy;
  * and rasterize the periphery at half rate. Use the same edges for the
  * HMD2 lookup tables, panel samples, lines and loft. */
 #include "ghostlight/eng_vr_density.h"
-enum { GW_EYE_SIZE=2048 };
+enum { GW_EYE_SIZE=4096 };
 typedef struct {
     vr_density_axis band[2];
     float rect[2][GW_EYE_SIZE];
@@ -32,13 +32,17 @@ typedef struct {
     float fx,fy,cx,cy;
     psvr2_pose eye;
     const gw_density *density;
-    int from,to;
+    int from,to,first_row;
 } gw_view;
 
 static inline gw_view gw_view_of(uint32_t *out,int width,int height,int pitch,const float tan[4],psvr2_pose eye)
 {
     const float fx=width/(tan[0]+tan[1]),fy=height/(tan[2]+tan[3]);
-    return (gw_view){out,width,height,pitch,fx,fy,fx*tan[0],fy*tan[2],eye,NULL,0,height};
+    return (gw_view){out,width,height,pitch,fx,fy,fx*tan[0],fy*tan[2],eye,NULL,0,height,0};
+}
+static inline uint32_t *gw_row(const gw_view *v,int y)
+{
+    return v->pixels+(size_t)(y-v->first_row)*v->pitch;
 }
 static inline gw_pos gw_eye(const gw_view *v,gw_pos at)
 {

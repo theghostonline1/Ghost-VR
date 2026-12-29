@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import assert from 'node:assert/strict';
+import {WIDTH, HEIGHT, PER_UNIT, fromHD} from '../../app/ghost-vr/src/ui/resolution.js';
+import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {senseNavigation, pointerTarget} from '../../app/ghost-vr/src/ui/sensepointer.js';
 
@@ -42,3 +44,10 @@ assert.equal(pointerTarget(manager, shownIn, hit, 200, 100), scrolled);
 assert.equal(pointerTarget(manager, shownIn, {...hit, u: .9}, 200, 100), b);
 assert.equal(pointerTarget(manager, shownIn, {...hit, u: 1}, 200, 100), null);
 console.log('Loft pointer follows the active, visible React controls');
+
+const manifest = JSON.parse(readFileSync(new URL('../../app/ghost-vr/app.json', import.meta.url)));
+assert.deepEqual(manifest.render, {width: WIDTH, height: HEIGHT});
+assert.deepEqual(manifest.surface, {width: 1920, height: 1080});
+assert.equal(fromHD(1920), WIDTH);
+assert.equal(fromHD(1080), HEIGHT);
+assert.equal(PER_UNIT * 1280, WIDTH);
