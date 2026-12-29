@@ -8,9 +8,11 @@ import btnCross from './assets/btn-cross.png';
 import btnCircle from './assets/btn-circle.png';
 import btnTriangle from './assets/btn-triangle.png';
 import btnSquare from './assets/btn-square.png';
+import {fromHD} from './src/ui/resolution.js';
 import {BUTTON} from './art.js';
 import {BETA} from './src/version.js';
 import {px} from './src/ui/look.js';
+import {useLoft} from './src/ui/loft.js';
 
 export const rise = {
   hidden: {opacity: 0, y: 12},
@@ -33,7 +35,7 @@ const one = text => <View className={shoulder}><Text className="font-semi text-[
 const pair = (a, b) => (
   <View className="flex-row gap-1">{one(a)}{one(b)}</View>
 );
-const face = source => <Image source={source} style={{width: Math.min(BUTTON, px(21)), height: Math.min(BUTTON, px(21))}} />;
+const face = source => <Image source={source} style={{width: Math.min(fromHD(BUTTON), px(21)), height: Math.min(fromHD(BUTTON), px(21))}} />;
 // made when drawn: the interface's size can change
 const GLYPHS = {
   cross: () => face(btnCross), circle: () => face(btnCircle), triangle: () => face(btnTriangle), square: () => face(btnSquare),
@@ -43,7 +45,7 @@ const GLYPHS = {
 
 // A button's glyph small enough to sit on a key of an on-screen keyboard, so the key says which button does
 // the same (Discord suggestion 12-12: Triangle on the delete key instead of in the hints).
-const KEY_GLYPH = 26;   // render px, as BUTTON
+const KEY_GLYPH = fromHD(26);   // render px, as BUTTON
 const keyPill = 'h-[20px] px-[6px] rounded-md bg-white/15 justify-center';
 const KEY_GLYPHS = {
   triangle: btnTriangle, square: btnSquare, cross: btnCross, circle: btnCircle,
@@ -70,6 +72,11 @@ export function Hints({items}) {
 
 /** What the buttons do on this screen right now, in the bottom right corner over a soft fade. */
 export function HintBar({items}) {
+  if (useLoft()) return (
+    <View pointerEvents="none" className="absolute right-[48px] bottom-[10px] rounded-xl bg-ink/95 px-[12px] py-[6px]">
+      <Hints items={items} />
+    </View>
+  );
   return (
     <>
       <View pointerEvents="none" className="absolute left-0 right-0 bottom-0 h-[84px] bg-gradient-to-t from-ink via-ink/75 to-transparent" />

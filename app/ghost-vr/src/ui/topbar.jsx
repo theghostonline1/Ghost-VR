@@ -6,7 +6,8 @@
 // a tab opens it, Cross or Down enters it; L1/R1 switch tabs from anywhere. Downloads has the number that wait or run.
 import {memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore} from 'react';
 import {View, Text, Image, FocusScope, motion, transitions} from '@ps5-react/core';
-import {MARK, WORD_PARTS} from '../../art.js';
+import {fromHD} from './resolution.js';
+import {MARK as HD_MARK, WORD_PARTS} from '../../art.js';
 import markVisor from '../../assets/mark-visor.png';
 import markRing from '../../assets/mark-ring.png';
 import markRingFade from '../../assets/mark-ring-fade.png';
@@ -21,6 +22,7 @@ import {ambient} from './backdrop.jsx';
 import {PANE_INK, ownAccent, view} from './look.js';
 import {Pane} from './pane.jsx';
 import {paletteFor, shadesOf} from '../theme.js';
+import {hasSelection, useLoft} from './loft.js';
 import {TABS, useNav} from './nav.jsx';
 import {getJobs, subscribeJobs} from '../data/jobs.js';
 import {steamState, subscribeSteam} from '../data/steam.js';
@@ -31,8 +33,9 @@ const ICONS = {home: 'home', catalog: 'globe', library: 'library', downloads: 'd
 const GAP = 2;
 // At size Large everything on the bar is wider and the screen isn't: narrower tabs, and no name beside the account's icon.
 const roomy = () => view.w > 1300;
-const tabW = () => (roomy() ? 126 : 114);
+const tabW = () => (roomy() ? 119 : 102);
 
+const MARK = fromHD(HD_MARK);
 const AT = {position: 'absolute', left: 0, top: 0, width: MARK, height: MARK};
 
 // These follow the focused game; Downloads and Settings have none, so they show the app's colours instead of
@@ -49,7 +52,8 @@ function usePalette(tab) {
  * light line in its shell take the colours, the headset stays white. */
 function Brand({tab}) {
   const palette = usePalette(tab);
-  const {ghost, vr, vrLeft} = WORD_PARTS;
+  const ghost = WORD_PARTS.ghost.map(fromHD), vr = WORD_PARTS.vr.map(fromHD);
+  const vrLeft = fromHD(WORD_PARTS.vrLeft);
   return (
     <View className="flex-row items-center gap-[10px]">
       <View style={{width: MARK, height: MARK}}>
@@ -96,13 +100,14 @@ function useActiveJobs() {
 }
 
 const Tab = memo(function Tab({name, open, onFocus, onBlur, badge}) {
+  const loft = useLoft();
   const target = `screen-${name}`;
   return (
     <View focusKey={`tab:${name}`} onFocus={() => onFocus(name)} onBlur={() => onBlur(name)}
       onPress={() => focusKey(target)} nextFocusDown={target}
       className="h-[38px] flex-row items-center justify-center gap-[8px]" style={{width: px(tabW())}}>
       {open && !badge ? <Icon name={ICONS[name]} size={16} color={PANE_INK} /> : null}
-      <Text className={open ? 'font-semi text-[15px]' : 'font-mid text-[15px]'} style={{color: open ? PANE_INK : COLOR.soft}}>{LABELS[name]}</Text>
+      <Text className={loft ? 'font-semi text-[17px]' : open ? 'font-semi text-[15px]' : 'font-mid text-[15px]'} style={{color: open ? PANE_INK : COLOR.soft}}>{LABELS[name]}</Text>
       {badge ? (
         <View className="min-w-[20px] h-[20px] px-[5px] rounded-md items-center justify-center" style={{backgroundColor: open ? PANE_INK : COLOR.accent}}>
           <Text className="font-heavy text-[12px] text-white">{String(badge)}</Text>
@@ -112,10 +117,19 @@ const Tab = memo(function Tab({name, open, onFocus, onBlur, badge}) {
   );
 });
 
+// Read focus itself so a stale card reference never advertises Square on
+// a category, shortcut, creator, or another tab. Reserve space to avoid jumps.
+function offersOptions() {
+  const key = focusKey.at() || '';
+  return /^(home:|cat-box:|lib-box:)/.test(key) && hasSelection(null, key);
+}
+
 export const TopBar = memo(function TopBar({tab, onSelect}) {
   const [focused, setFocused] = useState(null);
   const [finding, setFinding] = useState(false);
+  const loft = useLoft();
   const active = useActiveJobs();
+  const options = useSyncExternalStore(focusKey.watch, offersOptions);
   const steam = useSyncExternalStore(subscribeSteam, steamState);
   const nav = useNav();
   const enter = useCallback(key => { setFocused(key); onSelect(key); }, [onSelect]);
@@ -125,7 +139,9 @@ export const TopBar = memo(function TopBar({tab, onSelect}) {
   const index = Math.max(0, TABS.indexOf(tab));
   return (
     <>
-      <View className="absolute left-0 right-0 top-0 h-[90px] bg-gradient-to-b from-ink/70 via-ink/30 to-transparent" pointerEvents="none" />
+      {loft ? <View className="absolute" pointerEvents="none" style={{top: px(10), left: px(28), right: px(28),
+        height: px(61), borderRadius: px(31), backgroundColor: COLOR.panel + 'f5', borderColor: COLOR.line, borderWidth: 2}} />
+        : <View className="absolute left-0 right-0 top-0 h-[90px] bg-gradient-to-b from-ink/70 via-ink/30 to-transparent" pointerEvents="none" />}
       <View className="absolute left-[48px] right-[48px] top-[16px] h-[50px] flex-row items-center gap-[10px]">
         <Brand tab={tab} />
         <View className="flex-1" />
@@ -144,6 +160,9 @@ export const TopBar = memo(function TopBar({tab, onSelect}) {
         </FocusScope>
         <KeyGlyph name="r1" />
         <View className="flex-1" />
+        <View pointerEvents="none" className="flex-row items-center justify-center gap-[7px]" style={{width: px(96)}}>
+          {options ? <><KeyGlyph name="square" /><Text className="font-mid text-[15px] text-soft">Options</Text></> : null}
+        </View>
         <View focusKey="top-search" onPress={() => nav.search()} nextFocusDown={`screen-${tab}`} onFocus={() => setFinding(true)} onBlur={() => setFinding(false)}
           className="flex-row items-center gap-[9px] h-[36px] px-[14px] rounded-[10px] bg-raised/60">
           {finding ? <Pane radius={10} focused follow={GAME_TABS.has(tab)} /> : null}
@@ -154,7 +173,7 @@ export const TopBar = memo(function TopBar({tab, onSelect}) {
         {steam.signedIn ? (
           <View className="flex-row items-center gap-[8px] h-[36px] px-[12px] rounded-[10px] bg-raised/60">
             <Icon name="person" size={16} color={COLOR.soft} />
-            {roomy() ? <Text numberOfLines={1} className="font-mid text-[14px] text-soft">{steam.account}</Text> : null}
+            {view.w > 1500 ? <Text numberOfLines={1} className="font-mid text-[14px] text-soft" style={{maxWidth: px(102)}}>{steam.account}</Text> : null}
           </View>
         ) : null}
         <Clock />

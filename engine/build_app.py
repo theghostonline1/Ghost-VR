@@ -93,6 +93,48 @@ def steam_objects(flags, env, logs):
         return list(pool.map(build, sources))
 
 
+def loft_objects(flags, env, logs):
+    """Launcher display only. Do not link the guest runtime or a camera."""
+    ps5xr = ENGINE.parent / 'pc/ps5xr'
+    runtime = ps5xr / 'runtime/src'
+    agc = ENGINE / 'psvr2/agc'
+    sources = [ENGINE / 'psvr2/session.c', ENGINE / 'psvr2/app_vr.c',
+               agc / 'loft_gpu.c', agc / 'eng_agc_shader_header.c', agc / 'eng_agc_writer.c']
+    plain = [f for f in flags if f not in ('-fno-exceptions', '-fno-rtti', '-Werror') and not f.startswith('-std=')]
+    presenter = logs / 'obj' / 'gv-presenter.o'
+    original(mapped([*flags, str(ENGINE / 'psvr2/presenter.cpp'), '-o', str(presenter)]),
+             env=env, log=logs / 'compile-gv-presenter.log')
+    result = [presenter]
+    for source in sources:
+        target = logs / 'obj' / f'loft-{source.stem}.o'
+        original(mapped([*plain, '-std=gnu11', '-O3', '-ffunction-sections',
+                         '-fdata-sections', '-Wno-unreachable-code-generic-assoc',
+                         '-Wno-unused-function', '-Wno-unused-parameter', '-Wno-missing-field-initializers',
+                         '-I', str(ENGINE.parent / 'core'),
+                         '-I', str(agc), '-I', str(runtime), str(source), '-o', str(target)]),
+                 env=env, log=logs / f'compile-loft-{source.stem}.log')
+        result.append(target)
+    return result
+
+
+def ghost_heap(parts):
+    """Keep the pinned platform's allocator, counters, locking and flexible fallback.
+
+    The platform exposes a reserve knob but no hook for a direct backing
+    store. Adapt only its initial mapping choice in the app's build folder.
+    Refuse to silently ship the original small heap if that code changes.
+    """
+    index = parts.index('-c') + 1
+    src = Path(parts[index]).read_text()
+    loop = '    for (size_t i = 0; i < sizeof hui_heap_sizes / sizeof *hui_heap_sizes; ++i)'
+    if src.count(loop) != 1:
+        raise SystemExit('PS5 React heap initialization changed. Review the Ghost VR mapping hook.')
+    target = Path(parts[parts.index('-o') + 1]).with_name('gv_app_heap.c')
+    guard = '    if (!gv_direct_heap(&hui_heap_base, &hui_heap_size, &hui_heap_mspace))\n'
+    target.write_text('#include "gv_direct_heap.h"\n' + src.replace(loop, guard + loop))
+    return [*parts[:index], str(target), *parts[index + 1:], '-I', str(ENGINE)]
+
+
 def helper_command(parts, env):
     """A helper's build command with the helper SDK in place of PS5 React's; None for any other command."""
     sdk = str(helper_sdk.folder())
@@ -104,8 +146,43 @@ def helper_command(parts, env):
     return None
 
 
+def loft_tv(parts):
+    """Replace only the TV present step in a build-local copy of the pinned host."""
+    index = parts.index('-c') + 1
+    src = Path(parts[index]).read_text()
+    edits = {
+        '  GlPresenter presenter;': '  GlPresenter presenter;\n  bool was_mirroring = false;',
+        '      ok = gpu ? canvas.flush() && presenter.draw_texture': """
+      const bool mirroring = gv_home_immersive();
+      if (mirroring) {
+        // HMD2 owns TV presentation. Continue React commits and input at 60 Hz.
+        was_mirroring = true;
+      } else if (was_mirroring && !gpu) {
+        was_mirroring = false;
+        ok = presenter.draw(er_software_framebuffer(), display.width(), display.height());
+      } else ok = gpu ? canvas.flush() && presenter.draw_texture""",
+        '      ok = ok && display.swap();': """      if (!mirroring) ok = ok && display.swap();
+      else {
+        const auto remaining = 16667 - static_cast<std::int64_t>(hui::sys::monotonic_us() - now);
+        if (remaining > 0) usleep(static_cast<unsigned>(remaining));
+      }""",
+        '  ps5_react_stop_images();': '  gv_home_shutdown();\n  ps5_react_stop_images();',
+    }
+    for old, new in edits.items():
+        if src.count(old) != 1:
+            raise SystemExit(f'PS5 React TV hook changed: {old}')
+        src = src.replace(old, new)
+    target = Path(parts[parts.index('-o') + 1]).with_name('gv_native_host.cpp')
+    target.write_text('#include "psvr2/loft.h"\n#include <cstdint>\n#include <unistd.h>\n' + src)
+    return [*parts[:index], str(target), *parts[index + 1:], '-I', str(ENGINE)]
+
+
 def run(command, env=None, log=None, cwd=None):
     parts = [str(part) for part in command]
+    if '-c' in parts and parts[parts.index('-c') + 1].endswith('/native/ps5/native_host.cpp'):
+        return original(mapped(loft_tv(parts)), env=env, log=log, cwd=cwd)
+    if '-c' in parts and parts[parts.index('-c') + 1].endswith('/runtime/app_heap.c'):
+        return original(mapped(ghost_heap(parts)), env=env, log=log, cwd=cwd)
     helper = helper_command(parts, env)
     if helper:
         return original(mapped(helper[0]), env=helper[1], log=log, cwd=cwd)
@@ -115,6 +192,7 @@ def run(command, env=None, log=None, cwd=None):
         compile_bridge = [*parts[:-3], '-I', str(ENGINE), str(ENGINE / 'gv_bridge.cpp'), '-o', str(out)]
         original(mapped(compile_bridge), env=env, log=logs / 'compile-gv-bridge.log')
         bridge['object'] = out
+        bridge['loft'] = loft_objects(parts[:-3], env, logs)
         bridge['steam'] = steam_objects(parts[:-3], env, logs)
     if Path(parts[0]).name == 'prospero-lld' and '-T' in parts:
         if not bridge:
@@ -122,7 +200,8 @@ def run(command, env=None, log=None, cwd=None):
         at = parts.index('--start-group')
         # --gc-sections as Playden links: std::filesystem's unused paths reach libc++'s locale code,
         # whose libc calls this title's runtime doesn't have.
-        parts[at:at] = ['--gc-sections', f'--wrap={INSTALL}', f'--wrap={THREADS}', f'--wrap={PAD_READ}', str(bridge['object']), *map(str, bridge['steam'])]
+        parts[at:at] = ['--gc-sections', '--wrap=main', '--wrap=er_get_layers', '--wrap=er_runtime_shutdown',
+                        *map(str, bridge['loft']), f'--wrap={INSTALL}', f'--wrap={THREADS}', f'--wrap={PAD_READ}', str(bridge['object']), *map(str, bridge['steam'])]
         command = parts
     return original(mapped(command), env=env, log=log, cwd=cwd)
 
@@ -141,8 +220,15 @@ build_ps5.build_rar_worker = build_rar_worker
 
 def main():
     ps5_react.check(REACT)
+    # Share the title SDK only when its verified pin is identical to the helpers'.
+    if build_ps5.LOCK['sdk']['sha256'] == helper_sdk.PIN['sha256']:
+        os.environ.setdefault('GV_HELPER_SDK', str(build_ps5.DEPS / 'sdk/ps5-payload-sdk'))
     # the TGOVR build this app ships with, so it can tell when another one is running (tools/tgovr_build.py)
-    subprocess.run([sys.executable, '-I', str(ENGINE.parent / 'tools/tgovr_build.py')], check=True)
+    generator = ENGINE.parent / 'tools/tgovr_build.py'
+    if generator.exists():
+        subprocess.run([sys.executable, '-I', str(generator)], check=True)
+    elif not (APP / 'src/data/tgovr_build.json').is_file():
+        raise SystemExit('Missing TGOVR build metadata')
     (REACT / '.build').mkdir(exist_ok=True)
     with open(REACT / '.build/build.lock', 'w') as lock:
         print('Waiting for the build lock', flush=True)
@@ -157,16 +243,27 @@ def main():
 
 
 def mark_vr_app():
-    """attribute3 0x400, the PS VR2 app flag: libScePad opens the Sense controllers (pad types 3 and 4)
-    only for a process that has it (gv_bridge.cpp). Without it the app got 0x80920001 for both
-    (console 11-08) and testers' Sense controllers did nothing in it; with it they open. TGOVR gives PS4
-    games the same flag (ps4/agent/ps5compat.c appinfo_with_vr2), PC tiles carry it in their param.json."""
+    """Declare the same headset presentation and wear flags as the game's VR tile."""
+    import hashlib
     import json
+    import zipfile
     path = REACT / 'dist' / 'PPSA99480' / 'sce_sys' / 'param.json'
     param = json.loads(path.read_text())
-    param['attribute3'] = int(param.get('attribute3') or 0) | 0x400
+    param['attribute'] = int(param.get('attribute') or 0) | 0x62000000
+    param['attribute3'] = int(param.get('attribute3') or 0) | 0x4080c40
     path.write_text(json.dumps(param, indent=2) + '\n')
-    print(f'param.json: attribute3 {param["attribute3"]:#x} (the Sense controllers open in the app)', flush=True)
+    # PS5 React writes its archive and receipt before this title-specific
+    # step. Keep all three deliverables in sync, then verify the final one.
+    dist = REACT / 'dist'
+    receipt_file = dist / 'PPSA99480.receipt.json'
+    receipt = json.loads(receipt_file.read_text())
+    receipt['files']['sce_sys/param.json'] = hashlib.sha256(path.read_bytes()).hexdigest()
+    receipt_file.write_text(json.dumps(receipt, indent=2) + '\n')
+    with zipfile.ZipFile(dist / 'PPSA99480.zip', 'w', zipfile.ZIP_DEFLATED) as package:
+        for name in sorted(receipt['files']):
+            package.write(dist / 'PPSA99480' / name, 'PPSA99480/' + name)
+    original([sys.executable, REACT / 'tools/verify.py', 'PPSA99480'])
+    print(f'param.json: headset presentation {param["attribute"]:#x}, wear and Sense flags {param["attribute3"]:#x}', flush=True)
 
 
 if __name__ == '__main__':

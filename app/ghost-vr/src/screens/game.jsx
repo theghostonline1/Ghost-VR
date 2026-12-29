@@ -8,6 +8,7 @@
 // adds it to Favourites.
 import {useCallback, useEffect, useMemo, useState, useSyncExternalStore} from 'react';
 import {View, Text, Image, FocusScope, ScrollView} from '@ps5-react/core';
+import {useLoft} from '../ui/loft.js';
 import {Button, COLOR, CONTENT_X, Icon, Shade, px, size} from '../ui/kit.jsx';
 import {GameAbout} from '../ui/gameabout.jsx';
 import {goBeside, hasBeside} from '../ui/pageparts.jsx';
@@ -401,6 +402,7 @@ function UnreportDialog({id, color, onClose}) {
 
 /** Numbered steps under a small heading. */
 function Steps({title, steps, color}) {
+  const loft = useLoft();
   return (
     <View className="flex-1 gap-[10px]">
       <Text className="font-mid text-[14px] text-muted">{title}</Text>
@@ -409,7 +411,7 @@ function Steps({title, steps, color}) {
           <View className="w-[22px] h-[22px] rounded-full items-center justify-center" style={{backgroundColor: `${color}2e`}}>
             <Text className="font-heavy text-[12px]" style={{color}}>{String(i + 1)}</Text>
           </View>
-          <Text className="flex-1 font-inter text-[14px] leading-[20px] text-soft">{step}</Text>
+          <Text className={loft ? 'flex-1 font-mid text-[17px] leading-[24px] text-soft' : 'flex-1 font-inter text-[14px] leading-[20px] text-soft'}>{step}</Text>
         </View>
       ))}
     </View>
@@ -420,6 +422,7 @@ function Steps({title, steps, color}) {
  * shows or hides it, and the choice stays for every game. It takes focus, so Down from the buttons
  * scrolls the page to it: nothing else below them does. */
 function PlayGuide({game, color, how, where}) {
+  const loft = useLoft();
   const guide = guideFor(game);
   return (
     <View focusable focusKey="guide" className="gap-[16px] p-[22px] rounded-2xl bg-raised/65 border-2 border-transparent focused:border-pane/70 w-[740px]">
@@ -428,7 +431,7 @@ function PlayGuide({game, color, how, where}) {
       </View>
       {/* a text each: one holds 255 bytes, and all of it is longer (Ace Combat 7's ended mid-word) */}
       <View className="gap-[4px]">
-        {[...how.split('\n'), where].filter(Boolean).map(text => <Text key={text} className="font-inter text-[14px] leading-[21px] text-muted">{text}</Text>)}
+        {[...how.split('\n'), where].filter(Boolean).map(text => <Text key={text} className={loft ? 'font-mid text-[18px] leading-[26px] text-soft' : 'font-inter text-[14px] leading-[21px] text-muted'}>{text}</Text>)}
       </View>
       {guide ? (
         <View className="flex-row gap-[24px]">
@@ -443,6 +446,7 @@ function PlayGuide({game, color, how, where}) {
 /** Everyone behind a community port or mod (catalog cr: role, who, page). Focusable like the guide, so Down from the
  * buttons scrolls the page to it. */
 function Credits({credits, color}) {
+  const loft = useLoft();
   return (
     <View focusable focusKey="credits" className="gap-[14px] p-[22px] rounded-2xl bg-gradient-to-b from-raised/90 to-panel/90 border border-white/10 focused:border-snow w-[740px]">
       <View className="flex-row items-center gap-[10px]">
@@ -452,8 +456,8 @@ function Credits({credits, color}) {
       {credits.map(([role, who, page]) => (
         <View key={role} className="gap-[3px]">
           <Text className="font-heavy text-[12px] leading-[18px] text-muted tracking-[1.5px]">{role.toUpperCase()}</Text>
-          <Text className="w-[696px] font-inter text-[14px] leading-[20px] text-soft">{who}</Text>
-          {page ? <Text className="font-mid text-[13px] leading-[18px]" style={{color}}>{page}</Text> : null}
+          <Text className={loft ? 'w-[696px] font-mid text-[18px] leading-[26px] text-soft' : 'w-[696px] font-inter text-[14px] leading-[20px] text-soft'}>{who}</Text>
+          {page ? <Text className={loft ? 'font-mid text-[17px] leading-[24px]' : 'font-mid text-[13px] leading-[18px]'} style={{color}}>{page}</Text> : null}
         </View>
       ))}
     </View>
@@ -608,6 +612,7 @@ function DownloadsTo() {
 }
 
 export function GameScreen({params, hide, covered}) {
+  const loft = useLoft();
   const nav = useNav();
   const requested = gameByKey(params.key);
   const game = params.exact ? requested : installedVersion(requested) || requested;
@@ -984,15 +989,17 @@ export function GameScreen({params, hide, covered}) {
       onBack={() => { nav.pop(); return true; }}>
       <View className={hide ? 'hidden' : 'absolute inset-0'}>
         {/* The showcase panel covers the page: only the game's backdrop stays behind it. */}
-        <Shade />
+        {loft ? null : <Shade />}
         <ScrollView className={showcasing ? 'hidden' : 'absolute inset-0'} revealInsets={{top: 90, bottom: 74}}>
           <View style={{marginLeft: px(LEFT), width: px(760)}}>
           {/* Focus anywhere up here brings the page back to its top, title and all. */}
           <View scrollAnchor className="gap-[16px]" style={{paddingTop: px(70)}}>
+            <View className="gap-[16px]" style={loft ? {padding: px(24), borderRadius: px(22),
+              backgroundColor: COLOR.ink + 'f5'} : undefined}>
             <Badges game={game} here={Boolean(info)} size="lg"
               extra={other.map(m => <TypeBadge key={m} game={{t: m}} size="lg" />)} />
             <Text numberOfLines={2} className="font-heavy text-[44px] leading-[50px] text-snow tracking-[-0.5px]">{game.n}</Text>
-            {facts ? <Text numberOfLines={1} className="font-mid text-[16px] text-soft">{facts}</Text> : null}
+            {facts ? <Text numberOfLines={1} className={loft ? 'font-mid text-[20px] text-soft' : 'font-mid text-[16px] text-soft'}>{facts}</Text> : null}
             {game.w ? <Text className="font-mid text-[15px] text-warn">{WHY[game.w]}</Text> : null}
             {usesEac(game) ? (
               <View className="flex-row items-center gap-[10px]">
@@ -1032,6 +1039,7 @@ export function GameScreen({params, hide, covered}) {
             {!job && !failed && ended ? (
               <Text numberOfLines={2} className="font-semi text-[15px] text-warn">{`Last time it ended: ${ended.text}`}</Text>
             ) : null}
+            </View>
             <FocusScope focusKey="game-actions" wrap>
               <View className="flex-row flex-wrap gap-x-[12px] gap-y-[14px]" style={{width: px(WIDE)}}>
                 {main}

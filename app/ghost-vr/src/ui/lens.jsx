@@ -10,6 +10,7 @@ import {Badges} from './badges.jsx';
 import {FocusLight} from '../../ui.jsx';
 import {focusKey} from './focus.jsx';
 import {view} from './look.js';
+import {useLoft} from './loft.js';
 import {coverOf, wideOf} from '../art.js';
 import {paletteFor, typeOf} from '../theme.js';
 import {isInstalled} from '../data/console.js';
@@ -39,6 +40,7 @@ const Box = memo(function Box({game, index, at, left, prefix, onFocus, onOpen, d
 });
 
 export const LensView = memo(function LensView({items, prefix, start, top, up, dormant, onFocusItem, onOpen, grid}) {
+  const loft = useLoft();
   const [at, setAt] = useState(() => Math.max(0, items.findIndex(game => game.k === start)));
   const index = Math.min(at, items.length - 1), game = items[index];
   const [failed, setFailed] = useState(null);   // a wide picture that didn't load: the cover stands in the lens then
@@ -60,14 +62,15 @@ export const LensView = memo(function LensView({items, prefix, start, top, up, d
   const wide = wideOf(game), {color} = typeOf(game), ring = paletteFor(game, null), art = (wide !== failed && wide) || coverOf(game)?.uri;
   const colors = ring.map((one, i) => ({color: one, offset: i / (ring.length - 1)}));
   return (
-    <FocusScope focusKey={`${prefix}-grid`} onAction={action => (action === 'l2' ? jump(index - 6) : action === 'r2' ? jump(index + 6) : false)}>
+    <FocusScope focusKey={`${prefix}-grid`}>
       <View className="absolute left-0 right-0 overflow-hidden" style={{top: px(top), height: px(height)}} pointerEvents="none">
-        <View className="absolute flex-row items-center gap-[40px]" style={{left: px(view.w / 2 - 470), top: px(6), width: px(940), height: px(LENS)}}>
+        <View className="absolute flex-row items-center gap-[40px]" style={{left: px(loft ? 56 : view.w / 2 - 470), top: px(6), width: px(loft ? view.w - 112 : 940), height: px(LENS)}}>
           <View className="rounded-full overflow-hidden items-center justify-center" style={{width: px(LENS), height: px(LENS), backgroundColor: `${COLOR.panel}`, borderGradient: {type: 'conic', width: 6, stops: colors}}}>
             {art && !dormant ? <Image key={art} source={{uri: art}} resizeMode="cover" onError={() => setFailed(art)} style={{position: 'absolute', left: px(8), top: px(8), width: px(LENS - 16), height: px(LENS - 16), borderRadius: px(LENS / 2 - 8)}} /> : null}
             <View className="absolute rounded-full" style={{left: px(8), top: px(8), width: px(LENS - 16), height: px(LENS - 16), backgroundGradient: {type: 'linear', angle: 200, stops: [{color: '#ffffff3d'}, {color: '#ffffff00', offset: 0.35}, {color: `${color}00`, offset: 0.6}, {color: `${color}59`}]}}} />
           </View>
-          <View className="flex-1 gap-[10px]">
+          {loft ? <View className="flex-1" /> : null}
+          <View className={loft ? 'w-[435px] p-[22px] rounded-[20px] bg-panel/95 gap-[10px]' : 'flex-1 gap-[10px]'}>
             <Badges game={game} here={isInstalled(game)} />
             <Text numberOfLines={3} className="font-heavy text-[38px] leading-[43px] text-snow">{game.n}</Text>
             <Text numberOfLines={2} className="font-mid text-[15px] leading-[21px] text-soft">{factsOf(game)}</Text>

@@ -19,7 +19,9 @@ import {coverOf, loadHero} from '../art.js';
 import {typeOf} from '../theme.js';
 import {prefs} from '../data/state.js';
 import {theme} from './look.js';
-import {createStore} from './store.js';
+import {WIDTH, HEIGHT, fromHD} from './resolution.js';
+import {useLoft, windowSelected} from './loft.js';
+import {createStore, useStore} from './store.js';
 
 /** {game, color, hero, banner, bright}: the game the light comes from, its art colour, its hero art (or a mod's own
  * banner), and whether the screen shows the art itself or only its light. */
@@ -65,8 +67,8 @@ export function lightFor(game, {banner = '', bright = false} = {}) {
   }, () => colors.set(game.k, null));
 }
 
-const FULL = {position: 'absolute', left: 0, top: 0, width: 1920, height: 1080};
-const ART = {position: 'absolute', right: 0, top: 0, width: 1500, height: 850};   // clear of what bg-veil covers
+const FULL = {position: 'absolute', left: 0, top: 0, width: WIDTH, height: HEIGHT};
+const ART = {position: 'absolute', right: 0, top: 0, width: fromHD(1500), height: fromHD(850)};   // clear of what bg-veil covers
 const FADE = {type: 'tween', duration: 0.3, ease: 'easeOut'};
 
 /** The night with the game's art over it: the next picture fades in over the last once it's there, then the last one goes.
@@ -95,11 +97,42 @@ function Art({uri, base}) {
   );
 }
 
+// A dedicated host layer keeps the window independent of menu geometry.
+// Drop the previous selection immediately, including during an async load.
+function LoftWindow({game, hero}) {
+  const selected = useStore(windowSelected);
+  const target = selected && prefs.art !== false && game?.k && !String(game.k).startsWith('type:') ? game : null;
+  const [loaded, setLoaded] = useState(null);
+  useEffect(() => {
+    if (!target || hero) return undefined;
+    let live = true;
+    const timer = setTimeout(() => {
+      loadHero(target).then(art => {
+        if (live) setLoaded({key: target.k, uri: art?.hero});
+      }, () => {});
+    }, 90);
+    return () => { live = false; clearTimeout(timer); };
+  }, [target, hero]);
+  if (!target) return null;
+  const uri = hero || (loaded?.key === target.k && loaded.uri);
+  return uri ? <Image key={uri} layer source={{uri}} resizeMode="cover" onError={failedHero}
+    style={{position: 'absolute', left: 0, top: 0, width: 640, height: 640}} /> : null;
+}
+
 export const Backdrop = memo(function Backdrop() {
   const {game, color, hero, bright} = useSyncExternalStore(ambient.subscribe, ambient.get);
   const type = typeOf(game), {night: starry, wash} = theme();
   const art = hero && bright && prefs.art !== false;
+  const loft = useLoft();
   useEffect(() => () => { try { Controller.resetLightBar(); } catch { /* a nicety */ } }, []);
+  if (loft) {
+    // The pinned software renderer clears a cutout to premultiplied transparent
+    // black. The native stereo compositor fills those pixels from the loft.
+    return <View className="absolute inset-0" pointerEvents="none">
+      <LoftWindow game={game} hero={hero} />
+      <View className="absolute inset-0" style={{cutout: true}} />
+    </View>;
+  }
   return (
     <View className="absolute inset-0 bg-ink overflow-hidden" pointerEvents="none">
       <Art uri={art ? hero : null} base={starry ? night : black} />

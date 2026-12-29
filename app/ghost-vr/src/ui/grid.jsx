@@ -8,6 +8,7 @@ import {View, Text, FocusScope, ScrollView, VirtualList} from '@ps5-react/core';
 import {px, unit} from './kit.jsx';
 import {createStore, useStore} from './store.js';
 import {focusKey} from './focus.jsx';
+import {HEIGHT} from './resolution.js';
 
 const LIFT = 10;
 
@@ -33,7 +34,7 @@ const Letter = memo(function Letter({store}) {
  * nextFocusUp})`, `letterOf(item)` when the list is from A to Z. `place` is a ref the screen shares with its other parts: 'grid' while
  * focus is, or was last, in here, null before anything had it. `enter` gives the first box focus when the screen opens. `grid` is a ref: grid.current.focus() enters it.
  */
-export const Grid = memo(function Grid({items, list, prefix, columns, itemW, itemH, gap, rowGap, left, top, bottom = 60, up, keyOf, render, letterOf, dormant, covered, place, onFocusItem, grid, enter}) {
+export const Grid = memo(function Grid({items, list, prefix, columns, itemW, itemH, gap, rowGap, left, top, bottom = 60, up, keyOf, render, letterOf, dormant, covered, place, onFocusItem, grid, enter, sectionKeys}) {
   const control = useRef(null);
   const at = useRef({index: -1, key: null});   // the box that has focus, or had it last
   const letter = useRef(createStore(null)).current;
@@ -83,7 +84,7 @@ export const Grid = memo(function Grid({items, list, prefix, columns, itemW, ite
       letter.set({text: letterFor(all[to])});
       return go(to);
     }
-    const rows = Math.max(1, Math.floor((1080 - px(now.current.top)) / px(h + rg)));
+    const rows = Math.max(1, Math.floor((HEIGHT - px(now.current.top)) / px(h + rg)));
     const to = Math.max(0, Math.min(all.length - 1, from + by * rows * across));
     if (to === from) return false;
     return go(to);
@@ -93,7 +94,7 @@ export const Grid = memo(function Grid({items, list, prefix, columns, itemW, ite
     return render({item, index, focusKey: key, nextFocusUp: index < columns ? up : undefined, dormant, autoFocus: Boolean(enter) && index === 0 && place.current === null, onFocus: () => focused(item, index)});
   }, [render, prefix, keyOf, columns, up, dormant, focused, enter, place]);
   return (
-    <FocusScope focusKey={`${prefix}-grid`} onAction={onAction}>
+    <FocusScope focusKey={`${prefix}-grid`} onAction={sectionKeys ? undefined : onAction}>
       <ScrollView className="absolute bottom-0" style={{top: px(top - LIFT), left: px(left - LIFT), right: 0}} revealInsets={{top: 24, bottom: bottom + 10}}>
         <View style={{paddingLeft: px(LIFT), paddingTop: px(LIFT)}}>
           <VirtualList key={list} data={items} keyExtractor={keyOf} renderItem={renderItem} numColumns={columns} control={control}

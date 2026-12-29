@@ -2,6 +2,7 @@
 // Copyright (C) 2026 theghostonline
 // What a game's, a mod's and a maker's page are put together from: tiles with a fact each, rows across the screen,
 // screenshots, and L1 and R1 going through the list the page was opened from.
+import {WIDTH} from './resolution.js';
 import {memo, useState} from 'react';
 import {View, Text, Image, FocusScope, ScrollView, motion, transitions} from '@ps5-react/core';
 import {COLOR, CONTENT_X, Icon, SectionTitle, px, soft} from './kit.jsx';
@@ -45,9 +46,9 @@ export const Shot = memo(function Shot({shot, index, color, onPress, dormant}) {
 export const Row = memo(function Row({title, count, color, name, children}) {
   return (
     <FocusScope focusKey={name}>
-      <View style={{marginLeft: px(-CONTENT_X), width: 1920}}>
+      <View style={{marginLeft: px(-CONTENT_X), width: WIDTH}}>
         <View style={{marginLeft: px(CONTENT_X)}}><SectionTitle title={title} count={count} color={color} /></View>
-        <ScrollView horizontal revealInsets={{left: CONTENT_X + 130, right: CONTENT_X + 130}} className="flex-row gap-[14px]" style={{width: 1920, paddingLeft: px(CONTENT_X), paddingRight: px(CONTENT_X), paddingTop: px(LIFT + 4), paddingBottom: px(LIFT)}}>{children}</ScrollView>
+        <ScrollView horizontal revealInsets={{left: CONTENT_X + 130, right: CONTENT_X + 130}} className="flex-row gap-[14px]" style={{width: WIDTH, paddingLeft: px(CONTENT_X), paddingRight: px(CONTENT_X), paddingTop: px(LIFT + 4), paddingBottom: px(LIFT)}}>{children}</ScrollView>
       </View>
     </FocusScope>
   );

@@ -7,6 +7,7 @@ import {createContext, memo, useCallback, useContext, useLayoutEffect, useMemo, 
 import {View, FocusScope, ReleaseImages, motion} from '@ps5-react/core';
 import {focusKey} from './focus.jsx';
 import {cue} from '../../sounds.js';
+import {bindSurfaces, useLoft} from './loft.js';
 import {prefs} from '../data/state.js';
 import {px} from './look.js';
 
@@ -83,7 +84,9 @@ export function Navigator({screens, initialTab = 'home', initialPages = [], onTa
   }, [screens]);
   const top = useCallback(() => now.current.pages.at(-1)?.name || now.current.tab, []);
 
-  const nav = useMemo(() => ({push, pop, replace, popTo, selectTab, enterTab, search, top, tab, depth: pages.length}),
+  // Only the active main screen registers its secondary navigation.
+  const sections = useRef(null);
+  const nav = useMemo(() => ({sections, push, pop, replace, popTo, selectTab, enterTab, search, top, tab, depth: pages.length}),
     [push, pop, replace, popTo, selectTab, enterTab, search, top, tab, pages.length]);
 
   useLayoutEffect(() => {
@@ -98,10 +101,17 @@ export function Navigator({screens, initialTab = 'home', initialPages = [], onTa
 
   // A sheet (a screen with `overlay`) leaves what is under it on screen; anything else covers it.
   let from = pages.length;
-  while (from > 0 && screens[pages[from - 1].name]?.overlay) from -= 1;
+  const loft = useLoft();
+  while (from > 0 && screens[pages[from - 1].name]?.overlay) {
+    if (loft && pages[from - 1].name === 'options') break;
+    from -= 1;
+  }
   const covered = pages.length > 0;
+  const page = pages.at(-1)?.name;
+  useLayoutEffect(() => loft ? bindSurfaces(tab, page) : undefined, [loft, tab, page]);
   // L1/R1 move between the tabs from anywhere on a main screen (focusing a tab opens it).
   const onTabs = useCallback(action => {
+    if (action === 'l2' || action === 'r2') return sections.current?.(action === 'r2' ? 1 : -1) ?? false;
     if (action !== 'l1' && action !== 'r1') return false;
     const next = TABS[(TABS.indexOf(tab) + (action === 'r1' ? 1 : TABS.length - 1)) % TABS.length];
     enterTab(next);

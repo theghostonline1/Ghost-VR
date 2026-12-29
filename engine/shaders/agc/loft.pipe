@@ -1,0 +1,205 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Ghost VR, one opaque pass per eye. Keep the interface in sync with loft_uniforms.
+[Version]
+version = 65
+
+[VsGlsl]
+#version 450
+layout(location=0) out vec2 ndc;
+void main(){
+    vec2 p=vec2(float(gl_VertexIndex&1),float((gl_VertexIndex>>1)&1));
+    ndc=p*2.-1.;
+    gl_Position=vec4(ndc,0.,1.);
+}
+
+[VsInfo]
+entryPoint = main
+
+[FsGlsl]
+#version 450
+layout(location=0) in vec2 ndc;
+layout(location=0) out vec4 colour;
+layout(set=0,binding=0,std140) uniform Loft {
+    vec4 right, up, forward, eye;
+    vec4 tanLRUD;
+    vec4 band;             // start xy, end xy, in logical eye pixels
+    vec4 frame;            // time, window enabled, pass (-1 probe, 0 black, 1 scene), eye width
+    vec4 mapping;          // panel width, distance, height, keyboard split in pixels
+    vec4 panels[4];        // first row, exclusive end, distance, offset
+    vec4 beams[2];         // start and end in logical eye pixels
+    vec4 hands[2];         // visible, hit, primary, pressed
+} v;
+layout(set=1,binding=0) uniform sampler2D room;
+layout(set=1,binding=1) uniform sampler2D depthMap;
+layout(set=1,binding=2) uniform sampler2D ui;
+layout(set=1,binding=3) uniform sampler2D windowArt;
+const vec2 canvas=vec2(2880.,1620.);
+
+// Six square faces in a vertical strip, in the order used by bake.py.
+vec3 face(vec3 d){
+    vec3 a=abs(d);
+    if(a.z>=max(a.x,a.y)) return vec3(vec2(d.z<0.?d.x:-d.x,-d.y)/a.z,d.z<0.?0.:2.);
+    if(a.x>=a.y) return vec3(vec2(d.x>0.?d.z:-d.z,-d.y)/a.x,d.x>0.?1.:3.);
+    return vec3(vec2(d.x,d.y>0.?-d.z:d.z)/a.y,d.y>0.?4.:5.);
+}
+vec2 atlas(vec3 f,float size){
+    vec2 q=clamp(f.xy*.5+.5,vec2(.5/size),vec2(1.-.5/size));
+    return vec2(q.x,(q.y+f.z)/6.);
+}
+float axis(vec3 d){return max(abs(d.z),max(abs(d.x),abs(d.y)));}
+float depth(vec3 f,float layer){
+    vec2 uv=atlas(f,256.);
+    uv.y=(uv.y+layer)*.5;
+    return max(.65,textureLod(depthMap,uv,0.).r*65.535);
+}
+vec3 environment(vec3 ray){
+    vec3 f=face(ray);
+    vec3 p=v.eye.xyz*min(1.,.18/max(.0001,length(v.eye.xyz)));
+    vec3 offsetRay=ray+p*(axis(ray)/depth(f,0.));
+    vec3 hitFace=face(offsetRay);
+    vec3 rgb=textureLod(room,atlas(hitFace,2560.),0.).rgb;
+    // Window spill and both physical PC fan halos. Independent of game art.
+    if(ray.y<-.01){
+        float dist=(-1.205-v.eye.y)/ray.y;
+        vec2 uv=(v.eye.xz+dist*ray.xz-vec2(.04,-3.25))/vec2(1.42,.74);
+        float falloff=max(0.,1.-dot(uv,uv));
+        float a=v.frame.x*.72;
+        float stripe=uv.x-.46*sin(a)+.27*uv.y;
+        rgb+=(1.-rgb)*vec3(.23,.44,.68)*falloff*falloff*
+            (.32+.26*cos(a)+.82*max(0.,1.-2.7*stripe*stripe));
+    }
+    vec3 normal=vec3(.37460659,0.,.92718385);
+    float toward=-dot(ray,normal);
+    if(toward>.01){
+        vec3 base=vec3(-3.30597,-.249438,-3.38297);
+        vec3 at=v.eye.xyz+ray*(dot(v.eye.xyz-base,normal)/toward);
+        vec3 d=at-base;
+        vec2 uv=vec2(dot(d,vec3(normal.z,0.,-normal.x)),d.y)/.125;
+        if(abs(uv.x)<1. && uv.y>=-1. && uv.y<2.85 && depth(hitFace,1.)+.074>=axis(at)){
+            float fan=uv.y>.92?1.:0.;
+            uv.y-=fan*1.840968;
+            float r=length(uv);
+            if(r>.168 && r<1.){
+                float angle=atan(uv.y,uv.x);
+                float wave=angle-v.frame.x*2.35-fan*1.35;
+                vec3 led=.54+.46*cos(wave+vec3(0.,2.0943951,4.1887902));
+                float spot=pow(.5+.5*cos(wave),8.);
+                float edge=abs(r-.735);
+                float ring=clamp((.082-edge)*32.,0.,1.);
+                float bleed=max(0.,1.-edge*3.9);
+                float rotor=v.frame.x*(3.17+.31*fan)+.31*fan;
+                float blade=clamp(.66+1.6*cos(9.*(angle-rotor+.68*r)),0.,1.);
+                float mask=clamp((r-.168)*32.,0.,1.)*clamp((.69-r)*24.,0.,1.);
+                float alpha=mix(min(1.,ring+.58*bleed*bleed),1.,mask);
+                float power=(.78+.22*spot)*mix(1.,(.16+.84*blade)*(.38+.57*r),mask);
+                rgb=mix(rgb,min(vec3(1.),power*led+(.13+.42*spot)*ring),alpha);
+            }
+        }
+    }
+    return rgb;
+}
+vec4 readUI(vec2 pixel,vec2 lo,vec2 hi){
+    // Gently tighten glyph edges, without ringing or sampling across a seam.
+    vec2 p=clamp(pixel,lo+.5,hi-.5)-.5;
+    vec2 t=fract(p);
+    vec2 pick=floor(p)+.5+mix(t,t*t*(3.-2.*t),.36);
+    return textureLod(ui,pick/canvas,0.);
+}
+vec3 over(vec3 bg,vec4 fg){return fg.rgb+bg*(1.-fg.a);}
+vec3 menu(vec3 rgb,vec3 ray){
+    if(ray.z>=-.0001)return rgb;
+    vec2 slope=ray.xy/(-ray.z);
+    if(v.frame.y>.5 && v.eye.z+4.495>.05){
+        vec2 at=v.eye.xy+slope*(v.eye.z+4.495)-vec2(0.,.71);
+        vec2 st=vec2(at.x,-at.y)/2.02+.5;
+        if(all(greaterThanEqual(st,vec2(0.))) && all(lessThan(st,vec2(1.))))
+            rgb=over(rgb,textureLod(windowArt,st,0.));
+    }
+    for(int i=0;i<4;i++){
+        vec4 part=v.panels[i];
+        if(part.z<=0. || part.z+v.eye.z<=.05)continue;
+        vec2 at=v.eye.xy+slope*(part.z+v.eye.z)-vec2(0.,part.w);
+        vec2 uv=.5+(at*v.mapping.y/part.z+vec2(0.,.10))/vec2(v.mapping.x,-v.mapping.z);
+        vec2 px=uv*canvas;
+        float left=i==0?v.mapping.w:0.;
+        float limit=i==1 && v.mapping.w>0.?v.mapping.w:canvas.x;
+        if(px.x>=left && px.x<limit && px.y>=part.x && px.y<part.y)
+            rgb=over(rgb,readUI(px,vec2(left,part.x),vec2(limit,part.y)));
+    }
+    return rgb;
+}
+void main(){
+    if(v.frame.z<.5){
+        colour=v.frame.z<0.?vec4(1.,0.,1.,1.):vec4(0.,0.,0.,1.);
+        return;
+    }
+    // Analytic inverse of the slot's HMD2 maps. The dense interval is 1:1.
+    vec2 stored=(vec2(ndc.x,-ndc.y)+1.)*(.5*v.frame.w);
+    vec2 pixel=stored+min(stored-v.band.xy,vec2(0.))+max(stored-v.band.zw,vec2(0.));
+    vec2 p=pixel/v.frame.w;
+    vec3 ray=v.forward.xyz+v.right.xyz*mix(-v.tanLRUD.x,v.tanLRUD.y,p.x)
+                           +v.up.xyz*mix(v.tanLRUD.z,-v.tanLRUD.w,p.y);
+    vec3 rgb=menu(environment(ray),ray);
+    for(int i=0;i<2;i++){
+        vec4 hand=v.hands[i];
+        if(hand.x==0.)continue;
+        vec2 a=v.beams[i].xy,b=v.beams[i].zw,ab=b-a;
+        float t=clamp(dot(pixel-a,ab)/max(.001,dot(ab,ab)),0.,1.);
+        vec3 ink=i==0?vec3(.714,.639,1.):vec3(.502,.898,1.);
+        rgb=mix(rgb,ink,(1.-smoothstep(.7,1.9,length(pixel-a-t*ab)))*mix(.25,.68,hand.y));
+        if(hand.y>0.){
+            float d=distance(pixel,b),radius=mix(10.,14.,hand.z);
+            vec3 dotColour=hand.w>0.?vec3(1.,.78,.41):ink;
+            rgb=mix(rgb,vec3(.045,.065,.13),1.-smoothstep(radius+1.,radius+3.,d));
+            rgb=mix(rgb,dotColour,smoothstep(4.,6.,d)*(1.-smoothstep(radius-1.,radius,d)));
+        }
+    }
+    colour=vec4(rgb,1.);
+}
+
+[FsInfo]
+entryPoint = main
+
+[ResourceMapping]
+userDataNode[0].visibility = 64
+userDataNode[0].type = DescriptorTableVaPtr
+userDataNode[0].offsetInDwords = 0
+userDataNode[0].sizeInDwords = 1
+userDataNode[0].next[0].type = DescriptorConstBuffer
+userDataNode[0].next[0].offsetInDwords = 0
+userDataNode[0].next[0].sizeInDwords = 4
+userDataNode[0].next[0].set = 0
+userDataNode[0].next[0].binding = 0
+userDataNode[1].visibility = 64
+userDataNode[1].type = DescriptorTableVaPtr
+userDataNode[1].offsetInDwords = 1
+userDataNode[1].sizeInDwords = 1
+userDataNode[1].next[0].type = DescriptorCombinedTexture
+userDataNode[1].next[0].offsetInDwords = 0
+userDataNode[1].next[0].sizeInDwords = 12
+userDataNode[1].next[0].set = 1
+userDataNode[1].next[0].binding = 0
+userDataNode[1].next[1].type = DescriptorCombinedTexture
+userDataNode[1].next[1].offsetInDwords = 12
+userDataNode[1].next[1].sizeInDwords = 12
+userDataNode[1].next[1].set = 1
+userDataNode[1].next[1].binding = 1
+userDataNode[1].next[2].type = DescriptorCombinedTexture
+userDataNode[1].next[2].offsetInDwords = 24
+userDataNode[1].next[2].sizeInDwords = 12
+userDataNode[1].next[2].set = 1
+userDataNode[1].next[2].binding = 2
+
+userDataNode[1].next[3].type = DescriptorCombinedTexture
+userDataNode[1].next[3].offsetInDwords = 36
+userDataNode[1].next[3].sizeInDwords = 12
+userDataNode[1].next[3].set = 1
+userDataNode[1].next[3].binding = 3
+
+[GraphicsPipelineState]
+topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
+nggState.enableNgg = 1
+nggState.enableGsUse = 0
+colorBuffer[0].format = VK_FORMAT_R8G8B8A8_UNORM
+colorBuffer[0].channelWriteMask = 15
+colorBuffer[0].blendEnable = 0

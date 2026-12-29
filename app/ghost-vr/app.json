@@ -5,8 +5,8 @@
   "name": "Ghost VR",
   "version": "01.503.000",
   "render": {
-    "width": 1920,
-    "height": 1080
+    "width": 2880,
+    "height": 1620
   },
   "refreshRate": 120,
   "surface": {
@@ -26,6 +26,7 @@
   "networking": true,
   "resources": [
     "data/kit",
+    "data/loft",
     "data/music"
   ],
   "filesystemAccess": "console"

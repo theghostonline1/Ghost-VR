@@ -12,6 +12,7 @@ import ring from './assets/splash-ring.png';
 import visor from './assets/splash-visor.png';
 import flare from './assets/splash-flare.png';
 import word from './assets/splash-word.png';
+import {fromHD} from './src/ui/resolution.js';
 import {SPLASH} from './art.js';
 
 export const SPLASH_MS = 2000;
@@ -19,7 +20,7 @@ const SKIP_AFTER_MS = 150;  // ignore a button still held from launching the tit
 
 const {left, top, size, halo: H, word: W} = SPLASH;
 const GROOVE = Math.round(size * 0.318) * 2;   // the lit line on the ring's inner edge
-const box = (x, y, width, height = width) => ({position: 'absolute', left: x, top: y, width, height});
+const box = (x, y, width, height = width) => ({position: 'absolute', left: fromHD(x), top: fromHD(y), width: fromHD(width), height: fromHD(height)});
 const fill = box(0, 0, size);
 
 const ease = (duration, delay) => ({type: 'tween', duration, ease: 'easeOut', delay});
@@ -28,7 +29,7 @@ const group = {shown: {opacity: 1}, gone: {opacity: 0, transition: {type: 'tween
 const still = {shown: {opacity: 1}, gone: {opacity: 1, transition: {duration: 0.18}}};
 
 // One turn of light round the lens: bright at its head, gone half way round.
-const RUN = {type: 'conic', width: 7, stops: [{color: '#ffffff00', offset: 0}, {color: '#46d4ff00', offset: 0.45},
+const RUN = {type: 'conic', width: fromHD(7), stops: [{color: '#ffffff00', offset: 0}, {color: '#46d4ff00', offset: 0.45},
   {color: '#8e5cffb0', offset: 0.7}, {color: '#fa4aa8e0', offset: 0.88}, {color: '#ffffffff', offset: 0.99}, {color: '#ffffff00', offset: 1}]};
 
 /** The picture behind everything, as the app's backdrop draws it with no game in focus. */
@@ -46,7 +47,7 @@ function Runner() {
   useEffect(() => {
     Animated.timing(angle, {toValue: 420, duration: SPLASH_MS - 200, easing: Easing.cubicOut}).start();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  return <Animated.View style={{...box((size - GROOVE) / 2, (size - GROOVE) / 2, GROOVE), borderRadius: GROOVE / 2,
+  return <Animated.View style={{...box((size - GROOVE) / 2, (size - GROOVE) / 2, GROOVE), borderRadius: fromHD(GROOVE / 2),
     borderGradient: RUN, borderGradientAngle: angle}} />;
 }
 
