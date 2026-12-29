@@ -1021,7 +1021,7 @@ headset lists the WiVRn servers it finds on the network instead.
 
 ### Buttons
 
-They do the same thing everywhere. The line at the bottom of the screen says what they do right now.
+The top bar shows the tab and search controls. The Square hint appears when a game or mod has options.
 
 | Button | What it does |
 |---|---|
@@ -1030,7 +1030,7 @@ They do the same thing everywhere. The line at the bottom of the screen says wha
 | **Triangle**, or the **touchpad** | Search |
 | **Square** | Options for the game or mod you're on. Favourite is first, so Square and then Cross marks it. While you type, Square deletes a letter |
 | **L1 / R1** | The tab before or after. On a game's page, the previous or next game of the list you came from |
-| **L2 / R2** | A page up or down in a long list, or the next letter when it's in A to Z |
+| **L2 / R2** | Switch categories in Catalog and Library. In a separate list, go a page up or down or jump to the next letter in A to Z |
 | **Options** | Downloads |
 | **R3** | Surprise me |
 
@@ -1207,11 +1207,16 @@ the one you're on.
 
 ### In the headset
 
-With **Twilight Loft** on, wear PS VR2 to browse the same five tabs in VR. Look ahead while the loft settles. Point with either Sense controller and pull its trigger to select, or use the sticks and Cross. Hold Options on Sense to recenter. Take off the headset for two seconds to return to the same page on TV.
+With **Twilight Loft** on, wear PS VR2 to browse the same five tabs in VR. Look ahead while the loft settles. Point with either Sense controller and pull its trigger to select, or use the sticks and Cross. Hold Options on Sense to recenter. The TV mirrors the headset once the scene settles. Take off the headset for two seconds to return to the same page on TV.
+
+In Catalog and Library, point a Sense controller away from the panels and pull its trigger to change categories. Point at a card to select it instead. The round window shows the sky while the selected game’s wallpaper loads and when no game is selected.
+
+In **VR Search**, press Triangle for a space, Square to delete, L2 to shift case and R2 to move to the results. Use the touchpad or select **#+=** to switch to symbols. Circle closes Search.
 
 | Setting | What it does |
 |---|---|
 | **Twilight Loft** | Switch to PS VR2 when worn. Turn this off to keep the launcher on TV. |
+| **Eye-tracked detail** | Use your gaze to steer detail in the loft. If gaze is unavailable or you turn this off, detail stays centred. Looking at a control never selects it. |
 | **Performance view** | Frames a second, or everything: sizes, times and temperatures, in front of you in every game. One game only: on its page. See [Picture, comfort and buttons](game-settings.html#performance-view) |
 | **Rumble in games** | How strong the Sense controllers rumble in games: 100%, 75%, 50%, 25% or off. Some PS4 games rumble harder than you'd like next to PS VR2 games, so turn it down here. PS4 games take it from their next start |
 
