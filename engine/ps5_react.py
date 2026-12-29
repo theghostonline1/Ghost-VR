@@ -16,7 +16,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent / 'ps5-react'
 REPO = 'https://github.com/half144/ps5-react.git'
-FOLDERS = ('~/Developer/gc/ps5-react-ghostvr2', '~/ps5-react')
+FOLDERS = (str(HERE.parent / 'out/ps5-react'), '~/Developer/gc/ps5-react-ghostvr2', '~/ps5-react')
 # What the app needs that the public one hasn't, by a file that comes with it.
 NEEDS = {'native/ps5/fcntl_compat.c': 'connections on 14.x', 'native/ps5/lstat_compat.c': 'downloads on 14.x',
          'native/shared/shared_files.hpp': 'files the games can open on 14.x', 'native/shared/music_decks.hpp': 'the menu music'}
@@ -58,7 +58,10 @@ def main():
         print(f'{len(text)} bytes from {folder()}')
     elif len(sys.argv) == 3 and sys.argv[1] == 'get':
         to = Path(sys.argv[2]).expanduser().resolve()
-        subprocess.run(['git', 'clone', '--quiet', REPO, str(to)], check=True)
+        local = HERE / 'base.bundle'
+        subprocess.run(['git', 'clone', '--quiet', '--no-checkout', str(local) if local.is_file() else REPO, str(to)], check=True)
+        if local.is_file():
+            subprocess.run(['git', '-C', str(to), 'remote', 'set-url', 'origin', REPO], check=True)
         subprocess.run(['git', '-C', str(to), 'checkout', '--quiet', base()], check=True)
         subprocess.run(['git', '-C', str(to), 'apply', '--index', str(HERE / 'ghost-vr.patch')], check=True)
         check(to)
