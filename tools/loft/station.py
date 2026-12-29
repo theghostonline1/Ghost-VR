@@ -186,3 +186,36 @@ def quest3s(folder, obj, white, black, trim, z):
         bpy.data.objects.remove(part, do_unlink=True)
         if isinstance(data, bpy.types.Mesh) and not data.users:
             bpy.data.meshes.remove(data)
+
+
+def touch_pair(folder, obj, white, z):
+    """Stand the supplied right-hand scan on the charging rail, then mirror it."""
+    from math import radians
+    from tempfile import TemporaryDirectory
+    name = 'Q3_controller_full_100k_right'
+    with TemporaryDirectory() as work:
+        path = Path(work)/'right.stl'
+        with zipfile.ZipFile(Path(folder)/(name+'.zip')) as archive:
+            path.write_bytes(archive.read(name+'.stl'))
+        bpy.ops.wm.stl_import(filepath=str(path))
+    source = bpy.context.object
+    right = source.data
+    basis = Matrix(((0,-1,0), (0,0,1), (-1,0,0)))
+    right.transform(Matrix.Scale(.00172,4) @ Matrix.Rotation(radians(-54),4,'X') @ basis.to_4x4())
+    low = Vector(tuple(map(min, zip(*(v.co for v in right.vertices)))))
+    high = Vector(tuple(map(max, zip(*(v.co for v in right.vertices)))))
+    centre = (low+high)*.5
+    centre.z = low.z
+    right.transform(Matrix.Translation(-centre))
+    right.materials.clear()
+    right.materials.append(white)
+    for poly in right.polygons:
+        poly.use_smooth = True
+    right.name = 'Touch Plus • right'
+    left = right.copy()
+    left.name = 'Touch Plus • left'
+    left.transform(Matrix.Diagonal((-1.,1.,1.,1.)))
+    left.flip_normals()
+    for sign, data in [(-1, left), (1, right)]:
+        obj(data.name, data, (.30+sign*.106, -.505, z+.042), (0,0,sign*.23))
+    bpy.data.objects.remove(source, do_unlink=True)

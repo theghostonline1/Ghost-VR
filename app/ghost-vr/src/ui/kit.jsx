@@ -202,10 +202,10 @@ const SHADE = {
 };
 /** The dark behind a page (heavier on the left, where its words are), a list down the left side, or something in the
  * middle of the screen. */
-export function Shade({kind = 'page', barHeight = 0}) {
+export function Shade({kind = 'page', barHeight = 0, barTop = 76}) {
   if (useLoft()) {
     if (barHeight) return <View pointerEvents="none" className="absolute" style={{left: px(CONTENT_X - 16),
-      right: px(CONTENT_X - 16), top: px(76), height: px(barHeight), borderRadius: px(17), backgroundColor: COLOR.ink + 'f2'}} />;
+      right: px(CONTENT_X - 16), top: px(barTop), height: px(barHeight), borderRadius: px(17), backgroundColor: COLOR.ink + 'f2'}} />;
     const tab = kind === 'grid' || kind === 'list';
     return <View pointerEvents="none" className="absolute" style={{top: tab ? px(74) : 0, bottom: 0,
       left: px(12), right: px(12), borderRadius: px(24), backgroundColor: COLOR.ink + (kind === 'grid' ? 'da' : 'ee')}} />;

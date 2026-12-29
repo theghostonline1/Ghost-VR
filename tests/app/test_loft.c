@@ -116,7 +116,12 @@ int main(void)
     memset(&home,0,sizeof home);
     uint32_t line[1024];
     for(int y=GH_HEIGHT/2-40;y<=GH_HEIGHT/2+40;y++)for(int x=GH_WIDTH/2-4;x<=GH_WIDTH/2+4;x++)pixels[y*GH_WIDTH+x]=0xffff0000;
-    for(int y=147;y<147+WINDOW_SIZE;y++)for(int x=WINDOW_LEFT;x<WINDOW_LEFT+WINDOW_SIZE;x++)pixels[y*GH_WIDTH+x]=0xff00ff00;
+    uint32_t *window=calloc(GV_ART_SIZE*GV_ART_SIZE,4);
+    assert(window);
+    const uint32_t hero[4]={0xff123456,0xff00ff00,0xff00ff00,0xff123456};
+    loft_crop(window,hero,4,1);
+    assert(!window[0] && window[(GV_ART_SIZE/2)*(GV_ART_SIZE+1)]==0xff00ff00);
+    home.window=window;
     for(int i=0;i<2;i++){
         psvr2_pose eye={.pos={i?.032f:-.032f,0,0},.quat={0,0,0,1}};
         gw_view view=gw_view_of(out,1024,1024,1024,fov,eye);
@@ -131,6 +136,19 @@ int main(void)
         assert(i?mark.x<512:mark.x>512);
         assert(out[(int)mark.y*1024+(int)mark.x]==0xff0000ff);
     }
+    // A Library surface and a modal must work without reserving any
+    // clickable menu pixels for the window. Removing the art reveals sky.
+    gw_view front=gw_view_of(out,1024,1024,1024,fov,(psvr2_pose){.quat={0,0,0,1}});
+    for(int section=0;section<=3;section++){
+        loft_layout page=loft_panels(section,143,562,665);
+        home.window=window;
+        loft_draw(&front,map,&page,&home,pixels);
+        assert(out[431*1024+512]==0xff00ff00);
+        home.window=NULL;
+        loft_draw(&front,map,&page,&home,pixels);
+        assert(out[431*1024+512]!=0xff00ff00);
+    }
+    free(window);
     // The full-density centre must survive exactly, even when streamed in
     // short strips. Keep the practical lights independent of UI content.
     gw_density density;

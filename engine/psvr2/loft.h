@@ -13,7 +13,9 @@ int gv_home_wants_picture(void);
 int gv_home_immersive(void);
 int gv_home_controls(uint32_t *buttons,uint8_t *x,uint8_t *y);
 int gv_home_pointer(float *u,float *v,int *hand,int *press);
-void gv_home_publish(const uint32_t *pixels,int w,int h,int section,int header,int shortcuts,int shelves,int dirty);
+enum { GV_ART_SIZE=640 };
+void gv_home_publish(const uint32_t *pixels,int w,int h,int section,int header,int shortcuts,int shelves,int dirty,
+                     const uint32_t *art,int art_width,int art_height,uint64_t artwork_id);
 #ifdef __cplusplus
 }
 #endif

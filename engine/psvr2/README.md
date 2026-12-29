@@ -6,11 +6,11 @@ Use either Sense controller to point and pull its trigger to select. The grips s
 
 ## What runs where
 
-* `engine/gv_bridge.cpp` wraps the pinned host at entry, input, committed layers and exit. The UI and font atlases render at 2880 × 1620 while TV scanout stays at 1920 × 1080. The regular backdrop uses the TV host's image layers. The loft switches to a transparent software surface. The UI thread publishes a snapshot and its surface bounds together. A three-buffer exchange keeps the stereo worker independent of JS. While the headset owns presentation, the TV runs a dim moving ring over black at up to 10 Hz. The host refreshes the entire TV surface on return.
+* `engine/gv_bridge.cpp` wraps the pinned host at entry, input, committed layers and exit. The UI and font atlases render at 2880 × 1620 while TV scanout stays at 1920 × 1080. The regular backdrop uses the TV host's image layers. The loft switches to a transparent software surface. The UI thread publishes a snapshot and its surface bounds together. A three-buffer exchange keeps the stereo worker independent of JS. Once a placed frame has been successfully submitted, HMD2 mirrors the headset to TV. The normal TV presenter suspends swaps while React keeps processing input and publishing frames. The mirror stops before blanking or leaving VR. On return the TV refreshes the entire surface.
 * The headset worker submits its own AGC command buffer, separate from the TV EGL context. Each stereo slot uses one tiled 8192 × 4096 target. A small off-screen draw checks the pipeline before registration. A clean failure of setup or registration selects the six-worker software path. An unretired command buffer stops VR and keeps its allocations until process exit.
 * **Settings → In the headset → Eye-tracked detail** controls the gaze service. Each accepted sample is projected through both eye frusta. Blink, invalid readings, repeated samples older than 50 ms and disabled gaze use a fixed central band. If registration with density tables fails, the compositor retries without foveation. AGC expands the full-rate bands to cover the UI planes, so moving your eyes across text should not be needed to sharpen it. The software fallback keeps the smaller pixel budget. Gaze never selects a control or leaves the display worker.
 * Six lossless 2560-square faces carry the 360° room with 256-square axial depth in millimetres. The prop colours, lighting, cable and hardware are baked. The workbench fans use rotating blade shading, RGB diffusion rings and a separate visibility map. Window light travels across the rug. Neither effect samples the launcher artwork. Room translation is capped at 18 cm. The PS5 and round table currently use a shared parallax plane with a soft transition. They cannot reveal hidden parts of the room on a lean. Treat this version as the GPU baseline before introducing runtime meshes.
-* The headset projects Home's live artwork into the circular window. Its title, navigation, shortcuts and shelves sit at different depths. The window uses the 360-pixel artwork slot from `LoftWindow`. Surprise me uses separate filter, game and shelf planes. The other tabs keep the header separate from the page. Sheets and dialogs use one intact surface. Rays use the same projected bounds as the eye renderer and the pinned focus manager clips controls through scroll frames. Visible cases are artwork on the shelf surface. The three-dimensional opening-case illustration remains a design concept.
+* The circular window uses a dedicated 640-square texture for the selected game or mod. A non-interactive image layer supplies the source pixels. The sky is visible when nothing is selected. Home's title, navigation, shortcuts and shelves sit at different depths. Surprise me uses separate filter, game and shelf planes. The other tabs keep the header separate from the page. Sheets and dialogs use one intact surface. Rays use the same projected bounds as the eye renderer and the pinned focus manager clips controls through scroll frames. Visible cases are artwork on the shelf surface. The three-dimensional opening-case illustration remains a design concept.
 * This build only presents the launcher. No passthrough, room setup, scene scanning or change to the games' OpenXR runtime is included.
 
 ## Rebuilding
@@ -36,6 +36,8 @@ The AGC register writer, shader header builder, pipeline setup, LLPC packer and 
 
 While worn, read the console's `/data/ghostvr/headset.log`. After removing the headset, use `/data/ghostvr/loft-last.log`. Look for `renderer=agc`, `gpu_rc=0`, `density=1` and an increasing `gaze_frames`. Turn eye-tracked detail off to check that `fixed_frames` advances, then turn it back on. A positive gaze frame count means fresh readings were accepted. Some fixed frames during blinks are expected. The log stores counts, durations and return codes without raw gaze samples.
 
+Check that `mirror_rc=0` and `mirror_frames` advances while worn. Confirm the TV signal and recording separately. `window_frames` counts frames with game art.
+
 Compare `draw_mean_us`, `draw_peak_us`, `draw_over_16667`, `draws` and `draw_interval_us` on the same browsing route. AGC draw times include the GPU completion fence. Neither the draw time nor the request for 60 pairs per second at 120 Hz proves the physical display rate. Separate gaze and fixed mean times include all work in the draw interval. Compare intervals of similar content and duration.
 
 ## Recreating the room asset
@@ -49,7 +51,7 @@ BLENDER=/Applications/Blender.app/Contents/MacOS/Blender
 python3 tools/loft/pack.py engine/out/loft-bake app/ghost-vr/data/loft/twilight.bin
 ```
 
-The basic scene builder uses procedural stand-ins. To reproduce the hardware gallery from the supplied local art, append these four arguments to the scene builder invocation, after the destination. The PS5 profile uses the measured disc-model proportions and has no external dependency.
+The basic scene builder uses procedural stand-ins. To reproduce the hardware gallery from the supplied local art, append these five arguments to the scene builder invocation, after the destination. The PS5 profile uses the measured disc-model proportions and has no external dependency.
 
 | Argument | Local source in the selected directory |
 | --- | --- |
@@ -57,6 +59,7 @@ The basic scene builder uses procedural stand-ins. To reproduce the hardware gal
 | `--psvr` | `source/PlaystationVR.fbx` and `textures` for the headset and Move controller. The sensor is discarded. |
 | `--quest3` | `source/oculus quest 3.zip` and numbered JPEG maps in `textures` |
 | `--quest3s` | `quest-3s-model.fbx` with the visor and strap parts |
+| `--touch` | `Q3_controller_full_100k_right.zip` holding the right-hand STL. The left controller is a reflection with corrected winding. |
 
 The authoring inputs and packed Blender scene are separate from the app. Reusing the baked asset does not need Blender.
 

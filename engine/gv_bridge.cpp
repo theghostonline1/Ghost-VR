@@ -63,9 +63,22 @@ static int bands[4] = {};
 extern "C" const ERLayer *__real_er_get_layers(int *count);
 extern "C" const ERLayer *__wrap_er_get_layers(int *count) {
   const ERLayer *layers = __real_er_get_layers(count);
-  if (gv_home_wants_picture() && count && *count == 0)
-    gv_home_publish(er_software_framebuffer(), er_software_fb_width(), er_software_fb_height(),
-                    bands[0], bands[1], bands[2], bands[3], damage_tracker_area() != 0);
+  // The loft uses one marker layer, rendered into a window texture by the
+  // headset worker. Ordinary TV layers must never reach the loft.
+  if (gv_home_wants_picture() && count) {
+    const ERLayer *art = *count == 1 && layers[0].dst.w == GV_ART_SIZE &&
+                         layers[0].dst.h == GV_ART_SIZE ? layers : nullptr;
+    if (*count == 0 || art) {
+      static std::string image;
+      static uint64_t id;
+      const char *name = art && art->image ? art->image : "";
+      if (image != name) { image = name; ++id; }
+      gv_home_publish(er_software_framebuffer(), er_software_fb_width(), er_software_fb_height(),
+                      bands[0], bands[1], bands[2], bands[3], damage_tracker_area() != 0,
+                      art ? art->pixels : nullptr, art ? art->image_w : 0, art ? art->image_h : 0, id);
+      *count = 0;
+    }
+  }
   return layers;
 }
 

@@ -7,7 +7,16 @@ import {manager} from '@ps5-react/core/../focus/runtime.js';
 import {shownIn} from '@ps5-react/core/../focus/frames.js';
 import {senseNavigation} from './sensepointer.js';
 import {prefs, setPref} from '../data/state.js';
+import {createStore} from './store.js';
 import {px, view} from './look.js';
+
+// Ambient colours can outlive a selection on TV. Only a card with focus
+// or a page dedicated to one game gets to replace the sky in the loft.
+export const windowSelected = createStore(false);
+export function hasSelection(page, key) {
+  if (['game', 'mod', 'surprise', 'nexus', 'nexusmod'].includes(page)) return true;
+  return /^(home:[^:]+:[0-9]+$|[^:]+-box:|job:|update:|maker-mod:)/.test(key || '');
+}
 
 export const HOME_SPOT = 86, HOME_BAR = 288, HOME_ROWS = 340;
 const listeners = new Set();
@@ -51,6 +60,7 @@ export function followHeadset() {
 export function setSurfaces(tab, page, focused) {
   const host = globalThis.__ghostvr;
   if (!host?.loft) return;
+  windowSelected.set(hasSelection(page, focused?.props?.focusKey));
   const surprise = page === 'surprise';
   let modal = Boolean(page) && !surprise;
   for (let scope = focused?.scope; scope; scope = scope.parent) {

@@ -16,7 +16,7 @@ typedef struct {
 } loft_uniforms;
 _Static_assert(sizeof(loft_uniforms)==256,"loft.pipe uniform ABI");
 _Static_assert(GW_EYE_SIZE==4096 && GH_WIDTH==2880 && GH_HEIGHT==1620 &&
-               WINDOW_SIZE==360 && WINDOW_LEFT==2400 && LOFT_SIDE==2560 && LOFT_DEPTH==256,
+               GV_ART_SIZE==640 && LOFT_SIDE==2560 && LOFT_DEPTH==256,
                "refresh the loft shader when its texture layout changes");
 _Static_assert(offsetof(loft_map,visibility)==sizeof(((loft_map*)0)->depth),"depth atlas");
 _Static_assert(offsetof(loft_map,colour)%256==0,"room alignment");
@@ -26,15 +26,16 @@ struct loft_gpu {
     eng_agc_pipeline_t pipe;
     SceAgcRegister cx[128],sh[12],uc[3],state[4],blend[2],target[3][16];
     _Alignas(256) uint16_t quad[6];
-    _Alignas(256) uint32_t textures[3][12];
+    _Alignas(256) uint32_t textures[4][12];
     _Alignas(256) uint32_t commands[16384];
     _Alignas(64) volatile uint32_t fence;
     _Alignas(64) uint32_t marker;
-    uint64_t serial;
+    uint64_t serial,art_id;
     SceAgcRegister viewport[2][12],scissor[2][2];
     _Alignas(256) loft_uniforms constants[2];
     _Alignas(64) uint32_t descriptors[2][4];
     _Alignas(256) uint32_t ui[GH_HEIGHT][GH_WIDTH];
+    _Alignas(256) uint32_t window[GV_ART_SIZE][GV_ART_SIZE];
 };
 size_t loft_gpu_bytes(void){return (sizeof(loft_gpu)+65535)&~(size_t)65535;}
 int loft_gpu_target(uint32_t out[8],const void *address)
@@ -59,7 +60,7 @@ static void fill_eye(loft_uniforms *u,const gw_view *v,const gh_home *h,const lo
         u->band[k+2]=v->density?v->density->band[k].hi:GW_EYE_SIZE;
     }
     u->frame[0]=h->seconds;
-    u->frame[1]=layout->count==4?layout->plane[0].top+4:-1;
+    u->frame[1]=h->window?1:0;
     u->frame[2]=1;
     u->map[0]=GH_W;u->map[1]=GH_AWAY;u->map[2]=GH_H;u->map[3]=.1f;
     for(int i=0;i<layout->count;i++){
@@ -150,7 +151,9 @@ int loft_gpu_start(loft_gpu *g,const loft_map *map,void *const images[3])
         if(setup_color_target(g->target[i],defaults,images[i],2*GW_EYE_SIZE,GW_EYE_SIZE,0) ||
            eng_agc_build_ssharp(g->textures[i]+8,1,1))return -12;
     }
-    if(eng_agc_build_tsharp_rgba8(g->textures[0],(uintptr_t)map->colour,LOFT_SIDE,6*LOFT_SIDE,4*LOFT_SIDE) ||
+    if(eng_agc_build_ssharp(g->textures[3]+8,1,1) ||
+       eng_agc_build_tsharp_bgra8(g->textures[3],(uintptr_t)g->window,GV_ART_SIZE,GV_ART_SIZE,4*GV_ART_SIZE) ||
+       eng_agc_build_tsharp_rgba8(g->textures[0],(uintptr_t)map->colour,LOFT_SIDE,6*LOFT_SIDE,4*LOFT_SIDE) ||
        eng_agc_build_tsharp_r16(g->textures[1],(uintptr_t)map->depth,LOFT_DEPTH,12*LOFT_DEPTH,2*LOFT_DEPTH) ||
        eng_agc_build_tsharp_bgra8(g->textures[2],(uintptr_t)g->ui,GH_WIDTH,GH_HEIGHT,4*GH_WIDTH))return -13;
     for(int i=0;i<2;i++)
@@ -171,6 +174,10 @@ int loft_gpu_start(loft_gpu *g,const loft_map *map,void *const images[3])
 int loft_gpu_draw(loft_gpu *g,int slot,const gw_view views[2],const gh_home *home,
                   const loft_layout *layout,const uint32_t *picture,uint64_t serial)
 {
+    if(home && home->window && g->art_id!=home->artwork_id){
+        gv_stream_rows(&g->window[0][0],home->window,GV_ART_SIZE,0,GV_ART_SIZE,0,GV_ART_SIZE);
+        g->art_id=home->artwork_id;
+    }
     if(picture && g->serial!=serial){
         gv_stream_rows(&g->ui[0][0],picture,GH_WIDTH,0,GH_WIDTH,0,GH_HEIGHT);
         g->serial=serial;

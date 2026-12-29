@@ -17,6 +17,7 @@ import {useNav} from '../ui/nav.jsx';
 import {focusKey} from '../ui/focus.jsx';
 import {createStore, useStore} from '../ui/store.js';
 import {view} from '../ui/look.js';
+import {useLoft} from '../ui/loft.js';
 import {HintBar} from '../../ui.jsx';
 import {cue} from '../../sounds.js';
 import {letterOf, nameMatcher} from '../catalog/index.js';
@@ -132,7 +133,9 @@ const Browser = memo(function Browser({store, name, heading, hide, covered}) {
   const active = activeFilters(at.filters);
   const second = at.section === 'mods' || active.length > 0;
   const chips = heading ? null : `${name}:${at.section}`;
-  const top = TOP + ROW + (second ? ROW : 0) + 10;
+  const loft = useLoft();
+  const barY = loft ? Math.round(view.h * .39) : TOP;
+  const top = barY + ROW + (second ? ROW : 0) + 10;
   const up = active.length ? `${name}-drop` : at.section === 'mods' ? `${name}-part:${at.part}` : chips || `${name}-sort`;
   const render = useCallback(({item, focusKey: box, nextFocusUp, onFocus, dormant, autoFocus}) => {
     const same = {focusKey: box, nextFocusUp, onFocus, open, dormant, autoFocus};
@@ -148,14 +151,14 @@ const Browser = memo(function Browser({store, name, heading, hide, covered}) {
   const lead = <ChipButton icon="sort" label="Sort and filter" count={active.length} name={`${name}-sort`} onPress={openSort} onFocus={outside} nextFocusDown={second ? undefined : down} />;
   return (
     <FocusScope onAction={onAction}>
-      <Shade kind="grid" barHeight={mods ? 0 : top - TOP - 10} />
-      <View className="absolute flex-row items-center gap-[14px]" style={{left: px(CONTENT_X), right: px(CONTENT_X), top: px(TOP), height: px(ROW)}}>
+      <Shade kind="grid" barTop={barY} barHeight={top - barY - 10} />
+      <View className="absolute flex-row items-center gap-[14px]" style={{left: px(CONTENT_X), right: px(CONTENT_X), top: px(barY), height: px(ROW)}}>
         {heading ? <>{heading}{lead}<View className="flex-1" /></>
           : <View className="flex-1"><ChipRow options={SECTIONS} value={at.section} prefix={name} onPick={pick} onEnter={outside} lead={lead} name={`${name}-chips`} nextFocusDown={second ? undefined : down} /></View>}
         <Text className="font-semi text-[14px] text-muted">{`${plural(items.length, noun)}  ·  ${(mods ? MOD_ORDERS : ORDERS)[shown.order]}`}</Text>
       </View>
       {second ? (
-        <View className="absolute flex-row items-center gap-[8px]" style={{left: px(CONTENT_X), right: px(CONTENT_X), top: px(TOP + ROW), height: px(ROW)}}>
+        <View className="absolute flex-row items-center gap-[8px]" style={{left: px(CONTENT_X), right: px(CONTENT_X), top: px(barY + ROW), height: px(ROW)}}>
           {active.length ? (
             <FocusScope focusKey={`${name}-drop`}>
               <View className="flex-row items-center gap-[8px]">

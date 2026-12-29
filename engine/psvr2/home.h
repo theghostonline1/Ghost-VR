@@ -56,6 +56,8 @@ typedef struct {
     bool placed;
     int primary;
     uint64_t last_sample;
+    const uint32_t *window;
+    uint64_t artwork_id;
     float seconds;  /* One shared lighting instant for both eyes. */
 } gh_home;
 

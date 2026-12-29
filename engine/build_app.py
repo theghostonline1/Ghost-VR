@@ -151,23 +151,21 @@ def loft_tv(parts):
     index = parts.index('-c') + 1
     src = Path(parts[index]).read_text()
     edits = {
-        '  GlPresenter presenter;': '  GlPresenter presenter;\n  LoftSaver loft_saver;',
+        '  GlPresenter presenter;': '  GlPresenter presenter;\n  bool was_mirroring = false;',
         '      ok = gpu ? canvas.flush() && presenter.draw_texture': """
-      const bool saving = !gpu && gv_home_immersive();
-      bool swap_tv = true;
-      if (saving) {
-        swap_tv = loft_saver.paint(now, display.width(), display.height());
-      } else if (loft_saver.active && !gpu) {
-        // The GL mirror missed all the VR damage. Re-upload it in full once.
-        loft_saver.active = false;
+      const bool mirroring = gv_home_immersive();
+      if (mirroring) {
+        // HMD2 owns TV presentation. Continue React commits and input at 60 Hz.
+        was_mirroring = true;
+      } else if (was_mirroring && !gpu) {
+        was_mirroring = false;
         ok = presenter.draw(er_software_framebuffer(), display.width(), display.height());
       } else ok = gpu ? canvas.flush() && presenter.draw_texture""",
-        '      ok = ok && display.swap();': """      if (swap_tv) ok = ok && display.swap();
-      if (saving) {
+        '      ok = ok && display.swap();': """      if (!mirroring) ok = ok && display.swap();
+      else {
         const auto remaining = 16667 - static_cast<std::int64_t>(hui::sys::monotonic_us() - now);
         if (remaining > 0) usleep(static_cast<unsigned>(remaining));
       }""",
-        '  presenter.release();': '  loft_saver.release();\n  presenter.release();',
         '  ps5_react_stop_images();': '  gv_home_shutdown();\n  ps5_react_stop_images();',
     }
     for old, new in edits.items():
@@ -175,7 +173,7 @@ def loft_tv(parts):
             raise SystemExit(f'PS5 React TV hook changed: {old}')
         src = src.replace(old, new)
     target = Path(parts[parts.index('-o') + 1]).with_name('gv_native_host.cpp')
-    target.write_text('#include "psvr2/tv.hpp"\n' + src)
+    target.write_text('#include "psvr2/loft.h"\n#include <cstdint>\n#include <unistd.h>\n' + src)
     return [*parts[:index], str(target), *parts[index + 1:], '-I', str(ENGINE)]
 
 

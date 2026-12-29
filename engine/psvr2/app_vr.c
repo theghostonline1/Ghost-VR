@@ -62,6 +62,24 @@ static void loft_stage(const char *name,int rc)
     if (loft_request) gw_status(loft_request,name,rc);
 }
 
+// Optional HMD2 social screen. Same ABI and option as Ghostlight's
+// mirror_apply. The reprojection service owns the TV while mirroring.
+static SizeAlign (*mirror_work_size)(void),(*mirror_display_size)(void);
+static int (*mirror_option)(const void *),(*mirror_enable)(const void *),(*mirror_disable)(void);
+static slot_t mirror_slots[]={
+    {"sceHmd2ReprojectionGetMirroringWorkMemorySizeAlign",(void **)&mirror_work_size},
+    {"sceHmd2ReprojectionGetMirroringDisplayBufferSizeAlign",(void **)&mirror_display_size},
+    {"sceHmd2ReprojectionSetMirroringOption",(void **)&mirror_option},
+    {"sceHmd2ReprojectionEnableMirroring",(void **)&mirror_enable},
+    {"sceHmd2ReprojectionDisableMirroring",(void **)&mirror_disable}
+};
+static struct {
+    bool available,on;
+    int rc;
+    void *work,*display;
+    uint64_t retry;
+} mirror;
+
 // Optional device functions. Failure never makes the display unavailable.
 static int (*sceHmd2GazeGetResult)(const void *,void *);
 static int (*sceHmd2InternalGazeStart)(void);
@@ -110,6 +128,9 @@ void gv_loft_preload(void)
     loft_modules.hmd_ready = loft_modules.hmd >= 0 &&
         !resolve_module(loft_modules.hmd, "libSceHmd2.sprx", kHmd2Slots, COUNT(kHmd2Slots),
                         klibSceHmd2Tables, COUNT(klibSceHmd2Tables));
+    mirror.available = loft_modules.hmd_ready &&
+        !resolve_module(loft_modules.hmd,"libSceHmd2.sprx",mirror_slots,COUNT(mirror_slots),
+                        klibSceHmd2Tables,COUNT(klibSceHmd2Tables));
     gaze_available = loft_modules.hmd_ready &&
         !resolve_module(loft_modules.hmd,"libSceHmd2.sprx",gaze_slots,COUNT(gaze_slots),
                         klibSceHmd2Tables,COUNT(klibSceHmd2Tables));
@@ -153,6 +174,42 @@ static void *direct_alloc(size_t bytes,size_t alignment)
     memset(block,0,bytes);
     return block;
 }
+
+// Only the headset worker calls this. Keep process-lifetime allocations
+// alongside the existing HMD2 reprojection buffers across wear cycles.
+bool gv_loft_mirror(bool visible)
+{
+    if(!mirror.available){mirror.rc=-1;return false;}
+    if(!visible){
+        mirror.retry=0;
+        if(mirror.on){
+            int rc=mirror_disable();
+            if(rc)mirror.rc=rc;
+            else mirror.on=false;
+        }
+        return false;
+    }
+    if(mirror.on)return true;
+    const uint64_t now=psvr2_now_us();
+    if(now<mirror.retry)return false;
+    mirror.retry=now+250000;
+    if(!mirror.work){
+        SizeAlign w=mirror_work_size();
+        mirror.work=direct_alloc(w.size,w.align);
+    }
+    if(!mirror.display){
+        SizeAlign d=mirror_display_size();
+        mirror.display=direct_alloc(d.size,d.align);
+    }
+    if(!mirror.work || !mirror.display){mirror.rc=-2;return false;}
+    uint32_t options[8]={1};
+    void *params[2]={mirror.work,mirror.display};
+    mirror.rc=mirror_option(options);
+    if(!mirror.rc)mirror.rc=mirror_enable(params);
+    mirror.on=mirror.rc==0;
+    return mirror.on;
+}
+int gv_loft_mirror_status(void){return mirror.rc;}
 
 /* Ghostlight open_device / app_vr_watch. Only a wear read is needed on TV.
  * Do not touch the compositor, tracking or controller registration here. */
@@ -440,6 +497,7 @@ static bool density_maps(uint32_t width,uint32_t height)
  * keep tracker and compositor until application shutdown. */
 void psvr2_output_stop(void)
 {
+    gv_loft_mirror(false);
     gv_loft_end_gaze();
     suspend_buttons();
     H.active=false;
@@ -448,7 +506,7 @@ void psvr2_output_stop(void)
     int disable=0,unbind=0,close_rc=0;
     if(H.enabled){
         disable=sceHmd2ReprojectionDisableVrMode();
-        if(!disable)H.enabled=false;
+        if(!disable){H.enabled=false;mirror.on=false;}
     }
     if(H.vh>=0){
         if(H.registered){

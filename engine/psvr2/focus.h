@@ -68,3 +68,5 @@ int gv_loft_gaze_status(void);
 void gv_loft_end_gaze(void);
 void gv_loft_write_density(int slot,int eye,const vr_density_eye *plan);
 int gv_loft_output_start(uint32_t w,uint32_t h,void *const *images,int count,int mode,bool tiled);
+bool gv_loft_mirror(bool visible);
+int gv_loft_mirror_status(void);

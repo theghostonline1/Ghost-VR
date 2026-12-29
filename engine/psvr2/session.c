@@ -40,13 +40,14 @@ static const loft_map *loft;
 /* Single producer (React), single consumer (headset). Never block the
  * renderer on a headset refresh. No eye buffer is in this exchange. */
 enum { GW_DIRTY=4 };
+static uint32_t art_pixels[3][GV_ART_SIZE*GV_ART_SIZE];
 static uint32_t ui_pixels[3][GH_WIDTH*GH_HEIGHT];
 static struct {
     int back,front;
     atomic_int middle;
     atomic_uint generation;
     unsigned ticket[3];
-    uint64_t serial[3],sequence;
+    uint64_t serial[3],sequence,art_id[3],last_art;
     bool have_picture,dirty;
     uint64_t published;
     unsigned last_ticket;
@@ -63,15 +64,20 @@ static void forget_picture(void)
 
 int gv_home_wants_picture(void){return atomic_load(&app.exchange);}
 int gv_home_immersive(void){return atomic_load(&app.immersive);}
-void gv_home_publish(const uint32_t *pixels,int width,int height,int section,int header,int shortcuts,int shelves,int dirty)
+void gv_home_publish(const uint32_t *pixels,int width,int height,int section,int header,int shortcuts,int shelves,int dirty,
+                     const uint32_t *art,int art_width,int art_height,uint64_t artwork_id)
 {
     const unsigned ticket=atomic_load(&surface.generation);
     if(!pixels || width!=GH_WIDTH || height!=GH_HEIGHT || !gv_home_wants_picture())return;
     const uint64_t now=psvr2_now_us();
     // A final paint inside the throttle window still has to reach the eyes.
-    surface.dirty|=dirty!=0;
+    if(!art || art_width<=0 || art_height<=0)artwork_id=0;
+    surface.dirty|=dirty!=0 || surface.last_art!=artwork_id;
     if(surface.last_ticket==ticket && surface.published && (!surface.dirty || now-surface.published<15000))return;
     surface.dirty=false;
+    if(artwork_id && surface.art_id[surface.back]!=artwork_id)
+        loft_crop(art_pixels[surface.back],art,art_width,art_height);
+    surface.last_art=surface.art_id[surface.back]=artwork_id;
     memcpy(ui_pixels[surface.back],pixels,sizeof ui_pixels[0]);
     layouts[surface.back]=loft_panels(section,header,shortcuts,shelves);
     surface.ticket[surface.back]=ticket;
@@ -176,7 +182,7 @@ typedef struct {
     loft_gpu *gpu;
     int gpu_rc;
     uint64_t gaze_frames,fixed_frames,full_frames,attempts;
-    uint64_t rendered_pixels,gaze_draw_us,fixed_draw_us;
+    uint64_t rendered_pixels,gaze_draw_us,fixed_draw_us,mirror_frames,art_frames;
     bool timed_out;
     float fov[2][4];
     unsigned errors;
@@ -255,6 +261,8 @@ static void headset_report(const gw_output *out,const gw_video *v,const char *st
             gv_loft_gaze_status(),
             (unsigned long long)(out->gaze_frames?out->gaze_draw_us/out->gaze_frames:0),
             (unsigned long long)(out->fixed_frames?out->fixed_draw_us/out->fixed_frames:0));
+    fprintf(f,"mirror_rc=%d\nmirror_frames=%llu\nwindow_frames=%llu\n",gv_loft_mirror_status(),
+            (unsigned long long)out->mirror_frames,(unsigned long long)out->art_frames);
     fprintf(f,"library_late=%llu\n",(unsigned long long)out->late);
     const gh_presentation *p=&out->presentation;
     fprintf(f,"owner=%s\nui_overlay=%d\nvr_screen=%d\noutside=%d\ndevice_status=%u\n"
@@ -603,6 +611,7 @@ static bool library_frame(gw_output *out,gw_video *v)
     if(rc){
         publish_controls(NULL,0);publish_pointer(NULL,0);gh_suspend_input(home);
         atomic_store(&app.immersive,0);
+        gv_loft_mirror(false);
         gw_status(v,"begin-frame",rc);
         if(!out->errors)headset_report(out,v,"begin-failed");
         sceKernelUsleep(1500);
@@ -640,6 +649,9 @@ static bool library_frame(gw_output *out,gw_video *v)
     const int idx=(int)(frame%GW_SLOTS);
     uint32_t *buffer=out->images[idx];
     if(picture){
+        home->artwork_id=surface.art_id[surface.front];
+        home->window=home->artwork_id?art_pixels[surface.front]:NULL;
+        if(home->window)out->art_frames++;
         home->seconds=(float)((now-out->started)*.000001);
         loft_point(home,&layouts[surface.front],c,now);
         gw_view views[2]={output_view(out,buffer,0,gh_local_eye(&home->center,eyes[0])),
@@ -680,6 +692,7 @@ static bool library_frame(gw_output *out,gw_video *v)
            !atomic_load(&app.automatic))picture=NULL;
     }
     if(!picture){
+        gv_loft_mirror(false);
         if(!tracked || home->placed)gh_suspend_input(home);
         atomic_store(&app.immersive,0);
         publish_pointer(NULL,0);
@@ -688,6 +701,7 @@ static bool library_frame(gw_output *out,gw_video *v)
     rc=picture?psvr2_submit(idx,frame,display,&head,out->fov[0],out->fov[1])
               :submit_black(out,idx,frame,display,&head);
     if(rc){
+        gv_loft_mirror(false);
         gw_status(v,"vr-submit",rc);
         if(out->failed)return false;
         atomic_store(&app.immersive,0);
@@ -730,6 +744,9 @@ static bool library_frame(gw_output *out,gw_video *v)
     const bool changed=state!=out->state;
     out->state=state;
     atomic_store(&app.display,state);
+    // Never mirror a placement frame. SetParam and SubmitFlip have both
+    // succeeded here and the presenter owns a placed picture.
+    if(entered && gv_loft_mirror(true))out->mirror_frames++;
     atomic_store(&app.immersive,entered);
     if(!out->last_note || changed || centered || now-out->last_note>=2000000){
         headset_report(out,v,gh_display_name(state));

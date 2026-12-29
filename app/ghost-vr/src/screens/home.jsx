@@ -10,7 +10,7 @@ import {Badges} from '../ui/badges.jsx';
 import {GameCard, MoreCard} from '../ui/card.jsx';
 import {LAND_H, MakerCard, ModCard} from '../ui/modcard.jsx';
 import {QuickBar} from '../ui/quickbar.jsx';
-import {lightFor, LoftWindow} from '../ui/backdrop.jsx';
+import {lightFor} from '../ui/backdrop.jsx';
 import {useNav} from '../ui/nav.jsx';
 import {focusKey} from '../ui/focus.jsx';
 import {createStore, useStore} from '../ui/store.js';
@@ -193,9 +193,9 @@ export const HomeScreen = memo(function HomeScreen({hide, covered}) {
     const at = !item ? null : item.k ? {game: item} : {game: item.game, mod: item};
     focused.current = at;
     clearTimeout(timer.current);
-    if (!at) return;
+    if (!at) { if (loft) lightFor(null); return; }
     timer.current = setTimeout(() => { spot.set(at); light(); }, spot.get() ? SETTLE_MS : 0);
-  }, [spot, light]);
+  }, [spot, light, loft]);
   // Until something has had focus, the first game stands there: focus can start on a button.
   useEffect(() => {
     const first = rows.find(row => row.kind === 'games')?.items[0];
@@ -242,7 +242,6 @@ export const HomeScreen = memo(function HomeScreen({hide, covered}) {
     <FocusScope autoFocus restoreFocus focusKey="screen-home" inert={covered} onAction={onAction}
       onBack={() => { focusKey('tab:home'); return true; }}>
       <View className="absolute inset-0">
-        {loft && !covered ? <LoftWindow top={px(72)} /> : null}
         <Spotlight store={spot} />
         <QuickBar items={quick} top={BAR_Y} />
         <FocusScope autoFocus focusKey="home-rows">

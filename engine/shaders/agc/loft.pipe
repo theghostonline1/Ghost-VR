@@ -23,7 +23,7 @@ layout(set=0,binding=0,std140) uniform Loft {
     vec4 right, up, forward, eye;
     vec4 tanLRUD;
     vec4 band;             // start xy, end xy, in logical eye pixels
-    vec4 frame;            // time, portal top or -1, pass (-1 probe, 0 black, 1 scene), eye width
+    vec4 frame;            // time, window enabled, pass (-1 probe, 0 black, 1 scene), eye width
     vec4 mapping;          // panel width, distance, height, centre drop
     vec4 panels[4];        // first row, exclusive end, distance, offset
     vec4 beams[2];         // start and end in logical eye pixels
@@ -32,6 +32,7 @@ layout(set=0,binding=0,std140) uniform Loft {
 layout(set=1,binding=0) uniform sampler2D room;
 layout(set=1,binding=1) uniform sampler2D depthMap;
 layout(set=1,binding=2) uniform sampler2D ui;
+layout(set=1,binding=3) uniform sampler2D windowArt;
 const vec2 canvas=vec2(2880.,1620.);
 
 // Six square faces in a vertical strip, in the order used by bake.py.
@@ -108,12 +109,11 @@ vec3 over(vec3 bg,vec4 fg){return fg.rgb+bg*(1.-fg.a);}
 vec3 menu(vec3 rgb,vec3 ray){
     if(ray.z>=-.0001)return rgb;
     vec2 slope=ray.xy/(-ray.z);
-    if(v.frame.y>=0. && v.eye.z+4.495>.05){
+    if(v.frame.y>.5 && v.eye.z+4.495>.05){
         vec2 at=v.eye.xy+slope*(v.eye.z+4.495)-vec2(0.,.71);
-        vec2 lo=vec2(2400.,v.frame.y);
         vec2 st=vec2(at.x,-at.y)/2.02+.5;
         if(all(greaterThanEqual(st,vec2(0.))) && all(lessThan(st,vec2(1.))))
-            rgb=over(rgb,readUI(lo+st*360.,lo,lo+360.));
+            rgb=over(rgb,textureLod(windowArt,st,0.));
     }
     for(int i=0;i<4;i++){
         vec4 part=v.panels[i];
@@ -121,7 +121,7 @@ vec3 menu(vec3 rgb,vec3 ray){
         vec2 at=v.eye.xy+slope*(part.z+v.eye.z)-vec2(0.,part.w);
         vec2 uv=.5+(at*v.mapping.y/part.z+vec2(0.,v.mapping.w))/vec2(v.mapping.x,-v.mapping.z);
         vec2 px=uv*canvas;
-        float limit=(v.frame.y>=0. && i==0)?2400.:canvas.x;
+        float limit=canvas.x;
         if(px.x>=0. && px.x<limit && px.y>=part.x && px.y<part.y)
             rgb=over(rgb,readUI(px,vec2(0.,part.x),vec2(limit,part.y)));
     }
@@ -188,6 +188,12 @@ userDataNode[1].next[2].offsetInDwords = 24
 userDataNode[1].next[2].sizeInDwords = 12
 userDataNode[1].next[2].set = 1
 userDataNode[1].next[2].binding = 2
+
+userDataNode[1].next[3].type = DescriptorCombinedTexture
+userDataNode[1].next[3].offsetInDwords = 36
+userDataNode[1].next[3].sizeInDwords = 12
+userDataNode[1].next[3].set = 1
+userDataNode[1].next[3].binding = 3
 
 [GraphicsPipelineState]
 topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST

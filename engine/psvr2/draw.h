@@ -4,12 +4,12 @@
  * artwork and hit targets belong to the current launcher commit. */
 #pragma once
 #include "view.h"
+#include "loft.h"
 
 #include <zlib.h>
 
 enum { LOFT_SIDE=2560, LOFT_DEPTH=256 };
-// See LoftWindow. A non-interactive texture slot inside the Home spotlight.
-enum { WINDOW_SIZE=360, WINDOW_LEFT=GH_WIDTH-120-WINDOW_SIZE };
+
 typedef struct {
     uint16_t depth[6][LOFT_DEPTH][LOFT_DEPTH];
     // Keep an unmodified visibility atlas after the parallax atlas.
@@ -202,7 +202,7 @@ typedef struct {
 typedef struct { loft_plane plane[4]; int count; } loft_layout;
 static inline loft_layout loft_panels(int section,int header,int shortcuts,int shelves)
 {
-    if(section==1 && header>0 && header<GH_HEIGHT && header+4+WINDOW_SIZE<=shortcuts && shortcuts<shelves && shelves<GH_HEIGHT)
+    if(section==1 && header>0 && header<GH_HEIGHT && header<shortcuts && shortcuts<shelves && shelves<GH_HEIGHT)
         return (loft_layout){{
             {header,shortcuts,1.66f,0},{0,header,1.51f,.025f},
             {shortcuts,shelves,1.39f,0},{shelves,GH_HEIGHT,1.26f,-.018f}},4};
@@ -232,7 +232,6 @@ static inline int loft_hit(const loft_layout *layout,gw_ray ray,float *u,float *
         float t=(-p.distance-ray.o.z)/ray.d.z;
         if(t<=0 || t>8)continue;
         loft_coords(p,gw_plus(ray.o,gw_scale(ray.d,t)),u,v);
-        if(layout->count==4 && i==0 && *u*GH_WIDTH>=WINDOW_LEFT)continue;
         if(*u>=0 && *u<1 && *v*GH_HEIGHT>=p.top && *v*GH_HEIGHT<p.bottom)return i;
     }
     return -1;
@@ -272,13 +271,13 @@ static inline void loft_point(gh_home *h,const loft_layout *layout,const psvr2_c
     else if(h->hand[0].press)h->hand[0].press=h->hand[1].press=false;
 }
 
-static inline uint32_t loft_ui(const uint32_t *pixels,loft_plane plane,float x,float y,uint32_t bg)
+static inline uint32_t loft_sample_ui(const uint32_t *pixels,loft_plane plane,float x,float y,uint32_t bg,int stride)
 {
-    x=gp_clip(x-.5f,0,GH_WIDTH-1);y=gp_clip(y-.5f,plane.top,plane.bottom-1);
+    x=gp_clip(x-.5f,0,stride-1);y=gp_clip(y-.5f,plane.top,plane.bottom-1);
     int i=(int)x,j=(int)y;
-    const uint32_t *a=pixels+j*GH_WIDTH+i;
-    const uint32_t *b=j+1<plane.bottom?a+GH_WIDTH:a;
-    int right=i+1<GH_WIDTH;
+    const uint32_t *a=pixels+j*stride+i;
+    const uint32_t *b=j+1<plane.bottom?a+stride:a;
+    int right=i+1<stride;
     unsigned dx=(unsigned)((x-i)*256),dy=(unsigned)((y-j)*256);
     uint32_t c=loft_mix(loft_mix(a[0],a[right],dx),loft_mix(b[0],b[right],dx),dy);
     // Embedded React's software framebuffer is premultiplied ARGB. Scanout is ABGR.
@@ -287,6 +286,33 @@ static inline uint32_t loft_ui(const uint32_t *pixels,loft_plane plane,float x,f
     uint32_t rgb=((c&255)<<16)|(c&0xff00)|((c>>16)&255);
     return 0xff000000u|(rgb+loft_mix(bg&0xffffff,0,alpha+(alpha>>7)));
 }
+static inline uint32_t loft_ui(const uint32_t *pixels,loft_plane plane,float x,float y,uint32_t bg)
+{
+    return loft_sample_ui(pixels,plane,x,y,bg,GH_WIDTH);
+}
+
+// Centre crop the decoded hero once per exchange slot, never on a draw.
+// Both renderers use this premultiplied, antialiased circular mask.
+static inline void loft_crop(uint32_t *out,const uint32_t *pixels,int width,int height)
+{
+    const int size=width<height?width:height;
+    const float radius=GV_ART_SIZE*.5f;
+    const loft_plane rows={0,height,0,0};
+    for(int y=0;y<GV_ART_SIZE;y++)for(int x=0;x<GV_ART_SIZE;x++){
+        float dx=x+.5f-radius,dy=y+.5f-radius;
+        float coverage=gp_clip(radius-sqrtf(dx*dx+dy*dy),0,1);
+        uint32_t c=0;
+        if(coverage>0){
+            float u=width*.5f+dx*size/GV_ART_SIZE,v=height*.5f+dy*size/GV_ART_SIZE;
+            // loft_sample_ui returns ABGR. Store ARGB like the UI texture.
+            c=loft_sample_ui(pixels,rows,u,v,0xff000000,width);
+            c=(c&0xff00ff00)|((c&255)<<16)|((c>>16)&255);
+            c=loft_mix(0,c,(unsigned)(coverage*256));
+        }
+        out[y*GV_ART_SIZE+x]=c;
+    }
+}
+
 static inline void loft_clip(float a,float b,float *lo,float *hi)
 {
     if(b>0)*lo=fmaxf(*lo,-a/b);
@@ -306,9 +332,9 @@ static inline void loft_draw_panel(const gw_view *v,loft_plane p,const uint32_t 
     loft_coords(p,eye,&u0,&v0);
     float k=d*GH_AWAY/(p.distance*GH_W);
     if(window){
-        k=d*WINDOW_SIZE/(2.02f*GH_WIDTH);
-        u0=(WINDOW_LEFT+WINDOW_SIZE*.5f+eye.x*WINDOW_SIZE/2.02f)/GH_WIDTH;
-        v0=(p.top+WINDOW_SIZE*.5f-(eye.y-.71f)*WINDOW_SIZE/2.02f)/GH_HEIGHT;
+        k=d*GV_ART_SIZE/(2.02f*GH_WIDTH);
+        u0=(GV_ART_SIZE*.5f+eye.x*GV_ART_SIZE/2.02f)/GH_WIDTH;
+        v0=(p.top+GV_ART_SIZE*.5f-(eye.y-.71f)*GV_ART_SIZE/2.02f)/GH_HEIGHT;
     }
     float dw=-dx.z,du=u0*dw+k*dx.x,dv=v0*dw-k*dx.y*GH_WIDTH/GH_HEIGHT;
     for(int y=v->from;y<v->to;y++){
@@ -328,7 +354,7 @@ static inline void loft_draw_panel(const gw_view *v,loft_plane p,const uint32_t 
             if(denom<=.0001f)continue;
             float inv=1.f/denom;
             float a=(u+du*r)*GH_WIDTH*inv,t=(b+dv*r)*GH_HEIGHT*inv;
-            if(a>=left && a<right && t>=p.top && t<p.bottom)row[x]=loft_ui(pixels,p,a,t,row[x]);
+            if(a>=left && a<right && t>=p.top && t<p.bottom)row[x]=loft_sample_ui(pixels,p,a,t,row[x],window?GV_ART_SIZE:GH_WIDTH);
         }
     }
 }
@@ -344,14 +370,12 @@ static inline void loft_draw(const gw_view *v,const loft_map *map,const loft_lay
 {
     loft_background(v,map);
     loft_practicals(v,map,h->seconds);
-    const bool home=layout->count==4;
-    if(home){
-        int top=layout->plane[0].top+4;
-        loft_plane portal={top,top+WINDOW_SIZE,4.495f,0};
-        loft_draw_panel(v,portal,pixels,WINDOW_LEFT,WINDOW_LEFT+WINDOW_SIZE,true);
+    if(h->window){
+        loft_plane portal={0,GV_ART_SIZE,4.495f,0};
+        loft_draw_panel(v,portal,h->window,0,GV_ART_SIZE,true);
     }
     for(int i=0;i<layout->count;i++)
-        loft_draw_panel(v,layout->plane[i],pixels,0,home && i==0?WINDOW_LEFT:GH_WIDTH,false);
+        loft_draw_panel(v,layout->plane[i],pixels,0,GH_WIDTH,false);
     for(int i=0;i<2;i++){
         const gh_pointer *ptr=h->hand+i;
         if(!ptr->tracked)continue;

@@ -20,8 +20,8 @@ import {typeOf} from '../theme.js';
 import {prefs} from '../data/state.js';
 import {theme} from './look.js';
 import {WIDTH, HEIGHT, fromHD} from './resolution.js';
-import {useLoft} from './loft.js';
-import {createStore} from './store.js';
+import {useLoft, windowSelected} from './loft.js';
+import {createStore, useStore} from './store.js';
 
 /** {game, color, hero, banner, bright}: the game the light comes from, its art colour, its hero art (or a mod's own
  * banner), and whether the screen shows the art itself or only its light. */
@@ -97,17 +97,26 @@ function Art({uri, base}) {
   );
 }
 
-// Separate artwork slot for the native window surface. Its 360 × 360 crop
-// fits above the shortcuts even at Small. Keep the title to its left.
-export function LoftWindow({top}) {
-  const {game, color, hero, bright} = useSyncExternalStore(ambient.subscribe, ambient.get);
-  if (!hero || !bright || prefs.art === false) return null;
-  return (
-    <View key={hero} className="absolute items-center justify-center overflow-hidden" pointerEvents="none"
-      style={{right: 120, top: top + 4, width: 360, height: 360, borderRadius: 180, backgroundColor: color || typeOf(game).color}}>
-      <Image source={{uri: hero}} resizeMode="cover" onError={failedHero} style={{width: 352, height: 352, borderRadius: 176}} />
-    </View>
-  );
+// A dedicated host layer keeps the window independent of menu geometry.
+// Drop the previous selection immediately, including during an async load.
+function LoftWindow({game, hero}) {
+  const selected = useStore(windowSelected);
+  const target = selected && prefs.art !== false && game?.k && !String(game.k).startsWith('type:') ? game : null;
+  const [loaded, setLoaded] = useState(null);
+  useEffect(() => {
+    if (!target || hero) return undefined;
+    let live = true;
+    const timer = setTimeout(() => {
+      loadHero(target).then(art => {
+        if (live) setLoaded({key: target.k, uri: art?.hero});
+      }, () => {});
+    }, 90);
+    return () => { live = false; clearTimeout(timer); };
+  }, [target, hero]);
+  if (!target) return null;
+  const uri = hero || (loaded?.key === target.k && loaded.uri) || coverOf(target)?.uri;
+  return uri ? <Image key={uri} layer source={{uri}} resizeMode="cover" onError={failedHero}
+    style={{position: 'absolute', left: 0, top: 0, width: 640, height: 640}} /> : null;
 }
 
 export const Backdrop = memo(function Backdrop() {
@@ -119,7 +128,10 @@ export const Backdrop = memo(function Backdrop() {
   if (loft) {
     // The pinned software renderer clears a cutout to premultiplied transparent
     // black. The native stereo compositor fills those pixels from the loft.
-    return <View className="absolute inset-0" style={{cutout: true}} pointerEvents="none" />;
+    return <View className="absolute inset-0" pointerEvents="none">
+      <LoftWindow game={game} hero={hero} />
+      <View className="absolute inset-0" style={{cutout: true}} />
+    </View>;
   }
   return (
     <View className="absolute inset-0 bg-ink overflow-hidden" pointerEvents="none">
