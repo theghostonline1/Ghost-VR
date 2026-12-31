@@ -10,6 +10,7 @@ import json
 import os
 import random
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -317,6 +318,128 @@ server.server_close()
 image.remove()
 said = image.install(pack, wait='PPSA99480')
 ok('without ShadowMount it says so', said == 'ready' and image.result.read_text() == 'fail ShadowMount isn’t running\n', image.result.read_text())
+
+# --- finished files out of the maker's own download, and the PS VR2 mark --------------------------------------------------------
+LIST = 'system_data/priv/mms/appinfo.db'
+
+
+def titles(con, value, rows=1):
+    """The console's list of titles, as FW 14.23 has it: one number a key."""
+    path = con.root / LIST
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)
+    db = sqlite3.connect(path)
+    db.execute('CREATE TABLE tbl_appinfo(titleId TEXT NOT NULL,metaDataId TEXT,key INT NOT NULL,val,PRIMARY KEY(titleId, metaDataId, key))')
+    for title, key, val in [(T, 'ATTRIBUTE', 7), ('PPSA99002', 'ATTRIBUTE3', 64), (T, 'TITLE', 'My Game')]:
+        db.execute('INSERT INTO tbl_appinfo VALUES(?,?,?,?)', (title, 'prior:internal:0', key, val))
+    for i in range(rows):
+        db.execute('INSERT INTO tbl_appinfo VALUES(?,?,?,?)', (T, f'prior:internal:{i}', 'ATTRIBUTE3', value))
+    db.commit()
+    db.close()
+
+
+def listed(con, change=None):
+    db = sqlite3.connect(con.root / LIST)
+    if change is not None:
+        db.execute("UPDATE tbl_appinfo SET val=? WHERE titleId=? AND key='ATTRIBUTE3'", (change, T))
+        db.commit()
+    rows = {(title, key): val for title, key, val in db.execute('SELECT titleId, key, val FROM tbl_appinfo')}
+    db.close()
+    assert rows[T, 'ATTRIBUTE'] == 7 and rows['PPSA99002', 'ATTRIBUTE3'] == 64 and rows[T, 'TITLE'] == 'My Game'
+    return rows.get((T, 'ATTRIBUTE3'))
+
+
+WAS, VR2 = 0x60040, 0x60440
+vr_param = json.dumps({'attribute': 536870912, 'attribute2': 0, 'attribute3': VR2, 'contentVersion': '01.000.000', 'titleId': T}).encode()
+VR = {'eboot.bin': r.randbytes(5 << 20), 'data/patch_008.pak': r.randbytes(300), 'sce_module/vr.prx': b'finished', 'sce_sys/param.json': vr_param}
+
+
+def finished(files, name='finished', lies=None, flat=False):
+    """A maker's zip of whole files, with the plan the app writes for it."""
+    path = WORK / f'{name}.zip'
+    lines = ['gvmod 1', f'title {T}', 'version 01.000.000']
+    for at, blob in files.items():
+        lines += [f'file {len(blob)} {hashlib.sha256(blob).hexdigest()} {at}', f'take {len(blob)} VR Mode (1)/{at}']
+    lines.append(f'end {len(files)} {sum(map(len, files.values()))}')
+    with zipfile.ZipFile(path, 'w') as z:
+        z.writestr('gvmod.txt', '\n'.join(lines) + '\n')
+        z.writestr('VR Mode (1)/ReadMe.txt', 'not listed, so it stays out')
+        for at, blob in {**files, **(lies or {})}.items():
+            z.writestr(f'VR Mode (1)/{at}', blob)
+    return path
+
+
+vr = finished(VR)
+con = Console('vr2')
+titles(con, WAS)
+source = tree(con.root / con.source)
+said = con.install(vr)
+ok('finished files go in from where they are in the download', said.startswith('ok {"files":4') and tree(con.target) == {k: hashlib.sha256(v).hexdigest() for k, v in VR.items()}, said)
+ok('moved, not copied: the download has none of them left', sorted(tree(con.root / 'data/pack')) == ['VR Mode (1)/ReadMe.txt', 'gvmod.txt'])
+ok('the game can read them, and is as it was', not [p for p in con.target.rglob('*') if p.stat().st_mode & 0o777 != 0o777] and tree(con.root / con.source) == source)
+ok('the title is marked for PS VR2', listed(con) == VR2 and f'\nvr2 {WAS}\n' in con.record.read_text())
+con.install(finished({**VR, 'eboot.bin': b'newer'}, 'newer'))
+ok('a newer version keeps what it was before the first', listed(con) == VR2 and f'\nvr2 {WAS}\n' in con.record.read_text())
+mark = lambda: tool('modmark', title=T, root=con.root, record=con.record)
+ok('a title that’s marked is left alone at a start', mark() == 'ok {"marked":false}')
+listed(con, 0x40)
+ok('one the console added anew is marked again', mark() == 'ok {"marked":true}' and listed(con) == 0x440 and '\nvr2 64\n' in con.record.read_text() and 'state on' in con.record.read_text())
+ok('Remove puts the number back', con.remove() == 'ok {"files":4}' and listed(con) == 0x40 and not con.target.exists())
+ok('and nothing is marked after it', mark() == 'ok {"marked":false}' and listed(con) == 0x40)
+con.install(vr)
+listed(con, 0x99440)
+ok('a number that somebody else changed stays', con.remove().startswith('ok') and listed(con) == 0x99440)
+con.install(vr)
+ok('a game that was for PS VR2 already isn’t unmarked', '\nvr2 ' not in con.record.read_text() and con.remove().startswith('ok') and listed(con) == 0x99440)
+listed(con, WAS)
+con.install(vr)
+con.install(pack2)
+ok('a mod without VR in its place takes the mark out', listed(con) == WAS and '\nvr2 ' not in con.record.read_text() and tree(con.target) == tree(second))
+con.remove()
+
+nothing = lambda c: not c.target.exists() and not c.stage.exists() and not c.record.exists()
+for what, rows in (('no such title', 0), ('two of them', 2)):
+    titles(con, WAS, rows)
+    said = con.install(vr)
+    ok(f'a list with {what} stops it before anything changes', 'has no entry for the game' in said and nothing(con), said)
+(con.root / LIST).unlink()
+ok('and so does no list', 'has no entry for the game' in con.install(vr) and nothing(con) and not (con.root / LIST).exists())
+titles(con, WAS)
+(con.root / LIST).chmod(0o444)
+said = con.install(vr)
+ok('a list that can’t be written leaves no half a mod', 'can’t be changed right now' in said and nothing(con) and listed(con) == WAS, said)
+(con.root / LIST).chmod(0o644)
+con.install(vr)
+(con.root / LIST).chmod(0o444)
+ok('nor half a removal', con.remove().startswith('fail the console’s list') and con.record.exists() and len(tree(con.target)) == 4)
+(con.root / LIST).chmod(0o644)
+text = con.record.read_text()
+con.record.write_text(text.replace('state on', 'state placing'))
+ok('one cut off after the mark is unmarked too', mark() == 'ok {"marked":false}' and con.remove().startswith('ok') and listed(con) == WAS)
+
+said = con.install(finished(VR, 'swapped', {'eboot.bin': r.randbytes(5 << 20)}))
+ok('a file that isn’t the checked one', said == 'fail eboot.bin isn’t the one that was checked' and nothing(con) and listed(con) == WAS, said)
+said = con.install(finished(VR, 'short', {'data/patch_008.pak': b'short'}))
+ok('one that isn’t whole', said == 'fail the download has no whole data/patch_008.pak' and nothing(con), said)
+con.unpack(vr)
+(con.root / 'data/pack/VR Mode (1)/eboot.bin').unlink()
+(con.root / 'data/pack/VR Mode (1)/eboot.bin').symlink_to(con.root / con.source / 'eboot.bin')
+said = tool('modput', title=T, mod='x', sha256='0' * 64, root=con.root, record=con.record, **{'from': con.root / 'data/pack'})
+ok('a link isn’t a file', said == 'fail the download has no whole eboot.bin' and nothing(con), said)
+ok('Stop leaves nothing of it', con.install(vr, stop=WORK) == 'fail Cancelled' and nothing(con) and listed(con) == WAS)
+late = Console('vr2-image', kind='image')
+titles(late, WAS)
+ok('a game in an image needs nothing opened for it', late.install(vr).startswith('ok {"files":4') and listed(late) == VR2)
+one_file = finished({'a.bin': b'12345'})
+with zipfile.ZipFile(one_file) as z:
+    lines = z.read('gvmod.txt').decode().split('\n')
+for what, line in (('half of a file', 'take 4 VR Mode (1)/a.bin'), ('more than the file', 'take 6 VR Mode (1)/a.bin'), ('a path out of the download', 'take 5 ../a.bin'),
+                   ('an absolute path', 'take 5 /etc/hosts'), ('no path', 'take 5 '), ('no length', 'take a.bin')):
+    con.unpack(one_file)
+    (con.root / 'data/pack/gvmod.txt').write_text('\n'.join([*lines[:4], line, *lines[5:]]))
+    said = tool('modput', title=T, mod='x', sha256='0' * 64, root=con.root, record=con.record, **{'from': con.root / 'data/pack'})
+    ok(f'a plan can’t take {what}', 'plan isn’t right at line 5' in said and nothing(con), said)
+refuses('and a maker’s pack can’t take any: that plan is the app’s own', lambda: gvmod.read_plan(lines[:-1]), '')
 
 # --- a plan nobody's tool made ----------------------------------------------------------------------------------------------
 with zipfile.ZipFile(pack) as z:

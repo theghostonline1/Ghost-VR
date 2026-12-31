@@ -6,8 +6,7 @@
 // app again from its root. Numbers written in a style go through px(), colours through COLOR or tint().
 import {prefs, setPref} from '../data/state.js';
 import {TEXT_SIZES, TITLE_SIZES} from './sizes.js';
-
-const BASE = 1920 / 1280;   // render pixels to a logical one at size Large
+import {WIDTH, HEIGHT, GROW, PER_UNIT as BASE} from './resolution.js';   // BASE: render pixels to a logical one at size Large
 
 export const SIZES = {
   small: {label: 'Small', scale: 0.78},
@@ -69,9 +68,9 @@ export function tint(color) {
   return to ? to + color.slice(7) : color;
 }
 
-/** The baked size nearest to a render px size at the scale chosen; small text shrinks less than the rest. */
+/** The baked size nearest to a compiled size at the scale chosen; small text shrinks less than the rest. */
 export function fontSize(size, family = '') {
-  const wanted = Math.max(size * scale, Math.min(size, SMALLEST)), sizes = /Outfit/.test(family) ? TITLE_SIZES : TEXT_SIZES;
+  const wanted = Math.max(size * scale, Math.min(size, SMALLEST)) * GROW, sizes = /Outfit/.test(family) ? TITLE_SIZES : TEXT_SIZES;
   let best = sizes[0];
   for (const one of sizes) if (Math.abs(one - wanted) < Math.abs(best - wanted)) best = one;
   return best;
@@ -83,20 +82,22 @@ const LENGTHS = new Set(['width', 'height', 'minWidth', 'minHeight', 'maxWidth',
   'gap', 'rowGap', 'columnGap', 'borderRadius', 'borderTopLeftRadius', 'borderTopRightRadius', 'borderBottomLeftRadius',
   'borderBottomRightRadius', 'letterSpacing', 'flexBasis']);
 const BORDERS = new Set(['borderWidth', 'borderTopWidth', 'borderBottomWidth', 'borderLeftWidth', 'borderRightWidth']);
-const SCREEN = {width: 1920, height: 1080, minWidth: 1920, minHeight: 1080, maxWidth: 1920, maxHeight: 1080};
+// The build compiles for a 1920 × 1080 render (app.json); a start for the loft grows what it made (resolution.js).
+const COMPILED = {width: 1920, height: 1080, minWidth: 1920, minHeight: 1080, maxWidth: 1920, maxHeight: 1080};
+const SCREEN = {width: WIDTH, height: HEIGHT, minWidth: WIDTH, minHeight: HEIGHT, maxWidth: WIDTH, maxHeight: HEIGHT};
 
 function fit(style) {
-  const out = {};
+  const out = {}, scaled = scale * GROW;
   for (const [key, value] of Object.entries(style)) {
     if (typeof value === 'string') out[key] = tint(value);
     else if (key === 'fontSize') out[key] = fontSize(value, style.fontFamily);
-    else if (key === 'lineHeight') out[key] = Math.round(style.fontSize ? value * fontSize(style.fontSize, style.fontFamily) / style.fontSize : value * scale);
+    else if (key === 'lineHeight') out[key] = Math.round(style.fontSize ? value * fontSize(style.fontSize, style.fontFamily) / style.fontSize : value * scaled);
     else if (typeof value === 'number' && LENGTHS.has(key)) {
-      out[key] = value === SCREEN[key] || value >= 9000 ? value : key === 'letterSpacing' ? value * scale : Math.round(value * scale);
-    } else if (typeof value === 'number' && BORDERS.has(key)) out[key] = value ? Math.max(1, Math.round(value * scale)) : 0;
+      out[key] = value === COMPILED[key] ? SCREEN[key] : value >= 9000 ? value : key === 'letterSpacing' ? value * scaled : Math.round(value * scaled);
+    } else if (typeof value === 'number' && BORDERS.has(key)) out[key] = value ? Math.max(1, Math.round(value * scaled)) : 0;
     else if (key === 'backgroundGradient') out[key] = {...value, stops: value.stops.map(stop => ({...stop, color: tint(stop.color)}))};
-    else if (key === 'transform') out[key] = value.map(one => ('translateX' in one ? {translateX: Math.round(one.translateX * scale)}
-      : 'translateY' in one ? {translateY: Math.round(one.translateY * scale)} : one));
+    else if (key === 'transform') out[key] = value.map(one => ('translateX' in one ? {translateX: Math.round(one.translateX * scaled)}
+      : 'translateY' in one ? {translateY: Math.round(one.translateY * scaled)} : one));
     else out[key] = value;
   }
   return out;

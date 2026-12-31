@@ -8,6 +8,7 @@
 // adds it to Favourites.
 import {useCallback, useEffect, useMemo, useState, useSyncExternalStore} from 'react';
 import {View, Text, Image, FocusScope, ScrollView} from '@ps5-react/core';
+import {useLoft} from '../ui/loft.js';
 import {Button, COLOR, CONTENT_X, Icon, Shade, px, size} from '../ui/kit.jsx';
 import {GameAbout} from '../ui/gameabout.jsx';
 import {goBeside, hasBeside} from '../ui/pageparts.jsx';
@@ -16,7 +17,7 @@ import {view} from '../ui/look.js';
 import {Badges, TypeBadge, EacMark} from '../ui/badges.jsx';
 import {Dialog} from '../ui/dialog.jsx';
 import {JobPanel} from '../ui/jobpanel.jsx';
-import {GameMods, hereFirmware, useMod, useModUpdates} from '../ui/modparts.jsx';
+import {GameMods, LinkDialog, hereFirmware, useMod, useModUpdates} from '../ui/modparts.jsx';
 import {GameNexus} from '../ui/nexus.jsx';
 import {ShareFixDialog} from '../ui/sharefix.jsx';
 import {VrPanel} from '../ui/vrpanel.jsx';
@@ -32,6 +33,8 @@ import {familyOf, gameByKey, isConsoleGame, statusOf} from '../catalog/index.js'
 import {TYPES, WHY, typeOf} from '../theme.js';
 import {installInfo, installedVersion, usesEac} from '../data/console.js';
 import {uevrPack, uevrSetupBehind, uevrSetupLines} from '../data/uevr.js';
+import {modRecipe} from '../data/mods.js';
+import {playdenCopy} from '../data/publisher.js';
 import {enqueue, cancel, failedTry, getJobs, subscribeJobs} from '../data/jobs.js';
 import {helperProgram} from '../data/detect.js';
 import {isFavourite, note, prefs, setPref, toggleFavourite, isSwapped, toggleSwapped, sentReports, rememberReport, forgetReport} from '../data/state.js';
@@ -47,6 +50,7 @@ import {drives, preferredDrive} from '../data/drives.js';
 import {ALWAYS_SENT, INSTALL_PROBLEM, LOG_ABOUT, PROBLEMS, REPORTS_PAGE, collectLogs, deleteReport, ebootInfo, ebootSendingNow, lastRun, sendReport, vrText} from '../data/reports.js';
 import {firmwareOf, payloadMod} from '../data/payloadmods.js';
 import {appFor} from '../data/apps.js';
+import {diskModFor} from '../data/ps5files.js';
 import {byOf, hasUpdate, inPlay, modById, modsFor, titleOf} from '../data/community.js';
 import {logReader, playedWith} from '../data/modlogs.js';
 import {myFix} from '../data/sharefix.js';
@@ -73,6 +77,8 @@ import {playGame} from '../ui/play.js';
 const ebootMb = text => `${Math.max(1, Math.round((ebootInfo(text)?.bytes || 0) / 1048576))} MB`;
 
 const LEFT = CONTENT_X;
+/** In the loft the room is behind the page, so its words stand on dark panels of their own. */
+const loftCard = () => ({padding: px(24), borderRadius: px(22), backgroundColor: COLOR.ink + 'f5'});
 const shorter = text => (text.length > 18 ? `${text.slice(0, 17).trimEnd()}…` : text);
 
 // How Ghost VR runs each type, in a sentence or two.
@@ -152,10 +158,10 @@ function payloadGuide(recipe) {
       `${STUCK} ${recipe.mod}’s logs are in ${logDir(recipe.resident.log || recipe.once?.log || '/data/')}.`],
   };
 }
-/** A mod that's an app of its own (data/apps.js): it goes in by itself, and the rest is its maker's. */
+/** A mod that's an app of its own (data/apps.js) or comes from its maker's disk (data/diskmods.json): it goes in by itself, and the rest is its maker's. */
 const appGuide = recipe => ({play: [`Press Install ${recipe.mod} once.`, ...(recipe.play || [])], fix: [...(recipe.fix || []), STUCK]});
 // A game added by hand gives its own steps (catalog gp, gf: tools/catalog/community.json).
-const guideFor = game => (game.gp ? {play: game.gp, fix: game.gf || PC_FIX} : appFor(game) ? appGuide(appFor(game)) : payloadMod(game) && game.t === 'ps5vr' ? payloadGuide(payloadMod(game)) : null) || (GUIDE[game.t] && game.f?.includes('h')
+const guideFor = game => (game.gp ? {play: game.gp, fix: game.gf || PC_FIX} : appFor(game) || diskModFor(game) ? appGuide(appFor(game) || diskModFor(game)) : payloadMod(game) && game.t === 'ps5vr' ? payloadGuide(payloadMod(game)) : null) || (GUIDE[game.t] && game.f?.includes('h')
   ? {...GUIDE[game.t], play: [...GUIDE[game.t].play, HANDS_PLAY]}
   : GUIDE[game.t]) || (game.t === 'other' ? null
   : {play: PC_EXTRA[game.t] ? [...PC_PLAY, PC_EXTRA[game.t]] : PC_PLAY, fix: PC_FIX});
@@ -401,6 +407,7 @@ function UnreportDialog({id, color, onClose}) {
 
 /** Numbered steps under a small heading. */
 function Steps({title, steps, color}) {
+  const loft = useLoft();
   return (
     <View className="flex-1 gap-[10px]">
       <Text className="font-mid text-[14px] text-muted">{title}</Text>
@@ -409,7 +416,7 @@ function Steps({title, steps, color}) {
           <View className="w-[22px] h-[22px] rounded-full items-center justify-center" style={{backgroundColor: `${color}2e`}}>
             <Text className="font-heavy text-[12px]" style={{color}}>{String(i + 1)}</Text>
           </View>
-          <Text className="flex-1 font-inter text-[14px] leading-[20px] text-soft">{step}</Text>
+          <Text className={loft ? 'flex-1 font-mid text-[17px] leading-[24px] text-soft' : 'flex-1 font-inter text-[14px] leading-[20px] text-soft'}>{step}</Text>
         </View>
       ))}
     </View>
@@ -420,6 +427,7 @@ function Steps({title, steps, color}) {
  * shows or hides it, and the choice stays for every game. It takes focus, so Down from the buttons
  * scrolls the page to it: nothing else below them does. */
 function PlayGuide({game, color, how, where}) {
+  const loft = useLoft();
   const guide = guideFor(game);
   return (
     <View focusable focusKey="guide" className="gap-[16px] p-[22px] rounded-2xl bg-raised/65 border-2 border-transparent focused:border-pane/70 w-[740px]">
@@ -428,7 +436,7 @@ function PlayGuide({game, color, how, where}) {
       </View>
       {/* a text each: one holds 255 bytes, and all of it is longer (Ace Combat 7's ended mid-word) */}
       <View className="gap-[4px]">
-        {[...how.split('\n'), where].filter(Boolean).map(text => <Text key={text} className="font-inter text-[14px] leading-[21px] text-muted">{text}</Text>)}
+        {[...how.split('\n'), where].filter(Boolean).map(text => <Text key={text} className={loft ? 'font-mid text-[18px] leading-[26px] text-soft' : 'font-inter text-[14px] leading-[21px] text-muted'}>{text}</Text>)}
       </View>
       {guide ? (
         <View className="flex-row gap-[24px]">
@@ -443,6 +451,7 @@ function PlayGuide({game, color, how, where}) {
 /** Everyone behind a community port or mod (catalog cr: role, who, page). Focusable like the guide, so Down from the
  * buttons scrolls the page to it. */
 function Credits({credits, color}) {
+  const loft = useLoft();
   return (
     <View focusable focusKey="credits" className="gap-[14px] p-[22px] rounded-2xl bg-gradient-to-b from-raised/90 to-panel/90 border border-white/10 focused:border-snow w-[740px]">
       <View className="flex-row items-center gap-[10px]">
@@ -452,8 +461,8 @@ function Credits({credits, color}) {
       {credits.map(([role, who, page]) => (
         <View key={role} className="gap-[3px]">
           <Text className="font-heavy text-[12px] leading-[18px] text-muted tracking-[1.5px]">{role.toUpperCase()}</Text>
-          <Text className="w-[696px] font-inter text-[14px] leading-[20px] text-soft">{who}</Text>
-          {page ? <Text className="font-mid text-[13px] leading-[18px]" style={{color}}>{page}</Text> : null}
+          <Text className={loft ? 'w-[696px] font-mid text-[18px] leading-[26px] text-soft' : 'w-[696px] font-inter text-[14px] leading-[20px] text-soft'}>{who}</Text>
+          {page ? <Text className={loft ? 'font-mid text-[17px] leading-[24px]' : 'font-mid text-[13px] leading-[18px]'} style={{color}}>{page}</Text> : null}
         </View>
       ))}
     </View>
@@ -608,6 +617,7 @@ function DownloadsTo() {
 }
 
 export function GameScreen({params, hide, covered}) {
+  const loft = useLoft();
   const nav = useNav();
   const requested = gameByKey(params.key);
   const game = params.exact ? requested : installedVersion(requested) || requested;
@@ -638,11 +648,13 @@ export function GameScreen({params, hide, covered}) {
   const closeAstro = useCallback(() => setAstroOpen(false), []);
   const [vrOpen, setVrOpen] = useState(null);   // the panel that is open (ui/vrpanel.jsx's kinds)
   const closeVr = useCallback(() => { setVrOpen(null); setSettingTick(t => t + 1); }, []);
-  // A PS5 game's payload mod, as VIVR for GTA VI, or the app that is the game, as MCVR: the one thing about its mods the
-  // page itself offers is getting it.
-  const app = appFor(game);
-  const recipe = app || (game?.t === 'ps5vr' ? payloadMod(game) : null);
-  const payload = useMod(recipe ? modsFor(game).find(mod => mod.install === recipe) || null : null);
+  // A PS5 game's payload mod, as VIVR for GTA VI, the app that is the game, as MCVR, or the files its maker hands out, as
+  // Resident Evil 7's VR mode: the one thing about its mods the page itself offers is getting it.
+  const app = appFor(game), disk = diskModFor(game);
+  const recipe = app || disk || (game?.t === 'ps5vr' ? payloadMod(game) : null);
+  const payload = useMod(recipe ? modsFor(game).find(mod => mod.install === recipe) || null : null, {look: Boolean(disk) && !covered});
+  const [link, setLink] = useState(null);   // a maker's page, as a code for a phone
+  const closeLink = useCallback(() => setLink(null), []);
   useEffect(() => { if (game && !covered) lightFor(game, {bright: true}); }, [game, covered]);
   useEffect(() => { note(`game page ${params.key}`); }, [params.key]);
 
@@ -721,13 +733,21 @@ export function GameScreen({params, hide, covered}) {
   } else if (getMod) {
     main.push(getMod);
   } else if (pc && !parked) {
-    if (appid && game.t !== 'realvr') {
+    // A game that asks its publisher for the licence plays from the copy Playden signed in (data/publisher.js), never from a download here.
+    const signedIn = modRecipe(game)?.publisher;
+    if (signedIn) {
+      main.push(<Button key="playden" focusKey="act-playden" primary color={type.color} icon="check" label="Use Playden’s copy" autoFocus onPress={() => {
+        const path = playdenCopy(modRecipe(game).exe);
+        if (path) enqueue(game, 'folder', {path});
+        else showToast(`No signed-in copy found. Install it in Playden, sign in to ${signedIn} and start it once.`, {error: true});
+      }} />);
+    } else if (appid && game.t !== 'realvr') {
       main.push(steam.signedIn
         ? <Button key="steam" focusKey="act-steam" primary color={type.color} icon="download" label="Get from Steam" autoFocus onPress={() => enqueue(game, 'steam', {appid})} />
         : <Button key="steam" focusKey="act-steam" primary color={type.color} icon="person" label="Sign in to Steam" autoFocus onPress={() => nav.push('add', {key: game.k, mode: 'steam'})} />);
     }
     main.push(<Button key="folder" focusKey="act-folder" icon="folder" label="Add from a folder" autoFocus={!main.length} onPress={() => nav.push('add', {key: game.k, mode: 'folder'})} />);
-    main.push(<Button key="link" focusKey="act-link" icon="link" label="Paste a link" onPress={() => nav.push('add', {key: game.k, mode: 'link'})} />);
+    if (!signedIn) main.push(<Button key="link" focusKey="act-link" icon="link" label="Paste a link" onPress={() => nav.push('add', {key: game.k, mode: 'link'})} />);
   }
   // Quest store games start Meta's platform, which needs an account (data/meta.js): one sign-in for all of them.
   if (game.t === 'quest' && !meta) {
@@ -975,7 +995,7 @@ export function GameScreen({params, hide, covered}) {
   // What a mod still needs here: [text, tone]. The rest is on the mod's page.
   const modLines = info && !job && payload ? payload.lines.filter(([, tone]) => tone === 'warn') : [];
   if (game.t === 'uevr' && info && !job) modLines.push(...uevrSetupLines(uevrPack(game), info));
-  const where = app ? (info ? null : app.needs) : !pc
+  const where = app || disk ? (info ? null : recipe.needs) : !pc
     ? info ? null : `Install your own ${game.t === 'ps5vr' ? 'PS5' : 'PS4'} copy${ids.length ? ` (${ids.slice(0, 3).join(', ')})` : ''} and it shows up here.`
     : null;
 
@@ -984,15 +1004,16 @@ export function GameScreen({params, hide, covered}) {
       onBack={() => { nav.pop(); return true; }}>
       <View className={hide ? 'hidden' : 'absolute inset-0'}>
         {/* The showcase panel covers the page: only the game's backdrop stays behind it. */}
-        <Shade />
+        {loft ? null : <Shade />}
         <ScrollView className={showcasing ? 'hidden' : 'absolute inset-0'} revealInsets={{top: 90, bottom: 74}}>
           <View style={{marginLeft: px(LEFT), width: px(760)}}>
           {/* Focus anywhere up here brings the page back to its top, title and all. */}
           <View scrollAnchor className="gap-[16px]" style={{paddingTop: px(70)}}>
+            <View className="gap-[16px]" style={loft ? loftCard() : undefined}>
             <Badges game={game} here={Boolean(info)} size="lg"
               extra={other.map(m => <TypeBadge key={m} game={{t: m}} size="lg" />)} />
             <Text numberOfLines={2} className="font-heavy text-[44px] leading-[50px] text-snow tracking-[-0.5px]">{game.n}</Text>
-            {facts ? <Text numberOfLines={1} className="font-mid text-[16px] text-soft">{facts}</Text> : null}
+            {facts ? <Text numberOfLines={1} className={loft ? 'font-mid text-[20px] text-soft' : 'font-mid text-[16px] text-soft'}>{facts}</Text> : null}
             {game.w ? <Text className="font-mid text-[15px] text-warn">{WHY[game.w]}</Text> : null}
             {usesEac(game) ? (
               <View className="flex-row items-center gap-[10px]">
@@ -1032,6 +1053,7 @@ export function GameScreen({params, hide, covered}) {
             {!job && !failed && ended ? (
               <Text numberOfLines={2} className="font-semi text-[15px] text-warn">{`Last time it ended: ${ended.text}`}</Text>
             ) : null}
+            </View>
             <FocusScope focusKey="game-actions" wrap>
               <View className="flex-row flex-wrap gap-x-[12px] gap-y-[14px]" style={{width: px(WIDE)}}>
                 {main}
@@ -1046,10 +1068,10 @@ export function GameScreen({params, hide, covered}) {
                 </View>
               </Stepping>
             ) : null}
-            {pc && !info && !job && !parked ? <DownloadsTo /> : null}
+            {pc && !info && !job && !parked ? (loft ? <View className="self-start rounded-xl bg-ink/95 px-[24px] py-[10px]"><DownloadsTo /></View> : <DownloadsTo />) : null}
           </View>
-          <View className="gap-[16px]" style={{marginTop: px(26)}}>
-            <GameMods game={game} />
+          <View className="gap-[16px]" style={{marginTop: px(26), ...(loft ? {...loftCard(), width: px(WIDE)} : null)}}>
+            <GameMods game={game} onLink={setLink} />
             <GameNexus game={game} />
             {prefs.howTo ? <PlayGuide game={game} color={type.color} how={how} where={where} /> : null}
             {/* shown with the guide on or off: the people behind a community port are always named */}
@@ -1060,6 +1082,7 @@ export function GameScreen({params, hide, covered}) {
           </View>
         </ScrollView>
         {showcasing ? null : <PageHints beside={hasBeside(params, 'key')} />}
+        {link ? <LinkDialog title={link.title} url={link.url} color={type.color} onClose={closeLink} /> : null}
         {asking ? <WorksDialog game={game} color={type.color} onClose={closeAsking} /> : null}
         {confirming && !reporting ? <ConfirmDialog game={game} since={confirming} fix={confirming === 'fix' ? modById(params.fix) : null} color={type.color} onClose={closeConfirming}
           onBroken={brokenConfirming} /> : null}

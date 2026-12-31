@@ -1,0 +1,77 @@
+{
+ "re7-vr-mode": {
+  "game": "Resident Evil 7 Biohazard",
+  "key": "ps5:PPSA04405",
+  "art": "=steam:418370",
+  "year": 2022,
+  "mod": "RE7 VR Mode",
+  "by": "SazanOFF",
+  "page": "https://vk.ru/wall-222607676_157",
+  "disk": "https://disk.yandex.ru/d/ZP0z7L9l2hXuoA",
+  "titles": [
+   "PPSA04405"
+  ],
+  "versions": [
+   "01.000.004"
+  ],
+  "bytes": 500386209,
+  "sha256": "bb48f4379b96d0332cdd4b9116192e39bf88ab8604e0f47244bba67784754c1a",
+  "size": 803826432,
+  "changes": true,
+  "tag": "v1.1",
+  "updated": "2026-11-20",
+  "folder": "PPSA04405-app0-VR-Mode-086",
+  "files": [
+   {
+    "path": "eboot.bin",
+    "size": 172566211,
+    "sha256": "e513adcc210f433efadaf742e08af8bd9abb7b5b93731f66155f3a9f1bff1d1e"
+   },
+   {
+    "path": "re_chunk_000.pak.patch_005.pak",
+    "size": 241330,
+    "sha256": "95e2a5c26c6b5c02a76605467cc2bc0be52d8cad9710e604ed86723f0509d8f1"
+   },
+   {
+    "path": "re_chunk_000.pak.patch_006.pak",
+    "size": 299620,
+    "sha256": "a9795238a2391d3b7534c1abf59f34249c1ce31f5a566910933284904c8b2206"
+   },
+   {
+    "path": "re_chunk_000.pak.patch_007.pak",
+    "size": 20973200,
+    "sha256": "5706e42a9c876533fb229b57dfe1226c0bde2f171fa4ad1365db63f354b7adbc"
+   },
+   {
+    "path": "sce_module/re7vr.prx",
+    "size": 1369067,
+    "sha256": "11b23d9b6eb8fddd0204ac5b2c5311126c256b14ab7f5815c9a2c029081561e4"
+   },
+   {
+    "path": "sce_sys/param.json",
+    "size": 2881,
+    "sha256": "a625049eb192de81828f0a1709793347a3c68834013bd3489061c612298a33a1"
+   }
+  ],
+  "extra": {
+   "label": "Russian voices",
+   "files": [
+    {
+     "path": "re_chunk_000.pak.patch_008.pak",
+     "size": 606631125,
+     "sha256": "9debd1acc4fc2a0a82ca1b47cb86527f60ab35dfc313075db8c8ce2b2c8b6799"
+    }
+   ]
+  },
+  "needs": "Needs your own copy of the Gold Edition, PPSA04405 version 01.000.004.",
+  "play": [
+   "Turn the PS VR2 on before you start the game.",
+   "You play with the DualSense, as in the PS VR version."
+  ],
+  "fix": [
+   "Still on the TV: close the game and start it with Play here, with the headset on.",
+   "Softer for a moment in heavy scenes: the mod lowers its resolution there to keep 60 frames a second."
+  ],
+  "checked": "2026-12-31, v1.1 (his zip of 20 Nov 2026 from the Yandex Disk link in his post): every file by its SHA-256, taken as he says to: his folder over the game’s, the Russian voices (patch_008) only when they’re asked for. PPSAXXXXX.GP5, the readme and the picture stay out. His param.json marks the game for PS VR2 (attribute3 0x60440), which the console only goes by from its own list of titles, so gv-tool sets it there. He gave his OK on Telegram. Not run on a console here"
+ }
+}

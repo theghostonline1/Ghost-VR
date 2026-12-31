@@ -549,8 +549,8 @@ def check_report(body):
             'fixes': fixes, 'mod': mod, 'fw': fw if FIRMWARE.fullmatch(fw) else '', 'share': body.get('share') is True}, clean
 
 
-FIX_FILES = ('gamedata', 'modrecipes', 'uevrpacks', 'payloadmods', 'titlemods', 'nexusapp', 'nexusgames', 'nexusrecipes')
-NEW_FILES = ('nexusapp', 'nexusgames', 'nexusrecipes')   # not on main until the app that reads them is: none is fine
+FIX_FILES = ('gamedata', 'modrecipes', 'uevrpacks', 'payloadmods', 'titlemods', 'diskmods', 'nexusapp', 'nexusgames', 'nexusrecipes')
+NEW_FILES = ('diskmods', 'nexusapp', 'nexusgames', 'nexusrecipes')   # not on main until the app that reads them is: none is fine
 PAGE_FILES = ('modabout', 'uevrcredits', 'apps')   # what the mod pages say about the app's own mods (gvr_mods.py); not in fixes.json
 FIX_PATH = 'app/ghost-vr/src/data'
 FIX_EVERY = 300

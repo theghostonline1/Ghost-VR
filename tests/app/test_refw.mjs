@@ -8,6 +8,7 @@ import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync
 import {tmpdir} from 'node:os';
 import {basename, dirname, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {remove} from './realremove.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const source = join(here, '../../app/ghost-vr/src/data');
@@ -43,7 +44,7 @@ globalThis.__gvNotes = [];
 globalThis.__gvFs = {
   readDir: list, exists: existsSync, rename: renameSync, chmod: chmodSync,
   mkdir: (path, options) => mkdirSync(path, options),
-  remove: path => rmSync(path, {recursive: true, force: true}),
+  remove,
   removeTree: path => rmSync(path, {recursive: true, force: true}),
   readFile: text,
   writeFile: (path, body) => writeFileSync(path, body),
@@ -88,6 +89,7 @@ writeFileSync(join(stubs, 'mods.mjs'), text(join(source, 'mods.js')).replace("im
 // The real uevr.js, with its JSON as the test's (the app's bundler resolves the bare import).
 writeFileSync(join(stubs, 'uevr.mjs'), text(join(source, 'uevr.js')).replace("import {feedFix, liveFix} from './fixes.js';", 'const feedFix = () => undefined, liveFix = () => undefined;').replace("import {DATA_DIR} from './state.js';", "const DATA_DIR = '/data/ghostvr';")
   .replace("import PACKS from './uevrpacks.json';", 'const PACKS = {};'));
+writeFileSync(join(stubs, 'publisher.mjs'), text(join(source, 'publisher.js')).replace("'@ps5-react/core'", `'${url('core.mjs')}'`));
 writeFileSync(join(stubs, 'install.mjs'), text(join(source, 'install.js'))
   .replace("import {syncEyes} from './eyes.js';", 'const syncEyes = () => false;').replace("import {syncFirstPerson} from './firstperson.js';", 'const syncFirstPerson = () => false;').replace("import {syncGraphics} from './graphics.js';", 'const syncGraphics = () => false;')
   .replace("'@ps5-react/core'", `'${url('core.mjs')}'`)
@@ -100,6 +102,7 @@ writeFileSync(join(stubs, 'install.mjs'), text(join(source, 'install.js'))
   .replace("'./nexus.js'", `'data:text/javascript,${encodeURIComponent('export const dropFile = () => {}, recipeFile = async () => { throw new Error("no Nexus here"); }, fetchFile = recipeFile;')}'`).replace("'./nexuslayout.js'", `'${pathToFileURL(join(source, 'nexuslayout.js')).href}'`)
   .replace("'./uevr.js'", `'${url('uevr.mjs')}'`)
   .replace("'./mods.js'", `'${url('mods.mjs')}'`)
+  .replace("'./publisher.js'", `'${url('publisher.mjs')}'`)
   .replace("'./detect.js'", `'${pathToFileURL(join(source, 'detect.js')).href}'`)
   .replace("'./realvr.js'", `'${pathToFileURL(join(source, 'realvr.js')).href}'`));
 const {runInstall, restoreFolder, recheckSteamStubs, recheckReframeworkBuilds, STUB_CHECK} = await import(url('install.mjs'));

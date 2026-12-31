@@ -9,8 +9,9 @@
 #include <time.h>
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static unsigned mhz, sets, looks, opens, refuse, stubborn, no_driver, busy;
+static unsigned mhz, sets, looks, opens, refuse, stubborn, no_driver, busy, gave;
 static int drv_open(void) { pthread_mutex_lock(&lock); const int fd = no_driver ? -1 : (busy++, opens++, 5); pthread_mutex_unlock(&lock); return fd; }
+static int drv_given(int fd) { assert(fd == 9); pthread_mutex_lock(&lock); busy++, gave++; pthread_mutex_unlock(&lock); return 5; }
 static int drv_close(int fd) { assert(fd == 5); pthread_mutex_lock(&lock); busy--; pthread_mutex_unlock(&lock); return 0; }
 static int drv_ask(int fd, unsigned long what, uint32_t *v)
 {
@@ -26,6 +27,7 @@ static int drv_ask(int fd, unsigned long what, uint32_t *v)
     return rc;
 }
 #define DRIVER_OPEN() drv_open()
+#define DRIVER_GIVEN(fd) drv_given(fd)
 #define DRIVER_CLOSE(fd) drv_close(fd)
 #define DRIVER_ASK(fd, what, v) drv_ask(fd, what, v)
 #define LOOK_MS 5
@@ -33,8 +35,8 @@ static int drv_ask(int fd, unsigned long what, uint32_t *v)
 
 static char said[8192];
 void ps5xr_log(const char *f, ...) { va_list a; va_start(a, f); const size_t n = strlen(said); vsnprintf(said + n, sizeof said - n, f, a); va_end(a); }
-static float wanted = 1;
-float cfg_float(const char *k, float d) { assert(!strcmp(k, "clocks") && d == 1.0f); return wanted; }
+static float wanted = 1, given = -1;
+float cfg_float(const char *k, float d) { if (!strcmp(k, "clock_fd")) return given; assert(!strcmp(k, "clocks") && d == 1.0f); return wanted; }
 static unsigned get(unsigned *what) { pthread_mutex_lock(&lock); const unsigned v = *what; pthread_mutex_unlock(&lock); return v; }
 static void put(unsigned *what, unsigned v) { pthread_mutex_lock(&lock); *what = v; pthread_mutex_unlock(&lock); }
 static void looked(unsigned n) { for (const unsigned to = get(&looks) + n; get(&looks) < to;) nanosleep(&(struct timespec){0, 1000000}, NULL); }
@@ -91,6 +93,11 @@ int main(void)
         assert(way != 1 || strstr(said, "doesn't open"));
         assert(way != 2 || (strstr(said, "doesn't answer") && get(&opens) <= were + 2));
     }
+    wanted = 1, put(&no_driver, 1), put(&refuse, 0), given = 9; /* a tile that isn't root: the descriptor it was given */
+    game(1800);
+    until(&mhz, 2230);
+    clock_stop();
+    assert(get(&mhz) == 1800 && !get(&busy) && get(&gave) && strstr(said, "1800 -> 2230 MHz"));
     printf("clocks: all passed\n");
     return 0;
 }

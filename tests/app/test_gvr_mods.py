@@ -37,7 +37,7 @@ class GitHub(BaseHTTPRequestHandler):
 
 
 class Fixes:
-    data = {name: json.loads((DATA / f'{name}.json').read_text()) for name in ('payloadmods', 'titlemods', 'modrecipes', 'uevrpacks')}
+    data = {name: json.loads((DATA / f'{name}.json').read_text()) for name in ('payloadmods', 'titlemods', 'diskmods', 'modrecipes', 'uevrpacks')}
     about = {name: json.loads((DATA / f'{name}.json').read_text()) for name in ('modabout', 'uevrcredits')}
     get, extra = (lambda self: self.data), (lambda self: self.about)
 
@@ -69,7 +69,7 @@ js = subprocess.run(['node', '--no-warnings', '--input-type=module', '-e', f"""
 const slugOf = {re.search(r'export const slugOf = (.*);', (DATA / 'community.js').read_text()).group(1)};
 const read = async name => (await import('{(DATA / "x.json").as_uri()[:-6]}' + name + '.json', {{with: {{type: 'json'}}}})).default;
 console.log(JSON.stringify([...Object.values(await read('payloadmods')).map(r => slugOf(r.mod)), ...Object.values(await read('modrecipes')).map(r => slugOf(r.mod)),
-  ...Object.keys(await read('titlemods')), ...Object.keys(await read('uevrpacks')).map(k => 'uevr-' + slugOf(k)), slugOf('Pokémon: VR — Édition!'), slugOf('***')]));
+  ...Object.keys(await read('titlemods')), ...Object.keys(await read('diskmods')), ...Object.keys(await read('uevrpacks')).map(k => 'uevr-' + slugOf(k)), slugOf('Pokémon: VR — Édition!'), slugOf('***')]));
 """], capture_output=True, text=True)
 theirs = json.loads(js.stdout or '[]')
 expect('the app and the site give every mod the same id', len(theirs) > 490 and set(ids) == set(theirs[:-2]) and theirs[-2:] == [gm.slug('Pokémon: VR — Édition!'), gm.slug('***')])
@@ -114,6 +114,9 @@ expect('the page lists every mod once', code == 200 and page.count('class="mod"'
 code, page = get('/gvr/mods/vivr')
 expect('a mod’s page has its maker, links, credits and licence', code == 200 and 'by <a href="/gvr/mods/by/thenayr">thenayr</a>' in page and 'https://discord.gg/VaUjGK9N9A' in page
        and 'GPL-3.0' in page and '1,600' in page)
+code, page = get('/gvr/mods/re7-vr-mode')
+expect('a mod from its maker’s own disk has their pages and the game version it’s for', code == 200 and all(url in page for url in ('https://t.me/sazanoff_rus', 'https://vk.com/sazanoff_rus', 'https://www.youtube.com/@sazanoff94', 'https://boosty.to/sazanoff', 'https://vk.ru/wall-222607676_157'))
+       and '01.000.004' in page and 'v1.1' in page and 'Team Raccoon' in page)
 code, page = get('/gvr/mods/by/thenayr')
 expect('a maker’s page has their mods', code == 200 and page.count('class="mod"') == 1)
 expect('a mod that isn’t there says so', get('/gvr/mods/nope')[0] == 404 and get('/gvr/mods/../etc')[0] is None)

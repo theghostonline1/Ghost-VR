@@ -13,8 +13,9 @@ import {WidePic} from '../ui/widepic.jsx';
 import {lightFor} from '../ui/backdrop.jsx';
 import {useNav} from '../ui/nav.jsx';
 import {focusKey} from '../ui/focus.jsx';
+import {useLoft} from '../ui/loft.js';
 import {view} from '../ui/look.js';
-import {HintBar} from '../../ui.jsx';
+import {HintBar, KeyGlyph} from '../../ui.jsx';
 import {cue} from '../../sounds.js';
 import {gameByKey} from '../catalog/index.js';
 import {inkOn, typeOf} from '../theme.js';
@@ -79,6 +80,7 @@ const Graph = memo(function Graph({list, color, width, height}) {
 
 /** The job that runs, large. */
 const Now = memo(function Now({job, width, onOpen, onFocus}) {
+  const loft = useLoft();
   const [focused, setFocused] = useState(false);
   const speed = useSpeed(job.total ? job : null);
   const game = gameByKey(job.key), {color} = typeOf(game), step = job.steps[job.step];
@@ -89,7 +91,9 @@ const Now = memo(function Now({job, width, onOpen, onFocus}) {
       <View className="flex-row items-center px-[18px] pt-[18px] pb-[14px] gap-[20px]">
         <WidePic game={game} height={102} radius={12} />
         <View className="flex-1 gap-[7px]">
-          <View className="flex-row items-center gap-[10px]">{game ? <TypeBadge game={game} /> : null}<Text className="font-semi text-[13px] text-muted">{SOURCE[job.source] || ''}</Text></View>
+          <View className="flex-row items-center gap-[10px]">{game ? <TypeBadge game={game} /> : null}<Text className="font-semi text-[13px] text-muted">{SOURCE[job.source] || ''}</Text>
+            {loft && focused ? <JobHint job={job} /> : null}
+          </View>
           <Text numberOfLines={1} className="font-heavy text-[22px] text-snow">{job.name}</Text>
           <Text numberOfLines={1} className="font-mid text-[14px] text-soft">{job.wait ? WAIT[job.wait]
             : [STEP_LABEL[step], job.total ? `${size(job.bytes)} of ${size(job.total)}` : '', timeLeft(speed.left)].filter(Boolean).join('  ·  ')}</Text>
@@ -115,6 +119,7 @@ const Now = memo(function Now({job, width, onOpen, onFocus}) {
 
 const ICON = {queued: ['clock', COLOR.soft], failed: ['refresh', COLOR.bad], done: ['check', COLOR.good]};
 const Line = memo(function Line({job, name, width, onPress, onFocus}) {
+  const loft = useLoft();
   const [focused, setFocused] = useState(false);
   const [icon, tint] = ICON[job.state];
   const words = job.state === 'failed' ? `${job.error}. Press to try again` : job.state === 'queued' ? 'Waiting for the one before it'
@@ -126,10 +131,23 @@ const Line = memo(function Line({job, name, width, onPress, onFocus}) {
       <Icon name={icon} size={18} color={tint} />
       <Text numberOfLines={1} className="font-semi text-[16px] text-snow" style={{maxWidth: px(width * 0.5)}}>{job.name}</Text>
       <Text numberOfLines={1} className={job.state === 'failed' ? 'flex-1 font-mid text-[14px] text-bad' : 'flex-1 font-mid text-[14px] text-muted'}>{words}</Text>
-      <Text className="font-semi text-[13px] text-muted">{SOURCE[job.source] || ''}</Text>
+      {loft && focused ? <JobHint job={job} /> : <Text className="font-semi text-[13px] text-muted">{SOURCE[job.source] || ''}</Text>}
     </View>
   );
 });
+
+/** What Square does to the line in focus. */
+const squareOn = job => (job.state === 'running' || job.state === 'queued' ? 'Stop' : 'Clear');
+
+// The loft has no line of hints: they stand on the job itself.
+function JobHint({job}) {
+  return (
+    <View pointerEvents="none" className="flex-row gap-[6px] items-center">
+      <KeyGlyph name="square" />
+      <Text className="font-mid text-[15px] text-snow">{squareOn(job)}</Text>
+    </View>
+  );
+}
 
 export function ago(at, now = Date.now()) {
   const minutes = Math.max(0, Math.round((now - at) / 60000));
@@ -193,8 +211,8 @@ export const DownloadsScreen = memo(function DownloadsScreen({hide, covered}) {
   const failed = jobs.filter(job => job.state === 'failed' && job.error !== 'Cancelled').reverse();
   const finished = finishedJobs().map((job, i) => ({...job, id: `f${i}`, state: 'done'}));
   const focused = useRef(null);
-  const [does, setDoes] = useState('');   // what Square does to the line in focus
-  const onFocus = useCallback(job => { focused.current = job; setDoes(!job ? '' : job.state === 'running' || job.state === 'queued' ? 'Stop' : 'Clear'); if (job) lightFor(gameByKey(job.key)); }, []);
+  const [does, setDoes] = useState('');
+  const onFocus = useCallback(job => { focused.current = job; setDoes(job ? squareOn(job) : ''); if (job) lightFor(gameByKey(job.key)); }, []);
   useEffect(() => { if (!covered && !focused.current) lightFor(null); }, [covered]);
   const open = useCallback(job => nav.push('game', {key: job.key}), [nav]);
   const again = useCallback(job => { cue('queue'); retry(job.id); }, []);
@@ -211,12 +229,17 @@ export const DownloadsScreen = memo(function DownloadsScreen({hide, covered}) {
     return true;
   }, []);
   const width = view.w - 2 * CONTENT_X - SIDE_W - GAP;
+  const loft = useLoft();
   const nothing = !running && !waiting.length && !failed.length && !finished.length;
   const chosen = space.length ? preferredDrive(space) : null;
   return (
     <FocusScope restoreFocus focusKey="screen-downloads" inert={covered} onAction={onAction} onBack={() => { focusKey('tab:downloads'); return true; }}>
       <View className="absolute inset-0">
-        <Shade kind="grid" />
+        {loft ? <>
+          {nothing ? null : <View pointerEvents="none" className="absolute rounded-[22px] bg-ink/95" style={{left: px(CONTENT_X - 12), width: px(width + 24), top: px(TOP - 6), bottom: 0}} />}
+          <View pointerEvents="none" className="absolute rounded-[22px] bg-panel/95" style={{right: px(CONTENT_X - 12), width: px(SIDE_W + 24), top: px(TOP - 6),
+            height: px(Math.min(view.h - TOP, 72 + Math.max(1, space.length) * 92 + (updates.length ? 48 + updates.length * 90 : 0)))}} />
+        </> : <Shade kind="grid" />}
         <FocusScope focusKey="downloads-list">
           <ScrollView className="absolute bottom-0" style={{left: px(CONTENT_X), top: px(TOP), width: px(width + 4)}}>
             <View className="gap-[8px] pb-[90px]">
@@ -246,7 +269,7 @@ export const DownloadsScreen = memo(function DownloadsScreen({hide, covered}) {
             </View>
           </ScrollView>
         </FocusScope>
-        <HintBar items={does && !nothing ? [['square', does], ['shoulders', 'Tabs']] : [['shoulders', 'Tabs']]} />
+        {loft ? null : <HintBar items={does && !nothing ? [['square', does], ['shoulders', 'Tabs']] : [['shoulders', 'Tabs']]} />}
       </View>
     </FocusScope>
   );

@@ -13,6 +13,7 @@ import {prepareOnline} from './steamonline.js';
 import {syncEyes} from './eyes.js';
 import {syncFirstPerson} from './firstperson.js';
 import {syncGraphics} from './graphics.js';
+import {readyFileMod} from './ps5files.js';
 
 const APP_TITLE = 'PPSA99480';
 
@@ -41,6 +42,7 @@ async function start(game, say) {
     if (info.kind === 'pc') for (const [what, sync] of [['eyes', syncEyes], ['graphics', syncGraphics], ['first person', syncFirstPerson]]) {
       try { sync(title); } catch (error) { note(`${what}: ${title}: ${error?.message || error}`); }
     }
+    if (info.kind === 'ps5') await readyFileMod(title).catch(error => note(`ps5files: ${title}: ${error.message}`));
     markPlayed(game.k);
     if (online) note(`launch ${title}: ${online}`);
     // an app put in just now gets its place on Home when this one closes: gv-tool waits for that

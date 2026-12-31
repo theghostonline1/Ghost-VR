@@ -19,6 +19,7 @@
 #if defined(__FreeBSD__) || defined(CLOCK_TEST)
 #ifndef CLOCK_TEST
 #define DRIVER_OPEN() open("/dev/mp1", O_RDWR)
+#define DRIVER_GIVEN(fd) dup(fd)
 #define DRIVER_CLOSE(fd) close(fd)
 #define DRIVER_ASK(fd, what, v) ioctl(fd, what, v)
 #define LOOK_MS 2000
@@ -39,6 +40,20 @@ static struct {
     struct clk c;
 } K = {.mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER};
 static int g_fd = -1;
+
+/* The driver is root's (0600). A tile that runs as another user opened it while it was root and names its descriptor
+ * (PW_PS5XR_CLOCK_FD, vrtitle/patches/0026). */
+static int driver(void)
+{
+    const int fd = DRIVER_OPEN();
+    if (fd >= 0)
+        return fd;
+    const int why = errno, given = (int)cfg_float("clock_fd", -1.0f);
+    const int again = given >= 0 ? DRIVER_GIVEN(given) : -1;
+    if (again < 0)
+        errno = why;
+    return again;
+}
 
 static int gpu(unsigned *mhz)
 {
@@ -73,7 +88,7 @@ static const struct clk_io k_io = {gpu, gpu_set, core, core_set};
 /* One look, with the lock held; false: nothing more to do for this game. */
 static bool look(void)
 {
-    g_fd = DRIVER_OPEN();
+    g_fd = driver();
     if (g_fd < 0) {
         XRLOG("clocks: the console's driver doesn't open (%d): its usual ones", errno);
         return false;
@@ -140,7 +155,7 @@ void clock_stop(void)
     pthread_cond_signal(&K.cv);
     pthread_join(K.th, NULL);
     K.running = false;
-    if (K.c.began && (g_fd = DRIVER_OPEN()) >= 0) {
+    if (K.c.began && (g_fd = driver()) >= 0) {
         clk_end(&K.c, &k_io);
         DRIVER_CLOSE(g_fd);
         g_fd = -1;

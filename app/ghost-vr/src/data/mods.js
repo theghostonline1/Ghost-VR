@@ -18,6 +18,13 @@ export const pickAsset = (release, part) => {
   return (release.assets || []).find(asset => pattern.test(asset.name)) || null;
 };
 
+/** Where a part's files go: the part itself, or each of its `places`, when one archive has files for several folders
+ * (Titanfall 2 VR). It is downloaded and unpacked once. */
+export const placesOf = part => (part.places ? part.places.map(place => ({...part, places: null, ...place})) : [part]);
+
+/** The folders a recipe's own files get inside the game's. */
+export const partFolders = recipe => (recipe?.parts || []).flatMap(placesOf).map(place => place.to).filter(to => to && to.split('/')[0] !== 'bin');
+
 const lower = text => String(text).toLowerCase();
 
 /** Whether a file of a part (its path inside the part, '/'-separated) is taken: all of them when the

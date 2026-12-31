@@ -8,6 +8,7 @@ import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync
 import {tmpdir} from 'node:os';
 import {basename, dirname, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {remove} from './realremove.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const source = join(here, '../../app/ghost-vr/src/data');
@@ -43,6 +44,11 @@ const RECIPES = {
   'steam:6': {game: 'Pick', mod: 'Pick Other', by: 'f', page: 'p', exe: 'Pick_Steam.exe', parts: [{repo: 'f/other', tag: 'v1', asset: '^dxgi\\.dll$', sha256: 'a'.repeat(64)}]},
   'steam:7': {game: 'Pick', mod: 'Pick Other', by: 'f', page: 'p', exe: 'Pick_Steam.exe', parts: [{repo: 'f/other', tag: 'v1', asset: '^dxgi\\.dll$', sha256: 'b'.repeat(64)}]},
   'steam:8': {game: 'Pick', mod: 'Pick Gone', by: 'g', page: 'p', exe: 'Pick_Steam.exe', parts: [{repo: 'f/other', tag: 'v1', asset: '^gone\\.zip$'}]},
+  // Titanfall 2's shape: a publisher's sign-in, one archive for several folders, files made from the game's own archives.
+  'steam:20': {game: 'Fall', mod: 'Fall VR', by: 'h', page: 'p', exe: 'Fall.exe', publisher: 'EA', overrides: 'wsock32=n,b', vr: 'openxr',
+    parts: [{repo: 'h/fall', tag: 'v1', asset: '^Fall\\.zip$', places: [{files: ['mods', 'NOTICE'], to: 'FALLVR'}, {files: ['Fall.dll'], to: 'FALLVR/plugins'},
+      {files: ['steam_api64.dll'], to: 'FALLVR/tools'}, {from: 'bin/x64', files: ['wsock32.dll'], to: 'bin/x64_retail'}, {from: 'patches', make: 'vpkpatch', to: 'FALLVR'}]}],
+    writes: [{path: 'args.txt', text: '-windowed\n'}]},
   // One maker's entry and the version after it.
   'steam:10': {game: 'Pick', mod: 'Pinned', by: 'f', page: 'p', exe: 'Pick_Steam.exe', parts: [{repo: 'f/other', tag: 'v1', asset: '^dxgi\\.dll$', sha256: 'a'.repeat(64)}]},
   'steam:11': {game: 'Pick', mod: 'Pinned', by: 'f', page: 'p', exe: 'Pick_Steam.exe', args: '-vr', parts: [{repo: 'f/other', tag: 'v1', asset: '^dxgi\\.dll$', sha256: 'a'.repeat(64)}]},
@@ -55,20 +61,22 @@ const ZIPS = {
   'Loader-x64.zip': {'BepInEx/core/Loader.dll': 'loader', 'winhttp.dll': 'doorstop'},
   'Two-1.zip': {'BepInEx/plugins/two.dll': 'plugin', 'Two_Data/Plugins/x86_64/openvr_api.dll': 'modopenvr'},
   'OldVR.zip': {'openvr_api.dll': '32', 'oldvr.dll': 'mod'},
+  'Fall.zip': {'mods/Fall/mod.json': 'mod', 'mods/Fall/deep/a.nut': 'script', 'NOTICE': 'n', 'Fall.dll': 'plugin', 'steam_api64.dll': 'mods own', 'README.md': 'x',
+    'bin/x64/wsock32.dll': 'loader', 'bin/x64/other.dll': 'x', 'patches/manifest.json': '{}'},
   'opencomposite.zip': {'openvr_api.dll': 'opencomposite'},
   'opencomposite32.zip': {'openvr_api.dll': 'opencomposite32'},
 };
 let held = '', noDigest = false;   // the checksum the last download was held to; a release from before GitHub had any
 const RELEASES = {
   'a/pick': ['PICK_v1.zip', 'PICK_v1.zip.sha256'], 'b/bare': ['dxgi.dll'], 'c/unity': ['UnityVR_v2.zip'],
-  'Loader/Loader': ['Loader-x64.zip', 'Loader-x86.zip'], 'd/two': ['Two-1.zip'], 'e/old': ['OldVR.zip'], 'f/other': ['dxgi.dll'],
+  'Loader/Loader': ['Loader-x64.zip', 'Loader-x86.zip'], 'd/two': ['Two-1.zip'], 'e/old': ['OldVR.zip'], 'f/other': ['dxgi.dll'], 'h/fall': ['Fall.zip'],
 };
 const asked = [];
 globalThis.__gvData = join(temp, 'data');
 globalThis.__gvFs = {
   readDir: list, exists: existsSync, rename: renameSync, chmod: chmodSync,
   mkdir: (path, options) => mkdirSync(path, options),
-  remove: path => rmSync(path, {recursive: true, force: true}),
+  remove,
   removeTree: path => rmSync(path, {recursive: true, force: true}),
   readFile: text,
   writeFile: (path, body) => writeFileSync(path, body),
@@ -111,6 +119,7 @@ writeFileSync(join(stubs, 'uevr.mjs'), text(join(source, 'uevr.js')).replace("im
   .replace("import PACKS from './uevrpacks.json';", 'const PACKS = {};'));
 writeFileSync(join(stubs, 'mods.mjs'), text(join(source, 'mods.js')).replace("import {liveFix} from './fixes.js';", 'const liveFix = () => undefined;').replace("import {DATA_DIR} from './state.js';", "const DATA_DIR = '/data/ghostvr';")
   .replace("import RECIPES from './modrecipes.json';", `const RECIPES = ${JSON.stringify(RECIPES)};`));
+writeFileSync(join(stubs, 'publisher.mjs'), text(join(source, 'publisher.js')).replace("'@ps5-react/core'", `'${url('core.mjs')}'`));
 writeFileSync(join(stubs, 'install.mjs'), text(join(source, 'install.js'))
   .replace("import {syncEyes} from './eyes.js';", 'const syncEyes = () => false;').replace("import {syncFirstPerson} from './firstperson.js';", 'const syncFirstPerson = () => false;').replace("import {syncGraphics} from './graphics.js';", 'const syncGraphics = () => false;')
   .replace("'@ps5-react/core'", `'${url('core.mjs')}'`)
@@ -123,6 +132,7 @@ writeFileSync(join(stubs, 'install.mjs'), text(join(source, 'install.js'))
   .replace("'./nexus.js'", `'data:text/javascript,${encodeURIComponent('export const dropFile = () => {}, recipeFile = async () => { throw new Error("no Nexus here"); }, fetchFile = recipeFile;')}'`).replace("'./nexuslayout.js'", `'${pathToFileURL(join(source, 'nexuslayout.js')).href}'`)
   .replace("'./uevr.js'", `'${url('uevr.mjs')}'`)
   .replace("'./mods.js'", `'${url('mods.mjs')}'`)
+  .replace("'./publisher.js'", `'${url('publisher.mjs')}'`)
   .replace("'./detect.js'", `'${pathToFileURL(join(source, 'detect.js')).href}'`)
   .replace("'./realvr.js'", `'${pathToFileURL(join(source, 'realvr.js')).href}'`));
 const {runInstall, restoreFolder} = await import(url('install.mjs'));
@@ -304,6 +314,41 @@ expect('no recipe, no install', /No VR mod recipe/.test(message));
   try { await runInstall({source: 'folder', state: 'running', detail: {path: none}}, {k: 'steam:8', n: 'Flat', t: 'openxr', i: {}}, () => {}); } catch (e) { error = e.message; }
   expect('no built-in loader: still no VR files', /no openxr_loader\.dll was found/.test(error));
   globalThis.__gvTool = tool0;
+}
+
+// Titanfall 2's shape (Ghost-VR issue 27)
+{
+  const tool0 = globalThis.__gvTool;
+  const made = [];
+  globalThis.__gvTool = async (verb, args) => {
+    if (verb !== 'vpkpatch') return tool0(verb, args);
+    made.push(args);
+    put(args.out, {'mods/Fall/vpk/made_dir.vpk': 'made', 'mods/Fall/made.nut': 'made'});
+    return {files: 2, bytes: 8};
+  };
+  let refused = '';
+  try { await install(20, {'Fall.exe': 'exe', 'bin/x64_retail/client.dll': 'x', 'vpk/frenchclient_frontend.bsp.pak000_dir.vpk': 'x', 'vpk/englishclient_frontend.bsp.pak000_dir.vpk': 'x'}); } catch (e) { refused = e.message; }
+  expect('EA: a copy that isn’t signed in is refused, and says what to do', /sign in to EA/.test(refused) && /Playden/.test(refused));
+  expect('EA: refused before anything is put in', !has(join(temp, 'games', '20'), 'FALLVR') && !made.length);
+  put(join(temp, 'games', '20'), {'.playden-publisher-stage': JSON.stringify({version: 1, placed: {'wintrust.dll': 'a', 'EACore.ini': 'b'}, credential: 'pdea.token'}), 'pdea.token': 'secret'});
+  const {path, record} = await install(20);
+  expect('one archive into several folders', text(join(path, 'FALLVR/mods/Fall/mod.json')) === 'mod' && has(path, 'FALLVR/mods/Fall/deep/a.nut') && has(path, 'FALLVR/NOTICE')
+    && text(join(path, 'FALLVR/plugins/Fall.dll')) === 'plugin' && has(path, 'FALLVR/tools/steam_api64.dll') && text(join(path, 'bin/x64_retail/wsock32.dll')) === 'loader');
+  expect('nothing else of it', !has(path, 'FALLVR/README.md') && !has(path, 'README.md') && !has(path, 'bin/x64_retail/other.dll') && !has(path, 'FALLVR/manifest.json'));
+  expect('the made files, from the game’s own', made.length === 1 && made[0].game === path && /patches$/.test(made[0].patches) && text(join(path, 'FALLVR/mods/Fall/vpk/made_dir.vpk')) === 'made' && has(path, 'FALLVR/mods/Fall/made.nut'));
+  expect('downloaded once', asked.filter(url => url.endsWith('Fall.zip')).length === 1);
+  expect('the publisher’s DLL is loaded too', record.publisher_overrides === 'wintrust=n,b' && record.overrides === 'wsock32=n,b');
+  expect('the start arguments file', text(join(path, 'args.txt')) === '-windowed\n');
+  const again = await install(20);
+  expect('a second install knows its own files', !again.record.files.some(file => file.path === 'FALLVR/plugins/Fall.dll' && file.original));
+  await restoreFolder(path, again.record);
+  expect('Remove takes the mod out and leaves the sign-in', !has(path, 'FALLVR/plugins/Fall.dll') && !has(path, 'bin/x64_retail/wsock32.dll') && text(join(path, 'pdea.token')) === 'secret' && has(path, '.playden-publisher-stage'));
+  globalThis.__gvTool = tool0;
+
+  const {playdenCopy, publisherOverrides, archiveLocale} = await import(url('publisher.mjs'));
+  expect('Playden’s copy is found, an unsigned one isn’t', playdenCopy('Fall.exe', [join(temp, 'none'), join(temp, 'games')]) === path && playdenCopy('Pick_Steam.exe', [join(temp, 'games')]) === null);
+  expect('32-bit and an override already there', publisherOverrides(['winhttp.dll']) === 'winhttp=n,b' && publisherOverrides(['x64/WinTrust.dll', 'winhttp.dll'], 'winhttp,dinput8=n,b') === 'wintrust=n,b' && publisherOverrides(null) === '');
+  expect('the copy’s language', archiveLocale(path) === 'fr_FR' && archiveLocale(join(temp, 'none')) === null);
 }
 
 rmSync(temp, {recursive: true, force: true});

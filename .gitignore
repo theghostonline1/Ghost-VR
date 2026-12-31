@@ -13,6 +13,7 @@ ps4/tools/dmemtrace.elf
 tools/catalog/.cache/
 engine/out/
 app/ghost-vr/data/kit/
+app/ghost-vr/data/loft/fonts.bin
 pc/out/
 tests/local.env
 quest/out/

@@ -62,5 +62,6 @@
   },
   "steam:1222730": {
     "exe": "starwarssquadrons.exe"
-  }
+  },
+ "steam:1237970": {"exe": "Titanfall2.exe", "steam_api": "own", "env": ["PW_PS5XR_RENDER_CAP=1", "RADV_PERFTEST=pswave32"], "registry": ["HKCU\\Environment\\TF2VR_OPENXR = 1", "HKLM\\Software\\Respawn\\Titanfall2\\Install Dir = {dir}", "HKLM\\Software\\Respawn\\Titanfall2\\Locale = {locale}"]}
 }

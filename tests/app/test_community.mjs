@@ -20,6 +20,7 @@ const FAKE = {
   'data/state.js': `export const DATA_DIR = '/data/ghostvr', note = t => globalThis.__notes.push(t), prefs = {}, customGames = () => [];
     export const setPref = (k, v) => { prefs[k] = v; };`,
   'data/engine.js': 'export const tool = async () => ({});',
+  'data/drives.js': 'export const needSpace = () => {};',
   'data/works.js': 'export const playersSayWorks = k => globalThis.__works.has(k), worksVersion = () => globalThis.__works.size;',
   'data/sharefix.js': 'export const fixIsOn = (fix, game, info) => Boolean(info && info.args === fix.args);',
   'data/console.js': `export const installInfo = g => globalThis.__here.get(g?.k) || null; export const installedGames = () => globalThis.__games();`,
@@ -32,7 +33,7 @@ for (const rel of ['theme.js', 'catalog/index.js', 'catalog/order.js', ...readdi
   write(rel, readFileSync(join(src, rel), 'utf8').replace(/'@ps5-react\/core'/g, `'${up.startsWith('.') ? up : `./${up}`}'`)
     .replace(/(import \w+ from '[^']+\.json')/g, "$1 with {type: 'json'}"));
 }
-for (const name of ['payloadmods', 'apps', 'modrecipes', 'uevrpacks', 'titlemods', 'uevrcredits', 'modabout', 'nexusrecipes']) write(`data/${name}.json`, readFileSync(join(src, `data/${name}.json`)));
+for (const name of ['payloadmods', 'apps', 'modrecipes', 'uevrpacks', 'titlemods', 'uevrcredits', 'modabout', 'nexusrecipes', 'diskmods']) write(`data/${name}.json`, readFileSync(join(src, `data/${name}.json`)));
 write('catalog/catalog.json', readFileSync(join(src, 'catalog/catalog.json')));
 
 const files = new Map();
@@ -54,13 +55,13 @@ const {modRecipe} = await load('data/mods.js');
 const {uevrPack} = await load('data/uevr.js');
 const {modSetFor} = await load('data/titlemods.js');
 const json = name => JSON.parse(readFileSync(join(src, `data/${name}.json`), 'utf8'));
-const PAYLOADS = json('payloadmods'), APPS = json('apps'), RECIPES = json('modrecipes'), PACKS = json('uevrpacks'), SETS = json('titlemods');
+const PAYLOADS = json('payloadmods'), APPS = json('apps'), RECIPES = json('modrecipes'), PACKS = json('uevrpacks'), SETS = json('titlemods'), DISK = json('diskmods');
 
 // --- what the app already installs -----------------------------------------------------------------
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const all = c.allMods();
 const inCatalog = keys => keys.filter(catalog.gameByKey);
-const want = inCatalog(Object.keys(PAYLOADS)).length + inCatalog(Object.keys(APPS)).length + inCatalog(Object.keys(RECIPES)).length + inCatalog(Object.keys(PACKS)).length + Object.keys(SETS).length;
+const want = inCatalog(Object.keys(PAYLOADS)).length + inCatalog(Object.keys(APPS)).length + inCatalog(Object.keys(RECIPES)).length + inCatalog(Object.keys(PACKS)).length + Object.keys(SETS).length + Object.keys(DISK).length;
 const FOUND = JSON.parse(readFileSync(join(src, 'data/nexusrecipes.json')));
 const sent = () => feed.feedMods().filter(mod => !mod.found);   // the site's, without the app's own finds
 expect(`every mod the app installs is listed once (${all.length})`, all.length === want + Object.keys(FOUND).length && new Set(all.map(m => m.id)).size === all.length);
@@ -68,6 +69,14 @@ expect('every one names its maker', all.every(m => m.by && m.maker && m.name && 
 expect('every one still installs by the app’s own recipe', inCatalog(Object.keys(PAYLOADS)).every(k => same(payloadMod(catalog.gameByKey(k)), PAYLOADS[k]))
   && inCatalog(Object.keys(RECIPES)).every(k => same(modRecipe(catalog.gameByKey(k)), RECIPES[k]))
   && inCatalog(Object.keys(PACKS)).every(k => same(uevrPack(catalog.gameByKey(k)), PACKS[k])) && modSetFor('CUSA12392').name === 'astrobot-dualsense');
+{
+  const mod = c.modById('re7-vr-mode'), ps5 = catalog.gameByKey('ps5:PPSA04405'), pc = catalog.gameByKey('steam:418370');
+  expect('Resident Evil 7’s VR mode is SazanOFF’s, for the PS5 game', mod.by === 'SazanOFF' && mod.kind === 'ps5files' && mod.game === ps5 && mod.versions.join() === '01.000.004' && mod.tag === 'v1.1');
+  expect('it’s on the page of every version of the game', [ps5, pc, catalog.gameByKey('ps4:CUSA03962')].every(g => c.modsFor(g).includes(mod)));
+  expect('the PC version still leads and works', ps5.head === pc && catalog.statusOf(pc) === 'works' && catalog.GAMES.includes(pc) && catalog.gameByPs5('PPSA04405') === ps5);
+  expect('with his own pages, on his page as well', ['telegram', 'vk', 'youtube', 'donate'].every(name => mod.makerLinks[name].startsWith('https://')) && same(c.makerOf('sazanoff').links, mod.makerLinks));
+  expect('it goes in with its game while nobody else’s is picked', c.goesIn(mod));
+}
 expect('profile makers are credited by name', c.modById('uevr-steam-1013140')?.by === 'markmon' && c.makers().length > 100);
 expect('a whole-game mod leads Popular before anything is counted', c.modRows()[0].key === 'popular' && c.modRows()[0].mods[0].id === 'vivr');
 expect('no empty rows', c.modRows().every(row => row.mods.length) && !c.modRows().some(row => row.key === 'fixes' || row.key === 'yours'));

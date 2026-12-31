@@ -17,7 +17,8 @@ import {REAL_VR_DLL, matchRealVr, realVrRules, realVrSection} from './realvr.js'
 import {gameData} from './entry.js';
 import {UEVR_BASE, UEVR_BUILD, UEVR_PROFILE, UEVR_WHOSE, isOwnDownload, isUevrProfile, profileUrl, setupOf, uevrPack, uevrPicked, uploadedAt,
   withIni, withTopSettings} from './uevr.js';
-import {isArchive, keeps, modRecipe, pickAsset, recipeExe, takes} from './mods.js';
+import {isArchive, keeps, modRecipe, partFolders, pickAsset, placesOf, recipeExe, takes} from './mods.js';
+import {archiveLocale, publisherFiles, publisherOverrides} from './publisher.js';
 import {OPENVR_0911, dotnetProgram, is32Bit, publishTile, refreshQuestTile, removeTile, unityVrArg, hmdArgFor, syncUevrProfile, uevrDpadOnce, uevrFrameLagOnce, writeUevrScripts} from './tiles.js';
 import {syncEyes} from './eyes.js';
 import {syncFirstPerson} from './firstperson.js';
@@ -737,10 +738,16 @@ async function fetchPart(job, part, report) {
 
 /** A community mod, as its recipe says: each part's release, then the files it takes beside the game's
  * program. An OpenVR mod's openvr_api.dll gives way to OpenComposite, as a SteamVR game's does. */
+/** The folder a game's program is in. */
+const programFolder = (root, exe) => (dirOf(exe) ? `${root}/${dirOf(exe)}` : root);
+
 async function putMod(job, game, root, found, update, report, placed) {
   const recipe = modRecipe(game);
   if (!recipe) throw new Error(`No VR mod recipe for ${game.n}`);
   if (!update && found.before?.method === 'mod' && found.before.version) { found.kept = true; return found.before.version; }
+  if (recipe.publisher && !publisherFiles(programFolder(root, found.exe))) {
+    throw new Error(`${game.n} asks ${recipe.publisher} for your licence, and this copy isn’t signed in. Install it in Playden, sign in to ${recipe.publisher} there and start it once, then add that folder`);
+  }
   const home = dirOf(found.exe);
   // What an earlier install put here is replaced, not kept as the game's original.
   const ours = new Set((found.before?.files || []).filter(file => !file.original).map(file => file.path));
@@ -759,6 +766,7 @@ async function putMod(job, game, root, found, update, report, placed) {
       } else if (takes(part, rel) && !(keeps(part, rel) && FileSystem.exists(`${root}/${target}`))) {
         // A settings file the recipe keeps stays as the player left it, even one an earlier install made.
         replace(target);
+        if (part.to) FileSystem.mkdir(dirOf(`${root}/${target}`), {recursive: true});
         place(root, `${from}/${entry.name}`, target, placed);
       }
     }
@@ -768,12 +776,21 @@ async function putMod(job, game, root, found, update, report, placed) {
     await stagePart(job, asset, file, stage);
     if (isArchive(asset.name)) {
       // A zip of one folder: the part is that folder's contents.
-      let from = stage;
-      const entries = list(from).filter(entry => !entry.name.startsWith('.'));
-      if (entries.length === 1 && entries[0].isDirectory) from = `${from}/${entries[0].name}`;
-      if (part.from) from = folderNamed(from, part.from);
-      if (!from) throw new Error(`${asset.name} has no ${part.from}`);
-      walk(part, from, '');
+      let top = stage;
+      const entries = list(top).filter(entry => !entry.name.startsWith('.'));
+      if (entries.length === 1 && entries[0].isDirectory) top = `${top}/${entries[0].name}`;
+      for (const place of placesOf(part)) {
+        let from = place.from ? folderNamed(top, place.from) : top;
+        if (!from) throw new Error(`${asset.name} has no ${place.from}`);
+        // Files the mod makes from the player's own game (gv-tool vpkpatch): made in the stage, then placed like any other
+        if (place.make === 'vpkpatch') {
+          const made = `${stage}/.made`;
+          const {files} = await tool('vpkpatch', {game: root, patches: from, out: made}, {onProgress: (done, total) => report('vr', total ? done / total : 0)});
+          note(`mod ${game.k}: ${files} files made from the game's own archives`);
+          from = made;
+        }
+        walk(place, from, '');
+      }
     } else walk(part, stage, '');
     clear(stage);
     if (part.nexus) dropFile(file);
@@ -1444,13 +1461,20 @@ export async function runInstall(job, game, report) {
   // re-reads the file, so a stripped copy no longer records steamstub and the game page drops the notice.
   // Not for a Quest APK (Android) and not for a method whose program isn't a Windows .exe.
   const unwrapped = found.method !== 'quest' ? await unwrapSteamStub(job, game, root, exe, placed, before) : null;
+  // An EA game Playden signed in (publisher.js): its component's overrides, whatever VR method the game has
+  const signed = publisherFiles(programFolder(root, exe));
+  const signedWith = publisherOverrides(signed, start.modOverrides || recipe?.overrides || start.uevrOverrides || '');
+  if (signed) note(`install ${game.k}: set up by Playden with its publisher's sign-in${signedWith ? `: ${signedWith}` : ''}`);
   const record = {key: game.k, name: game.n, exe, picked_exe: picked || undefined, custom_args: customArgs || undefined, method: found.method, source: before?.source || job.source, dir: root,
-    steam_dir: chooseSteamDir(found.scan, exe),
+    // the VR mod's own copy of Steam's DLL isn't the game's (entry.js, steam_api 'own')
+    steam_dir: chooseSteamDir(gameData(game.k).steam_api === 'own' ? {...found.scan, steam: found.scan.steam.filter(dir => !partFolders(recipe).some(to => dir === to || dir.startsWith(`${to}/`)))} : found.scan, exe),
     // the bootstrap's own arguments come first, as it passes them (unrealBoot)
     boot: boot ? `${boot.from} -> ${boot.exe}${boot.args ? ` ${boot.args}` : ''}` : undefined,
     args: hmdArgFor(found.method, [exe === boot?.exe ? boot.args : null, recipe?.args, launch?.args, unrealVr(found.method, exe, launch?.args || '') && '-vr',
       unityVrArg(root, exe, found.method, [recipe?.args, launch?.args, customArgs].filter(Boolean).join(' '))].filter(Boolean).join(' ')),
     overrides: start.modOverrides || recipe?.overrides || start.uevrOverrides || undefined,
+    publisher_overrides: signedWith || undefined,
+    locale: gameData(game.k).registry ? archiveLocale(root) || undefined : undefined,
     // what the game's Nexus mods need of its tile (nexusmods.js, tiles.js setAddons): they stay in through a reinstall
     addon_overrides: earlier?.addon_overrides, addon_settings: earlier?.addon_settings,
     // what a game's own UEVR setup put in (uevr.js packs): its version, the player's mod, what didn't download
@@ -1506,7 +1530,7 @@ export function restoreFolder(root, record = folderRecord(root)) {
     for (let dir = dirOf(file.path); dir && !list(`${root}/${dir}`).length; dir = dirOf(dir)) FileSystem.remove(`${root}/${dir}`);
   }
   if (FileSystem.exists(`${root}/openvr_api.dll${ORIGINAL}`)) FileSystem.rename(`${root}/openvr_api.dll${ORIGINAL}`, `${root}/openvr_api.dll`);
-  FileSystem.remove(`${root}/${GAME_FILE}`);
+  clear(`${root}/${GAME_FILE}`);
 }
 
 /** Removes a game: its tile first, as tiles.js orders that, then our folder, or in a folder of the

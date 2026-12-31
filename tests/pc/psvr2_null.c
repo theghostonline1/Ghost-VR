@@ -191,6 +191,16 @@ int psvr2_begin_frame(uint64_t frame, uint64_t *display_us)
             static uint64_t began;
             if (psvr2_now_us() < began + (uint64_t)P - 300)
                 usleep((unsigned)(began + (uint64_t)P - 300 - psvr2_now_us()));
+            /* psvr2.c's own pace: a refresh less 0.3 ms from frame to frame, and at most one ahead of the vblanks. Without it the
+             * times ran off by 0.3 ms a refresh for as long as no refresh waited for its picture (1.5.3: 14 refreshes ahead
+             * here, never more than 3 on the console). */
+            static uint64_t paced, vb0;
+            const uint64_t vb = (uint64_t)((double)(psvr2_now_us() - t0_us) / P);
+            if (!vb0 || paced + 2 < vb - vb0)
+                vb0 = vb, paced = 0;
+            if (paced > vb - vb0 + 1)
+                usleep((unsigned)((double)(vb + (paced - (vb - vb0) - 1)) * P - (double)(psvr2_now_us() - t0_us) + 200));
+            paced++;
             const uint64_t t = psvr2_now_us();
             double took = began ? floor((double)(t - began) / P + 0.5) : 1;
             took = took < 1 ? 1 : took > 6 ? 6 : took;

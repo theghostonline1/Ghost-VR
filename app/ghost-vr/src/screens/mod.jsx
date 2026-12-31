@@ -136,7 +136,7 @@ export function ModScreen({params, hide, covered}) {
   }
   const {game, here, state, color, job, failed, primary, others, lines} = have;
   const title = titleOf(mod);
-  const links = linksOf(mod.links);
+  const links = linksOf({...mod.links, ...mod.makerLinks});
   return (
     <FocusScope autoFocus restoreFocus focusKey={`mod-${mod.id}`} inert={covered} onBack={() => { nav.pop(); return true; }}
       onAction={action => goBeside(nav, 'mod', params, 'id', action)}>

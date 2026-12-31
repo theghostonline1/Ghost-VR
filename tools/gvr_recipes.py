@@ -34,14 +34,16 @@ MAX_PLAN = 64 * 1024 ** 2  # the list of pieces in a PS5 game file mod
 
 # --- the app's rules (fixes.js), word for word --------------------------------------------------------------------------
 S, N, B, LIST = 'text', 'number', 'yes or no', ['text']
-PART = {'repo': S, 'asset': S, 'from': S, 'to': S, 'root': B, 'tag': S, 'files': LIST, 'keep': LIST, 'sha256': S, 'nexus': S, 'gid': N}
+PART = {'repo': S, 'asset': S, 'from': S, 'to': S, 'root': B, 'tag': S, 'files': LIST, 'keep': LIST, 'sha256': S, 'nexus': S, 'gid': N,
+        'places': [{'from': S, 'to': S, 'files': LIST, 'keep': LIST, 'make': S}]}
 RELEASE = {'repo': S, 'asset': S, 'from': S, 'tag': S, 'sha256': S, 'nexus': S, 'gid': N}
 OWN_MOD = {'name': S, 'by': S, 'page': S, 'gives': S, 'archive': S, 'mark': S, 'profile': S, 'copies': [{'from': S, 'to': S, 'optional': B}],
            'folders': LIST, 'overrides': S, 'ini': {'file': S, 'set': LIST}, 'config': LIST, 'blank': LIST, 'drop': LIST, 'parts': [PART]}
 ONCE = {'asset': S, 'log': S, 'undo': S, 'done': LIST, 'ok': LIST}
 RESIDENT = {'asset': S, 'log': S, 'ready': S, 'stop': S, 'lock': S, 'closed': S}
 SCHEMA = {
-    'modrecipes': {'game': S, 'mod': S, 'by': S, 'page': S, 'exe': S, 'args': S, 'overrides': S, 'vr': S, 'checked': S, 'log': S, 'parts': [PART]},
+    'modrecipes': {'game': S, 'mod': S, 'by': S, 'page': S, 'exe': S, 'args': S, 'overrides': S, 'vr': S, 'checked': S, 'log': S, 'publisher': S,
+                   'writes': [{'path': S, 'text': S}], 'parts': [PART]},
     'uevrpacks': {'archive': S, 'backend': RELEASE, 'profile': RELEASE, 'rev': S, 'says': S, 'kit': S, 'parts': [PART], 'own': OWN_MOD},
     'payloadmods': {'game': S, 'ids': LIST, 'titles': LIST, 'version': S, 'firmware': LIST, 'year': N, 'art': LIST, 'mod': S, 'by': S, 'page': S,
                     'repo': S, 'pre': B, 'checked': S, 'play': LIST, 'fix': LIST, 'once': ONCE, 'resident': RESIDENT, 'tag': S,
@@ -131,8 +133,8 @@ def safe(entry):
     own = entry.get('own') or {}
     parts = [*(entry.get('parts') or []), *(own.get('parts') or [])]
     releases = [one for one in (*parts, entry.get('backend'), entry.get('profile')) if one]
-    paths = [entry.get('exe'), entry.get('archive'), *(p for part in releases for p in (part.get('from'), part.get('to'), *(part.get('files') or []), *(part.get('keep') or []))),
-             own.get('mark'), own.get('profile'), (own.get('ini') or {}).get('file'), *(own.get('folders') or []), *(own.get('blank') or []), *(own.get('drop') or []),
+    paths = [entry.get('exe'), entry.get('archive'), *(p for whole in releases for part in (whole, *(whole.get('places') or [])) for p in (part.get('from'), part.get('to'), *(part.get('files') or []), *(part.get('keep') or []))),
+             *(one.get('path') for one in entry.get('writes') or []), own.get('mark'), own.get('profile'), (own.get('ini') or {}).get('file'), *(own.get('folders') or []), *(own.get('blank') or []), *(own.get('drop') or []),
              *(p for copy in own.get('copies') or [] for p in (copy.get('from'), copy.get('to')))]
     return bool(all('repo' not in one or REPO.fullmatch(one['repo']) for one in releases) and all(relative(path) for path in paths if path)
                 and all('nexus' not in one or (NEXUS_MOD.fullmatch(one['nexus']) and one.get('gid', 0) > 0 and one['gid'] == int(one['gid']) and not one.get('repo')) for one in releases)

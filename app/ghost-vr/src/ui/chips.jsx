@@ -3,12 +3,15 @@
 // Chips: small soft buttons in a line. ChipRow is a line of which one is chosen: entering the line lands on the chosen
 // one, moving along it chooses at once (the caller lets the list settle before it follows). Toggle is on or off, for
 // filters; Dropper takes a filter off again.
-import {memo, useCallback, useRef, useState} from 'react';
+import {memo, useCallback, useLayoutEffect, useRef, useState} from 'react';
 import {View, Text, FocusScope, ScrollView} from '@ps5-react/core';
-import {COLOR, Icon} from './kit.jsx';
+import {COLOR, Icon, px} from './kit.jsx';
 import {Pane} from './pane.jsx';
 import {PANE_INK, paleOf} from './look.js';
 import {focusKey} from './focus.jsx';
+import {KeyGlyph} from '../../ui.jsx';
+import {useLoft} from './loft.js';
+import {useNav} from './nav.jsx';
 
 const RADIUS = 10;
 const inkFor = lit => (lit ? PANE_INK : COLOR.soft);
@@ -50,16 +53,48 @@ export function ChipButton({icon, label, count, name, onPress, onFocus, nextFocu
   );
 }
 
+// A tab's categories. In the loft (`active`) L2 and R2 go through them from anywhere on the screen, and their hints
+// remain outside the scroller so both are always visible: the newly selected chip takes focus even when navigation
+// started on a game. On the TV it is the row of chips alone, and L2 and R2 stay the list's.
+export function SectionRow({active, ...props}) {
+  const {sections} = useNav();
+  const {options, value, prefix, onPick} = props;
+  const target = useRef(null);
+  useLayoutEffect(() => {
+    if (!active) return undefined;
+    const move = direction => {
+      if (!options.length) return false;
+      const at = options.findIndex(item => item.key === value);
+      const next = options[(at + direction + options.length) % options.length].key;
+      target.current = next;
+      onPick(next);
+      focusKey(`${prefix}:${next}`);
+      target.current = null;
+      return true;
+    };
+    sections.current = move;
+    return () => { if (sections.current === move) sections.current = null; };
+  }, [sections, active, options, value, prefix, onPick]);
+  if (!useLoft()) return <ChipRow {...props} />;
+  return (
+    <View className="flex-row items-center gap-[8px]">
+      <KeyGlyph name="l2" />
+      <View className="flex-1"><ChipRow {...props} triggerTarget={target} /></View>
+      <KeyGlyph name="r2" />
+    </View>
+  );
+}
+
 /** options: [{key, label, icon, color, count}]. `lead` goes before them; `onEnter` is called as any of them takes focus. */
-export const ChipRow = memo(function ChipRow({options, value, prefix, onPick, onEnter, lead, name, nextFocusDown}) {
+export const ChipRow = memo(function ChipRow({options, value, prefix, onPick, onEnter, lead, name, nextFocusDown, triggerTarget}) {
   const from = useRef(null), chosen = useRef(value);   // the chip focus is just leaving
   chosen.current = value;
   const focus = useCallback(key => {
     onEnter?.();
-    if (key === chosen.current) return;
+    if (key === chosen.current || key === triggerTarget?.current) return;
     if (from.current) onPick(key);
     else setTimeout(() => focusKey(`${prefix}:${chosen.current}`), 0);   // came from elsewhere: onto the chosen one
-  }, [onPick, onEnter, prefix]);
+  }, [onPick, onEnter, prefix, triggerTarget]);
   const blur = useCallback(key => {
     from.current = key;
     Promise.resolve().then(() => { if (from.current === key) from.current = null; });
@@ -77,9 +112,9 @@ export const ChipRow = memo(function ChipRow({options, value, prefix, onPick, on
 });
 
 /** A choice that is on or off. */
-export const Toggle = memo(function Toggle({id, label, icon, on, color = COLOR.accent, autoFocus, prefix, onPress}) {
+export const Toggle = memo(function Toggle({id, label, icon, on, width, color = COLOR.accent, autoFocus, prefix, onPress}) {
   const [focused, setFocused] = useState(false);
-  const lit = on || focused, ink = inkFor(lit), dress = {backgroundColor: COLOR.glass}, pale = paleOf(color, 0.72);
+  const lit = on || focused, ink = inkFor(lit), dress = {backgroundColor: COLOR.glass, ...(width ? {width: px(width)} : {})}, pale = paleOf(color, 0.72);
   return (
     <View focusKey={`${prefix}:${id}`} autoFocus={autoFocus} onPress={() => onPress(id)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
       className="flex-row items-center h-[34px] px-[14px] gap-[7px] rounded-[10px]" style={dress}>

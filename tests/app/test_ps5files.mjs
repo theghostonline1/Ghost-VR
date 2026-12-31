@@ -10,6 +10,7 @@ import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {dirname, join, relative} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {remove} from './realremove.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url)), repo = join(here, '../..'), src = join(repo, 'app/ghost-vr/src');
 const temp = realpathSync(mkdtempSync(join(tmpdir(), 'gv-ps5files-')));
@@ -23,6 +24,7 @@ const FAKE = {
   'data/state.js': `export const DATA_DIR = ${JSON.stringify(DATA)}, note = t => globalThis.__notes.push(t), prefs = {}, customGames = () => [];
     export const setPref = (k, v) => { prefs[k] = v; };`,
   'data/engine.js': 'export const tool = globalThis.__tool;',
+  'data/drives.js': 'export const needSpace = (path, bytes, what) => { if (bytes > globalThis.__free) throw new Error(`Not enough free space for ${what}`); };',
   'data/works.js': 'export const playersSayWorks = () => false, worksVersion = () => 0;',
   'data/sharefix.js': 'export const fixIsOn = () => false;',
   'data/console.js': 'export const installInfo = g => globalThis.__here.get(g?.k) || null; export const installedGames = () => [];',
@@ -37,6 +39,7 @@ for (const rel of ['theme.js', 'catalog/index.js', 'catalog/order.js', ...readdi
 }
 for (const name of readdirSync(join(src, 'data')).filter(n => n.endsWith('.json'))) write(`data/${name}`, readFileSync(join(src, 'data', name)));
 write('catalog/catalog.json', readFileSync(join(src, 'catalog/catalog.json')));
+const REAL = JSON.parse(readFileSync(join(src, 'data/diskmods.json')));
 
 // --- the console ---------------------------------------------------------------------------------------
 const sha = path => createHash('sha256').update(readFileSync(path)).digest('hex');
@@ -46,17 +49,25 @@ const put = (root, files) => { for (const [path, data] of Object.entries(files))
 const packs = new Map();   // address -> the pack
 globalThis.__notes = [];
 globalThis.__here = new Map([[KEY, {kind: 'ps5', id: T}]]);
+globalThis.__free = 1e12;
+let yandex = () => ({status: 500}), asked7 = [];
 let exits = 0, served = null, download = async () => {}, calls = [];
 globalThis.__core = {
   FileSystem: {readFile: p => readFileSync(p, 'utf8'), writeFile: (p, t) => writeFileSync(p, t), mkdir: p => mkdirSync(p, {recursive: true}), rename: renameSync, exists: existsSync,
-    remove: p => rmSync(p, {recursive: true, force: true}), stat: p => { try { return statSync(p); } catch { return null; } },
+    remove, removeTree: p => rmSync(p, {recursive: true, force: true}), stat: p => { try { return statSync(p); } catch { return null; } },
     readDir: p => readdirSync(p, {withFileTypes: true}).map(e => ({name: e.name, isDirectory: e.isDirectory()}))},
-  Http: {request: async () => ({ok: true, json: async () => structuredClone(served)})},
+  Http: {request: async url => {
+    if (!url.includes('yandex')) return {ok: true, json: async () => structuredClone(served)};
+    asked7.push(url);
+    const {status = 200, ...body} = yandex(url);
+    return {ok: status === 200, status, json: async () => body};
+  }},
   Downloads: {enqueue: ({url, destination, sha256, expectedBytes}) => ({subscribe: () => () => {}, cancel() {}, done: download().then(() => {
     copyFileSync(packs.get(url), destination);
     if (sha(destination) !== sha256 || statSync(destination).size !== expectedBytes) throw new Error('the download isn’t the one that was checked');
+    writeFileSync(`${destination}.complete`, 'receipt');   // the real ones leave their receipts
   })})},
-  Archives: {extract: ({sources, destination}) => ({done: (async () => { mkdirSync(destination, {recursive: true}); execFileSync('unzip', ['-q', sources[0], '-d', destination]); })()})},
+  Archives: {extract: ({sources, destination}) => ({done: (async () => { mkdirSync(destination, {recursive: true}); execFileSync('python3', ['-I', '-m', 'zipfile', '-e', sources[0], destination]); writeFileSync(join(destination, '.ps5-react-extraction'), 'receipt'); })()})},
   BackHandler: {exitApp: () => { exits += 1; }},
 };
 execFileSync(join(repo, 'engine/build_tool.sh'), ['mac'], {stdio: 'ignore', env: {...process.env, GV_TOOL_OUT: join(temp, 'gv-tool')}});
@@ -77,6 +88,25 @@ globalThis.__tool = (verb, args, {onProgress, onReady} = {}) => new Promise((res
   run.on('close', () => { globalThis.__closed?.(); reject(new Error('Ghost VR’s tool stopped answering')); });
   run.stdin.end(['GVT1', verb, ...Object.entries(args).map(([k, v]) => `${k}=${v}`), '', ''].join('\n'));
 });
+
+// a mod its maker hands out finished, from their own disk: SazanOFF's zip as it is laid out, in small
+const LINK = 'https://disk.yandex.ru/d/abcDEF123_-9', FOLDER = `${T}-app0-VR-Mode (1)`;
+const vrParam = JSON.stringify({attribute3: 0x60440, contentVersion: '01.000.000', titleId: T});
+const VR = {'eboot.bin': Buffer.from('a finished program'), 'pack.pak.patch_007.pak': Buffer.alloc(300000, 7), 'sce_module/vr.prx': Buffer.from('finished module'), 'sce_sys/param.json': Buffer.from(vrParam)};
+const VOICES = {'pack.pak.patch_008.pak': Buffer.alloc(400000, 8)};
+function handOut(name, files, more = {}) {
+  const dir = join(temp, `disk-${name}`);
+  mkdirSync(dir, {recursive: true});
+  for (const [path, data] of Object.entries({...files, ...VOICES, 'PPSAXXXXX.GP5': Buffer.from('for building')})) { const to = join(dir, FOLDER, path); mkdirSync(dirname(to), {recursive: true}); writeFileSync(to, data); }
+  writeFileSync(join(dir, 'ReadME.txt'), 'read me');
+  execFileSync('zip', ['-qr', '../' + `${name}.zip`, '.'], {cwd: dir});
+  const zip = join(temp, `${name}.zip`), sum = data => createHash('sha256').update(data).digest('hex');
+  const whole = list => Object.entries(list).map(([path, data]) => ({path, size: data.length, sha256: sum(data)}));
+  return {game: 'Horror Game', key: KEY, art: '=steam:418370', year: 2022, mod: 'Horror VR Mode', by: 'SomeMaker', page: 'https://vk.ru/wall-1_2', disk: LINK, titles: [T], versions: ['01.000.000'], bytes: statSync(zip).size, sha256: sum(readFileSync(zip)),
+    size: 900000, changes: true, tag: 'v1', updated: '2026-12-01', folder: FOLDER, files: whole(files), extra: {label: 'Russian voices', files: whole(VOICES)}, needs: 'x', play: [], fix: [], checked: 'x', ...more};
+}
+const disk1 = handOut('disk1', VR);
+write('data/diskmods.json', JSON.stringify({...REAL, 'horror-disk': disk1}));
 
 const load = rel => import(pathToFileURL(join(out, rel)).href);
 const catalog = await load('catalog/index.js'), feed = await load('data/modfeed.js'), c = await load('data/community.js'), p = await load('data/ps5files.js');
@@ -109,7 +139,7 @@ served = {schema: 1, version: '1', games: [{k: KEY, n: 'Horror Game', ids: [T]}]
 delete served.mods['no-size'].install.size;
 await feed.refreshFeed();
 const g = catalog.gameByKey(KEY), vr = () => c.modById('horror-vr'), hud = () => c.modById('horror-hud');
-expect('both are listed for the game, the five bad ones aren’t', c.modsFor(g).map(m => m.id).sort().join() === 'horror-hud,horror-vr' && globalThis.__notes.some(n => n.includes('5 dropped')), globalThis.__notes);
+expect('both are listed for the game, and the maker’s disk; the five bad ones aren’t', c.modsFor(g).map(m => m.id).sort().join() === 'horror-disk,horror-hud,horror-vr' && globalThis.__notes.some(n => n.includes('5 dropped')), globalThis.__notes);
 expect('neither is in yet', c.stateOf(vr()).state === 'none' && !c.hasUpdate(vr()) && p.fileModIn(T) === null);
 
 const folder = join(ROOT, 'mnt/ext1/homebrew/Horror'), app = join(ROOT, 'user/app', T), over = join(ROOT, 'data/homebrew/backports', T);
@@ -186,7 +216,84 @@ rmSync(over, {recursive: true});
 expect('a folder the player deleted is a mod that’s gone', c.stateOf(vr()).state === 'none');
 rmSync(record);
 
+// --- from the maker's own disk ---------------------------------------------------------------------------------------
+const f = await load('data/fixes.js'), launch7 = p.readyFileMod;
+const LIST = join(ROOT, 'system_data/priv/mms/appinfo.db');
+const sql = text => execFileSync('sqlite3', [LIST, text], {encoding: 'utf8'}).trim();
+const marked = value => { if (value !== undefined) sql(`UPDATE tbl_appinfo SET val=${value} WHERE titleId='${T}'`); return Number(sql(`SELECT val FROM tbl_appinfo WHERE titleId='${T}' AND key='ATTRIBUTE3'`)); };
+mkdirSync(dirname(LIST), {recursive: true});
+sql(`CREATE TABLE tbl_appinfo(titleId TEXT NOT NULL,metaDataId TEXT,key INT NOT NULL,val,PRIMARY KEY(titleId, metaDataId, key)); INSERT INTO tbl_appinfo VALUES('${T}','prior:internal:0','ATTRIBUTE3',393280);`);
+const HREF = 'https://downloader.disk.yandex.ru/disk/abc/x.zip?uid=0', disk = () => c.modById('horror-disk');
+const there = recipe => url => (url.includes('/download?') ? {href: HREF} : {size: recipe.bytes, sha256: recipe.sha256});
+packs.set(HREF, join(temp, 'disk1.zip'));
+yandex = there(disk1);
+asked7 = [];
+const plain = Object.keys(VR).sort().join(), spoken = Object.keys({...VR, ...VOICES}).sort().join();
+const inPlace = () => (existsSync(over) ? list(over).map(row => row.split(' ')[0]).join() : '');
+const same7 = files => Object.entries(files).every(([path, data]) => readFileSync(join(over, path)).equals(data));
+expect('a mod from its maker’s disk is one of the app’s own', disk().own && disk().by === 'SomeMaker' && disk().tag === 'v1' && disk().versions.join() === '01.000.000' && p.diskModFor(g) === disk().install && p.diskModFor(null) === null);
+await run('horror-disk');
+expect('Install takes it from there and puts its files over the game', c.stateOf(disk()).state === 'on' && inPlace() === plain && same7(VR) && left() === `${T}.txt`, inPlace());
+expect('asked by the maker’s link and nothing else', asked7.length === 2 && asked7.every(url => url.startsWith('https://cloud-api.yandex.net/v1/disk/public/resources') && url.endsWith(`public_key=${encodeURIComponent(LINK)}`)), asked7);
+expect('the console has the game down as one for PS VR2', marked() === 0x60440);
+expect('the part to choose stays out until it’s chosen', !p.hasExtra(disk1, p.fileModIn(T)) && !c.hasUpdate(disk()));
+await run('horror-disk', {extra: true});
+expect('and goes in when it is', p.hasExtra(disk1, p.fileModIn(T)) && inPlace() === spoken && same7({...VR, ...VOICES}));
+await run('horror-disk');
+expect('and out again', inPlace() === plain && marked() === 0x60440);
+marked(393280);
+await launch7(T);
+expect('a title the console added anew is marked before it starts', marked() === 0x60440 && globalThis.__notes.some(n => n.includes('marked for PS VR2 again')));
+calls = [];
+await launch7('PPSA99002');
+expect('a game without such a mod is only started', !calls.length);
+await p.removeFileMod({detail: {id: T, mod: 'horror-disk'}}, g, () => {});
+expect('Remove takes it all back', !existsSync(over) && marked() === 393280 && left() === '' && list(folder).join() === untouched.join());
+
+const stays = () => left() === '' && !existsSync(over) && marked() === 393280;
+yandex = there({...disk1, sha256: 'f'.repeat(64)});
+await says('a newer one on the disk than the one that was checked', () => run('horror-disk'), 'SomeMaker has a newer Horror VR Mode up');
+for (const [status, words] of [[404, 'has taken the download of Horror VR Mode down'], [429, 'handed this file out too often'], [500, 'isn’t answering']]) {
+  yandex = () => ({status});
+  await says(`Yandex Disk answering ${status}`, () => run('horror-disk'), words);
+}
+yandex = url => (url.includes('/download?') ? {href: 'https://evil.example/x.zip'} : there(disk1)(url));
+await says('an address that isn’t Yandex’s', () => run('horror-disk'), 'isn’t answering');
+yandex = there(disk1);
+globalThis.__free = 1000;
+await says('no room for it', () => run('horror-disk'), 'Not enough free space for Horror VR Mode');
+globalThis.__free = 1e12;
+expect('nothing of those stayed', stays(), left());
+expect('it needs no image opened, but no installed package either', !p.closesFor(disk1, {kind: 'image', readable: false}) && p.fileModBlocker('X', disk1, T, {kind: 'package', version: '01.000.000'}).includes('an installed package'));
+f.setFeedFixes({});
+expect('the app’s own recipes hold to the rules for live ones', Object.entries(REAL).every(([id, recipe]) => f.validEntry('diskmods', id, recipe)) && f.validEntry('diskmods', 'horror-disk', disk1));
+const wrong = {'another host': {disk: 'https://evil.example/d/abcdef1'}, 'no digest': {sha256: 'x'}, 'a path out': {folder: '../x'}, 'a file with a path out': {files: [{path: 'a/../../b', size: 1, sha256: 'a'.repeat(64)}]},
+  'a file twice': {files: [disk1.files[0], disk1.files[0]]}, 'keys': {files: [{path: 'sce_sys/keystone', size: 1, sha256: 'a'.repeat(64)}]}, 'no files': {files: []}, 'another kind of game': {key: 'steam:1'}, 'an unknown field': {run: 'x'},
+  'a file with a line in its name': {files: [{path: 'a\nfile 1', size: 1, sha256: 'a'.repeat(64)}]}, 'a page that isn’t https': {page: 'http://x.ru'}};
+for (const [what, change] of Object.entries(wrong)) expect(`a live recipe with ${what} is dropped`, !f.validEntry('diskmods', 'horror-disk', {...disk1, ...change}));
+
+// SazanOFF's own zip, when SAZANOFF_ZIP names it: his recipe word for word on a stand-in for the game
+if (process.env.SAZANOFF_ZIP) {
+  const [id, recipe] = Object.entries(REAL)[0], R = recipe.titles[0], re7 = catalog.gameByKey(recipe.key), home7 = join(ROOT, 'mnt/ext1/homebrew/RE7'), over7 = join(ROOT, 'data/homebrew/backports', R);
+  put(home7, {'sce_sys/param.json': JSON.stringify({titleId: R, contentVersion: recipe.versions[0]}), 'eboot.bin': 'the game’s own'});
+  put(join(ROOT, 'user/app', R), {'mount.lnk': '/mnt/ext1/homebrew/RE7'});
+  sql(`INSERT INTO tbl_appinfo VALUES('${R}','prior:internal:0','ATTRIBUTE3',393280)`);
+  globalThis.__here.set(recipe.key, {kind: 'ps5', id: R});
+  packs.set(HREF, process.env.SAZANOFF_ZIP);
+  yandex = there(recipe);
+  const real = async extra => { feed.pickMod('ps5files', recipe.key, null); globalThis.__job = {id: ++serial, state: 'running', detail: {id: R, mod: id, name: recipe.mod, extra}}; return p.installFileMod(globalThis.__job, re7, () => {}); };
+  const right = files => { const now = list(over7); return now.length === files.length && files.every(file => now.includes(`${file.path} ${file.sha256}`)); };
+  const val = () => Number(sql(`SELECT val FROM tbl_appinfo WHERE titleId='${R}'`));
+  await real(false);
+  expect('SazanOFF’s real zip goes in', right(recipe.files) && c.stateOf(c.modById(id)).state === 'on' && val() === 0x60440, list(over7));
+  await real(true);
+  expect('with the Russian voices too', right([...recipe.files, ...recipe.extra.files]) && p.hasExtra(recipe, p.fileModIn(R)));
+  await p.removeFileMod({detail: {id: R, mod: id}}, re7, () => {});
+  expect('and out, with the game as it was', !existsSync(over7) && val() === 393280 && readFileSync(join(home7, 'eboot.bin'), 'utf8') === 'the game’s own' && left() === '');
+}
+
 // --- a game in an image -------------------------------------------------------------------------------------------
+await feed.refreshFeed();
 const image = join(ROOT, 'image'), mounted = join(ROOT, 'mnt/shadowmnt/Horror_1');
 renameSync(folder, image);
 put(app, {'mount.lnk': '/mnt/shadowmnt/Horror_1'});
@@ -224,6 +331,7 @@ mkdirSync(join(DATA, 'ps5mods', `${T}.pack`), {recursive: true});
 expect('one still going in is left alone', p.finishFileMods()[0].state === 'busy' && existsSync(join(DATA, 'ps5mods', `${T}.pack`)) && existsSync(result));
 await says('and nothing else goes in beside it', () => run('horror-vr', {closes: true}), 'still going into Horror Game');
 writeFileSync(result, `busy ${Math.floor(Date.now() / 1000) - 900} 40 horror-vr\n`);
+for (const half of ['part', 'resume', 'complete']) writeFileSync(join(DATA, 'ps5mods', `${T}.zip.${half}`), 'x');
 expect('one that died with the console is cleaned up', p.finishFileMods()[0].state === 'fail' && left() === `${T}.txt`);
 
 smp.close();

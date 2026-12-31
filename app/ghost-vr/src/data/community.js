@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
 // Every mod Ghost VR installs as one kind of thing, whoever made it and however it goes in: the app's own recipes
-// (payloadmods, apps, modrecipes, uevrpacks and titlemods) and the community's (modfeed.js). The Mods tab, a mod's page, its
+// (payloadmods, apps, diskmods, modrecipes, uevrpacks and titlemods) and the community's (modfeed.js). The Mods tab, a mod's page, its
 // maker's page and a game's Mods row all read this list, so each shows the same name, the same credit and the same state.
 import {GAMES, VERSIONS, familyOf, gameByKey, gameByPs4, statusOf, worksNow} from '../catalog/index.js';
 import {worksVersion} from './works.js';
@@ -9,7 +9,7 @@ import {installInfo, installedGames} from './console.js';
 import {appFixes, fixesVersion} from './fixes.js';
 import {activeFeedMod, claims, feedMaker, feedMods, feedResults, feedStats, feedVersion, isIn, homeOf, pulledMods, pulledWhy} from './modfeed.js';
 import {firmwareMismatch, modStatus} from './payloadmods.js';
-import {fileModIn} from './ps5files.js';
+import {diskMods, fileModIn} from './ps5files.js';
 import {modState, setIn} from './titlemods.js';
 import {setupOf, uevrPack, uevrSetupBehind} from './uevr.js';
 import {fixIsOn} from './sharefix.js';
@@ -59,6 +59,10 @@ function ownMods(taken) {
   }
   for (const [key, recipe] of Object.entries(APPS)) {
     add('app', key, {id: slugOf(recipe.mod), name: recipe.mod, by: recipe.by, repo: recipe.repo, links: {source: recipe.page}, install: recipe});
+  }
+  for (const [id, recipe] of Object.entries(diskMods())) {
+    add('ps5files', recipe.key, {id, name: recipe.mod, by: recipe.by, links: {page: recipe.page}, versions: recipe.versions, tag: recipe.tag || '',
+      updated: recipe.updated || '', install: recipe});
   }
   for (const [name, set] of Object.entries({...SETS, ...appFixes('titlemods')})) {
     const game = set.titles.map(gameByPs4).find(Boolean);
@@ -124,7 +128,7 @@ export const hasMods = game => { const {byGame} = current(); return familyOf(gam
 // --- order --------------------------------------------------------------------------------------
 
 // Before the site has counted anything, a mod for a whole game comes before one of 489 profiles.
-const WEIGHT = {payload: 5, app: 4, ps5files: 5, ps4files: 4, pcfiles: 3, settings: 1, uevr: 0};
+const WEIGHT = {payload: 6, app: 4, ps5files: 5, ps4files: 4, pcfiles: 3, settings: 1, uevr: 0};
 const standing = mod => mod.pop + 10 * mod.works;
 export function byPopular(a, b) {
   return (standing(b) - standing(a)) || (WEIGHT[b.kind] - WEIGHT[a.kind])
@@ -173,7 +177,7 @@ function peopleOf(list) {
   const bySlug = new Map();
   for (const mod of list.filter(hasMaker)) {
     const known = feedMaker(mod.maker);
-    const entry = bySlug.get(mod.maker) || {slug: mod.maker, name: known?.name || mod.by, avatar: known?.avatar || '', links: known?.links || {}, mods: []};
+    const entry = bySlug.get(mod.maker) || {slug: mod.maker, name: known?.name || mod.by, avatar: known?.avatar || '', links: known?.links || mod.makerLinks || {}, mods: []};
     entry.mods.push(mod);
     bySlug.set(mod.maker, entry);
   }
@@ -213,9 +217,9 @@ export function stateOf(mod) {
 }
 
 /** Whether a mod here is an older version than the one its maker has in Ghost VR now. The app's own recipes take whatever is
- * newest as they install, so for those only the mod's page can tell (useMod). */
+ * newest as they install, so for those only the mod's page can tell (useMod); one from its maker's disk names the file it takes. */
 export function hasUpdate(mod) {
-  if (mod.own || mod.pulled || mod.kind === 'settings') return false;
+  if ((mod.own && mod.kind !== 'ps5files') || mod.pulled || mod.kind === 'settings') return false;
   const {game, here, state} = stateOf(mod);
   if (state === 'none') return false;
   const {install} = mod;

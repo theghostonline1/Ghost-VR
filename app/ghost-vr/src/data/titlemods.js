@@ -44,7 +44,7 @@ export function setIn(id, root = ON_CONSOLE ? '' : null) {
 export function removeMods(id, root = ON_CONSOLE ? '' : null) {
   if (root === null || !/^CUSA\d{5}$/.test(id)) return;
   for (const path of [`${root}${MODS}/${id}`, `${root}${MODS}/${id}.off`, recordOf(id, root)]) {
-    if (FileSystem.exists(path)) FileSystem.remove(path, {recursive: true});
+    if (FileSystem.exists(path)) FileSystem.removeTree(path);
   }
   note(`mods: ${id} removed`);
 }
@@ -76,7 +76,7 @@ async function download(set, root) {
   const zip = `${root}${WORK}/${set.name}.zip`;
   await Downloads.enqueue({url: set.url, destination: zip, sha256: set.sha256, expectedBytes: set.bytes, rejectHtml: true}).done;
   const stage = `${root}${WORK}/${set.id}`;
-  if (FileSystem.exists(stage)) FileSystem.remove(stage, {recursive: true});
+  if (FileSystem.exists(stage)) FileSystem.removeTree(stage);
   await Archives.extract({sources: [zip], destination: stage, maxBytes: 1024 ** 3}).done;
   const content = setFolder(stage);
   if (!content) throw new Error(`${set.id}: the download has no data folder`);
@@ -86,7 +86,7 @@ async function download(set, root) {
   removeMods(set.id, root);   // the set that was there, once the new one is ready
   FileSystem.rename(content, `${root}${MODS}/${set.id}`);
   FileSystem.writeFile(recordOf(set.id, root), JSON.stringify({name: set.name, sha256: set.sha256}));
-  if (FileSystem.exists(stage)) FileSystem.remove(stage, {recursive: true});
+  if (FileSystem.exists(stage)) FileSystem.removeTree(stage);
   FileSystem.remove(zip);
 }
 

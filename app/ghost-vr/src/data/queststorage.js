@@ -94,7 +94,7 @@ export function questTables(base, wanted) {
         }
         return;
       }
-      FileSystem.remove(at);   // an empty one (Venture's external-data/files, or one the game made and found empty)
+      FileSystem.removeTree(at);   // an empty one (Venture's external-data/files, or one the game made and found empty)
     }
     if (count >= MAX_LINKS) return;
     count += 1;

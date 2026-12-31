@@ -1,0 +1,150 @@
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index a4d5ec1..6e45eaa 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1794,6 +1794,7 @@ static void tile_notify(const char *message)
+     (void)sceKernelSendNotificationRequest(0, &request, sizeof(request), 0);
+ }
+ 
++#define TILE_REGISTRY_MAX 8
+ static struct {
+     char profile[32], name[128], dir[PATH_MAX], exe[256], launcher[256], runtime[32], overrides[256], args[1024], winedebug[64];
+     char method[16];
+@@ -1802,6 +1803,8 @@ static struct {
+     unsigned env_count;
+     char settings[TILE_SETTINGS_MAX][256];
+     unsigned setting_count;
++    char registry[TILE_REGISTRY_MAX][512];   /* [registry]: "HKCU\\Key\\Name = text", for what a game's installer writes */
++    unsigned registry_count;
+     char addon_dir[128], addon_mark[256], addon_name[64], addon_kit[64];
+     /* Steam online (G3): [game] steam = online, and the [helper] that starts Ghost VR's Steam host beside the game
+      * (the app writes both, app/ghost-vr/src/data/entry.js withSteamOnline). */
+@@ -1871,6 +1874,9 @@ static int entry_load(void)
+         } else if (!strcmp(section, "settings")) {
+             if (entry.setting_count < TILE_SETTINGS_MAX)
+                 snprintf(entry.settings[entry.setting_count++], sizeof(entry.settings[0]), "%s", line);
++        } else if (!strcmp(section, "registry")) {
++            if (entry.registry_count < TILE_REGISTRY_MAX)
++                snprintf(entry.registry[entry.registry_count++], sizeof(entry.registry[0]), "%s", line);
+         } else if ((value = strchr(line, '='))) {
+             char *end = value;
+ 
+@@ -3084,6 +3090,107 @@ static int tile_steam_host_libraries(const char *program, char *where, size_t wh
+     return tile_steam_libraries(unix_dir, self);
+ }
+ 
++/* text as Wine's registry files hold it: a backslash and a quote behind a backslash, the rest of Unicode as \xNNNN. */
++static int tile_reg_text(char *out, size_t size, const char *text, size_t length)
++{
++    size_t n = 0;
++
++    for (size_t i = 0; i < length;) {
++        const unsigned char c = (unsigned char)text[i++];
++        unsigned long code = c;
++        int more = c < 0x80 ? 0 : (c & 0xe0) == 0xc0 ? 1 : (c & 0xf0) == 0xe0 ? 2 : (c & 0xf8) == 0xf0 ? 3 : -1;
++
++        if (more < 0 || c < 0x20 || n + 16 > size) return -1;
++        if (!more) {
++            if (c == '\\' || c == '"') out[n++] = '\\';
++            out[n++] = (char)c;
++            continue;
++        }
++        code = c & (0x3f >> more);
++        for (; more; more--) {
++            if (i >= length || ((unsigned char)text[i] & 0xc0) != 0x80) return -1;
++            code = code << 6 | ((unsigned char)text[i++] & 0x3f);
++        }
++        if (code > 0xffff) {
++            code -= 0x10000;
++            n += (size_t)snprintf(out + n, size - n, "\\x%04lx\\x%04lx", 0xd800 + (code >> 10), 0xdc00 + (code & 0x3ff));
++        } else
++            n += (size_t)snprintf(out + n, size - n, "\\x%04lx", code);
++    }
++    out[n] = 0;
++    return 0;
++}
++
++/* One [registry] line of entry.ini, "HKCU\Key\Name = text" or HKLM: the text value set in the prefix's registry file,
++ * in a key that is there or a new one, the rest of the file as it was. For a game that reads what its store's installer
++ * writes on a PC (Install Dir, Locale) or a variable its launcher sets (HKCU\Environment): Titanfall 2 VR. Before Wine's
++ * server starts, which reads the file. 1 written, 0 it was so, -1 a line that isn't one or a file that can't be used. */
++static int tile_reg_set(const char *prefix, const char *line)
++{
++    char path[PATH_MAX], tmp[PATH_MAX + 8], key[1024], name[256], value[2048], set[2400];
++    const char *equals = strstr(line, " = "), *file, *last = NULL;
++    char *text, *at, *next, *from = NULL, *to = NULL, *insert = NULL;
++    struct stat st;
++    size_t got, key_length;
++    FILE *f;
++
++    if (!strncmp(line, "HKCU\\", 5)) file = "user.reg";
++    else if (!strncmp(line, "HKLM\\", 5)) file = "system.reg";
++    else return -1;
++    line += 5;
++    if (!equals) return -1;
++    for (const char *c = line; c < equals; c++) if (*c == '\\') last = c;
++    if (!last || last == line || last + 1 == equals) return -1;
++    if (tile_reg_text(key, sizeof(key), line, (size_t)(last - line)) != 0 ||
++        tile_reg_text(name, sizeof(name), last + 1, (size_t)(equals - last - 1)) != 0 ||
++        tile_reg_text(value, sizeof(value), equals + 3, strlen(equals + 3)) != 0) return -1;
++    snprintf(set, sizeof(set), "\"%s\"=\"%s\"\n", name, value);
++    snprintf(path, sizeof(path), "%s/%s", prefix, file);
++    if (stat(path, &st) != 0 || st.st_size <= 0 || st.st_size > (64 << 20)) return -1;
++    if (!(text = malloc((size_t)st.st_size + 1))) return -1;
++    if (!(f = fopen(path, "rb"))) { free(text); return -1; }
++    got = fread(text, 1, (size_t)st.st_size, f);
++    fclose(f);
++    text[got] = 0;
++    key_length = strlen(key);
++    for (at = text; *at && !insert; at = next) {
++        next = strchr(at, '\n') ? strchr(at, '\n') + 1 : at + strlen(at);
++        if (at[0] != '[' || strncasecmp(at + 1, key, key_length) || at[key_length + 1] != ']') continue;
++        insert = next;
++        for (at = next; *at && *at != '['; at = next) {
++            next = strchr(at, '\n') ? strchr(at, '\n') + 1 : at + strlen(at);
++            if (at[0] == '#') insert = next;
++            if (at[0] != '"' || strncasecmp(at + 1, name, strlen(name)) || strncmp(at + 1 + strlen(name), "\"=", 2)) continue;
++            from = at;
++            while (*next && next - at >= 2 && next[-2] == '\\') {   /* a hex value goes on over more lines */
++                at = next;
++                next = strchr(at, '\n') ? strchr(at, '\n') + 1 : at + strlen(at);
++            }
++            to = next;
++            break;
++        }
++        break;
++    }
++    if (from && (size_t)(to - from) == strlen(set) && !memcmp(from, set, strlen(set))) { free(text); return 0; }
++    if (!insert) {
++        free(text);
++        if (!(f = fopen(path, "a"))) return -1;
++        const long long now = (long long)time(NULL);
++        fprintf(f, "\n[%s] %lld\n#time=%llx\n%s", key, now, (unsigned long long)(now + 11644473600LL) * 10000000ULL, set);
++        return fclose(f) == 0 ? 1 : -1;
++    }
++    if (!from) from = to = insert;
++    snprintf(tmp, sizeof(tmp), "%s.gvr", path);
++    if (!(f = fopen(tmp, "wb"))) { free(text); return -1; }
++    fwrite(text, 1, (size_t)(from - text), f);
++    fputs(set, f);
++    fputs(to, f);
++    free(text);
++    if (ferror(f)) { fclose(f); unlink(tmp); return -1; }
++    if (fclose(f) != 0 || rename(tmp, path) != 0) { unlink(tmp); return -1; }
++    return 1;
++}
++
+ static void tile_registry(const char *prefix)
+ {
+     const int media = tile_reg_ensure(prefix, "user.reg", "Software\\\\Wine\\\\MediaFoundation",
+@@ -3251,6 +3358,10 @@ static void tile_setup(void)
+         tile_notify("The saved shaders were damaged and are made new. The first minutes can stutter.");
+     }
+     tile_registry(dst);
++    for (unsigned i = 0; i < entry.registry_count; i++) {
++        const int set = tile_reg_set(dst, entry.registry[i]);
++        PS5LOG_LOG("PW_WINE64 tile registry: %s %d (1 written, 0 there, -1 failed)", entry.registry[i], set);
++    }
+     tile_media(dst);
+     const int movies = pw_unreal_movies(dst, dir, entry.exe); /* native/pw_unreal_movies.h */
+     if (movies > 0 || movies == -1)

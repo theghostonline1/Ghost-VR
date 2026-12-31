@@ -8,6 +8,7 @@ import {cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, r
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {remove} from './realremove.mjs';
 
 const app = join(dirname(fileURLToPath(import.meta.url)), '../../app/ghost-vr/src');
 const temp = mkdtempSync(join(tmpdir(), 'gv-titlemods-'));
@@ -20,7 +21,7 @@ globalThis.__gvFs = {
   readFile: path => readFileSync(path, 'utf8'),
   mkdir: path => mkdirSync(path, {recursive: true}),
   exists: path => existsSync(path),
-  remove: path => rmSync(path, {recursive: true, force: true}),
+  remove, removeTree: path => rmSync(path, {recursive: true, force: true}),
   rename: (a, b) => renameSync(a, b),
   chmod: () => {},
   readDir: path => readdirSync(path, {withFileTypes: true}).map(e => ({name: e.name, isDirectory: e.isDirectory()})),

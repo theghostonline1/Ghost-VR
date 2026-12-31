@@ -124,5 +124,16 @@ expect('other methods keep the top folder (HL:A)', hlaDeep.dir === '/data/pcvr/H
 const outside = makeEntry({k: 'steam:952060', n: 'Resident Evil 3', i: {steam: 952060}},
   {dir: '/mnt/usb0/pcvr/RE3', exe: 'Resident Evil 3/re3.exe', steam_dir: 'other', method: 'refw', tile: 'FAKE79005'});
 expect('gbe_fork outside the program\'s folder: the top folder stays', outside.dir === '/mnt/usb0/pcvr/RE3');
+// Titanfall 2 (Ghost-VR issue 27): EA's copy has no Steam DLL, its folder and language go in the registry, the overrides of both
+const fall = (found, dir = '/data/playden-games/ea-1039093') => entryIni(makeEntry({k: 'steam:1237970', n: 'Titanfall 2', i: {steam: 1237970}},
+  {dir, exe: 'Titanfall2.exe', method: 'mod', tile: 'FAKE79006', args: '-northstar', overrides: 'wsock32=n,b', publisher_overrides: 'wintrust=n,b', ...found}));
+const ea = fall({locale: 'fr_FR'});
+expect('EA copy: no Steam emulator', has(ea, 'steam_appid = '));
+expect('Steam copy: Steam emulator', has(fall({steam_dir: 'bin/x64_retail'}), 'steam_appid = 1237970'));
+expect('both overrides', /^overrides = .*wsock32=n,b;.*wintrust=n,b/m.test(ea));
+expect('registry: the folder as EA writes it', has(ea, 'HKLM\\Software\\Respawn\\Titanfall2\\Install Dir = Z:\\data\\playden-games\\ea-1039093\\') && has(ea, 'HKCU\\Environment\\TF2VR_OPENXR = 1'));
+expect('registry: the language, or no line', has(ea, 'HKLM\\Software\\Respawn\\Titanfall2\\Locale = fr_FR') && !fall({}).includes('Locale'));
+expect('no registry for other games', !ini7.includes('[registry]'));
+expect('within the shell\'s limits', ea.split('\n').every(line => line.length < 512) && /^overrides = (.*)$/m.exec(ea)[1].length < 256 && /^args = (.*)$/m.exec(ea)[1].length < 500);
 console.log(failed ? `${failed} failed` : 'entry: all passed');
 process.exit(failed ? 1 : 0);

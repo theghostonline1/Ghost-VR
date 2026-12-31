@@ -1,0 +1,9 @@
+f7d4bcdb9b0a112a5664f8f8aada668641d4b71e69a5c0aec20eff84c1e15041  ./mods/Test.Cockpit/mod/gameinfo.txt
+f52d1dd2d7c69ab618bd1ab41f173233049ed8050243fab6a67a7af0ddf2588a  ./mods/Test.Cockpit/mod/maps/navmesh/sp_training_small.nm
+f4d7f25ea4914fdaa3eba479b368499aa86bcbb1cc1c88359a8d34441f33d484  ./mods/Test.Cockpit/mod/models/weapons/arms/pov.mdl
+d0d27095dfab05978bbc94fa16916b1a265b59c7f8639c75ddd981d846b24060  ./mods/Test.Cockpit/mod/models/weapons/g2/v_g2.mdl
+6676918dd2e022085486120019ef739021b8ec8236ffa9a10696330ea9bd15ae  ./mods/Test.Cockpit/mod/particles/veh.pcf
+2fe21f3e3af8b14a8df65a952da954e222497e3f097527f34e0b7f41811ea179  ./mods/Test.Cockpit/mod/scripts/vscripts/_utility.gnut
+2fdad42652b80c026513f05901dd3780409f2931d664c85896b89bbed84da742  ./mods/Test.Cockpit/mod/scripts/vscripts/client/cl_player.gnut
+00e714747ed3d8ba7205b2342bb71155122fe5cede8cacf58ac46e46d46e2e39  ./mods/Test.Level/vpk/client_sp_test.bsp.pak000_000.vpk
+80021551f823384d2bf56c7b3ad5eb0ce881e7978d3355378a391646935df9f4  ./mods/Test.Level/vpk/englishclient_sp_test.bsp.pak000_dir.vpk

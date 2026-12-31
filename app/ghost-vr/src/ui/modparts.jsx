@@ -22,7 +22,7 @@ import {enqueue, getJobs, subscribeJobs} from '../data/jobs.js';
 import {uevrPack, uevrSetupBehind, uevrSetupLines} from '../data/uevr.js';
 import {PM_MISSING, firmwareMismatch, lastSession, lookNewest, modStatus, newerThan, pmState, supports} from '../data/payloadmods.js';
 import {appStatus} from '../data/apps.js';
-import {NO_SHADOWMOUNT, closesFor, fileModBlocker, fileModIn, gameFiles} from '../data/ps5files.js';
+import {NO_SHADOWMOUNT, closesFor, fileModBlocker, fileModIn, gameFiles, hasExtra} from '../data/ps5files.js';
 import {modSetFor, removeMods, setIn, setMods} from '../data/titlemods.js';
 import {qrOf} from '../data/qr.js';
 import {note, subscribe} from '../data/state.js';
@@ -166,13 +166,14 @@ export function useMod(mod, {look = false} = {}) {
     const recipe5 = mod.install, put = state === 'none' ? null : fileModIn(here.id);
     const why = fileModBlocker(title, recipe5, here.id, files);
     const closes = closesFor(recipe5, files);
-    const install = () => enqueue(game, 'filemod', pickFor({id: here.id, name: title, closes, done: `${title} is in from the next start.`}));
+    const {extra} = recipe5, extraIn = hasExtra(recipe5, put);   // a part of it the player chooses: the Russian voices
+    const install = (wants = extraIn) => enqueue(game, 'filemod', pickFor({id: here.id, name: title, closes, extra: wants, done: `${title} is in from the next start.`}));
     const sure = closes ? 'Press again to close Ghost VR and install' : undefined;
     const remove = {key: 'remove', icon: 'close', label: 'Remove', sure: true, onPress: () => enqueue(game, 'filemod-remove', {id: here.id, mod: mod.id,
       done: `${title} is out. ${game.n} is as it was made.`})};
     if (state === 'off') {
       lines.push(['It didn’t finish going in. Install it again or remove it before you play.', 'warn']);
-      primary = why ? playButton : {key: 'install', icon: 'download', label: 'Install again', sure, onPress: install};
+      primary = why ? playButton : {key: 'install', icon: 'download', label: 'Install again', sure, onPress: () => install()};
       others.push(remove);
     } else if (state === 'on') {
       const newer = hasUpdate(mod);
@@ -181,11 +182,13 @@ export function useMod(mod, {look = false} = {}) {
         lines.push([`Made for ${put.version}, and the game is ${files.version} now. ${newer && !why ? 'Update' : 'Remove'} it before you play.`, 'warn']);
       } else lines.push([`${title} is in.`, 'lit']);
       if (why) lines.push([why, 'warn']);
-      else others.push({key: 'update', icon: newer ? 'download' : 'refresh', label: newer ? mod.tag ? `Update to ${mod.tag}` : 'Update' : 'Reinstall', lit: newer ? color : null, sure, onPress: install});
+      else others.push({key: 'update', icon: newer ? 'download' : 'refresh', label: newer ? mod.tag ? `Update to ${mod.tag}` : 'Update' : 'Reinstall', lit: newer ? color : null, sure, onPress: () => install()});
+      if (extra && !why && !newer) others.push({key: 'extra', icon: 'audio', label: `${extraIn ? 'Take out' : 'Add'} ${extra.label}`, onPress: () => install(!extraIn)});
       others.push(remove);
     } else {
       if (why) lines.push([why, 'warn']);
-      primary = why ? playButton : {key: 'install', icon: 'download', label: installLabel, sure, onPress: install};
+      primary = why ? playButton : {key: 'install', icon: 'download', label: installLabel, sure, onPress: () => install()};
+      if (extra && !why) others.push({key: 'extra', icon: 'audio', label: `Install with ${extra.label}`, sure, onPress: () => install(true)});
       if (!why && files?.backport && !replaces) lines.push(['Goes in beside the backport you have.', 'soft']);
     }
     if (files?.shadowmount === false && (state === 'on' || !why)) lines.push([NO_SHADOWMOUNT, 'warn']);
@@ -298,13 +301,13 @@ export function LinkDialog({title, url, color, onClose}) {
   );
 }
 
-const LINKS = [['discord', 'chat', 'Discord'], ['donate', 'star', 'Support'], ['source', 'layers', 'Source'], ['page', 'globe', 'Web page']];
+const LINKS = [['discord', 'chat', 'Discord'], ['telegram', 'plane', 'Telegram'], ['vk', 'people', 'VK'], ['youtube', 'video', 'YouTube'], ['donate', 'star', 'Support'], ['source', 'layers', 'Source'], ['page', 'globe', 'Web page']];
 /** The maker's links that are there, as buttons that show their code: [key, icon, label, url]. */
 export const linksOf = links => LINKS.filter(([key]) => links?.[key]).map(([key, icon, label]) => ({key, icon, label, url: links[key]}));
 
 /** A game's mods and shared fixes on its page: one row each, which opens its own page; with several mods, the one that goes
- * in is marked. */
-export const GameMods = memo(function GameMods({game}) {
+ * in is marked. Under them the pages of a maker who has some (modabout.json `makerLinks`): `onLink` shows one's code. */
+export const GameMods = memo(function GameMods({game, onLink}) {
   const nav = useNav();
   useModUpdates();
   const mods = modsFor(game);
@@ -315,6 +318,16 @@ export const GameMods = memo(function GameMods({game}) {
       {[[real, 'Mod', 'Mods'], [fixes, 'Fix from a player', 'Fixes from players']].filter(([list]) => list.length).flatMap(([list, one, many]) => [
         <Text key={one} className="font-mid text-[14px] text-muted">{list.length === 1 ? one : many}</Text>,
         ...list.map(mod => <ModRow key={mod.id} mod={mod} choice={list === real && real.length > 1} onPress={() => nav.push('mod', {id: mod.id})} />)])}
+      {real.filter(mod => mod.makerLinks).map(mod => (
+        <View key={`links-${mod.id}`} className="gap-[10px] pt-[6px]">
+          <Text className="font-mid text-[14px] text-muted">{`More from ${mod.by}`}</Text>
+          <View className="flex-row flex-wrap gap-[12px]">
+            {linksOf(mod.makerLinks).map(({key, icon, label, url}) => (
+              <Button key={key} focusKey={`gamemod-link-${key}`} icon={icon} label={label} onPress={() => onLink({title: key === 'donate' ? `Support ${mod.by}` : `${mod.by}: ${label}`, url})} />
+            ))}
+          </View>
+        </View>
+      ))}
     </View>
   );
 });

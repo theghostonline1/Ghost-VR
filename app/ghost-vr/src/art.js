@@ -10,6 +10,9 @@
 import {Http} from '@ps5-react/core';
 import {gameByKey, steamId} from './catalog/index.js';
 import WIDE from './data/landscape.json';
+import {roomRunning} from './data/vrview.js';
+
+const cover = () => (Boolean(roomRunning()) ? 640 : 440);   // how wide a cover is asked for: the loft draws them half as big again
 
 const SONY = 'http://gs2-sec.ww.prod.dl.playstation.net/gs2-sec/appkgo/prod/';
 const STEAM = 'https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/';
@@ -54,7 +57,7 @@ export function coverOf(game) {
   if (game.a?.startsWith('=')) return coverOf(gameByKey(game.a.slice(1)));   // a better picture of another version
   if (tmdb(game)) return {uri: `${SONY}${game.a}/i/icon0.png`, square: true};
   if (game.t === 'psvr' || game.t === 'ps5vr') {
-    const [uri, , square] = storeArt(storeText(game), 440);
+    const [uri, , square] = storeArt(storeText(game), cover());
     return uri ? {uri, square} : null;
   }
   const appid = steamId(game);
@@ -70,11 +73,11 @@ export function coverOf(game) {
     return uri ? (square ? {uri, square} : {uri, aspect: 16 / 9}) : null;
   }
   if (game.a.startsWith('q:')) {
-    const uri = vrdbArt(game, 0, 440);
+    const uri = vrdbArt(game, 0, cover());
     return uri ? (game.a[2] === '#' ? {uri, square: true} : {uri}) : null;
   }
   const app = game.a.startsWith('o:') ? game.a.slice(2) : game.a === 'o' && (game.i?.meta || game.i?.quest);
-  return app ? {uri: `${META_JPEG}${app}&w=440`, square: true} : null;
+  return app ? {uri: `${META_JPEG}${app}&w=${cover()}`, square: true} : null;
 }
 
 /** A game's landscape picture, small enough for a page of them: Steam's 616x353 capsule (landscape.json has the ones

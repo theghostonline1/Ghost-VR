@@ -660,6 +660,7 @@ payload, some change the game's files, and some are a game of their own. Ghost V
 | **Grand Theft Auto VI** | [VIVR](https://github.com/thenayr/vivr) | thenayr |
 | **Minecraft: Java Edition** | [MCVR](https://github.com/Shadow1363/MCVR) | Shadow1363 |
 | **The Legend of Zelda: Breath of the Wild** | [BotW VR](https://github.com/Papyszoo/botw-bettervr-ps5) | Papyszoo |
+| **Resident Evil 7 Biohazard** | [RE7 VR Mode](https://vk.ru/wall-222607676_157) | SazanOFF |
 
 New ones show up in the app's **Mods** tab as their makers add them. Made one yourself? See [Add your VR mod](https://theghostonline1.github.io/Ghost-VR/make-mods.html).
 
@@ -721,6 +722,28 @@ Hold Options to recentre the view. BotW VR's page has **Play**, **Update** when 
 them there.
 
 > **Problems with BotW VR.** VR works on firmware up to 13.60. On 14.00 and newer it doesn't start yet. If the game isn't listed, open Settings, Game files, then Look for games now. If it stops at the title screen, check that the game's update is v208. For anything else, press **Report a problem** on its page, or ask on [BotW VR's page](https://github.com/Papyszoo/botw-bettervr-ps5/issues).
+
+### Resident Evil 7 with RE7 VR Mode
+
+RE7 VR Mode brings the VR mode of the PS VR version to the PS5 game, on your PS VR2: 60 frames a second, shown at 120 Hz, with
+the headset rumbling when you're hit. The main DLC plays in VR too. You play with the DualSense, as on PS VR. It's SazanOFF's
+mod, not part of Ghost VR, and he gave his OK for it to be here.
+
+It needs:
+
+- **The Gold Edition, PPSA04405, version 01.000.004.** The mod's page says when the copy on your console is another one.
+- **The game as a folder or an image in ShadowMount.** An installed package doesn't take it.
+- **About 1.6 GB free** while it goes in.
+
+1. **Install RE7 VR Mode.** Open Resident Evil 7 in Ghost VR and press **Install RE7 VR Mode**. Ghost VR downloads it from SazanOFF's own link and lays it over the game. Your game's files aren't changed.
+2. **Want Russian voices?** Open the mod's page and press **Install with Russian voices**. You can add them or take them out later.
+3. **Headset on.** Turn the PS VR2 on before you start the game.
+4. **Play.** Press **Play** in Ghost VR.
+
+The PC version of the game still plays in VR through Ghost VR as before. SazanOFF's Telegram, VK, YouTube and Boosty are on the
+game's page and on the mod's: press one to get a code for your phone.
+
+> **Problems with RE7 VR Mode.** If the game stays on the TV, close it and start it with **Play** in Ghost VR, with the headset on. If Ghost VR says there's a newer version it hasn't checked yet, wait for it to show up. For anything else, ask SazanOFF on his Telegram or VK.
 
 ### Mods that change the game's files
 
@@ -1209,8 +1232,33 @@ the one you're on.
 
 | Setting | What it does |
 |---|---|
+| **VR view** | Off unless you pick a room. Ghost VR itself is then in that room around you when you put on PS VR2. **Twilight Loft**, by JohninNL, is the first. See [VR view](#vr-view) |
+| **Eye-tracked detail** | There with a VR view on. The room is sharpest where you look. Off: it's sharpest in the middle. Your eyes never press anything |
 | **Performance view** | Frames a second, or everything: sizes, times and temperatures, in front of you in every game. One game only: on its page. See [Picture, comfort and buttons](game-settings.html#performance-view) |
 | **Rumble in games** | How strong the Sense controllers rumble in games: 100%, 75%, 50%, 25% or off. Some PS4 games rumble harder than you'd like next to PS VR2 games, so turn it down here. PS4 games take it from their next start |
+
+#### VR view
+
+Ghost VR as a room around you, with the same five tabs on panels in front of you. It is off until you pick a room, and with it off Ghost VR is the same as before: on the TV, with the same buttons.
+
+| Room | |
+|---|---|
+| **Twilight Loft** | A loft in the evening with a round window over the city, made by JohninNL |
+
+1. **Settings → In the headset → VR view**: press Right for **Twilight Loft**. The card beside it shows the room.
+2. Press **Restart Ghost VR** at the bottom right (Square does the same), or close Ghost VR and open it again. A room needs its memory from the start, so it is there from the next start.
+3. Put on PS VR2 and look straight ahead while the room appears. The TV shows what the headset shows. Take the headset off and the page you were on is back on the TV after two seconds.
+
+| In the room | What it does |
+|---|---|
+| **Sense controller** | Point at something and pull its trigger to press it. The sticks and Cross work too |
+| **Trigger, pointing at nothing** | The next category in Catalog and Library. **L2 / R2** on a DualSense do the same |
+| **Hold Options** on a Sense controller | Puts the room straight in front of you again |
+| **Triangle** | Search with a keyboard in the air. There, Triangle is a space, Square deletes, L2 is Shift, R2 goes to the results, the touchpad or **#+=** shows the symbols and Circle closes it |
+
+The loft's round window shows the picture of the game you're on. **VR view** on **Off** puts Ghost VR back on the TV at once, and the next start is the normal one.
+
+If Ghost VR can't open with a room twice in a row, it turns VR view off by itself and opens on the TV.
 
 ### Storage, your fixes and about
 

@@ -48,7 +48,7 @@ KINDS = {'payload': ('PS5 mod', 'Runs beside the PS5 game as a payload, through 
          'uevr': ('UEVR profile', 'Comes with the game when Ghost VR sets it up with UEVR.'),
          'settings': ('Fix', 'Settings only. It adds no files.')}
 COLOUR = {'payload': '#ffffff', 'app': '#ffffff', 'ps5files': '#ffffff', 'ps4files': '#3d7dff', 'pcfiles': '#c6e03a', 'uevr': '#ff8a1f', 'settings': '#8466ff'}
-WEIGHT = {'payload': 5, 'app': 4, 'ps5files': 5, 'ps4files': 4, 'pcfiles': 3, 'settings': 1, 'uevr': 0}
+WEIGHT = {'payload': 6, 'app': 4, 'ps5files': 5, 'ps4files': 4, 'pcfiles': 3, 'settings': 1, 'uevr': 0}
 REPO_NAME = re.compile(r'[\w.-]+/[\w.-]+', re.A)
 NEW_DAYS = 45   # how long a mod that joined is news, as in the app (community.js)
 
@@ -187,7 +187,7 @@ class Mods:
                 return
             told = about.get(mod['id']) or {}
             out.append({'summary': '', 'credits': [], 'license': '', 'updated': '', 'repo': '', **mod, **told,
-                        'links': {**mod.get('links', {}), **told.get('links', {})}, 'kind': kind, 'games': [key], 'own': True})
+                        'links': {**mod.get('links', {}), **told.get('links', {}), **told.get('makerLinks', {})}, 'kind': kind, 'games': [key], 'own': True})
         named = lambda name: ((key, recipe) for key, recipe in (data.get(name) or {}).items() if recipe.get('mod') and recipe.get('by'))
         for key, recipe in named('payloadmods'):
             add('payload', key, {'id': slug(recipe['mod']), 'name': recipe['mod'], 'by': recipe['by'], 'repo': recipe.get('repo', ''),
@@ -197,6 +197,9 @@ class Mods:
         for key, recipe in (extra.get('apps') or {}).items():
             add('app', key, {'id': slug(recipe['mod']), 'name': recipe['mod'], 'by': recipe['by'], 'repo': recipe['repo'],
                              'links': {'source': recipe['page']}, 'game': recipe['game'], 'install': recipe})
+        for name, recipe in named('diskmods'):
+            add('ps5files', recipe['key'], {'id': name, 'name': recipe['mod'], 'by': recipe['by'], 'links': {'page': recipe['page']}, 'versions': recipe['versions'],
+                                            'tag': recipe.get('tag', ''), 'updated': recipe.get('updated', ''), 'game': recipe['game'], 'install': recipe})
         for name, recipe in (data.get('titlemods') or {}).items():
             key = next((key for key in (f'ps4:{title}' for title in recipe.get('titles', [])) if key in self.listed), None)
             if key and name in about:   # a set says no more than its files
@@ -380,7 +383,7 @@ class Mods:
         facts = [('Game', mod['game']), ('Version', mod['tag']), ('Updated', mod['updated']), ('Downloads', f'{mod["pop"]:,}' if mod['pop'] else ''),
                  ('Game version', ', '.join(mod.get('versions') or [])), ('Firmware', ', '.join(mod.get('firmware') or [])),
                  ('Works for', f'{mod["works"]} player{"" if mod["works"] == 1 else "s"}' if mod['works'] else ''), ('Licence', mod['license'])]
-        names = {'source': 'Source', 'discord': 'Their Discord', 'donate': 'Support them', 'page': 'Web page'}
+        names = {'source': 'Source', 'discord': 'Their Discord', 'telegram': 'Telegram', 'vk': 'VK', 'youtube': 'YouTube', 'donate': 'Support them', 'page': 'Web page'}
         links = ''.join(f'<a class="btn" rel="noopener" href="{esc(url)}">{names[name]}</a>' for name, url in mod['links'].items() if url and name in names)
         named = lambda one: f'<a href="{esc(one["url"])}" rel="noopener">{esc(one["name"])}</a>' if str(one.get('url', '')).startswith('https://') else esc(one['name'])
         credits = ''.join(f'<li><b>{named(one)}</b> {esc(one.get("for", ""))}</li>' for one in mod['credits'])

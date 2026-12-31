@@ -8,6 +8,7 @@ import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {remove} from './realremove.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const temp = mkdtempSync(join(tmpdir(), 'gv-quest-storage-'));
@@ -20,7 +21,7 @@ globalThis.__gv = {data, notes: [], blind: new Set(), fs: {
     return readdirSync(path).map(name => { const at = statSync(join(path, name)); return {name, isDirectory: at.isDirectory(), size: at.size}; });
   },
   exists: existsSync, chmod: chmodSync, mkdir: (path, options) => mkdirSync(path, options), readFile: path => readFileSync(path, 'utf8'),
-  remove: path => rmSync(path, {recursive: true, force: true}), rename: renameSync, writeFile: (path, body) => writeFileSync(path, body),
+  remove, removeTree: path => rmSync(path, {recursive: true}), rename: renameSync, writeFile: (path, body) => writeFileSync(path, body),
 }};
 writeFileSync(join(temp, 'queststorage.mjs'), readFileSync(join(here, '../../app/ghost-vr/src/data/queststorage.js'), 'utf8')
   .replace("import {FileSystem} from '@ps5-react/core';", 'const FileSystem = globalThis.__gv.fs;')

@@ -12,7 +12,7 @@ import {DATA_DIR, note} from './state.js';
 
 const URL = 'https://theghostonline.dev/gvr/v1/fixes.json';
 const FILE = `${DATA_DIR}/fixes.json`;
-const FILES = ['gamedata', 'modrecipes', 'uevrpacks', 'payloadmods', 'titlemods', 'nexusapp', 'nexusgames', 'nexusrecipes'];
+const FILES = ['gamedata', 'modrecipes', 'uevrpacks', 'payloadmods', 'titlemods', 'diskmods', 'nexusapp', 'nexusgames', 'nexusrecipes'];
 const KEY = /^(steam|ps4|ps5|vive|meta|quest|mod):[\w.-]{1,80}$/;
 
 const S = 'string', N = 'number', B = 'boolean', LIST = [S];
@@ -20,16 +20,19 @@ const S = 'string', N = 'number', B = 'boolean', LIST = [S];
 // modfeed.js). A release changed since then isn't installed. Never in the bundled data: apps before 1.1 drop the entry.
 // `nexus` ("game/mod number") with `gid` in place of `repo`: the file is on Nexus Mods (nexus.js), where `asset` fits its name
 // on the files page. `to` is a folder it goes in; `root` puts it in the game's folder rather than beside its program.
-const PART = {repo: S, asset: S, from: S, to: S, root: B, tag: S, files: LIST, keep: LIST, sha256: S, nexus: S, gid: N};
+const PART = {repo: S, asset: S, from: S, to: S, root: B, tag: S, files: LIST, keep: LIST, sha256: S, nexus: S, gid: N,
+  places: [{from: S, to: S, files: LIST, keep: LIST, make: S}]};
 const RELEASE = {repo: S, asset: S, from: S, tag: S, sha256: S, nexus: S, gid: N};
 // A mod the player downloads (uevr.js): where its files go in the game's folder.
 const OWN_MOD = {name: S, by: S, page: S, gives: S, archive: S, mark: S, profile: S, copies: [{from: S, to: S, optional: B}], folders: LIST,
   overrides: S, ini: {file: S, set: LIST}, config: LIST, blank: LIST, drop: LIST, parts: [PART]};
-const MODRECIPE = {game: S, mod: S, by: S, page: S, exe: S, args: S, overrides: S, vr: S, checked: S, log: S, parts: [PART]};
+const MODRECIPE = {game: S, mod: S, by: S, page: S, exe: S, args: S, overrides: S, vr: S, checked: S, log: S, publisher: S, writes: [{path: S, text: S}], parts: [PART]};
 const UEVRPACK = {archive: S, backend: RELEASE, profile: RELEASE, rev: S, says: S, kit: S, parts: [PART], own: OWN_MOD};
+const WHOLE_FILE = {path: S, size: N, sha256: S};
 const SCHEMA = {
   gamedata: {profile: S, exe: S, launcher: S, runtime: S, args: S, graphics: S, steam_dir: S, dlc_prefix: S, steam_net: S,
-    overrides: S, env: LIST, settings: LIST, opencomposite: LIST, addon: {dir: S, mark: S, name: S, kit: S}, tgovr: S},
+    overrides: S, env: LIST, settings: LIST, opencomposite: LIST, addon: {dir: S, mark: S, name: S, kit: S}, tgovr: S,
+    steam_api: S, registry: LIST},
   modrecipes: MODRECIPE,
   uevrpacks: UEVRPACK,
   nexusapp: {slug: S},   // the name Nexus gives Ghost VR once it has approved it: signing in works from then on (nexus.js)
@@ -41,6 +44,10 @@ const SCHEMA = {
     report: [{log: S, as: S}], context: LIST},
   titlemods: {label: S, titles: LIST, url: S, bytes: N, sha256: S},
   filemods: {titles: LIST, versions: LIST, url: S, bytes: N, sha256: S, size: N, changes: B},   // PS5 game file mods (ps5files.js), the community feed's only
+  // PS5 game file mods their maker hands out finished, from their own Yandex Disk: `files` in `folder` of the zip go over the
+  // game, and `extra` with them when the player wants it
+  diskmods: {game: S, key: S, art: S, year: N, mod: S, by: S, page: S, disk: S, titles: LIST, versions: LIST, bytes: N, sha256: S, size: N, changes: B, tag: S, updated: S,
+    folder: S, files: [WHOLE_FILE], extra: {label: S, files: [WHOLE_FILE]}, needs: S, play: LIST, fix: LIST, checked: S},
 };
 
 function fits(value, shape) {
@@ -114,14 +121,30 @@ function safeFileMod(entry) {
     && Array.isArray(entry.versions) && entry.versions.length > 0 && entry.versions.every(version => GAME_VERSION.test(version));
 }
 
+// A mod its maker hands out themselves: from their Yandex Disk link and nowhere else, each file named with its digest, none of
+// them over the game's keys or the console's own libraries.
+const DISK_LINK = /^https:\/\/disk\.yandex\.(ru|com)\/d\/[\w-]{6,40}$/;
+const PLAIN = /^[\w .()+-]+(\/[\w .()+-]+)*$/;
+function safeDiskMod(entry) {
+  const files = [...(entry.files || []), ...(entry.extra?.files || [])];
+  return DISK_LINK.test(entry.disk || '') && /^ps5:PPSA\d{5}$/.test(entry.key || '') && Boolean(entry.mod && entry.by && entry.game) && /^https:\/\//.test(entry.page || '')
+    && SHA256.test(entry.sha256 || '') && entry.bytes > 0 && entry.size > 0 && entry.changes === true
+    && Array.isArray(entry.titles) && entry.titles.length > 0 && entry.titles.every(id => /^PPSA\d{5}$/.test(id))
+    && Array.isArray(entry.versions) && entry.versions.length > 0 && entry.versions.every(version => GAME_VERSION.test(version))
+    && (!entry.updated || /^\d{4}-\d{2}-\d{2}$/.test(entry.updated)) && (!entry.extra || Boolean(entry.extra.label && entry.extra.files?.length))
+    && Boolean(entry.files?.length) && new Set(files.map(file => file.path)).size === files.length
+    && [entry.folder, ...files.map(file => file.path)].every(path => PLAIN.test(path || '') && !path.split('/').some(part => /^\.+$/.test(part)))
+    && files.every(file => Number.isInteger(file.size) && file.size > 0 && SHA256.test(file.sha256 || '') && !/^(fakelib|sce_sys\/keystone)/i.test(file.path));
+}
+
 function safe(entry) {
   const own = entry.own || null;
   const parts = [...(entry.parts || []), ...(own?.parts || [])];
   const files = [...parts, entry.backend, entry.profile].filter(Boolean);
   const repos = files.map(part => part.repo);
   const paths = [entry.exe, entry.steam_dir, entry.addon?.dir, entry.addon?.mark, entry.archive,
-    ...files.flatMap(part => [part.from, part.to, ...(part.files || []), ...(part.keep || [])]),
-    own?.mark, own?.profile, own?.ini?.file, ...(own?.folders || []), ...(own?.blank || []), ...(own?.drop || []),
+    ...files.flatMap(part => [part, ...(part.places || [])]).flatMap(part => [part.from, part.to, ...(part.files || []), ...(part.keep || [])]),
+    ...(entry.writes || []).map(file => file.path), own?.mark, own?.profile, own?.ini?.file, ...(own?.folders || []), ...(own?.blank || []), ...(own?.drop || []),
     ...(own?.copies || []).flatMap(copy => [copy.from, copy.to])].filter(Boolean);
   return repos.every(repo => repo === undefined || REPO.test(repo)) && paths.every(relative)
     && files.every(part => part.nexus === undefined || (NEXUS_MOD.test(part.nexus) && Number.isInteger(part.gid) && part.gid > 0 && !part.repo))
@@ -138,6 +161,7 @@ export function validEntry(name, key, entry) {
   if (name === 'payloadmods') return /^ps5:PPSA\d{5}$/.test(key) && safePayloadMod(entry);
   if (name === 'titlemods') return SET.test(key) && safeTitleMod(entry);
   if (name === 'filemods') return SET.test(key) && safeFileMod(entry);
+  if (name === 'diskmods') return SET.test(key) && safeDiskMod(entry);
   if (name === 'nexusapp') return key === 'app' && /^[a-z0-9-]{2,60}$/.test(entry.slug || '');
   if (name === 'nexusgames') return KEY.test(key) && safeNexusGame(entry);
   if (name === 'nexusrecipes') return SET.test(key) && safeNexusRecipe(entry);

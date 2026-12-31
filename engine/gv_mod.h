@@ -10,6 +10,12 @@
 //            [wait], [reopen], [says], [result],   with `wait` it first lets that title close, for a game in an
 //            [stop], [root]                        image only ShadowMount can open, and says how it goes in `result`
 //   modout   title, record, [root]                takes out exactly the files `record` lists
+//   modmark  title, record, [root]                before a start: marks the title for PS VR2 again if the console forgot
+//
+// A plan can also take whole files out of the download as they are (`take`), for a mod whose maker hands out finished files:
+// the app writes that plan itself, from its own list of what's in the download (data/diskmods.json).
+//   A mod whose param.json says PS VR2 needs the console's list of titles to say it too, or the headset stays off: that one
+// number is set as the mod goes in, noted in the record as it was, and put back as the mod comes out.
 //
 // The record is written before the first file moves, with every file that's about to be there, and a file that isn't the
 // player's is the only kind that gets moved or removed. A run cut short leaves a record that says so, and modout cleans it up.
@@ -19,6 +25,7 @@
 #include <sys/socket.h>
 #include <sys/statvfs.h>
 #include <time.h>
+#include "../ps4/payload/sqlite/sqlite3.h"
 
 #define MOD_EDGE (1 << 20)
 #define MOD_BLOCK (4 << 20)
@@ -89,7 +96,7 @@ typedef struct { int64_t size; char *path; } ModFile;
 typedef struct {
   ModBase *bases; size_t base_count;
   ModFile *files; size_t file_count;
-  int64_t bytes, data;
+  int64_t bytes, data, taken;
   int for_title, for_version;
   char versions[256];
 } ModPlan;
@@ -206,6 +213,12 @@ static int mod_plan(const char *path, const char *title, const char *version, Mo
       plan->data += length;
       left -= length;
       ok = 1;
+    } else if (!strcmp(line, "take")) {   // the whole file, as it is in the download
+      const int64_t length = mod_number(&at);
+      if (!plan->file_count || length <= 0 || length != left || length != plan->files[plan->file_count - 1].size || !mod_safe(at)) break;
+      plan->taken += length;
+      left = 0;
+      ok = 1;
     } else if (!strcmp(line, "end")) {
       const int64_t files = mod_number(&at), bytes = mod_number(&at);
       ok = ended = !left && files == (int64_t)plan->file_count && bytes == plan->bytes && files > 0;
@@ -238,16 +251,23 @@ static size_t mod_text(const char *path, char *out, size_t capacity) {
   return (size_t)n;
 }
 
-// "contentVersion": "01.000.000" of a param.json
-static int mod_version(const char *folder, char out[16]) {
+// What follows a name in a param.json, or NULL
+static const char *mod_param(const char *folder, const char *name) {
   static char text[256 << 10];
   char path[PATH_MAX];
   snprintf(path, sizeof path, "%s/param.json", folder);
-  if (!mod_text(path, text, sizeof text)) return 0;
-  char *at = strstr(text, "\"contentVersion\"");
-  at = at ? strchr(at + 16, ':') : NULL;
+  if (!mod_text(path, text, sizeof text)) return NULL;
+  snprintf(path, sizeof path, "\"%s\"", name);
+  char *at = strstr(text, path);
+  at = at ? strchr(at + strlen(path), ':') : NULL;
   if (at) at++;
   while (at && (*at == ' ' || *at == '\t' || *at == '\r' || *at == '\n')) at++;
+  return at;
+}
+
+// "contentVersion": "01.000.000"
+static int mod_version(const char *folder, char out[16]) {
+  const char *at = mod_param(folder, "contentVersion");
   if (!at || *at != '"') return 0;
   const size_t n = strcspn(at + 1, "\"");
   if (n == 0 || n >= 16) return 0;
@@ -394,13 +414,69 @@ static void mod_beat(int64_t done, int64_t total) {
   else say("p %lld %lld", (long long)done, (long long)total);
 }
 
+// --- the PS VR2 mark -----------------------------------------------------------------------------
+// The console only gives a title its headset when the title is a PS VR2 game (sceHmd2 answers 0x8A72001F otherwise), and it goes
+// by its own list of titles, not by the param.json that's over the game: ATTRIBUTE3 in appinfo.db, which it reads at every start.
+// The game was added to that list from its own param.json, so a mod that brings PS VR2 to it has to set the bit there.
+
+#define MOD_VR2 0x400ll
+#define MOD_LIST "/system_data/priv/mms/appinfo.db"
+
+static sqlite3 *vr2_list(int how) {
+  static int up;
+  sqlite3 *db = NULL;
+  char path[PATH_MAX];
+  if (!up && sqlite3_initialize() != SQLITE_OK) return NULL;
+  up = 1;
+  snprintf(path, sizeof path, "%s%s", mod_root(), MOD_LIST);
+  if (sqlite3_open_v2(path, &db, how, NULL) != SQLITE_OK) { sqlite3_close(db); return NULL; }
+  sqlite3_busy_timeout(db, 5000);   // the console writes there as a title starts or ends
+  return db;
+}
+
+// What the list says of a title: 1, or 0 when there isn't exactly one such number.
+static int vr2_look(const char *title, long long *value) {
+  sqlite3 *db = vr2_list(SQLITE_OPEN_READONLY);
+  sqlite3_stmt *ask = NULL;
+  int rows = 0, status = SQLITE_ERROR, number = 1;
+  if (db && sqlite3_prepare_v2(db, "SELECT val FROM tbl_appinfo WHERE titleId=?1 AND key='ATTRIBUTE3'", -1, &ask, NULL) == SQLITE_OK) {
+    sqlite3_bind_text(ask, 1, title, -1, SQLITE_STATIC);
+    while ((status = sqlite3_step(ask)) == SQLITE_ROW) {
+      rows++;
+      number = number && sqlite3_column_type(ask, 0) == SQLITE_INTEGER;
+      *value = sqlite3_column_int64(ask, 0);
+    }
+  }
+  sqlite3_finalize(ask);
+  sqlite3_close(db);
+  return status == SQLITE_DONE && rows == 1 && number && *value >= 0;
+}
+
+// From `was` to `now` and only from there: 1 done, 0 it says something else by now, -1 it can't be written.
+static int vr2_set(const char *title, long long was, long long now) {
+  sqlite3 *db = vr2_list(SQLITE_OPEN_READWRITE);
+  sqlite3_stmt *change = NULL;
+  int done = -1;
+  if (db && sqlite3_prepare_v2(db, "UPDATE tbl_appinfo SET val=?1 WHERE titleId=?2 AND key='ATTRIBUTE3' AND val=?3", -1, &change, NULL) == SQLITE_OK) {
+    sqlite3_bind_int64(change, 1, now);
+    sqlite3_bind_text(change, 2, title, -1, SQLITE_STATIC);
+    sqlite3_bind_int64(change, 3, was);
+    if (sqlite3_step(change) == SQLITE_DONE) done = sqlite3_changes(db) == 1;
+  }
+  sqlite3_finalize(change);
+  sqlite3_close(db);
+  return done;
+}
+
 // --- the record ----------------------------------------------------------------------------------
 // record: "gvmod-in 1", then mod, sha256, title, version, root (the backports/<TITLE> folder, without the test root), state
-// (placing, then on), made (1: that folder is ours), dir <path> (folders we made) and file <size> <path>.
+// (placing, then on), made (1: that folder is ours), vr2 <number> (what the console's list of titles said before we marked it),
+// dir <path> (folders we made) and file <size> <path>.
 
 typedef struct {
-  char mod[80], target[PATH_MAX], state[16];
-  int made;
+  char mod[80], target[PATH_MAX], state[16], sha256[65], version[16];
+  int made, vr2;
+  long long vr2_was;
   char **dirs; size_t dir_count;
   ModFile *files; size_t file_count;
 } ModRecord;
@@ -424,6 +500,9 @@ static int mod_read_record(const char *path, ModRecord *record) {
     }
     else if (!strcmp(line, "state")) snprintf(record->state, sizeof record->state, "%s", at);
     else if (!strcmp(line, "made")) record->made = at[0] == '1';
+    else if (!strcmp(line, "sha256")) snprintf(record->sha256, sizeof record->sha256, "%s", at);
+    else if (!strcmp(line, "version")) snprintf(record->version, sizeof record->version, "%s", at);
+    else if (!strcmp(line, "vr2")) { record->vr2_was = mod_number(&at); record->vr2 = record->vr2_was >= 0 && !(record->vr2_was & MOD_VR2); }
     else if (!strcmp(line, "dir") && mod_safe(at)) {
       record->dirs = mod_grow(record->dirs, record->dir_count, sizeof *record->dirs);
       record->dirs[record->dir_count++] = strdup(at);
@@ -438,13 +517,14 @@ static int mod_read_record(const char *path, ModRecord *record) {
   return ok;
 }
 
-static int mod_write_record(const char *path, const ModRecord *record, const char *version) {
+static int mod_write_record(const char *path, const ModRecord *record) {
   char part[PATH_MAX];
   snprintf(part, sizeof part, "%s.part", path);
   FILE *f = fopen(part, "w");
   if (!f) return 0;
-  fprintf(f, "gvmod-in 1\nmod %s\nsha256 %s\ntitle %s\nversion %s\nroot %s\nstate %s\nmade %d\n", record->mod, arg("sha256"), arg("title"), version,
+  fprintf(f, "gvmod-in 1\nmod %s\nsha256 %s\ntitle %s\nversion %s\nroot %s\nstate %s\nmade %d\n", record->mod, record->sha256, arg("title"), record->version,
           record->target + strlen(mod_root()), record->state, record->made);
+  if (record->vr2) fprintf(f, "vr2 %lld\n", record->vr2_was);
   for (size_t i = 0; i < record->dir_count; i++) fprintf(f, "dir %s\n", record->dirs[i]);
   for (size_t i = 0; i < record->file_count; i++) fprintf(f, "file %lld %s\n", (long long)record->files[i].size, record->files[i].path);
   const int ok = fflush(f) == 0 && fsync(fileno(f)) == 0;
@@ -560,8 +640,9 @@ static int mod_build(const char *from, const char *stage, ModPlan *plan, const M
   FILE *f = fopen(path, "r");
   if (!f) { if (data >= 0) close(data); return mod_stop("the pack has no plan"); }
   Sha sha;
-  char want[65] = "", got[65];
+  char want[65] = "", got[65], source[PATH_MAX * 2];
   const char *name = "";
+  const dev_t here = stat(stage, &info) == 0 ? info.st_dev : 0;
   int out = -1, ok = 1;
   int64_t done = 0, told = 0;
   size_t index = 0;
@@ -575,7 +656,8 @@ static int mod_build(const char *from, const char *stage, ModPlan *plan, const M
         sha_text(&sha, got);
         ok = fsync(out) == 0;
         if (close(out) != 0 || !ok) ok = mod_stop("%s can’t be written (%s)", name, strerror(errno));
-        else if (strcmp(got, want)) ok = mod_stop("%s didn’t come out right, so this copy of the game isn’t the one the mod was made from", name);
+        else if (strcmp(got, want)) ok = plan->base_count ? mod_stop("%s didn’t come out right, so this copy of the game isn’t the one the mod was made from", name)
+                                                         : mod_stop("%s isn’t the one that was checked", name);
         out = -1;
       }
       if (!ok || !is_file) continue;
@@ -599,12 +681,34 @@ static int mod_build(const char *from, const char *stage, ModPlan *plan, const M
         if (done - told >= 16 << 20) { told = done; mod_beat(done, plan->bytes); }
         if (stop[0] && access(stop, F_OK) == 0) ok = mod_stop("Cancelled");
       }
+    } else if (!strcmp(line, "take")) {   // read once for its digest, and moved when it's on the same drive
+      const int64_t length = mod_number(&at);
+      snprintf(source, sizeof source, "%s/%s", from, at);
+      const int in = open(source, O_RDONLY | O_NOFOLLOW);
+      if (in < 0 || fstat(in, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size != length) ok = mod_stop("the download has no whole %s", name);
+      const int move = ok && info.st_dev == here;
+      for (int64_t offset = 0; ok && offset < length; ) {
+        const ssize_t n = pread(in, block, MOD_BLOCK, offset);
+        if (n <= 0) { ok = mod_stop("the download can’t be read (%s)", n ? strerror(errno) : "it ends too early"); break; }
+        if (!move && write(out, block, (size_t)n) != n) { ok = mod_stop("%s can’t be written (%s)", name, strerror(errno)); break; }
+        sha_add(&sha, block, (size_t)n);
+        offset += n; done += n;
+        if (done - told >= 16 << 20) { told = done; mod_beat(done, plan->bytes); }
+        if (stop[0] && access(stop, F_OK) == 0) ok = mod_stop("Cancelled");
+      }
+      if (ok && move && (fchmod(in, 0777) != 0 || fsync(in) != 0 || rename(source, path) != 0)) ok = mod_stop("%s can’t be moved (%s)", name, strerror(errno));
+      if (in >= 0) close(in);
     }
   }
   if (out >= 0) close(out);
   if (data >= 0) close(data);
   fclose(f);
   return ok;
+}
+
+// Puts back what the list said before the mod. A number that isn't the one we wrote is somebody else's and stays.
+static int mod_unmark(const char *title, const ModRecord *record) {
+  return !record->vr2 || vr2_set(title, record->vr2_was | MOD_VR2, record->vr2_was) >= 0;
 }
 
 // --- in and out ----------------------------------------------------------------------------------
@@ -663,15 +767,27 @@ static int mod_put(const char *title, ModPlan *plan, const ModGame *game) {
   if (remove_tree(stage) != 0) return mod_stop("%s can’t be cleared (%s)", stage + strlen(mod_root()), strerror(errno));
   if (statvfs(path, &disk) != 0) return mod_stop("%s: %s", path + strlen(mod_root()), strerror(errno));
   const int64_t free_bytes = (int64_t)disk.f_bavail * (int64_t)disk.f_frsize;
-  if (free_bytes < plan->bytes + MOD_SPARE) return mod_stop("the mod needs %.1f GB free, and there’s %.1f GB", (plan->bytes + MOD_SPARE) / 1e9, free_bytes / 1e9);
+  // files taken from a download on the same drive are moved, so they need no room of their own
+  const dev_t drive = stat(path, &info) == 0 ? info.st_dev : 0;
+  const int64_t need = plan->bytes - (stat(arg("from"), &info) == 0 && info.st_dev == drive ? plan->taken : 0) + MOD_SPARE;
+  if (free_bytes < need) return mod_stop("the mod needs %.1f GB free, and there’s %.1f GB", need / 1e9, free_bytes / 1e9);
   if (mkdir(stage, 0777) != 0) return mod_stop("%s can’t be made (%s)", stage + strlen(mod_root()), strerror(errno));
   chmod(stage, 0777);
   if (!mod_build(arg("from"), stage, plan, game)) { remove_tree(stage); return 0; }
+  snprintf(path, sizeof path, "%s/sce_sys", stage);
+  const char *attribute = mod_param(path, "attribute3");
+  const int vr2 = attribute && strtoll(attribute, NULL, 10) & MOD_VR2;
+  long long listed = 0;
+  if (vr2 && !vr2_look(title, &listed)) { remove_tree(stage); return mod_stop("the console’s list of titles has no entry for the game. Start the game once, then install the mod again"); }
 
   // Everything is built. The record first, with what was there of ours and what comes, so a cut from here on is cleaned up.
   snprintf(now.mod, sizeof now.mod, "%s", arg("mod"));
   snprintf(now.target, sizeof now.target, "%s", target);
   snprintf(now.state, sizeof now.state, "placing");
+  snprintf(now.sha256, sizeof now.sha256, "%s", arg("sha256"));
+  snprintf(now.version, sizeof now.version, "%s", game->version);
+  now.vr2 = vr2 && (!(listed & MOD_VR2) || (had && old.vr2));   // a game that was one already isn't ours to unmark
+  now.vr2_was = listed & MOD_VR2 ? old.vr2_was : listed;
   now.made = !there || (had && old.made);
   for (size_t i = 0; had && i < old.dir_count; i++) { now.dirs = mod_grow(now.dirs, now.dir_count, sizeof *now.dirs); now.dirs[now.dir_count++] = old.dirs[i]; }
   for (size_t i = 0; i < plan->file_count; i++) {
@@ -687,9 +803,12 @@ static int mod_put(const char *title, ModPlan *plan, const ModGame *game) {
   for (size_t i = 0; i < plan->file_count; i++) { now.files = mod_grow(now.files, now.file_count, sizeof *now.files); now.files[now.file_count++] = plan->files[i]; }
   const size_t own = now.file_count;
   for (size_t i = 0; had && i < old.file_count; i++) { now.files = mod_grow(now.files, now.file_count, sizeof *now.files); now.files[now.file_count++] = old.files[i]; }
-  if (!mod_write_record(record_path, &now, game->version)) { remove_tree(stage); return mod_stop("the mod’s record can’t be written (%s)", strerror(errno)); }
+  if (!mod_write_record(record_path, &now)) { remove_tree(stage); return mod_stop("the mod’s record can’t be written (%s)", strerror(errno)); }
   int ok = 1;
-  if (!there) {
+  const int marked = !now.vr2 || listed & MOD_VR2 || vr2_set(title, listed, listed | MOD_VR2) == 1;
+  if (!marked) {
+    ok = 0;
+  } else if (!there) {
     ok = rename(stage, target) == 0;
   } else {
     if (had) mod_take_out(&old, plan);
@@ -700,7 +819,9 @@ static int mod_put(const char *title, ModPlan *plan, const ModGame *game) {
     }
   }
   if (!ok) {   // as if it never was: the old version's files are gone already, so nothing half stays
-    mod_stop("the files can’t be put in place (%s)", strerror(errno));
+    if (marked) mod_stop("the files can’t be put in place (%s)", strerror(errno));
+    else mod_stop("the console’s list of titles can’t be changed right now, and without that the headset stays off. Try again");
+    mod_unmark(title, &now);
     mod_take_out(&now, NULL);
     mod_take_dirs(&now);
     remove_tree(stage);
@@ -713,9 +834,10 @@ static int mod_put(const char *title, ModPlan *plan, const ModGame *game) {
     snprintf(path, sizeof path, "%s/%s", target, now.dirs[i]);
     if (rmdir(path) == 0) now.dirs[i] = now.dirs[--now.dir_count]; else i++;
   }
+  if (had && !vr2) mod_unmark(title, &old);   // the one before it was for PS VR2
   now.file_count = own;
   snprintf(now.state, sizeof now.state, "on");
-  return mod_write_record(record_path, &now, game->version) ? 1 : mod_stop("the mod’s record can’t be written (%s)", strerror(errno));
+  return mod_write_record(record_path, &now) ? 1 : mod_stop("the mod’s record can’t be written (%s)", strerror(errno));
 }
 
 static int do_modinfo(void) {
@@ -788,11 +910,27 @@ static int do_modout(void) {
   if (mod_in_use(title)) return fail("close the game first");
   const char *name = strrchr(record.target, '/');
   if (!name || strcmp(name + 1, title)) return fail("the mod’s record is for another game");
+  if (!mod_unmark(title, &record)) return fail("the console’s list of titles can’t be changed right now. Try again");
   const size_t gone = mod_take_out(&record, NULL);
   mod_take_dirs(&record);
   mod_stage_of(record.target, stage);
   remove_tree(stage);
   if (unlink(path) != 0) return fail("the mod’s record can’t be removed (%s)", strerror(errno));
   say("ok {\"files\":%zu}", gone);
+  return 0;
+}
+
+// The console makes a title's entry anew when the game is added again (moved, or its database rebuilt): the mark is gone then.
+static int do_modmark(void) {
+  const char *title = arg("title"), *path = arg("record");
+  if (!valid_title(title) || path[0] != '/') return fail("modmark: bad request");
+  ModRecord record = {0};
+  if (!mod_read_record(path, &record) || !record.vr2 || strcmp(record.state, "on") || !mod_is_dir(record.target)) { say("ok {\"marked\":false}"); return 0; }
+  long long listed = 0;
+  if (!vr2_look(title, &listed)) return fail("the console’s list of titles has no entry for the game");
+  if (listed & MOD_VR2) { say("ok {\"marked\":false}"); return 0; }
+  record.vr2_was = listed;
+  if (!mod_write_record(path, &record) || vr2_set(title, listed, listed | MOD_VR2) != 1) return fail("the console’s list of titles can’t be changed right now");
+  say("ok {\"marked\":true}");
   return 0;
 }

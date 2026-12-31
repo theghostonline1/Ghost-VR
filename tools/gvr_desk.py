@@ -843,7 +843,7 @@ class Desk:
 
     def post_body(self, mod):
         """A mod's post in #vr-mods, from its entry in the list (gvr_mods.py all())."""
-        names = {'source': 'Source', 'discord': 'Their Discord', 'donate': 'Support them', 'page': 'Web page'}
+        names = {'source': 'Source', 'discord': 'Their Discord', 'telegram': 'Telegram', 'vk': 'VK', 'youtube': 'YouTube', 'donate': 'Support them', 'page': 'Web page'}
         text = [f'**{plain(mod["name"])}** by **{plain(mod["by"])}**', plain(mod['summary'], 300), '',
                 f'For {plain(mod["game"])}' + (f', version {plain(", ".join(mod["versions"]))}' if mod.get('versions') else '') + (f', firmware {plain(", ".join(mod["firmware"]))}' if mod.get('firmware') else ''),
                 f'Install it in Ghost VR: Mods, then {plain(mod["name"])}.']

@@ -11,6 +11,8 @@ import {ICONS} from '../../icons.js';
 import {ICONS2} from '../../icons2.js';
 import {FocusLight} from '../../ui.jsx';
 import {COLOR, PANE_INK, paleOf, px, tint} from './look.js';
+import {useLoft} from './loft.js';
+import {PER_UNIT} from './resolution.js';
 import {Pane} from './pane.jsx';
 
 export {COLOR, px, tint} from './look.js';
@@ -18,7 +20,7 @@ export const CONTENT_X = 48;   // the screens' left edge, logical px
 export const CONTENT_Y = 84;   // below the top bar
 
 /** Lengths a VirtualList takes: it scales them itself, for a 1280-wide screen. */
-export const unit = value => px(value) / 1.5;   // motion's x and y take these too
+export const unit = value => px(value) / PER_UNIT;   // motion's x and y take these too
 
 const ALIAS = {add: 'plus', chevronRight: 'chevron', history: 'clock', link: 'globe'};
 
@@ -33,20 +35,21 @@ export const soft = (focused, ring = COLOR.pane) => ({borderColor: focused ? `${
 
 /**
  * The main action in a light shade of the game's colour, with the running light when focused; the others are quiet
- * boxes that light up as a pane.
+ * boxes that light up as a pane. `glyph` is a controller button drawn after the label, `rest` goes to the box itself.
  */
-export function Button({icon, label, onPress, primary, color = COLOR.accent, autoFocus, focusKey, onFocus, onBlur, disabled, lit}) {
+export function Button({icon, label, onPress, primary, color = COLOR.accent, autoFocus, focusKey, onFocus, onBlur, disabled, lit, glyph, ...rest}) {
   const [focused, setFocused] = useState(false);
   const pane = focused && !disabled, main = primary && !disabled;
   const ink = pane || main ? PANE_INK : disabled ? COLOR.muted : lit ? COLOR.snow : COLOR.soft;
   const fill = {backgroundColor: main ? paleOf(color, 0.34) : COLOR.glass};
   return (
-    <View onPress={disabled ? undefined : onPress} autoFocus={autoFocus} focusKey={focusKey}
+    <View {...rest} onPress={disabled ? undefined : onPress} autoFocus={autoFocus} focusKey={focusKey}
       onFocus={() => { setFocused(true); onFocus?.(); }} onBlur={() => { setFocused(false); onBlur?.(); }}
       className="flex-row items-center h-[52px] px-[20px] gap-[11px] rounded-xl" style={fill}>
       {pane ? <Pane radius={12} focused color={main ? paleOf(color, 0.62) : undefined} /> : null}
       {icon ? <Icon name={icon} size={20} color={lit && !pane ? lit : ink} /> : null}
       <Text className={main ? 'font-semi text-[16px]' : 'font-mid text-[16px]'} style={{color: ink}}>{label}</Text>
+      {glyph || null}
       {main && focused ? <FocusLight color="#ffffff" radius={px(12)} width={3} /> : null}
     </View>
   );
@@ -200,7 +203,14 @@ const SHADE = {
 };
 /** The dark behind a page (heavier on the left, where its words are), a list down the left side, or something in the
  * middle of the screen. */
-export function Shade({kind = 'page'}) {
+export function Shade({kind = 'page', barHeight = 0, barTop = 76}) {
+  if (useLoft()) {
+    if (barHeight) return <View pointerEvents="none" className="absolute" style={{left: px(CONTENT_X - 16),
+      right: px(CONTENT_X - 16), top: px(barTop), height: px(barHeight), borderRadius: px(17), backgroundColor: COLOR.ink + 'f2'}} />;
+    const tab = kind === 'grid' || kind === 'list';
+    return <View pointerEvents="none" className="absolute" style={{top: tab ? px(74) : 0, bottom: 0,
+      left: px(12), right: px(12), borderRadius: px(24), backgroundColor: COLOR.ink + (kind === 'grid' ? 'da' : 'ee')}} />;
+  }
   return <View pointerEvents="none" className="absolute inset-0" style={{backgroundGradient: {...SHADE[kind], stops: SHADE[kind].stops.map(stop => ({...stop, color: tint(stop.color)}))}}} />;
 }
 

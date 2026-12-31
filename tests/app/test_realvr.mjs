@@ -11,6 +11,7 @@ import {join, dirname} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {realVrRules, realVrSection, matchRealVr} from '../../app/ghost-vr/src/data/realvr.js';
 import {detectGame} from '../../app/ghost-vr/src/data/detect.js';
+import {remove} from './realremove.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const samples = join(here, 'samples');
@@ -63,7 +64,7 @@ globalThis.__gvFs = {
   rename: renameSync,
   chmod: chmodSync,
   mkdir: (path, options) => mkdirSync(path, options),
-  remove: path => rmSync(path, {recursive: false, force: false, ...(statSync(path).isDirectory() ? {recursive: true} : {})}),
+  remove,
   removeTree: path => rmSync(path, {recursive: true, force: true}),
   readFile: text,
   writeFile: (path, body) => writeFileSync(path, body),
@@ -102,8 +103,10 @@ const code = text(join(source, 'install.js'))
   .replace("'./mods.js'", `'${url('mods.mjs')}'`)
   .replace("'./steam.js'", `'${url('steam.mjs')}'`)
   .replace("'./nexus.js'", `'data:text/javascript,${encodeURIComponent('export const dropFile = () => {}, recipeFile = async () => { throw new Error("no Nexus here"); }, fetchFile = recipeFile;')}'`).replace("'./nexuslayout.js'", `'${pathToFileURL(join(source, 'nexuslayout.js')).href}'`)
+  .replace("'./publisher.js'", `'${url('publisher.mjs')}'`)
   .replace("'./detect.js'", `'${pathToFileURL(join(source, 'detect.js')).href}'`)
   .replace("'./realvr.js'", `'${pathToFileURL(join(source, 'realvr.js')).href}'`);
+writeFileSync(join(stubs, 'publisher.mjs'), text(join(source, 'publisher.js')).replace("'@ps5-react/core'", `'${url('core.mjs')}'`));
 writeFileSync(join(stubs, 'install.mjs'), code);
 const {runInstall, restoreFolder, REAL_VR_HOME} = await import(url('install.mjs'));
 

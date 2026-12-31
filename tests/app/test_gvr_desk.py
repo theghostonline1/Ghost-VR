@@ -279,7 +279,7 @@ rounds()
 first = len(discord.threads)
 rounds(12)
 own = {mod['id'] for mod in mods.all() if mod['kind'] != 'uevr'}
-expect('the app’s own mods each get one post, one a pass, and nobody is pinged', first == 1 and len(discord.threads) == len(own) == 7
+expect('the app’s own mods each get one post, one a pass, and nobody is pinged', first == 1 and len(discord.threads) == len(own) == 8
        and not any('<@&' in one.get('content', '') for one in discord.messages.values()), (first, len(discord.threads), len(own)))
 answer = press('10', 'mod:add')
 expect('Add a mod opens a form', answer[0] == 200 and answer[1]['type'] == 9 and answer[1]['data']['components'][0]['component']['custom_id'] == 'repo')

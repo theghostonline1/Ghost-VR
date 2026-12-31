@@ -27,13 +27,19 @@
 #include <unistd.h>
 #include <vector>
 
+#include "psvr2/fonts.h"
+#include "psvr2/loft.h"
+#include "psvr2/mode.h"
 #include "gv_nexus.hpp"
 #include "gv_showcase.hpp"
 #include "gv_steam.hpp"
 #include "host_api.hpp"
+#include "damage_tracker.hpp"
 #include "payload_loader.hpp"
 extern "C" {
 #include "quickjs.h"
+#include "er_scene.h"
+#include "software_backend.h"
 
 #define GV_TITLE_ID "PPSA99480"  // app/ghost-vr/app.json
 }
@@ -43,6 +49,49 @@ extern "C" {
 #define WRAP_INSTALL __wrap__Z26ps5_react_install_host_apiP9JSContext
 extern "C" void REAL_INSTALL(JSContext *ctx);
 extern "C" void WRAP_INSTALL(JSContext *ctx);
+
+// On a start for the loft, load the VR libraries while the normal app module
+// paths are available. No headset, tracker or camera session is started here.
+// A missing VR library must not block opening Ghost VR's TV interface. Every
+// other start (psvr2/mode.h) goes straight on: nothing of the loft is loaded.
+extern "C" int __real_main(void);
+extern "C" int __wrap_main(void) {
+  if (gv_loft_started()) {
+    gv_loft_begin();
+    gv_loft_preload();
+  }
+  return __real_main();
+}
+
+// Updated by React's layout effect and consumed after the same frame's
+// commit. The presenter never retains a pointer into React's storage.
+static int bands[4] = {};
+extern "C" const ERLayer *__real_er_get_layers(int *count);
+extern "C" const ERLayer *__wrap_er_get_layers(int *count) {
+  const ERLayer *layers = __real_er_get_layers(count);
+  // The loft uses one marker layer, rendered into a window texture by the
+  // headset worker. Ordinary TV layers must never reach the loft.
+  if (gv_home_wants_picture() && count) {
+    const ERLayer *art = layers && *count && gv_window_layer(*count, layers[0].dst.w, layers[0].dst.h) ? layers : nullptr;
+    if (*count == 0 || art) {
+      static std::string image;
+      static uint64_t id;
+      const char *name = art && art->image ? art->image : "";
+      if (image != name) { image = name; ++id; }
+      gv_home_publish(er_software_framebuffer(), er_software_fb_width(), er_software_fb_height(),
+                      bands[0], bands[1], bands[2], bands[3], damage_tracker_area() != 0,
+                      art ? art->pixels : nullptr, art ? art->image_w : 0, art ? art->image_h : 0, id);
+      *count = 0;
+    }
+  }
+  return layers;
+}
+
+extern "C" void __real_er_runtime_shutdown(void);
+extern "C" void __wrap_er_runtime_shutdown(void) {
+  gv_home_shutdown();
+  __real_er_runtime_shutdown();
+}
 
 // PS VR2 Sense controllers drive the app like a DualSense, for players in the headset. PS5 React reads the
 // DualSense with scePadRead (ps5-homebrew-ui Pad::read, once a frame); each sample gets both Sense
@@ -196,7 +245,20 @@ extern "C" int __wrap_scePadRead(int handle, RawPadSample *samples, int count) {
     sense_log(line);
   }
   if (got > 0) last_pad = samples[got - 1];
-  const SenseState s = sense_read();
+  static bool was_headset = false, release = false;
+  const bool headset = gv_home_wants_picture();
+  if (was_headset != headset) {
+    was_headset = headset;
+    release = true;
+    if (got <= 0) last_pad = {};
+  }
+  SenseState s;
+  if (headset) s.active = gv_home_controls(&s.buttons, &s.stick_x, &s.stick_y) != 0;
+  else s = sense_read();
+  if (release) {
+    if (s.active) release = s.buttons || s.l2 > 32 || s.r2 > 32 || deflection(s.stick_x, s.stick_y) > 30;
+    return got;
+  }
   if (!s.active || count < 1) return got;
   if (got <= 0) {   // no new DualSense sample this frame: the last one, with the Sense controllers on it
     samples[0] = last_pad;
@@ -310,6 +372,82 @@ JSValue js_call(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   return JS_NewStringLen(ctx, reply.data(), reply.size());
 }
 
+bool readable(const char *path) {
+  const int fd = open(path, O_RDONLY);
+  if (fd < 0) return false;
+  char byte;
+  const bool ok = read(fd, &byte, 1) == 1;
+  close(fd);
+  return ok;
+}
+
+/** A file of the loft's in the app's own folder. */
+bool loft_file(const char *name, char *path, size_t size) {
+  char logical[128];
+  snprintf(logical, sizeof logical, "/app0/data/loft/%s", name);
+  if (host::resolve_path(logical, path, size) && readable(path)) return true;
+  snprintf(path, size, "/mnt/sandbox/%s_000%s", GV_TITLE_ID, logical);
+  return readable(path);
+}
+
+gv_fonts loft_fonts;
+
+/** The letters at the loft's sizes. They stay for as long as the app runs: the engine draws straight from them. */
+void load_loft_fonts() {
+  char path[1024];
+  FILE *file = loft_file("fonts.bin", path, sizeof path) ? fopen(path, "rb") : nullptr;
+  if (!file) return sense_log("loft: no fonts.bin, using the TV's letters");
+  fseek(file, 0, SEEK_END);
+  const long bytes = ftell(file);
+  rewind(file);
+  uint8_t *data = bytes > 0 && bytes < 64 * 1024 * 1024 ? static_cast<uint8_t *>(malloc(bytes)) : nullptr;
+  if (!data || fread(data, 1, bytes, file) != static_cast<size_t>(bytes) || !gv_fonts_read(&loft_fonts, data, bytes)) {
+    free(data);
+    sense_log("loft: fonts.bin is damaged, using the TV's letters");
+  }
+  fclose(file);
+}
+
+// loftMode() says how many starts for a room in a row never got as far as the menu, -1 while Ghost VR starts for the TV.
+// loftMode('twilight') makes the next start one for that room and loftMode(false) one for the TV; false when that
+// couldn't be kept. The file is asked for by its place in the sandbox at the start, so it is written there too.
+JSValue js_loft_mode(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+  char path[1024];
+  const bool placed = host::resolve_path(GV_LOFT_FILE, path, sizeof path);
+  if (argc < 1) return JS_NewInt32(ctx, placed ? gv_loft_count(path) : -1);
+  if (!JS_IsString(argv[0])) return JS_NewBool(ctx, placed && gv_loft_set(path, -1, nullptr) == 0);
+  const char *room = JS_ToCString(ctx, argv[0]);
+  const bool kept = placed && room && gv_loft_set(path, 0, room) == 0;
+  if (room) JS_FreeCString(ctx, room);
+  return JS_NewBool(ctx, kept);
+}
+
+JSValue js_pointer(JSContext *ctx, JSValueConst, int, JSValueConst *) {
+  float u, v;
+  int hand, press;
+  if (!gv_home_pointer(&u, &v, &hand, &press)) return JS_NULL;
+  JSValue hit = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, hit, "u", JS_NewFloat64(ctx, u));
+  JS_SetPropertyStr(ctx, hit, "v", JS_NewFloat64(ctx, v));
+  JS_SetPropertyStr(ctx, hit, "hand", JS_NewInt32(ctx, hand));
+  JS_SetPropertyStr(ctx, hit, "press", JS_NewBool(ctx, press));
+  return hit;
+}
+
+// No arguments polls the display handoff. A boolean chooses auto/TV.
+// Four integers describe the visible screen in framebuffer pixels.
+JSValue js_loft(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+  if (argc == 1 && JS_IsBool(argv[0])) gv_home_select(JS_ToBool(ctx, argv[0]) == 1);
+  if (argc == 2 && JS_IsBool(argv[1])) gv_loft_tracking(JS_ToBool(ctx, argv[1]) == 1);
+  if (argc == 4) {
+    int32_t next[4];
+    for (int i = 0; i < 4; ++i)
+      if (JS_ToInt32(ctx, next+i, argv[i]) < 0) return JS_EXCEPTION;
+    std::memcpy(bands, next, sizeof bands);
+  }
+  return JS_NewBool(ctx, gv_home_wants_picture());
+}
+
 JSValue js_tail(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
   const char *path = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
   int32_t limit = 1024 * 1024;
@@ -342,14 +480,6 @@ void WRAP_INSTALL(JSContext *ctx) {
   static const char *const kCopy = "/data/ghostvr/steam/cacert.pem";
   char ca[1024] = "";
   std::string tried;
-  auto readable = [](const char *path) {
-    const int fd = open(path, O_RDONLY);
-    if (fd < 0) return false;
-    char byte;
-    const bool ok = read(fd, &byte, 1) == 1;
-    close(fd);
-    return ok;
-  };
   if (host::resolve_path("/app0/data/kit/cacert.pem", ca, sizeof ca) && readable(ca)) {
     // Kept for a start whose resolver gives an unreadable answer.
     const int in = open(ca, O_RDONLY);
@@ -386,6 +516,16 @@ void WRAP_INSTALL(JSContext *ctx) {
   if (ca[0]) gv_showcase::configure(ca);
   if (ca[0]) gv_nexus::configure(ca);
   JSValue ghost = JS_NewObject(ctx);
+  JS_SetPropertyStr(ctx, ghost, "loftMode", JS_NewCFunction(ctx, js_loft_mode, "loftMode", 1));
+  if (gv_loft_wanted()) {
+    char room[1024], name[GV_ROOM_NAME + 4];
+    snprintf(name, sizeof name, "%s.bin", gv_loft_room());
+    if (*gv_loft_room() && loft_file(name, room, sizeof room) && !gv_home_start(room)) {
+      JS_SetPropertyStr(ctx, ghost, "loftRoom", JS_NewString(ctx, gv_loft_room()));
+      JS_SetPropertyStr(ctx, ghost, "loft", JS_NewCFunction(ctx, js_loft, "loft", 0));
+      JS_SetPropertyStr(ctx, ghost, "pointer", JS_NewCFunction(ctx, js_pointer, "pointer", 0));
+    } else sense_log((std::string("VR view: no room \"") + gv_loft_room() + "\", using the TV").c_str());
+  }
   JS_SetPropertyStr(ctx, ghost, "start", JS_NewCFunction(ctx, js_start, "start", 1));
   JS_SetPropertyStr(ctx, ghost, "poll", JS_NewCFunction(ctx, js_poll, "poll", 1));
   JS_SetPropertyStr(ctx, ghost, "call", JS_NewCFunction(ctx, js_call, "call", 2));
@@ -393,4 +533,18 @@ void WRAP_INSTALL(JSContext *ctx) {
   JSValue global = JS_GetGlobalObject(ctx);
   JS_SetPropertyStr(ctx, global, "__ghostvr", ghost);
   JS_FreeValue(ctx, global);
+}
+
+// The engine keeps 16 sizes a family. On a start for the loft the ones baked for the TV make room for the loft's.
+extern "C" void __real_er_font_register(const char *family, const BitmapFont *font);
+extern "C" void __wrap_er_font_register(const char *family, const BitmapFont *font) {
+  for (int i = 0; family && i < loft_fonts.count; ++i)
+    if (!strcmp(loft_fonts.family[i], family)) return;
+  __real_er_font_register(family, font);
+}
+extern "C" void __real_er_register_assets(void);
+extern "C" void __wrap_er_register_assets(void) {
+  if (gv_loft_wanted()) load_loft_fonts();
+  __real_er_register_assets();
+  for (int i = 0; i < loft_fonts.count; ++i) __real_er_font_register(loft_fonts.family[i], &loft_fonts.font[i]);
 }

@@ -20,7 +20,8 @@
 //   titles  ids, out, [root]                    installed titles' names from their param.sfo, as JSON in out
 //   shots   titles, out, list, [root]           the titles' screenshots with small JPEGs, as JSON in list (reports)
 //   shot    path, titles, out, [root]           one of them as a JPEG to send, base64 text in out (reports)
-//   modinfo, modput, modout                     PS5 game file mods (gv_mod.h)
+//   modinfo, modput, modout, modmark            PS5 game file mods (gv_mod.h)
+//   vpkpatch game, patches, out                 a mod's files made from the game's own archives (gv_vpkpatch.c)
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -55,6 +56,7 @@
 #include "gv_gles32.h" // a game may ask Mesa's WGL for OpenGL ES 3.2 (libgallium_wgl.dll)
 #include "gv_unbind.h" // SteamStub (Steam DRM) unwrap for a player's own copy (gv_unbind.h + gv_aes256.h)
 #include "gv_unpack7z.h" // a 7z the app's own unpacker refuses for memory (gv_unpack7z.c, third_party/lzma)
+#include "gv_vpkpatch.h" // files a mod makes from the player's own Titanfall 2 (gv_vpkpatch.c, third_party/bzip2 + lzham)
 
 #define MAX_KEYS 16
 
@@ -402,6 +404,17 @@ static int do_unpack7z(void) {
   char error[512];
   if (gv_unpack7z(arg("from"), arg("to"), limit, &how, &done, error, sizeof error)) return fail("%s", error);
   say("ok {\"files\":%llu,\"bytes\":%llu,\"memory\":%llu}", done.files, done.bytes, done.memory);
+  return 0;
+}
+
+// The files CircuitLord's Titanfall 2 VR makes from the game's own archives, each held to the mod's SHA-256.
+static int do_vpkpatch(void) {
+  if (!arg("game")[0] || !arg("patches")[0] || !arg("out")[0]) return fail("vpkpatch: game, patches and out are needed");
+  GvVpkPatchDone done;
+  char error[1024];
+  make_folder(arg("out"), 0777);
+  if (gv_vpkpatch(arg("game"), arg("patches"), arg("out"), unpack_said, &done, error, sizeof error)) return fail("%s", error);
+  say("ok {\"files\":%llu,\"bytes\":%llu}", done.files, done.bytes);
   return 0;
 }
 
@@ -2298,10 +2311,10 @@ int main(void) {
     key_count++;
   }
   static const struct { const char *name; int (*run)(void); } verbs[] = {
-    {"art", do_art}, {"copy", do_copy}, {"unpack7z", do_unpack7z}, {"open", do_open}, {"allow", do_allow}, {"remove", do_remove}, {"rmtree", do_rmtree}, {"launch", do_launch},
+    {"art", do_art}, {"copy", do_copy}, {"unpack7z", do_unpack7z}, {"vpkpatch", do_vpkpatch}, {"open", do_open}, {"allow", do_allow}, {"remove", do_remove}, {"rmtree", do_rmtree}, {"launch", do_launch},
     {"api", do_api}, {"exports", do_exports}, {"clips", do_clips}, {"shots", do_shots}, {"shot", do_shot}, {"crashes", do_crashes}, {"titles", do_titles},
     {"apk", do_apk}, {"meta", do_meta}, {"nxm", do_meta}, {"words", do_words}, {"near", do_near}, {"unbind", do_unbind}, {"ownmem", do_ownmem}, {"ownwrite", do_ownwrite}, {"unixcall", do_unixcall}, {"gles32", do_gles32}, {"lnk", do_lnk},
-    {"modinfo", do_modinfo}, {"modput", do_modput}, {"modout", do_modout},
+    {"modinfo", do_modinfo}, {"modput", do_modput}, {"modout", do_modout}, {"modmark", do_modmark},
   };
   for (size_t i = 0; i < sizeof verbs / sizeof verbs[0]; i++)
     if (!strcmp(verb, verbs[i].name)) return verbs[i].run();

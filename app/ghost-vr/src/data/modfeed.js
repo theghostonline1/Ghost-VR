@@ -23,6 +23,7 @@ import RECIPES from './modrecipes.json';
 import PACKS from './uevrpacks.json';
 import SETS from './titlemods.json';
 import FOUND from './nexusrecipes.json';
+import DISK from './diskmods.json';
 
 const URL = 'https://theghostonline.dev/gvr/v1/mods.json';
 const FILE = `${DATA_DIR}/mods.json`;
@@ -223,7 +224,7 @@ export function activeFeedMod(kind, key) {
   if (chosen) return chosen;
   const claimed = list.find(mod => claims(mod, key));
   if (claimed) return claimed;
-  const own = kind === 'ps4files' ? ownSet(key) : BUNDLED[RECIPE_FILE[kind]]?.[key];
+  const own = kind === 'ps4files' ? ownSet(key) : kind === 'ps5files' ? Object.values({...DISK, ...appFixes('diskmods')}).some(recipe => recipe.key === key) : BUNDLED[RECIPE_FILE[kind]]?.[key];
   return own ? null : list.sort((a, b) => b.pop - a.pop)[0] || null;
 }
 

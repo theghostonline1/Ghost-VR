@@ -1,0 +1,184 @@
+diff --git a/native/pw_app_user.h b/native/pw_app_user.h
+new file mode 100644
+index 0000000..2ad90db
+--- /dev/null
++++ b/native/pw_app_user.h
+@@ -0,0 +1,94 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* A game Playden installed with a publisher's sign-in (EA and others) runs as the user Playden runs it as. Its folder
++ * holds files only that user may read, the sign-in among them (0600), and on /data root doesn't read another user's
++ * private file: under a PS VR2 title, which stays root after the /data grant (pw_data_mount.c), EA's part of the game
++ * found no sign-in and ended it. prospero-win's own titles go back to the app user right after the grant; this does
++ * the same for these games only, once the tile's files are set up. No file of the game's changes hands: only the
++ * tile's own prefix does. The saved user stays root, as in prospero-win, so a refused change can be undone. */
++#ifndef PW_APP_USER_H
++#define PW_APP_USER_H
++
++#include <dirent.h>
++#include <errno.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++/* XSI; hidden by _POSIX_C_SOURCE in the PS5 SDK headers. */
++int setreuid(uid_t ruid, uid_t euid);
++
++/* What Playden writes beside the program when it puts a publisher's files there. */
++#define PW_APP_USER_MARK ".playden-publisher-stage"
++
++typedef int (*PwAppUserChown)(const char *path, unsigned uid, unsigned gid);
++
++typedef struct PwAppUser {
++    int wanted;       /* the game is one of these */
++    unsigned uid;     /* the mark's owner */
++    unsigned moved;   /* files of the prefix that changed hands */
++    int error;        /* the first errno, 0 for none */
++} PwAppUser;
++
++/* folder: the one the game's program is in. A root title and a mark another user owns, or nothing to do. */
++static PwAppUser pw_app_user_find(const char *folder, unsigned self)
++{
++    PwAppUser user = { 0, 0, 0, 0 };
++    char path[1100];
++    struct stat st;
++
++    if (self != 0 || snprintf(path, sizeof(path), "%s/" PW_APP_USER_MARK, folder) >= (int)sizeof(path)) return user;
++    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid == 0) return user;
++    user.wanted = 1;
++    user.uid = (unsigned)st.st_uid;
++    return user;
++}
++
++/* Gives path and all in it to uid. A folder is taken first: Wine's .wineserver is 0700, so its owner alone lists it. */
++static void pw_app_user_give(const char *path, unsigned self, unsigned uid, PwAppUserChown change, PwAppUser *user)
++{
++    struct stat st;
++
++    if (lstat(path, &st) != 0) {
++        if (!user->error) user->error = errno;
++        return;
++    }
++    if (S_ISDIR(st.st_mode)) {
++        DIR *dir;
++        if ((unsigned)st.st_uid != self) (void)change(path, self, (unsigned)-1);
++        if ((dir = opendir(path)) != NULL) {
++            for (struct dirent *item; (item = readdir(dir)) != NULL;) {
++                char next[1100];
++                if (!strcmp(item->d_name, ".") || !strcmp(item->d_name, "..")) continue;
++                if (snprintf(next, sizeof(next), "%s/%s", path, item->d_name) < (int)sizeof(next))
++                    pw_app_user_give(next, self, uid, change, user);
++                else if (!user->error)
++                    user->error = ENAMETOOLONG;
++            }
++            closedir(dir);
++        } else if (!user->error) {
++            user->error = errno;
++        }
++    } else if (!S_ISREG(st.st_mode) || (unsigned)st.st_uid == uid) {
++        return;   /* a link's target isn't the prefix's */
++    }
++    if (change(path, uid, (unsigned)-1) == 0) user->moved += (unsigned)st.st_uid != uid;
++    else if (!user->error) user->error = errno ? errno : EIO;
++}
++
++/* The process becomes uid, real and effective, in the order pw_data_mount.c has: the real one while still root. */
++static int pw_app_user_become(unsigned uid)
++{
++    if (getuid() != (uid_t)uid && setreuid((uid_t)uid, (uid_t)-1) != 0) return -1;
++    if (geteuid() != (uid_t)uid && seteuid((uid_t)uid) != 0) return -1;
++    return getuid() == (uid_t)uid && geteuid() == (uid_t)uid ? 0 : -1;
++}
++
++/* Root again, through the saved user. */
++static int pw_app_user_back(void)
++{
++    if (geteuid() != 0 && seteuid(0) != 0) return -1;
++    return getuid() == 0 || setreuid(0, (uid_t)-1) == 0 ? 0 : -1;
++}
++
++#endif
+diff --git a/native/pw_diagnostics.c b/native/pw_diagnostics.c
+index 95f1cf8..6146011 100644
+--- a/native/pw_diagnostics.c
++++ b/native/pw_diagnostics.c
+@@ -121,8 +121,15 @@ static int open_report_file(const char *path, int flags)
+     struct stat info;
+     int opened = open(path, (flags & ~O_TRUNC) | O_NOFOLLOW, 0666);
+     if (opened < 0) return -1;
++#ifdef PW_VR_TITLE
++    /* The PS VR2 tiles share one logs folder and run as root or as Playden's user (pw_app_user.h): a report the other
++     * one left is 0666 and taken over. */
++    const int own_only = 0;
++#else
++    const int own_only = 1;
++#endif
+     if (fstat(opened, &info) != 0 || !S_ISREG(info.st_mode) || info.st_nlink != 1 ||
+-        info.st_uid != geteuid() || ((flags & O_TRUNC) && ftruncate(opened, 0) != 0)) {
++        (own_only && info.st_uid != geteuid()) || ((flags & O_TRUNC) && ftruncate(opened, 0) != 0)) {
+         int error = errno ? errno : EPERM;
+         close(opened); errno = error;
+         return -1;
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index fbcb68b..8019bd0 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -57,6 +57,9 @@
+ #include "pw_message_box.h"
+ #include "pw_game_dialog.h"
+ #include "pw_shader_cache.h"
++#ifdef PW_VR_SHELL
++#include "pw_app_user.h"
++#endif
+ #include "pw_meta_account.h"
+ #include "pw_unreal_movies.h"
+ #include "pw_ovrplugin.h"
+@@ -3121,6 +3124,40 @@ static int tile_uevr_profile(const char *dir, const char *prefix, unsigned *copi
+     return tile_copy_tree(src, dst, 1, copied, NULL);
+ }
+ 
++/* A game Playden installed with a publisher's sign-in runs as Playden's user from here (pw_app_user.h). */
++static void tile_app_user(const char *dir, const char *prefix)
++{
++    char folder[PATH_MAX], *name;
++
++    if (snprintf(folder, sizeof(folder), "%s/%s", dir, entry.exe) >= (int)sizeof(folder)) return;
++    if ((name = strrchr(folder, '/'))) *name = 0;
++    PwAppUser user = pw_app_user_find(folder, (unsigned)getuid());
++    if (!user.wanted) return;
++    /* The clocks' driver is root's alone: opened now, for PS5XR to ask through (xr_clock.c). */
++    const int clocks = open("/dev/mp1", O_RDWR);
++    pw_app_user_give(prefix, 0, user.uid, pw_title_ps5_chown, &user);
++    const int became = pw_app_user_become(user.uid) == 0, became_errno = became ? 0 : errno;
++    /* What Wine needs next, as the new user. Without it the game runs as root, as before. */
++    const int prefix_ok = became && access(prefix, R_OK | W_OK | X_OK) == 0;
++    const int folder_ok = became && access(folder, R_OK | X_OK) == 0;
++    if (!prefix_ok || !folder_ok) {
++        const int back = pw_app_user_back();
++        PwAppUser root = { 1, 0, 0, 0 };
++        if (clocks >= 0) close(clocks);
++        if (back == 0) pw_app_user_give(prefix, 0, 0, pw_title_ps5_chown, &root);
++        PS5LOG_LOG("PW_WINE64 tile app user: %u refused became=%d errno=%d prefix=%d folder=%d, root again=%d", user.uid,
++                   became, became_errno, prefix_ok, folder_ok, back == 0);
++        return;
++    }
++    if (clocks >= 0) {
++        char number[16];
++        snprintf(number, sizeof(number), "%d", clocks);
++        setenv("PW_PS5XR_CLOCK_FD", number, 1);
++    }
++    PS5LOG_LOG("PW_WINE64 tile app user: uid=%u euid=%u prefix_moved=%u errno=%d clocks=%d", (unsigned)getuid(),
++               (unsigned)geteuid(), user.moved, user.error, clocks);
++}
++
+ static void tile_setup(void)
+ {
+     char src[PATH_MAX], dst[PATH_MAX], profile[PATH_MAX], dir[PATH_MAX];
+@@ -3262,6 +3299,7 @@ static void tile_setup(void)
+                      e ? tile_fail_path : "");
+         tile_notify(text);
+     }
++    tile_app_user(dir, dst);
+ }
+ #endif
+ 

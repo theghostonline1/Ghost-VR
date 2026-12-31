@@ -47,9 +47,7 @@ const stem = name => name.replace(/\.elf$/i, '');
 const at = path => `${env.root}${path}`;
 const lines = text => (text || '').split('\n').map(line => line.trim()).filter(Boolean);
 const removeTree = path => {
-  if (!FileSystem.exists(path)) return;
-  if (FileSystem.removeTree) FileSystem.removeTree(path);
-  else FileSystem.remove(path, {recursive: true});
+  if (FileSystem.exists(path)) FileSystem.removeTree(path);
 };
 
 /** The mod for a game, as the live fixes or the app have it, or null. */

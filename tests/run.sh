@@ -846,7 +846,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
     rm -f "$out/test_frame_order"
     cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore -I"$out" \
         -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -include math.h -o "$out/test_frame_order" \
-        tests/pc/test_frame_order.c $rt/psvr2.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_input.c \
+        tests/pc/test_frame_order.c $rt/psvr2.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_gpustart.c $rt/xr_clock.c $rt/xr_prof.c $rt/xr_input.c \
         $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     ASAN_OPTIONS=detect_leaks=0 timed "$out/test_frame_order" 2>"$out/test_frame_order.log" || { tail -5 "$out/test_frame_order.log"; fail=1; }
@@ -855,7 +855,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
     cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-unused-function -Werror \
         -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
         -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_frame_cost" \
-        tests/pc/test_frame_cost.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_input.c \
+        tests/pc/test_frame_cost.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_gpustart.c $rt/xr_clock.c $rt/xr_prof.c $rt/xr_input.c \
         $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     PW_PS5XR_OUTPUT_SCALE=0.5 ASAN_OPTIONS=detect_leaks=0 timed "$out/test_frame_cost" 2>"$out/test_frame_cost.log" || { tail -5 "$out/test_frame_cost.log"; fail=1; }
@@ -1172,6 +1172,8 @@ fi
 python3 tests/app/test_catalog.py || fail=1
 node --no-warnings tests/app/test_detect.mjs || fail=1
 node --no-warnings tests/app/test_tiles.mjs || fail=1
+# Twilight Loft: off until it's turned on, and the TV app untouched by it
+tests/app/run_loft.sh >"$out/loft.txt" 2>&1 && tail -1 "$out/loft.txt" || { cat "$out/loft.txt"; fail=1; }
 node --no-warnings tests/app/test_space.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_picture.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_vrset.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
@@ -1269,6 +1271,12 @@ node --no-warnings tests/app/test_evidence.mjs | tail -1; [ "${PIPESTATUS[0]}" =
 [ -e pc/prospero-win ] && { tests/app/test_shell_entry.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1; }
 # the DLC installed in a game's folder and the player's own configs.app.ini, through every patch build_title.sh applies (Gal*Gun 2 692)
 [ -e pc/prospero-win ] && { tests/app/test_shell_dlc.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1; }
+# a game Playden signed in to its publisher runs as Playden's user (patch 0026), what a game's store writes in the registry
+# (0027), and the files Titanfall 2 VR makes from the player's own archives (gv-tool vpkpatch; Ghost-VR issue 27)
+tests/app/test_shell_app_user.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+sed -n '/^+static int tile_reg_text/,/^+}/p;/^+static int tile_reg_set/,/^+}/p' pc/vrtitle/patches/0027-registry-values.patch | sed 's/^+//' > "$out/reg_set.inc"
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I"$out" -o "$out/test_reg_set" tests/pc/test_reg_set.c && "$out/test_reg_set" || fail=1
+tests/app/test_tool_vpkpatch.sh | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # M7: the firmware tables against the decrypted libraries on this Mac (GVR_FW_DUMPS), and gv-tool's NIDs.
 python3 -I tests/fw/test_firmware.py | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # Playden's Steam tests on the port (engine/playden). GV_STEAM_LIVE=1 also talks to the real Steam.

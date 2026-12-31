@@ -8,6 +8,7 @@ import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirS
 import {tmpdir} from 'node:os';
 import {dirname, join, relative} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {remove} from './realremove.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const src = join(root, 'app/ghost-vr/src');
@@ -32,7 +33,7 @@ for (const rel of [...readdirSync(join(src, 'data')).map(name => `data/${name}`)
 }
 const at = path => join(disk, path);
 globalThis.__fs = {
-  exists: path => existsSync(at(path)), readFile: path => readFileSync(at(path), 'utf8'), remove: path => rmSync(at(path), {recursive: true, force: true}),
+  exists: path => existsSync(at(path)), readFile: path => readFileSync(at(path), 'utf8'), remove: path => remove(at(path)),
   writeFile: (path, body) => { mkdirSync(dirname(at(path)), {recursive: true}); writeFileSync(at(path), body); }, appendFile: (path, body) => appendFileSync(at(path), body),
   mkdir: path => mkdirSync(at(path), {recursive: true}), rename: (a, b) => renameSync(at(a), at(b)), chmod() {},
   stat: path => (existsSync(at(path)) ? statSync(at(path)) : null), diskUsage: () => ({free: 1e12, total: 2e12}),

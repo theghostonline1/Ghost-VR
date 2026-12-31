@@ -7,18 +7,22 @@ import {memo, useCallback, useRef, useState} from 'react';
 import {View, Text} from '@ps5-react/core';
 import {COLOR, Icon, Switch, px, soft} from './kit.jsx';
 import {focusKey} from './focus.jsx';
+import {useLoft} from './loft.js';
 import {cue} from '../../sounds.js';
 
 const TURNED = {transform: [{rotate: '180deg'}]};
 const WALLS = {l: {left: 0}, r: {right: 0}};
 
 export const ROW_H = 52;
+/** Whether the focus is on the row or one of its two walls; `set:steam` isn't on `set:steam-notice`. */
+const within = name => { const at = focusKey.at(); return at === name || Boolean(at?.startsWith(`${name}<`)); };
 
 /**
  * row: {key, icon, label, value, on, choices: [{value, label, color}], at, slider: {value, step}, tone, onPress, onSet}
  * `on` draws a switch, `choices` with `at` a choice, `slider` a bar from 0 to 100; the rest opens something.
  */
-export const OptionRow = memo(function OptionRow({row, width, left, onFocus}) {
+export const OptionRow = memo(function OptionRow({row, width, left, down, onFocus}) {
+  const loft = useLoft();
   const [focused, setFocused] = useState(false);
   const name = `set:${row.key}`, now = useRef(row);
   now.current = row;
@@ -49,11 +53,11 @@ export const OptionRow = memo(function OptionRow({row, width, left, onFocus}) {
   return (
     <View className="relative" style={{width: px(width), height: px(ROW_H)}}>
       {wall('l', -1)}
-      <View focusKey={name} onPress={press} nextFocusLeft={steps && !atStart ? `${name}<l` : left} nextFocusRight={steps ? `${name}<r` : undefined}
-        onFocus={() => { setFocused(true); onFocus?.(row); }} onBlur={() => setTimeout(() => setFocused(Boolean(focusKey.at()?.startsWith(name))), 0)}
+      <View focusKey={name} onPress={press} nextFocusLeft={steps && !atStart ? `${name}<l` : left} nextFocusRight={steps ? `${name}<r` : undefined} nextFocusDown={down}
+        onFocus={() => { setFocused(true); onFocus?.(row); }} onBlur={() => setTimeout(() => setFocused(within(name)), 0)}
         className="flex-row items-center px-[16px] gap-[14px] rounded-xl border-2" style={{height: px(ROW_H), ...soft(focused)}}>
         <Icon name={row.icon} size={19} color={focused ? COLOR.snow : COLOR.accentHi} />
-        <Text numberOfLines={1} className="flex-1 font-semi text-[16px]" style={{color: row.tone || COLOR.snow}}>{row.label}</Text>
+        <Text numberOfLines={1} className={loft ? 'flex-1 font-semi text-[18px]' : 'flex-1 font-semi text-[16px]'} style={{color: row.tone || COLOR.snow}}>{row.label}</Text>
         {row.slider ? (
           <>
             <View className="h-[6px] w-[150px] rounded-full bg-white/15"><View className="h-[6px] rounded-full" style={{width: `${row.slider.value}%`, backgroundColor: focused ? COLOR.accentHi : COLOR.accent}} /></View>
@@ -63,7 +67,7 @@ export const OptionRow = memo(function OptionRow({row, width, left, onFocus}) {
           <>
             <View style={TURNED}><Icon name="chevron" size={13} color={focused && !atStart ? COLOR.snow : `${COLOR.muted}66`} /></View>
             {chosen?.color ? <View className="w-[14px] h-[14px] rounded-full" style={{backgroundColor: chosen.color}} /> : null}
-            <Text className="font-semi text-[15px] text-snow">{chosen?.label || ''}</Text>
+            <Text className={loft ? 'font-semi text-[17px] text-snow' : 'font-semi text-[15px] text-snow'}>{chosen?.label || ''}</Text>
             <Icon name="chevron" size={13} color={focused && row.choices.at(-1).value !== row.at ? COLOR.snow : `${COLOR.muted}66`} />
           </>
         ) : (

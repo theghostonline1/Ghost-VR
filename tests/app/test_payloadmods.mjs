@@ -15,6 +15,7 @@ import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {attribute3, buildVrEnable, makeAppinfo, startSimPm} from './vivr/sim_pm.mjs';
+import {remove} from './realremove.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const app = join(here, '../../app/ghost-vr/src');
@@ -63,7 +64,7 @@ globalThis.__gvFs = {
   readFile: path => readFileSync(path, 'utf8'),
   writeFile: (path, text) => writeFileSync(path, text),
   mkdir: path => mkdirSync(path, {recursive: true}),
-  remove: path => rmSync(path, {force: true, recursive: true}),
+  remove,
   removeTree: path => rmSync(path, {recursive: true, force: true}),
   rename: (from, to) => renameSync(from, to),
   chmod: (path, mode) => chmodSync(path, mode),
@@ -192,8 +193,8 @@ expect('the catalog has GTA VI as a PS VR2 game with VIVR as its way in, credite
 expect('every PS5 ID of the game finds it', recipe.ids.every(id => catalog.gameByPs5(id) === entry));
 expect('it is in the PS VR2 list and the VR mods list', catalog.gamesOfType('ps5vr').includes(entry) && catalog.gamesOfType('mod').includes(entry));
 expect('the VR mods list still has every PC mod game, the PS5 games a mod brings, and nothing else new',
-  catalog.gamesOfType('mod').filter(item => item.t !== 'ps5vr').every(item => item.t === 'mod') && catalog.gamesOfType('mod').length === 8
-  && catalog.gamesOfType('mod').filter(item => item.t === 'ps5vr').map(item => item.k).sort().join() === 'ps5:PPSA38500,ps5:PPSA73642,ps5:PPSA98720');
+  catalog.gamesOfType('mod').filter(item => item.t !== 'ps5vr').every(item => item.t === 'mod') && catalog.gamesOfType('mod').length === 10
+  && catalog.gamesOfType('mod').filter(item => item.t === 'ps5vr').map(item => item.k).sort().join() === 'ps5:PPSA04405,ps5:PPSA38500,ps5:PPSA73642,ps5:PPSA98720');
 // Home's shelf and the Library's list "UEVR and VR mods" (Discord suggestion 12-12): every UEVR game and every VR mod,
 // once each, in library order; the other lists are their type's own.
 {

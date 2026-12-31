@@ -157,12 +157,20 @@ export function addonLines(addon) {
   return addon ? ['', '[addon]', ...['dir', 'mark', 'name', 'kit'].map(key => `${key} = ${clean(addon[key])}`)] : [];
 }
 
+/** What a game reads in the registry and its store or launcher writes there on a PC ("HKCU\\Key\\Name = text", gamedata
+ * registry; pc/vrtitle/patches/0027 sets them in the prefix). {dir} is the game's folder with a backslash at its end, as
+ * EA's installer writes it, {locale} its language; a line without its value stays out. */
+export function registryLines(lines, found) {
+  const values = {dir: found.dir ? `${windowsPath(found.dir)}\\` : '', locale: found.locale || ''};
+  return (lines || []).filter(line => !/\{(\w+)\}/.test(line) || values[/\{(\w+)\}/.exec(line)[1]]).map(line => line.replace(/\{(\w+)\}/, (_, name) => values[name]));
+}
+
 /** One game's entry from what the install found: dir, exe, method, source, tile. */
 export function makeEntry(game, found, runtimes = '/data/ghostvr/runtime') {
   const data = gameData(game.k);
   const klass = CLASS[found.method];
   const quest = found.method === 'quest';
-  const overrides = [OVERRIDES, klass.overrides, found.overrides, data.overrides, found.addon_overrides].filter(Boolean).join(';');   // addon_: the game's Nexus mods (nexusmods.js)
+  const overrides = [OVERRIDES, klass.overrides, found.overrides, data.overrides, found.publisher_overrides, found.addon_overrides].filter(Boolean).join(';');   // addon_: the game's Nexus mods (nexusmods.js)
   const entry = {
     id: found.tile,
     profile: data.profile || found.tile.toLowerCase(),
@@ -178,7 +186,9 @@ export function makeEntry(game, found, runtimes = '/data/ghostvr/runtime') {
     args: quest ? questArgs(found) : [data.args || found.args || '', found.custom_args].filter(Boolean).join(' '),
     graphics: data.graphics || found.graphics || '',
     winedebug: WINEDEBUG,
-    steam_appid: !quest && game.i?.steam ? String(game.i.steam) : '',
+    // steam_api 'own': the Steam emulator only for a copy with Steam's DLL of its own. EA's copy of Titanfall 2 has none, and
+    // the one that comes with its VR mod is for a tool of the mod's.
+    steam_appid: !quest && game.i?.steam && !(data.steam_api === 'own' && !found.steam_dir) ? String(game.i.steam) : '',
     steam_dir: data.steam_dir || found.steam_dir || '',
     dlc_prefix: data.dlc_prefix || '',
     // The offline emulator's networking on (the shell writes disable_networking=0): Source 2 joins its own local
@@ -187,6 +197,7 @@ export function makeEntry(game, found, runtimes = '/data/ghostvr/runtime') {
     env: [...COMMON_ENV, ...klass.env, ...(data.env || [])],
     settings: [...klass.settings, ...(data.settings || []), ...(found.addon_settings || [])],
     addon: addonFor(data, found.version),
+    registry: registryLines(data.registry, found),
   };
   const home = !quest && programHome(entry.method, entry.dir, entry.exe, entry.steam_dir, entry.launcher);
   if (home) Object.assign(entry, home);
@@ -235,6 +246,7 @@ export function entryIni(entry) {
   lines.push('', '[env]', ...entry.env.map(clean));
   lines.push('', '[settings]', ...entry.settings.map(clean));
   lines.push(...addonLines(entry.addon));
+  if (entry.registry?.length) lines.push('', '[registry]', ...entry.registry.map(clean));
   if (entry.helper) {
     lines.push('', '[helper]');
     for (const key of ['program', 'ready', 'wait']) lines.push(`${key} = ${clean(entry.helper[key])}`);

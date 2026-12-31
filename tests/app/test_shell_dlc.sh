@@ -34,6 +34,9 @@ cat > "$work/prelude.h" <<'EOF'
 #if __has_include("pw_steam_dlc.h")
 #include "pw_steam_dlc.h"
 #endif
+#if __has_include("pw_app_user.h")
+#include "pw_app_user.h"
+#endif
 static char shader_cache_mark[PATH_MAX];
 static int pw_title_ps5_chown(const char *path, unsigned uid, unsigned gid) { (void)path; (void)uid; (void)gid; return 0; }
 EOF

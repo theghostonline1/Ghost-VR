@@ -12,6 +12,8 @@ and the projects Ghost VR is built on are in [THIRD_PARTY_NOTICES.md](THIRD_PART
 - **milpugeda**: Sense trigger effects on firmware 12.40
 - **playsamay4**: firmware 11.60 and Astro Bot's black levels
 - **ivmreg**: firmware 9.05, and the notice that says why PS VR2 didn't start
+- **[grinard0](https://github.com/grinard0)**: Titanfall 2 VR and EA games on the PS5: how Playden's signed-in copy runs in Ghost VR, the first campaign played on a PS5 Pro, and the guide it follows
+- **JohninNL**: Twilight Loft, Ghost VR as a room on PS VR2: the room, its picture in the headset and pointing with the Sense controllers; firmware 14.42
 
 Open code inside the features every game has:
 
@@ -23,6 +25,9 @@ Open code inside the features every game has:
 - **ps5-hwinfo by drakmor and ps5upload by phantomptr** (GPL-3.0): how the console's sensors are read, in the performance view
 - **DriveClub Recomp by OverkillLabs3 and its contributors** (GPL-2.0-or-later): DRIVECLUB's VR follows its VR mode: the cameras, the seat, the horizon lock and the forces from the tyres
 - **NeoEnabler by gasb07, with TheaCriminal** (GPL-3.0): the console's higher clocks, in every PS4 game
+- **tf2lzham by pg9182, with Rich Geldreich's LZHAM** (MIT): reading Titanfall 2's archives
+- **bzip2 by Julian Seward** (bzip2 (BSD style)): the patches Titanfall 2 VR comes with
+- **Ghostlight by JohninNL** (GPL-3.0): Twilight Loft: how the headset's picture is drawn and follows your eyes, and the keyboard in the air
 - **VIVR by thenayr** (GPL-3.0-or-later): a racing wheel's forces over USB, in DRIVECLUB
 
 ## Firmware

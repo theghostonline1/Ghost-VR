@@ -8,7 +8,7 @@ import {View, Text, FocusScope, ScrollView, VirtualList} from '@ps5-react/core';
 import {COLOR, CONTENT_X, Icon, SectionTitle, px, unit} from '../ui/kit.jsx';
 import {Badges} from '../ui/badges.jsx';
 import {GameCard, MoreCard} from '../ui/card.jsx';
-import {LAND_H, LAND_W, MakerCard, ModCard} from '../ui/modcard.jsx';
+import {LAND_H, MakerCard, ModCard} from '../ui/modcard.jsx';
 import {QuickBar} from '../ui/quickbar.jsx';
 import {lightFor} from '../ui/backdrop.jsx';
 import {useNav} from '../ui/nav.jsx';
@@ -28,10 +28,11 @@ import {CONTROLLERS, WHY} from '../theme.js';
 import {surprise} from './surprise.jsx';
 import {openCatalog} from './catalog.jsx';
 
-const SPOT_Y = 86, BAR_Y = 288, ROWS_Y = 340;
-const LIFT = 8, GAP = 14, W = 117, H = 176;
+import {HOME_SPOT as SPOT_Y, HOME_BAR as BAR_Y, HOME_ROWS as ROWS_Y, useLoft} from '../ui/loft.js';
+const LIFT = 8, GAP = 14, H = 176;
 const TITLE_H = 28;
-const ROW_H = TITLE_H + H + 2 * LIFT + 14;
+const rowHeight = h => TITLE_H + h + 2 * LIFT + 14;
+const ROW_H = rowHeight(H);
 const SETTLE_MS = 120;
 
 export function storeOf(game) {
@@ -62,6 +63,7 @@ const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 /** What's in focus: {game} or {mod}. */
 const Spotlight = memo(function Spotlight({store}) {
   const at = useStore(store);
+  const loft = useLoft();
   if (!at) return null;
   const {game, mod} = at;
   const title = mod ? titleOf(mod) : game.n;
@@ -69,9 +71,10 @@ const Spotlight = memo(function Spotlight({store}) {
   const more = mod ? mod.summary : game.w ? WHY[game.w]
     : [works ? count(works, 'player says it works', 'players say it works') : '', mods ? count(mods, 'mod', 'mods') : ''].filter(Boolean).join('  ·  ');
   return (
-    <View className="absolute w-[760px] gap-[8px]" style={{left: px(CONTENT_X), top: px(SPOT_Y)}}>
+    <View className="absolute w-[760px] gap-[8px]" style={{left: px(CONTENT_X), top: px(SPOT_Y),
+      ...(loft ? {width: px(530), gap: px(5), paddingHorizontal: px(17), paddingVertical: px(7), borderRadius: px(20), backgroundColor: COLOR.panel + 'ee'} : {})}}>
       <Badges game={game} here={isInstalled(game)} />
-      <Text numberOfLines={2} className={title.length > 40 ? 'font-heavy text-[32px] leading-[37px] text-snow tracking-[-0.5px]'
+      <Text numberOfLines={2} className={(loft || title.length > 40) ? 'font-heavy text-[32px] leading-[37px] text-snow tracking-[-0.5px]'
         : 'font-heavy text-[42px] leading-[48px] text-snow tracking-[-0.5px]'}>{title}</Text>
       <Text numberOfLines={1} className="font-mid text-[15px] text-soft">{mod ? `${creditOf(mod)}  ·  ${game.n}` : factsOf(game) || storeOf(game)}</Text>
       {more ? <Text numberOfLines={1} className={!mod && game.w ? 'font-mid text-[15px] text-warn' : 'font-mid text-[15px] text-muted'}>{more}</Text> : null}
@@ -107,26 +110,29 @@ function useGradual(total, first = 5) {
   return Math.min(shown, total);
 }
 
-const Shelf = memo(function Shelf({row, first, dormant, actions}) {
+const Shelf = memo(function Shelf({row, first, dormant, actions, height}) {
+  const width = Math.round(height * 2 / 3);
+  const wide = Math.round((height - (H - LAND_H)) * 16 / 9);
   const shown = useGradual(row.items.length, first ? 9 : 5);
   const {onFocus, open, openMod, openMaker, more, genre} = actions;
   const name = index => `home:${row.key}:${index}`;
   return (
-    <View scrollAnchor className="w-screen" style={{height: px(ROW_H)}}>
-      <View style={{marginLeft: px(CONTENT_X), height: px(TITLE_H)}}>
+    <View scrollAnchor className="w-screen" style={{height: px(rowHeight(height))}}>
+      <View style={{marginLeft: px(CONTENT_X), height: px(TITLE_H), ...(height > H ?
+        {alignSelf: 'flex-start', borderRadius: px(12), backgroundColor: COLOR.ink + 'ed', paddingHorizontal: px(12), justifyContent: 'center'} : {})}}>
         <SectionTitle title={row.title} count={row.kind === 'genres' ? null : row.total} color={row.color} />
       </View>
-      {row.kind === 'genres' ? <Genres row={row} name={name} genre={genre} onFocus={onFocus} /> : (
-        <ScrollView horizontal revealInsets={{left: CONTENT_X + W, right: CONTENT_X + W}} className="flex-row w-screen"
-          style={{height: px(H + 2 * LIFT), paddingLeft: px(CONTENT_X), paddingTop: px(LIFT), paddingRight: px(CONTENT_X), gap: px(GAP)}}>
+      {row.kind === 'genres' ? <Genres row={row} name={name} genre={genre} onFocus={onFocus} height={height} /> : (
+        <ScrollView horizontal revealInsets={{left: CONTENT_X + width, right: CONTENT_X + width}} className="flex-row w-screen"
+          style={{height: px(height + 2 * LIFT), paddingLeft: px(CONTENT_X), paddingTop: px(LIFT), paddingRight: px(CONTENT_X), gap: px(GAP)}}>
           {row.items.slice(0, shown).map((item, index) => (row.kind === 'mods'
-            ? <ModCard key={item.id} mod={item} on={iconHere(item)} focusKey={name(index)} dormant={dormant} onFocus={onFocus} open={openMod} />
-            : row.kind === 'makers' ? <MakerCard key={item.slug} maker={item} focusKey={name(index)} dormant={dormant} onFocus={onFocus} open={openMaker} />
-              : <GameCard key={item.k} game={item} width={W} height={H} focusKey={name(index)} autoFocus={first && index === 0}
+            ? <ModCard width={wide} height={height - (H - LAND_H)} key={item.id} mod={item} on={iconHere(item)} focusKey={name(index)} dormant={dormant} onFocus={onFocus} open={openMod} />
+            : row.kind === 'makers' ? <MakerCard width={height === H ? 118 : width} height={height} key={item.slug} maker={item} focusKey={name(index)} dormant={dormant} onFocus={onFocus} open={openMaker} />
+              : <GameCard key={item.k} game={item} width={width} height={height} focusKey={name(index)} autoFocus={first && index === 0}
                 rank={row.ranked ? index + 1 : 0} installed={row.key !== 'yours' && isInstalled(item)} dormant={dormant} onFocus={onFocus} open={open} />))}
           {shown === row.items.length && row.more && row.total > row.items.length ? (
             <MoreCard count={row.total} noun={row.kind === 'mods' ? 'mods' : row.kind === 'makers' ? 'creators' : 'games'} color={row.color}
-              width={row.kind === 'mods' ? LAND_W : W} height={row.kind === 'mods' ? LAND_H : H} focusKey={name('more')} onPress={() => more(row)} />
+              width={row.kind === 'mods' ? wide : width} height={row.kind === 'mods' ? height - (H - LAND_H) : height} focusKey={name('more')} onPress={() => more(row)} />
           ) : null}
         </ScrollView>
       )}
@@ -134,11 +140,11 @@ const Shelf = memo(function Shelf({row, first, dormant, actions}) {
   );
 });
 
-function Genres({row, name, genre, onFocus}) {
+function Genres({row, name, genre, onFocus, height}) {
   const width = Math.floor((view.w - 2 * CONTENT_X - 6 * 12) / 7);
   return (
     <View className="flex-row flex-wrap gap-[12px]" style={{marginLeft: px(CONTENT_X), width: px(view.w - 2 * CONTENT_X + 4), paddingTop: px(LIFT)}}>
-      {row.items.map((letter, index) => <GenreTile key={letter} letter={letter} width={width} height={(H - 12) / 2} focusKey={name(index)} onPress={genre} onFocus={onFocus} />)}
+      {row.items.map((letter, index) => <GenreTile key={letter} letter={letter} width={width} height={(height - 12) / 2} focusKey={name(index)} onPress={genre} onFocus={onFocus} />)}
     </View>
   );
 }
@@ -161,6 +167,8 @@ const LAST = {key: 'customize'};
 
 export const HomeScreen = memo(function HomeScreen({hide, covered}) {
   const nav = useNav();
+  const loft = useLoft();
+  const height = loft ? Math.min(336, view.h - ROWS_Y - 128) : H;
   const spot = useRef(createStore(null)).current;
   const timer = useRef(null);
   const focused = useRef(null);
@@ -182,9 +190,9 @@ export const HomeScreen = memo(function HomeScreen({hide, covered}) {
     const at = !item ? null : item.k ? {game: item} : {game: item.game, mod: item};
     focused.current = at;
     clearTimeout(timer.current);
-    if (!at) return;
+    if (!at) { if (loft) lightFor(null); return; }
     timer.current = setTimeout(() => { spot.set(at); light(); }, spot.get() ? SETTLE_MS : 0);
-  }, [spot, light]);
+  }, [spot, light, loft]);
   // Until something has had focus, the first game stands there: focus can start on a button.
   useEffect(() => {
     const first = rows.find(row => row.kind === 'games')?.items[0];
@@ -225,7 +233,7 @@ export const HomeScreen = memo(function HomeScreen({hide, covered}) {
   }, [nav]);
   const customize = useCallback(() => nav.push('customize'), [nav]);
   const renderRow = useCallback(({item, index}) => (item === LAST ? <Customize onPress={customize} />
-    : <Shelf row={item} first={index === 0} dormant={hide} actions={actions} />), [actions, hide, customize]);
+    : <Shelf row={item} first={index === 0} dormant={hide} height={height} actions={actions} />), [actions, hide, customize, height]);
 
   return (
     <FocusScope autoFocus restoreFocus focusKey="screen-home" inert={covered} onAction={onAction}
@@ -235,11 +243,11 @@ export const HomeScreen = memo(function HomeScreen({hide, covered}) {
         <QuickBar items={quick} top={BAR_Y} />
         <FocusScope autoFocus focusKey="home-rows">
           <ScrollView revealAlign="start" revealMargin={0} className="absolute left-0 w-screen" style={{top: px(ROWS_Y), bottom: 0}}>
-            <VirtualList data={rows} keyExtractor={row => row.key} renderItem={renderRow} itemHeight={unit(ROW_H)} rowGap={0} overscan={1} />
-            <View style={{height: px(Math.max(0, view.h - ROWS_Y - 2 * ROW_H))}} />
+            <VirtualList data={rows} keyExtractor={row => row.key} renderItem={renderRow} itemHeight={unit(rowHeight(height))} rowGap={0} overscan={1} />
+            <View style={{height: px(Math.max(0, view.h - ROWS_Y - (loft ? rowHeight(height) : 2 * ROW_H)))}} />
           </ScrollView>
         </FocusScope>
-        <HintBar items={[['square', 'Options'], ['r3', 'Surprise me'], ['options', 'Downloads']]} />
+        {loft ? null : <HintBar items={[['square', 'Options'], ['r3', 'Surprise me'], ['options', 'Downloads']]} />}
       </View>
     </FocusScope>
   );

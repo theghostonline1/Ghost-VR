@@ -16,6 +16,7 @@ import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {dirname, join, relative} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {remove} from './realremove.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, '../..'), src = join(repo, 'app/ghost-vr/src');
@@ -65,7 +66,7 @@ globalThis.__core = {
   FileSystem: {
     dataDir: '/data', exists: path => existsSync(real_(path)), readFile: path => readFileSync(real_(path), 'utf8'),
     writeFile: (path, text) => writeFileSync(real_(path), text), mkdir: path => mkdirSync(real_(path), {recursive: true}),
-    remove: path => rmSync(real_(path), {recursive: true, force: true}), removeTree: path => rmSync(real_(path), {recursive: true}),
+    remove: path => remove(real_(path)), removeTree: path => rmSync(real_(path), {recursive: true}),
     rename: (from, to) => { if (console_.brokenRename?.(from, to)) throw new Error('No space left on device'); renameSync(real_(from), real_(to)); },
     chmod: (path, mode) => chmodSync(real_(path), mode), stat: path => { try { return {size: statSync(real_(path)).size}; } catch { return null; } },
     readDir: path => readdirSync(real_(path), {withFileTypes: true}).map(entry => ({name: entry.name, isDirectory: entry.isDirectory()})),
@@ -154,8 +155,9 @@ expect('MCVR is Shadow1363’s, by their GitHub name, from their page', mod.by =
 expect('it’s the new one, and first in New and updated', c.newcomer(day('2026-12-21')) === mod && c.modRows(day('2026-12-21')).find(row => row.key === 'new').mods[0] === mod
   && c.modRows(day('2026-12-21')).find(row => row.key === 'new').mods.filter(one => one === mod).length === 1);
 const botw = c.modById('botw-vr');
-expect('from the day it joined until the next one does', c.newcomer(day('2026-12-20')) === null && c.newcomer(day('2026-12-23')) === mod && c.newcomer(day('2026-12-24')) === botw);
-expect('which is new for 45 days', c.newcomer(day('2027-02-07')) === botw && c.newcomer(day('2027-02-08')) === null);
+expect('from the day it joined until the next one does', c.newcomer(day('2026-12-20')) === null && c.newcomer(day('2026-12-23')) === mod && c.newcomer(day('2026-12-24')) === botw && c.newcomer(day('2026-12-30')) === botw);
+const re7 = c.modById('re7-vr-mode');   // the newest of the app's own: SazanOFF's VR mode for Resident Evil 7
+expect('which is new for 45 days', re7.added === '2026-12-31' && c.newcomer(day('2027-02-14')) === re7 && c.newcomer(day('2027-02-15')) === null);
 expect('VIVR still leads Popular', c.modRows(day('2026-12-21')).find(row => row.key === 'popular').mods[0].id === 'vivr');
 
 // --- install ------------------------------------------------------------------------------------------

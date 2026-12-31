@@ -3,21 +3,24 @@
 // Settings: the sections down the left, the lines of the one picked beside them, and a card on the right that says what
 // the line in focus does. Look and sound come first; what belongs to one kind of game has that kind's colour.
 import {memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore} from 'react';
-import {View, Text, Image, FocusScope, ScrollView} from '@ps5-react/core';
+import {BackHandler, View, Text, Image, FocusScope, ScrollView} from '@ps5-react/core';
 import {lightFor} from '../ui/backdrop.jsx';
-import {COLOR, CONTENT_X, Icon, Shade, Switch, px, size} from '../ui/kit.jsx';
+import {Button, COLOR, CONTENT_X, Icon, Shade, Switch, px, size} from '../ui/kit.jsx';
 import {SIDE_W, SideCards} from '../ui/sidecards.jsx';
 import {OptionRow, ROW_H} from '../ui/optionrows.jsx';
-import {ACCENTS, SIZES, THEMES, accentKey, setLook, sizeKey, themeKey, view} from '../ui/look.js';
+import {ACCENTS, PANE_INK, SIZES, THEMES, accentKey, setLook, sizeKey, themeKey, view} from '../ui/look.js';
 import {useNav} from '../ui/nav.jsx';
 import {openCatalog} from './catalog.jsx';
 import {focusKey} from '../ui/focus.jsx';
-import {HintBar} from '../../ui.jsx';
+import {selectGaze, useLoft} from '../ui/loft.js';
+import {HintBar, KeyGlyph} from '../../ui.jsx';
 import {applyVolumes, sound, startMusic} from '../../sounds.js';
 import {yourGames} from '../data/homerows.js';
 import {GAMES, BUILT, gameByKey} from '../catalog/index.js';
 import {TYPES} from '../theme.js';
 import {getState, setPref, subscribe} from '../data/state.js';
+import {getJobs} from '../data/jobs.js';
+import {roomRunning, setVrView, VR_VIEWS, vrView, vrViewPossible, waitsForStart} from '../data/vrview.js';
 import {askText} from './keyboard.jsx';
 import {gameTitles, PERF_WORDS, perfView, refreshSound, RUMBLE_STEPS, rumbleStrength, setPerfView, setRumbleStrength} from '../data/tiles.js';
 import {clearAllSignIns, onlineFeature} from '../data/steamonline.js';
@@ -28,6 +31,7 @@ import {metaState, signOutMeta, subscribeMeta} from '../data/meta.js';
 import {nexusState, signOutNexus, subscribeNexus} from '../data/nexus.js';
 import {showToast} from '../app/events.js';
 import donateQr from '../../assets/donate-qr.png';
+import roomTwilight from '../../assets/room-twilight.png';
 import {VERSION_LABEL} from '../version.js';
 import {fixesVersion} from '../data/fixes.js';
 import {checkSent, linkedName, refreshLink, sentFixes, unlink} from '../data/sharefix.js';
@@ -36,6 +40,7 @@ import {pairedHeadsets, streamingGames} from '../data/remote.js';
 import {streamFromPc} from '../data/launch.js';
 
 const TOP = 78, HINTS_H = 62, CARD_W = 330, GAP = 26;
+const ROOM_PICTURES = {twilight: roomTwilight};   // tools/loft/picture.c
 
 // The pages Settings opens draw their own lines with these.
 export const LEFT = CONTENT_X, WIDTH = 820;
@@ -59,6 +64,7 @@ export function Heading({children}) {
   return <Text className="font-mid text-[14px] text-muted mt-[14px] mb-[2px]">{children}</Text>;
 }
 
+const viewNow = () => VR_VIEWS.find(view => view.value === vrView());
 const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 /** Settings' line for Stream to headset: how many games and headsets, or nothing. */
 function streamDetail() {
@@ -106,7 +112,7 @@ function standing({steam, meta, nexus, space, helper}) {
     accounts: signed.length > 2 ? `${signed.length} signed in` : signed.join(', ') || 'Not signed in',
     pc: games('pc'), psvr: games('psvr'), quest: games('quest'),
     streaming: streamDetail() || 'No headset yet',
-    view: helper.perf ? perf[0].toUpperCase() + perf.slice(1) : 'Performance view off',
+    view: vrView() !== 'off' ? viewNow().label : helper.perf ? perf[0].toUpperCase() + perf.slice(1) : 'Performance view off',
     storage: drive?.total ? `${size(drive.free)} free` : '',
     fixes: sent ? `${sent} shared` : 'None yet',
     about: `Version ${VERSION_LABEL}`,
@@ -147,6 +153,7 @@ export const SettingsScreen = memo(function SettingsScreen({hide, covered}) {
   const nav = useNav();
   const {prefs} = useSyncExternalStore(subscribe, getState);
   const steam = useSyncExternalStore(subscribeSteam, steamState), meta = useSyncExternalStore(subscribeMeta, metaState), nexus = useSyncExternalStore(subscribeNexus, nexusState);
+  const loft = useLoft();
   const [section, setSection] = useState(last.section);
   const [about, setAbout] = useState(null);
   const [linking, setLinking] = useState(false);
@@ -176,6 +183,12 @@ export const SettingsScreen = memo(function SettingsScreen({hide, covered}) {
   // Back where the player was after a new look drew the app again
   useEffect(() => { if (last.redraw) { const key = last.redraw; last.redraw = null; setTimeout(() => focusKey(`set:${key}`), 60); } }, []);
   const look = (key, value) => { last.redraw = last.row; setLook(key, value); };
+  const pickView = value => { if (!setVrView(value)) showToast('Ghost VR couldn’t keep that. Try again after a restart of the console.', {error: true}); };
+  // What is downloading would stop with the app, and the setting is on disk only half a second after it was made.
+  const restart = () => {
+    if (getJobs().some(job => job.state === 'queued' || job.state === 'running')) showToast('Something is still downloading or installing. Restart after that.', {error: true});
+    else { showToast('Ghost VR opens again in a moment'); setTimeout(() => BackHandler.exitApp({relaunch: true}), 1200); }
+  };
   const flip = (key, more) => () => { setPref(key, !getState().prefs[key]); more?.(); };
   const signOut = (run, name) => () => { run(); showToast(`Signed out of ${name}`); };
 
@@ -235,6 +248,12 @@ export const SettingsScreen = memo(function SettingsScreen({hide, covered}) {
       {key: 'sfpc-address', icon: 'globe', label: 'PC to stream from', value: prefs.sfpcAddress || 'Finds it on its own', about: 'Only needed when it isn’t found.', onPress: () => { askPcAddress(nav, prefs.sfpcAddress || ''); }},
     ],
     view: () => [
+      ...(vrViewPossible() ? [
+        {key: 'vrview', icon: 'vr2', label: 'VR view', choices: VR_VIEWS, at: vrView(), onSet: pickView,
+          about: viewNow().about + (waitsForStart() ? ' It’s around you from the next start, once you put on PS VR2.' : roomRunning() && vrView() !== 'off' ? ' Hold OPTIONS on a Sense controller to face it again.' : ''),
+          card: ROOM_PICTURES[vrView()] ? <Image source={ROOM_PICTURES[vrView()]} className="w-[286px] h-[161px] rounded-xl" /> : null},
+        vrView() !== 'off' ? {key: 'vrview-gaze', icon: 'eye', label: 'Eye-tracked detail', on: prefs.vrGaze !== false, about: 'The room is sharpest where you look. Your eyes never press anything.', onPress: () => selectGaze(prefs.vrGaze === false)} : null,
+      ] : []),
       {key: 'perf', icon: 'speed', label: 'Performance view', choices: PERF_WORDS.map((label, value) => ({value, label: label[0].toUpperCase() + label.slice(1)})), at: helper.perf, onSet: value => attempt(() => setPerfView(value)), about: 'In every game.'},
       {key: 'rumble', icon: 'rumble', label: 'Rumble in games', choices: [...RUMBLE_STEPS].reverse().map(value => ({value, label: value ? `${value}%` : 'Off'})), at: helper.rumble, onSet: value => attempt(() => setRumbleStrength(value)), about: 'From the next game you start.'},
     ],
@@ -259,12 +278,17 @@ export const SettingsScreen = memo(function SettingsScreen({hide, covered}) {
   const current = SECTIONS.find(item => item.key === section);
   const shown = rows[section]().filter(Boolean);
   const card = shown.find(row => row.key === about?.key) || shown[0];
+  const waiting = waitsForStart();   // a room picked in VR view: the button that restarts Ghost VR for it, whichever section is open
   const paneX = CONTENT_X + SIDE_W + GAP, paneW = view.w - paneX - CONTENT_X - CARD_W - GAP;
   const side = `setside:${section}`;
   return (
-    <FocusScope restoreFocus focusKey="screen-settings" inert={covered} onBack={() => { focusKey('tab:settings'); return true; }}>
+    <FocusScope restoreFocus focusKey="screen-settings" inert={covered} onBack={() => { focusKey('tab:settings'); return true; }}
+      onAction={action => { if (action !== 'square' || !waiting) return false; restart(); return true; }}>
       <View className="absolute inset-0">
-        <Shade kind="list" />
+        {loft ? <>
+          <View pointerEvents="none" className="absolute rounded-[22px] bg-ink/95" style={{left: px(CONTENT_X - 9), top: px(TOP - 4), width: px(SIDE_W + 18), bottom: px(HINTS_H - 8)}} />
+          <View pointerEvents="none" className="absolute rounded-[22px] bg-panel/95" style={{left: px(paneX - 10), top: px(TOP - 4), width: px(paneW + 20), height: px(Math.min(view.h - TOP, 58 + shown.length * (ROW_H + 8)))}} />
+        </> : <Shade kind="list" />}
         <FocusScope focusKey="settings-rail" restoreFocus>
           <View className="absolute" style={{left: px(CONTENT_X), top: px(TOP)}}>
             <SideCards groups={GROUPS} values={values} selected={section} onPick={pick} prefix="setside" entry={shown[0] ? `set:${shown[0].key}` : undefined} room={view.h - TOP - HINTS_H} />
@@ -273,11 +297,17 @@ export const SettingsScreen = memo(function SettingsScreen({hide, covered}) {
         <Text className="absolute font-heavy text-[22px] text-snow" style={{left: px(paneX), top: px(TOP)}}>{current.label}</Text>
         <FocusScope key={section} focusKey="settings-pane" onBack={() => { focusKey(side); return true; }}>
           <ScrollView className="absolute bottom-0" style={{top: px(TOP + 40), left: px(paneX), width: px(paneW + 4)}}>
-            <View className="gap-[8px] pb-[120px]">{shown.map(row => <OptionRow key={row.key} row={row} width={paneW} left={side} onFocus={onRow} />)}</View>
+            <View className="gap-[8px] pb-[120px]">{shown.map((row, i) => <OptionRow key={row.key} row={row} width={paneW} left={side} down={waiting && i === shown.length - 1 ? 'settings-restart' : undefined} onFocus={onRow} />)}</View>
           </ScrollView>
         </FocusScope>
-        <View className="absolute" style={{right: px(CONTENT_X), top: px(TOP + 40)}} pointerEvents="none"><About row={card} /></View>
-        <HintBar items={[['shoulders', 'Tabs'], ['triangle', 'Search']]} />
+        <View className="absolute" style={{right: px(CONTENT_X), top: px(TOP + 40), ...(loft ? {borderRadius: px(16), backgroundColor: `${COLOR.ink}f5`} : null)}} pointerEvents="none"><About row={card} /></View>
+        {loft ? null : <HintBar items={[['shoulders', 'Tabs'], ['triangle', 'Search']]} />}
+        {waiting ? (
+          <View className="absolute" style={{right: px(CONTENT_X), bottom: px(loft ? 14 : HINTS_H)}}>
+            <Button primary icon="play" label="Restart Ghost VR" focusKey="settings-restart" onPress={restart} glyph={<KeyGlyph name="square" color={PANE_INK} />}
+              nextFocusUp={`set:${last.row || shown.at(-1)?.key}`} nextFocusLeft={`set:${last.row || shown.at(-1)?.key}`} />
+          </View>
+        ) : null}
         {linking ? <LinkDiscordDialog onClose={stopLinking} /> : null}
       </View>
     </FocusScope>

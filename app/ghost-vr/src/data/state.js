@@ -40,7 +40,8 @@ const DEFAULTS = {
   prefs: {sounds: true, vibration: true, motion: true, lightBar: true, music: false, installTo: 'data', howTo: false, tvSound: false,
     // 1.5.0. `music` above was never used and is saved as false everywhere, so the menu music has a name of its own.
     menuMusic: true, musicVolume: 30, effectsVolume: 100, uiSize: 'medium', theme: 'night', accent: 'game', art: true,
-    keys: 'abc', libraryView: 'covers', startTab: 'home'},
+    keys: 'abc', libraryView: 'covers', startTab: 'home',
+    vrView: 'off', vrGaze: true},   // Ghost VR as a room on PS VR2 (data/vrview.js)
 };
 
 function read() {
