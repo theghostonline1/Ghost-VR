@@ -14,7 +14,7 @@ import {DATA_DIR, note} from './state.js';
 import {GAMES, windowsDir, writeUevrScripts} from './tiles.js';
 import {sameValue} from './uevr.js';
 import {ASTRO_ID} from './titlesettings.js';
-import {lastRunFacts} from './reports.js';
+import {RAN_OUT, lastRunFacts} from './reports.js';
 import {GRAPHICS_GROUPS, GRAPHICS_PRESETS, TITLES, vrCount, vrHas, vrKeys, vrLeftOff, vrPreset, vrRow, vrValues} from './vrset.js';
 
 const PC = 2;
@@ -107,6 +107,7 @@ function memoryOf(title) {
 /** Whether a run used the console's memory up, from its log. */
 export function ranLow(text) {
   if (/DxvkMemoryAllocator: Memory allocation failed|vkd3d_allocate_device_memory: Failed|direct memory allocate refused/.test(text || '')) return true;
+  if (RAN_OUT.test(text || '')) return true;   // between two of the tile's lines
   return [...String(text || '').matchAll(/ dmem_free=(\d+)K of /g)].some(([, free]) => Number(free) < MEMORY_LOW_K);
 }
 /** A step further when the last run used the memory up; each run counts once. */

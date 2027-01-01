@@ -977,9 +977,17 @@ static XrResult XRAPI_CALL x_CreateSwapchain(XrSession session, const XrSwapchai
         if (type < 0)
             goto fail;
         ma.memoryTypeIndex = (uint32_t)type;
-        if (s->vk.AllocateMemory(s->vk_device, &ma, NULL, &sc->memory[i]) != VK_SUCCESS ||
-            s->vk.BindImageMemory(s->vk_device, sc->images[i], sc->memory[i], 0) != VK_SUCCESS)
+        r = s->vk.AllocateMemory(s->vk_device, &ma, NULL, &sc->memory[i]);
+        if (r == VK_SUCCESS)
+            r = s->vk.BindImageMemory(s->vk_device, sc->images[i], sc->memory[i], 0);
+        if (r != VK_SUCCESS) {
+            /* Medal of Honor: Above and Beyond 813: "xrCreateSwapchain 5216x2660 ... -> -2" and nothing of why, while the
+             * memory lines around it went from 1810 MB free to 60 */
+            XRLOG("vulkan: no memory for swapchain image %u of %u (%ux%u, %llu MB) -> %d; largest free direct memory %llu MB",
+                  i + 1, sc->count, info->width, info->height, (unsigned long long)(mr.size >> 20), r,
+                  (unsigned long long)(psvr2_direct_largest_free() >> 20));
             goto fail;
+        }
     }
     init_layouts_t u = {sc};
     run_once(s, record_init_layouts, &u);

@@ -121,6 +121,7 @@ static UINT64 native_proc(const char *name)
 
 /* -- large textures a size smaller when memory runs low (texfit.h) --------------------- */
 static UINT64 texture_limit_fn;   /* PS5XR's xrTextureLimitPS5XR, 0 in an older one */
+static void memory_left_poll(void);
 static UINT texfit_limit(void)
 {
     static volatile LONG64 at;
@@ -132,6 +133,9 @@ static UINT texfit_limit(void)
         at = now;
         ucall(WXR_CALL, &p);
         limit = (LONG)(UINT32)p.ret;
+        /* the census while a game loads, too: Medal of Honor: Above and Beyond 813 ended one frame, then loaded until the
+         * memory was gone, 6.4 GB of it the game process's own, and no frame came to ask what that was */
+        memory_left_poll();
     }
     return (UINT)limit;
 }

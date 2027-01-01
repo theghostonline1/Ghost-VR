@@ -23,6 +23,7 @@ globalThis.__gv = {
   windowsDir: (title, name) => (existsSync(`${temp}/prefix/${title}`) ? `${temp}/prefix/${title}/${name}` : null),
   writeUevrScripts: title => globalThis.__gv.script(title),
   lastRunFacts: title => globalThis.__gv.run?.[title] || null,
+  RAN_OUT: new Function(`return ${/export const RAN_OUT = (.*);/.exec(text(join(source, 'reports.js')))[1]}`)(),
 };
 const module = (name, swap) => writeFileSync(join(temp, `${name}.mjs`), swap.reduce((body, [from, to]) => body.replace(from, to), text(join(source, `${name}.js`))));
 const fs = [/import \{FileSystem\} from '@ps5-react\/core';/, 'const {FileSystem} = globalThis.__gv;'], console_ = ["import {ON_CONSOLE} from './console.js';", 'const ON_CONSOLE = true;'];
@@ -148,6 +149,8 @@ expect('the page’s words', g.graphicsWords(d, 2) === '' && g.graphicsWords({..
   expect('a run with room left', !g.ranLow(line(8405568) + line(2405568)) && !g.ranLow('') && !g.ranLow(null));
   expect('338 MB left at one point (Into the Radius 2 601), or an allocation refused', g.ranLow(line(8405568) + line(346112) + line(1093632)) &&
     g.ranLow('WINESERVER wine-ps5: direct memory allocate refused: address 0') && g.ranLow('err: DxvkMemoryAllocator: Memory allocation failed'));
+  expect('PS5XR saw it run out between two of those lines (Medal of Honor 813)', g.ranLow(line(2099328) +
+    'REC seq=3452 t=8498.102360777 WINESERVER [ps5xr] render: "OpenComposite_Mohab-Win64-Shipping" ran the console\'s direct memory out at 2608x2660 (largest free block 60 MB; graphics heap 9194 of 8192 MB; frame 1): the next launch tries smaller\n'));
   const t = 'FAKE79060', dir = `${games}/${t}`, file = `${temp}/prefix/${t}/local/IntoTheRadius2/Saved/Config/Windows/Engine.ini`;
   put(`${dir}/game.json`, JSON.stringify({dir: `${temp}/itr2`, exe: 'IntoTheRadius2/Binaries/Win64/IntoTheRadius2-Win64-Shipping.exe', method: 'openxr'}));
   put(`${temp}/itr2/IntoTheRadius2/Content/Paks/a.pak`, '');

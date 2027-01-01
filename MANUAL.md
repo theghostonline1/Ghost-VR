@@ -480,6 +480,18 @@ can't run it myself. Playden's developer got other Denuvo games into gameplay wi
 If it runs, or if it doesn't, press **Report** on its page so I know. It's only on for these games, because it slows a
 game down. The kernel side is by youss17x and drakmor (kstuff-ng), the Wine side by leolobato (prospero-win).
 
+### Games that need the EA app
+
+Some EA games, bought on Steam or not, only start when the EA app answers them. Playden can do that on the console:
+
+1. Install the game in **Playden**, sign in to EA there and start it once.
+2. In Ghost VR, press **Add from a folder** on the game's page and pick Playden's copy. It's in `/data/playden-games`, or in
+   `playden/games` on your drive.
+
+Ghost VR sees that Playden signed the game in and starts it the same way, with the VR mod or UEVR on top. The sign-in lasts
+about three days: open Playden for a minute to renew it. Games with online anti-cheat still don't run. So far this has only
+been played with [Titanfall 2](flat-games.html#titanfall-2), so tell me how others do.
+
 ### Viveport games
 
 A Viveport game runs like any other PC game: copy its folder over and use **Add from a folder**.
@@ -503,6 +515,22 @@ install the game.
 > **Picture size for RE Engine games.** They start at 2000x2040 per eye, which is what RE7 has the memory for. If a game runs out of memory anyway, the next start is smaller. For a sharper picture in a game that runs well, set **Picture size** on its page. RE7 runs at 60 with its own graphics settings as they are, with **Turbo** on (**Frame rate** on its page), which every PC game has. RE2 reaches 60 and drops to 40 in its heavier views. The first time a game draws a new place it can dip for a few seconds. If it stays slow, lower ray tracing, shadows and textures in its own menu first.
 
 > **RE7's menus with the Sense controllers.** Cross picks and **Square on the left controller** goes back.
+
+### Titanfall 2
+
+**Titanfall 2 VR** by CircuitLord turns the campaign into a VR game, with Northstar as its loader. grinard0 got it running
+on a PS5 Pro. The game asks EA for your licence each time, so it starts from a copy that Playden has signed in:
+
+1. In **Playden**, install Titanfall 2, sign in to EA and start it once.
+2. In Ghost VR, open **Titanfall 2** and press **Use Playden's copy**. Ghost VR downloads the mod from its maker's own
+   release and puts it in. Your game's own files stay as they are.
+3. Press **Play**, put the headset on and choose the campaign.
+
+- **EA's sign-in lasts about three days.** If the game closes at the start, open Playden, let it renew the sign-in and start
+  the game there once.
+- grinard0 played the EA copy on a PS5 Pro with firmware 13.40: mostly 60 fps, 40 in busy fights. A Steam copy, a normal PS5
+  and other firmwares haven't been tried yet.
+- The mod's small HUD text is hard to read in the headset.
 
 ### Playing UEVR games
 
@@ -1232,33 +1260,17 @@ the one you're on.
 
 | Setting | What it does |
 |---|---|
-| **VR view** | Off unless you pick a room. Ghost VR itself is then in that room around you when you put on PS VR2. **Twilight Loft**, by JohninNL, is the first. See [VR view](#vr-view) |
-| **Eye-tracked detail** | There with a VR view on. The room is sharpest where you look. Off: it's sharpest in the middle. Your eyes never press anything |
 | **Performance view** | Frames a second, or everything: sizes, times and temperatures, in front of you in every game. One game only: on its page. See [Picture, comfort and buttons](game-settings.html#performance-view) |
 | **Rumble in games** | How strong the Sense controllers rumble in games: 100%, 75%, 50%, 25% or off. Some PS4 games rumble harder than you'd like next to PS VR2 games, so turn it down here. PS4 games take it from their next start |
 
-#### VR view
+**VR view** puts Ghost VR itself in PS VR2. **Twilight Loft**, by JohninNL, is a loft in the evening with your library in it. It's
+off by default:
 
-Ghost VR as a room around you, with the same five tabs on panels in front of you. It is off until you pick a room, and with it off Ghost VR is the same as before: on the TV, with the same buttons.
+1. Pick **Twilight Loft** and press **Restart Ghost VR** at the bottom right.
+2. Put the headset on. Point with a Sense controller and pull the trigger. Hold OPTIONS to face the room again.
 
-| Room | |
-|---|---|
-| **Twilight Loft** | A loft in the evening with a round window over the city, made by JohninNL |
-
-1. **Settings → In the headset → VR view**: press Right for **Twilight Loft**. The card beside it shows the room.
-2. Press **Restart Ghost VR** at the bottom right (Square does the same), or close Ghost VR and open it again. A room needs its memory from the start, so it is there from the next start.
-3. Put on PS VR2 and look straight ahead while the room appears. The TV shows what the headset shows. Take the headset off and the page you were on is back on the TV after two seconds.
-
-| In the room | What it does |
-|---|---|
-| **Sense controller** | Point at something and pull its trigger to press it. The sticks and Cross work too |
-| **Trigger, pointing at nothing** | The next category in Catalog and Library. **L2 / R2** on a DualSense do the same |
-| **Hold Options** on a Sense controller | Puts the room straight in front of you again |
-| **Triangle** | Search with a keyboard in the air. There, Triangle is a space, Square deletes, L2 is Shift, R2 goes to the results, the touchpad or **#+=** shows the symbols and Circle closes it |
-
-The loft's round window shows the picture of the game you're on. **VR view** on **Off** puts Ghost VR back on the TV at once, and the next start is the normal one.
-
-If Ghost VR can't open with a room twice in a row, it turns VR view off by itself and opens on the TV.
+Set it to **Off** to get the TV app back. If the room doesn't open twice in a row, Ghost VR switches it off by itself. With it off,
+nothing of it is loaded.
 
 ### Storage, your fixes and about
 
@@ -1279,6 +1291,7 @@ If Ghost VR can't open with a room twice in a row, it turns VR view off by itsel
 | "TGOVR came too late" | Close the game and start it again with TGOVR already running |
 | "The TGOVR that's running isn't the one that came with this Ghost VR" | Restart the console so Payload Manager loads the new TGOVR. If you load it another way, use the tgovr.elf from the newest release |
 | A PC game's first start stays black, then a message says it ran out of graphics memory | Close it and start it again. Ghost VR learns a size that fits for that game |
+| A PC game made with Unreal uses up the console's memory while it loads | Open Ghost VR, then start the game again. After such a run Ghost VR gives the game less memory for its textures, and less again after a second one |
 | A PC game closes right away and its page says Steam's DRM | That copy needs the Steam client, which can't run beside the game. A copy from your own Steam account through the app works |
 | A PC game says something in a PS5 notification and waits | That's the game's own message box. **L3 + R3** answers it, and one that only says something goes away by itself after 20 seconds |
 | A PC game can't hear you | Check your microphone isn't muted on the console (the mute button on PS VR2), then start the game again |

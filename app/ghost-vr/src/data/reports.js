@@ -218,10 +218,18 @@ function earlierRuns(tile, entryText, most = 3) {
  * exception trace on for the next launch after an unhandled one. */
 export const lastRunEnd = tile => endOf(sessionRun(tile));
 
+/* What tells a run from another: its pid and start, from the header each of its chunks begins with. The header has no
+ * clock of its own (t=), and the mark was the clock of the run's first line: '' for a run read from its header on, so
+ * what waits for another run never saw one. Medal of Honor: Above and Beyond 813 ran the memory out three times and kept
+ * Unreal's full texture pool (data/graphics.js). The last header: an older run's leftover lines may stand before it. */
+const markOf = text => {
+  const head = [...text.matchAll(/^PW_REPORT\/1 .*?\bpid=(\d+) time=(\d+)/gm)].pop();
+  return head ? `${head[2]}-${head[1]}` : String(at(text.split('\n').find(at) || '') || '');
+};
 /** The newest run's text, how it ended (as lastRunEnd) and a mark that tells it from another run, or null. */
 export function lastRunFacts(tile) {
   const text = sessionRun(tile);
-  return text ? {text, end: endOf(text), mark: String(at(text.split('\n', 1)[0]) || '')} : null;
+  return text ? {text, end: endOf(text), mark: markOf(text)} : null;
 }
 
 function endOf(run) {
@@ -236,6 +244,9 @@ function endOf(run) {
 
 /** A box's text that asks for Valve's Steam client, as pw_message_box_steam in pc/vrtitle 0013 tells it. */
 const STEAM_CLIENT_BOX = /steamclient|steam isn|steam is not running|steam (?:must|needs to) be running|steam to be running|steam is required|steam client|(?:start|launch|run) steam/i;
+
+/** PS5XR's own verdict on the console's memory (xr_instance.c), from its largest free block. */
+export const RAN_OUT = /\[ps5xr\] render: .* ran the console's direct memory out at /;
 
 /** What ended a PC game's run, in a line a player can read: the tile only says "CE-108255-1" (its
  * shell exits after Wine has), and the cause is the last thing Wine said (reports 100-102). A fault
@@ -282,6 +293,9 @@ export function explainRun(text, info = null) {
   if (missing) return {exit, text: `It needs ${missing}, which isn’t beside the program`};
   if (wine.some(line => /Wine Mono is not installed/.test(line))) return {exit, text: 'The program is a .NET one (Wine has no .NET): pick the game’s own .exe'};
   if (memory) return {exit, text: 'It ran out of graphics memory: lower its texture or quality settings'};
+  // PS5XR saw the console's memory run out, with nothing of it from DXVK: Medal of Honor: Above and Beyond 813 stopped at
+  // a box ("Cannot create DX texture swap chain: err -2") with 60 MB left, and its page gave no reason
+  if (lines.some(line => RAN_OUT.test(line))) return {exit, text: 'It used up the console’s memory: lower its texture or quality settings'};
   // The driver crashed while it made a pipeline, most often on an entry of its shader cache a closed game left half
   // written (Resident Evil 3 648); the tile removes the cache at its next start (pc/vrtitle 0015)
   if (wine.some(line => /^err:vulkan:vkCreate\w*Pipelines Exception 0x/.test(line)))

@@ -978,6 +978,8 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
     # rectilinear output (ps5xr.ini warp = 0)
     export PW_PS5XR_OUTPUT_SCALE=1.0 # the 1984x2048 output the references were drawn for
     PW_PS5XR_WARP=0 ASAN_OPTIONS=detect_leaks=0 "$out/pc_layers" 2>"$out/pc_layers.log" || { tail -20 "$out/pc_layers.log"; fail=1; }
+    grep -q "vulkan: no memory for swapchain image 1 of 3 (5216x2660, .* MB) -> -2; largest free direct memory" "$out/pc_layers.log" ||
+        { echo "FAIL pc_layers: no line for a swapchain with no memory (813)"; fail=1; }
     # the same frames with the output warp (warp.h, the default): every pixel checked at its rectilinear position
     ASAN_OPTIONS=detect_leaks=0 "$out/pc_layers" >"$out/pc_layers_warp.txt" 2>"$out/pc_layers_warp.log" &&
         echo "pc_layers (warp): $(tail -1 "$out/pc_layers_warp.txt")" ||
@@ -1189,6 +1191,7 @@ node --no-warnings tests/app/test_entry.mjs || fail=1
 node --no-warnings tests/app/test_steamonline.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 node --no-warnings tests/app/test_reports.mjs || fail=1
 node --no-warnings tests/app/test_report_runs.mjs || fail=1 # runs.txt: the runs before the one sent (720)
+node --no-warnings tests/app/test_run_marks.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1 # a run's mark, and what waits for the next run (813)
 node --no-warnings tests/app/test_mod_logs.mjs || fail=1 # a VR mod's own logs and settings, a KEX game's, the sizes a run drew at (Turok 2 761)
 node --no-warnings tests/app/test_report_search.mjs || fail=1 # a PS4 report with no run found: search.txt (DOOM 3 VR w30)
 node --no-warnings tests/app/test_net.mjs | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1

@@ -539,6 +539,10 @@ expect('one that crashed takes it out and says so', !ups.upscalingOf(SIM.title).
 runs[PALWORLD.title] = {mark: '300', end: 'unhandled'};
 await up.refreshUpscaling(both, title => runs[title]);
 expect('a later crash of a settled game isn’t its fault', ups.upscalingOf(PALWORLD.title).on);
+// before 1.5.6 no run had a mark ('none' on trial for good): it stays
+ups.keepUpscaling(PALWORLD.title, {...ups.upscalingOf(PALWORLD.title), trial: 'none'});
+await up.refreshUpscaling(both, title => runs[title]);
+expect('one from before runs had marks stays', ups.upscalingOf(PALWORLD.title).on && ups.upscalingOf(PALWORLD.title).trial === '');
 
 // what's shared comes up to date by itself
 ourKit('two', 'ours 2');

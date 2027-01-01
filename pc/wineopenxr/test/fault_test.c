@@ -53,6 +53,11 @@ static uint64_t console_left(void)
 {
     return console_left_bytes;
 }
+/* the largest side of a new texture (xrTextureLimitPS5XR): any */
+static uint64_t console_texture_limit(void)
+{
+    return 0;
+}
 
 NTSTATUS WINAPI xr32_test_dispatcher(unixlib_handle_t lib, unsigned int code, void *params)
 {
@@ -64,7 +69,8 @@ NTSTATUS WINAPI xr32_test_dispatcher(unixlib_handle_t lib, unsigned int code, vo
     } else if (code == WXR_GET_PROC) {
         struct wxr_get_proc *p = params;
         p->fn = console_on && !strcmp(p->name, "xrAddressPS5XR") ? (UINT64)(ULONG_PTR)console_address :
-                console_on && !strcmp(p->name, "xrMemoryLeftPS5XR") ? (UINT64)(ULONG_PTR)console_left : 0;
+                console_on && !strcmp(p->name, "xrMemoryLeftPS5XR") ? (UINT64)(ULONG_PTR)console_left :
+                console_on && !strcmp(p->name, "xrTextureLimitPS5XR") ? (UINT64)(ULONG_PTR)console_texture_limit : 0;
     } else if (code == WXR_CALL) {
         struct wxr_call *p = params;
         UINT64 (*fn)(UINT64, UINT64, UINT64, UINT64, UINT64, UINT64, UINT64, UINT64) = (void *)(ULONG_PTR)p->fn;
@@ -261,6 +267,15 @@ int main(void)
     memory_left_poll();
     Sleep(300);
     CHECK(!has(at, "memory of the game's process"), "744: the same step again: no second census");
+    /* Medal of Honor: Above and Beyond 813: one frame ended, then the game loaded until the memory was gone. The textures
+     * it makes ask too (texfit_limit, as its CreateTexture2D hook does) */
+    texture_limit_fn = native_proc("xrTextureLimitPS5XR");
+    at = mark();
+    console_left_bytes = 200ull << 20;
+    Sleep(60);
+    texfit_limit();
+    for (i = 0; i < 100 && (memnote_busy || !has(at, "the largest private allocations")); i++) Sleep(50);
+    CHECK(has(at, "memory of the game's process with 200 MB of the console's left: "), "813: a texture made, no frame: the census line");
 #else
     CHECK(0, "744: no memnote.h in this wineopenxr.c");
 #endif

@@ -7,7 +7,8 @@
  * 0x3 5410 MB in 95025 mappings, Wine's dmem peak 6.67 GB beside 5.3 GB of graphics memory), and the texture tally
  * (texfit.h) sees Direct3D 11's textures alone. Wine knows what each piece is: the game's private allocations, files
  * mapped into memory, modules. When the console's largest free block first falls under 3 GB, 1 GB and 256 MB (PS5XR's
- * xrMemoryLeftPS5XR), one walk of the address space (VirtualQuery) writes three lines:
+ * xrMemoryLeftPS5XR; asked as frames end and as a Direct3D 11 game makes textures), one walk of the address space
+ * (VirtualQuery) writes three lines:
  *   memory of the game's process with 980 MB of the console's left: 6013 MB committed: private 5402 MB in 3120
  *     allocations (12 MB of it executable), files mapped 488 MB in 31 views, modules 123 MB in 84; reserved, not
  *     committed 9216 MB (12210 regions walked in 40 ms)

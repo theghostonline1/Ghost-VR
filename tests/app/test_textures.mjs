@@ -100,6 +100,11 @@ globalThis.__gv.facts[T] = {text: D11, end: 'unhandled', mark: '40.0'};
 refreshTextures([T]);
 expect('picked again and run well once: a later crash is not its doing', texturesOf(T).aniso === 16);
 expect('nothing changes by itself after that', refreshTextures([T]).length === 0);
+// before 1.5.6 no run had a mark, so every pick was still on trial, 'none' its mark: it stays
+const kept = [...files.entries()].find(([, body]) => /^aniso = 16\n[\s\S]*^trial = $/m.test(body));
+files.set(kept[0], kept[1].replace(/^trial = $/m, 'trial = none'));
+refreshTextures([T]);
+expect('a pick from before runs had marks stays', texturesOf(T).aniso === 16 && texturesOf(T).trial === '');
 
 expect('a tile made again keeps it', withPlayersTextures(start('openvr'), T).includes(confEnv()));
 expect('one that never had it is left alone', withPlayersTextures(start('openvr'), 'FAKE79099') === start('openvr'));

@@ -690,6 +690,13 @@ static XrPosef pose_at(double x, double y, double z, double yaw_deg, double pitc
     return r;
 }
 
+static VKAPI_ATTR VkResult VKAPI_CALL no_memory(VkDevice d, const VkMemoryAllocateInfo *i, const VkAllocationCallbacks *c,
+                                                VkDeviceMemory *m)
+{
+    (void)d, (void)i, (void)c, (void)m;
+    return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+}
+
 int main(void)
 {
     setenv("PW_PS5XR_PICTURE_CHECK", "0", 1); /* the picture check on every frame */
@@ -1052,6 +1059,15 @@ int main(void)
         probe.faceCount = 1, probe.arraySize = 1, probe.mipCount = 1;
         XrSwapchain too_wide = XR_NULL_HANDLE;
         CHECK(xrCreateSwapchain(ss, &probe, &too_wide) == XR_ERROR_VALIDATION_FAILURE, "16385 across still refused");
+        /* the memory gone as a game's first picture comes (Medal of Honor: Above and Beyond 813, 5216x2660): an error for
+         * the game, a line with the cause (tests/run.sh looks for it), and the next one is made as ever */
+        ps5xr_session *full = sess_get(ss);
+        const PFN_vkAllocateMemory alloc = full->vk.AllocateMemory;
+        full->vk.AllocateMemory = no_memory;
+        probe.width = 5216;
+        probe.height = 2660;
+        CHECK(xrCreateSwapchain(ss, &probe, &too_wide) == XR_ERROR_RUNTIME_FAILURE, "no memory for the swapchain's images");
+        full->vk.AllocateMemory = alloc;
         swapchain wide = make_swapchain(VK_FORMAT_B8G8R8A8_UNORM, ww, wh, 1, 0);
         CHECK(wide.h != XR_NULL_HANDLE, "Batman's 8258x4129 swapchain made");
         if (wide.h != XR_NULL_HANDLE) {

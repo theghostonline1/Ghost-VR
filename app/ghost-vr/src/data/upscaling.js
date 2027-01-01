@@ -198,7 +198,7 @@ export async function installUpscaler(job, game, report, facts = lastRunFacts) {
       putIn(mod, {text: optiIni(), to: join(home, 'OptiScaler.ini')});
       mod.overrides = overridesOf(mod, home);
     } finally { clear(stage); }
-    keepUpscaling(here.tile, {...known, on: true, left: false, trial: facts(here.tile)?.mark || 'none'});
+    keepUpscaling(here.tile, {...known, on: true, left: false, trial: facts(here.tile)?.mark || 'first'});
     if (here.method === 'uevr') writeUevrScripts(here.tile);
     note(`upscaling: in ${game.k} as ${proxy}.dll, for its ${known.has.join(', ')}`);
   });
@@ -226,6 +226,8 @@ export async function refreshUpscaling(games, facts = lastRunFacts) {
     const was = upscalingOf(title);
     let run;
     try { run = facts(title); } catch { run = null; }
+    // 'none': in from before 1.5.6, when no run had a mark (reports.js markOf): whether it was played since isn't known, so it stays
+    if (was.trial === 'none') { keepUpscaling(title, {...was, trial: ''}); continue; }
     if (!was.trial || !run?.mark || run.mark === was.trial || !run.end) continue;
     if (run.end === 'unhandled' || run.end === 'early') await out(game, true);
     else keepUpscaling(title, {...was, trial: ''});

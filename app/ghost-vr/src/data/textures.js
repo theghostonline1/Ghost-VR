@@ -113,7 +113,7 @@ export function nextTextures(title, by = 1, facts = lastRunFacts) {
   const list = TEXTURES.filter(t => !t.sharper || wayFor(title, {way}, text) === 'dxvk');
   const at = Math.max(0, list.findIndex(t => t.aniso === was.aniso && Boolean(t.sharper) === was.sharper));
   const pick = list[(at + by + list.length) % list.length];
-  const now = {aniso: pick.aniso, sharper: Boolean(pick.sharper), way, left: 0, trial: pick.aniso ? run?.mark || 'none' : ''};
+  const now = {aniso: pick.aniso, sharper: Boolean(pick.sharper), way, left: 0, trial: pick.aniso ? run?.mark || 'first' : ''};
   const taken = put(title, now);
   keep(title, now);
   note(`textures: ${title} ${textureWords(now)}${now.aniso ? ` through ${taken === 'dxvk' ? 'DXVK' : 'the driver'}` : ''}`);
@@ -130,7 +130,9 @@ export function refreshTextures(titles, facts = lastRunFacts) {
     let run;
     try { run = facts(title); } catch { run = null; }
     const now = {...was, way: graphicsOf(run?.text) || was.way};
-    if (was.trial && run?.mark && run.mark !== was.trial && run.end) {
+    // 'none': a pick from before 1.5.6, when no run had a mark (reports.js markOf): whether it was played since isn't known, so it stays
+    if (was.trial === 'none') now.trial = '';
+    else if (was.trial && run?.mark && run.mark !== was.trial && run.end) {
       now.trial = '';
       if (run.end === 'unhandled' || run.end === 'early') Object.assign(now, {aniso: 0, sharper: false, left: was.aniso});
     }
