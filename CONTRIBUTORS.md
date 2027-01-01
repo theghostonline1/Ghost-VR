@@ -7,13 +7,13 @@ and the projects Ghost VR is built on are in [THIRD_PARTY_NOTICES.md](THIRD_PART
 
 - **F4b11**: Half-Life: Alyx: the current Steam version draws again, left-handed play, and the City 17 loading screen
 - **asylumexp**: Sense controller rumble in PC games
-- **[mtp](https://github.com/mtp-24)**: firmware 12.40 with hand tracking, and Astro Bot's sharper picture, 120 fps, DualSense triggers and headset rumble; eye tracking inside PS4 games and the smoothing that follows the eyes (SummerLessonVR2), how Unreal's PS VR plugin is switched to 90 and 120 frames a second, the shortcut of the menu in the headset, and how small Sony's QSSR upscaler may work and what that saves (qssr-bridge)
+- **[mtp](https://github.com/mtp-24)**: firmware 12.40 with hand tracking, and Astro Bot's sharper picture, 120 fps, DualSense triggers and headset rumble; eye tracking inside PS4 games and the smoothing that follows the eyes (SummerLessonVR2), how Unreal's PS VR plugin is switched to 90 and 120 frames a second, the shortcut of the menu in the headset, and how small Sony's QSSR upscaler may work and what that saves (qssr-bridge; `pc/upscale/qssr/qssr.c`, `core/qssr_ask.h` and "QSSR work" in `core/vrset.h`)
 - **yamahadx7**: DiRT Rally VR no longer asking to recalibrate the camera
 - **milpugeda**: Sense trigger effects on firmware 12.40
 - **playsamay4**: firmware 11.60 and Astro Bot's black levels
 - **ivmreg**: firmware 9.05, and the notice that says why PS VR2 didn't start
 - **[grinard0](https://github.com/grinard0)**: Titanfall 2 VR and EA games on the PS5: how Playden's signed-in copy runs in Ghost VR, the first campaign played on a PS5 Pro, and the guide it follows
-- **JohninNL**: Twilight Loft, Ghost VR as a room on PS VR2: the room, its picture in the headset and pointing with the Sense controllers; Sony's QSSR upscaler on the standard PS5, in PC and Quest games: how it is called, how it runs beside a game's own graphics without disturbing them, and its times on a real console; firmware 14.42
+- **JohninNL**: Twilight Loft, Ghost VR as a room on PS VR2: the room, its picture in the headset and pointing with the Sense controllers; Sony's QSSR upscaler on the standard PS5, in PC and Quest games: how it is called (`pc/upscale/qssr/qssr.c`, `core/qssr_ask.h`), how it runs beside a game's own graphics without disturbing them (`qssr.c`, `pc/upscale/qssr/qssr_os.h`), and its pictures and times on a real console, which our tests are held to (`tests/qssr/console.c`, `tests/qssr/test_qssr.c`); firmware 14.42
 
 Open code inside the features every game has:
 

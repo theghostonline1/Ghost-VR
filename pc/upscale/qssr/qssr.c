@@ -6,6 +6,12 @@
  * refuses; this file loads it (psmod.h), gives it the few functions it needs (agc_pm4.h) and asks it for a picture's GPU
  * commands, which the back end hands to the Vulkan driver.
  *
+ * Whose findings are where (no code of theirs is in it):
+ *   JohninNL  the library's calls and what they take (context_ask, draw_ask, k_exports): the QSSR manual's
+ *             MFSR2B_API_CONTRACT.md and FUNCTION_REFERENCE.md, and PS5_QSSRProbe, examples/qssrprobe/qssrprobe.cpp;
+ *             the driver's scratch memory put back (`scratch`): Project Hyrule: Time Edition, gpu/vk/qssr_stream.cpp
+ *   mtp       a network smaller than the finished picture (`network`): qssr-bridge, core/qssr_sizes.h and agent/qssr.c
+ *
  * A back end inside a game puts them into the game's command list (gvr_qssr.c). The headset runtime, which has pictures of
  * any game (xr_qssr.c), has them collected here and sent to the GPU between two of its own submissions.
  *

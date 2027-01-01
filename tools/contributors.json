@@ -6,14 +6,14 @@
   {"name": "asylumexp", "email": "asylumexp@noreply.theghostonline.dev", "commits": ["asylumexp"],
    "for": "Sense controller rumble in PC games"},
   {"name": "mtp", "email": "mtp@noreply.theghostonline.dev", "url": "https://github.com/mtp-24", "commits": ["mtp"],
-   "for": "firmware 12.40 with hand tracking, and Astro Bot's sharper picture, 120 fps, DualSense triggers and headset rumble; eye tracking inside PS4 games and the smoothing that follows the eyes (SummerLessonVR2), how Unreal's PS VR plugin is switched to 90 and 120 frames a second, the shortcut of the menu in the headset, and how small Sony's QSSR upscaler may work and what that saves (qssr-bridge)"},
+   "for": "firmware 12.40 with hand tracking, and Astro Bot's sharper picture, 120 fps, DualSense triggers and headset rumble; eye tracking inside PS4 games and the smoothing that follows the eyes (SummerLessonVR2), how Unreal's PS VR plugin is switched to 90 and 120 frames a second, the shortcut of the menu in the headset, and how small Sony's QSSR upscaler may work and what that saves (qssr-bridge; `pc/upscale/qssr/qssr.c`, `core/qssr_ask.h` and \"QSSR work\" in `core/vrset.h`)"},
   {"name": "yamahadx7", "commits": ["yamahadx7"], "for": "DiRT Rally VR no longer asking to recalibrate the camera"},
   {"name": "milpugeda", "commits": ["milpugeda"], "for": "Sense trigger effects on firmware 12.40"},
   {"name": "playsamay4", "email": "playsamay4@noreply.theghostonline.dev", "for": "firmware 11.60 and Astro Bot's black levels"},
   {"name": "ivmreg", "email": "ivmreg@noreply.theghostonline.dev", "for": "firmware 9.05, and the notice that says why PS VR2 didn't start"},
   {"name": "grinard0", "url": "https://github.com/grinard0", "for": "Titanfall 2 VR and EA games on the PS5: how Playden's signed-in copy runs in Ghost VR, the first campaign played on a PS5 Pro, and the guide it follows"},
   {"name": "JohninNL", "email": "374746979+johninnl-mirror@users.noreply.github.com", "commits": ["JohninNL"],
-   "for": "Twilight Loft, Ghost VR as a room on PS VR2: the room, its picture in the headset and pointing with the Sense controllers; Sony's QSSR upscaler on the standard PS5, in PC and Quest games: how it is called, how it runs beside a game's own graphics without disturbing them, and its times on a real console; firmware 14.42"}
+   "for": "Twilight Loft, Ghost VR as a room on PS VR2: the room, its picture in the headset and pointing with the Sense controllers; Sony's QSSR upscaler on the standard PS5, in PC and Quest games: how it is called (`pc/upscale/qssr/qssr.c`, `core/qssr_ask.h`), how it runs beside a game's own graphics without disturbing them (`qssr.c`, `pc/upscale/qssr/qssr_os.h`), and its pictures and times on a real console, which our tests are held to (`tests/qssr/console.c`, `tests/qssr/test_qssr.c`); firmware 14.42"}
  ],
  "code": [
   {"name": "AMD FidelityFX CAS", "licence": "MIT", "for": "sharpening, in every game"},

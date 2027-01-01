@@ -3,7 +3,9 @@
  *
  * qssr_ask.h: what the QSSR back end inside a PC game (pc/upscale/gvr_qssr.c, Windows code) asks of its half on the
  * console's side (pc/upscale/qssr/qssr.c, in wineopenxr.prx), through wineopenxr.dll's gvrQssr(). Both are 64-bit and read
- * the first `size` bytes. Freestanding. */
+ * the first `size` bytes. Freestanding.
+ * The library's limits and option flags are JohninNL's findings (the QSSR manual, PS5_QSSRProbe); the smallest network
+ * (QSSR_LEAST) and its time are mtp's (qssr-bridge, core/qssr_sizes.h and docs/FF7-REBIRTH.md). */
 #ifndef GV_QSSR_ASK_H
 #define GV_QSSR_ASK_H
 
