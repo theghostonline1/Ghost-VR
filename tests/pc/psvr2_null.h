@@ -7,7 +7,7 @@
 
 typedef struct {
     float fov[4];        /* out, in, top, bottom (left eye) */
-    psvr2_pose head;     /* tracker space; keep the orientation identity */
+    psvr2_pose head;     /* tracker space (most tests keep the orientation identity) */
     float ipd;
     uint32_t eye_w, eye_h;
     void *buffers[10];    /* the output buffers psvr2_output_start got */

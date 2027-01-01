@@ -80,9 +80,11 @@ export const VRSET = [
   row('eyes', PC, 0, 1, 0, '0:both together|1:in turns, filled in', 'Eyes drawn'),
   row('quads', PC, 0, 2, 0, '0:off|1:where you look|2:the middle', 'Quad views'),
   row('quaddetail', PC, 0, 2, 0, '0:balanced|1:faster|2:sharper', 'Quad detail'),
-  row('upscaler', PC, 0, 4, 0, '0:best there is|1:FSR 4|2:FSR 3|3:DLSS|4:light, no AI', 'AI upscaler'),
+  row('upscaler', PC, 0, 5, 0, '0:best there is|5:QSSR|1:FSR 4|2:FSR 3|3:DLSS|4:light, no AI', 'AI upscaler'),
   row('upwhere', PC, 0, 2, 0, '0:where you look|1:the middle|2:whole picture', 'AI area'),
   row('uppart', PC, 0, 2, 0, '0:balanced|1:smaller|2:bigger', 'AI area size'),
+  row('qssr', PC, 0, 4, 0, '0:off|1:quality|2:balanced|3:fast|4:smooth edges only', 'QSSR, any game'),
+  row('upwork', PC, 0, 2, 0, '0:all of it|1:less, faster|2:least, fastest', 'QSSR work'),
   row('madeway', BOTH, 0, 1, 0, '0:between two|1:ahead, no delay', 'Made pictures'),
   row('turbo', PC, 0, 1, 0, '0:off|1:on', 'Turbo'),
   row('perf', BOTH, 0, 3, 0, '0:off|1:frames a second|2:everything|3:controller turned over', 'Performance view'),
@@ -120,11 +122,13 @@ export const VR_GROUPS = [
   [['Detail', ['sharpen', 'smooth', 'upscale', 'area', 'areasize']], ['Output', ['dither', 'tenbit', 'screen']]],
   [['Colour', ['brightness', 'contrast', 'gamma', 'saturation', 'warmth', 'darklift', 'black', 'hdr', 'highlights']]],
 ];
-/** The upscaler a game's own DLSS, FSR or XeSS option runs on (upscaling.js, pc/upscale). */
+/** The upscaler a game's own DLSS, FSR or XeSS option runs on (upscaling.js, pc/upscale); `qssr` for a game without one (PS5XR's
+ * xr_qssr.c). A game shows one of the two (UPSCALE_OWN, UPSCALE_ANY: what the other one leaves out). */
 export const UPSCALE_GROUPS = [
-  [['AI', ['upscaler']]],
+  [['AI', ['upscaler', 'qssr', 'upwork']]],
   [['Where', ['upwhere', 'uppart']]],
 ];
+export const UPSCALE_OWN = ['upscaler'], UPSCALE_ANY = ['qssr'];
 /** What gives more frames: the game's own clock (PS4 games), made pictures (`frames` for PC and Quest games, `double` for
  * PS4 games), one eye at a time (UEVR and REFramework games, data/eyes.js) and quad views. */
 export const FRAME_GROUPS = [

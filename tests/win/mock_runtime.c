@@ -1,13 +1,17 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 theghostonline
  *
- * mock_runtime.c: a wineopenxr.dll that is only gvrUpscale(): it answers from the test and writes down what is said. */
-#include <windows.h>
-#include <stdio.h>
-#include <string.h>
+ * mock_runtime.c: a wineopenxr.dll that is only gvrUpscale(), which answers from the test and writes down what is said, and
+ * what QSSR needs of a console (mock_qssr.h; with MOCK_XESS for DirectX 11, mock_xess.h). */
+#include "gpu.h"
 #include "upscale.h"
 __declspec(dllexport) gvr_upscale mock_answer, mock_seen;
 __declspec(dllexport) char mock_said[1 << 16];
+#ifdef MOCK_XESS
+#include "mock_xess.h"
+#else
+#include "mock_qssr.h"
+#endif
 __declspec(dllexport) INT32 WINAPI gvrUpscale(void *p)
 {
     gvr_upscale *a = p;

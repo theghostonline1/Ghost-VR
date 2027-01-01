@@ -253,9 +253,11 @@ int psvr2_head(uint64_t time_us, psvr2_pose *device, psvr2_pose eyes[2], float l
         *device = g_null.head;
     if (eyes)
         for (int e = 0; e < 2; e++) {
-            /* The head's orientation is identity in these tests, so the eyes sit on its x axis. */
-            eyes[e] = g_null.head;
-            eyes[e].pos[0] += (e ? 0.5f : -0.5f) * g_null.ipd;
+            eyes[e] = g_null.head; /* on its x axis, wherever that points */
+            const float *const q = eyes[e].quat, d = (e ? 0.5f : -0.5f) * g_null.ipd;
+            eyes[e].pos[0] += d * (1 - 2 * (q[1] * q[1] + q[2] * q[2]));
+            eyes[e].pos[1] += d * 2 * (q[0] * q[1] + q[2] * q[3]);
+            eyes[e].pos[2] += d * 2 * (q[0] * q[2] - q[1] * q[3]);
         }
     if (lin_vel)
         memset(lin_vel, 0, 12);

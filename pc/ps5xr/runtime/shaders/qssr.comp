@@ -1,0 +1,736 @@
+#version 450
+/* QSSR for a game that asks for no upscaler (xr_qssr.c): what the library wants beside a picture, from the picture alone.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 theghostonline
+ *
+ * The library builds a fine picture out of many coarse ones. For that it has to know where each pixel was in the last one.
+ * A game that has an upscaler says so; for the others it is found: made.comp's search gives a motion for every 16 x 16
+ * pixels, with the head's turn taken out. The library wants it far finer than one such search is (a fifth of a pixel off
+ * everywhere costs a third of what it gains), so the motions only say how the camera moved, which is six numbers for all of
+ * them (SUM, SOLVE, a few rounds, each trusting less in what doesn't go with them). What a camera's move does to a pixel
+ * hangs on how far away that is, and that the two eyes' pictures say: the same search from one to the other (DEEP, FILL).
+ * They are 63 mm apart, a head moves by two or three from one picture to the next: what the depth is off by hardly counts.
+ * What is found of each place's distance is kept from picture to picture (REFINE): a room stands still, so what is off by
+ * chance goes away. What moves by itself has its cells' own motions (STIR), and PICK takes what fits at a place.
+ *
+ * How exact it has to be, measured with the library itself: the past goes on from picture to picture, so an error that stays
+ * adds up. One pixel in seventy that is off by half a pixel and more costs a third of the gain.
+ *
+ * The search has pictures of one size, pc.k's, whatever size the game draws from one to the next (many change it all the
+ * time to hold their rate): motions are in its pixels, and only MOVE makes the game's of them. v is a motion from the older
+ * picture to the newer as made.comp has it: what is at p in the newer was at turned(p - v) in the older. */
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const int PASS = 0;
+const int TAKE = 0, DEEP = 1, FILL = 2, SUM = 3, SOLVE = 4, PICK = 5, MOVE = 6, GIVE = 7, STIR = 8, REFINE = 9, HALF = 10;
+const int GRID = 33, TERMS = 44, CELL = 16; /* turn[]'s points; the numbers of eight equations; a cell's pixels */
+const float SURE_LO = 0.15, SURE_HI = 0.35, GOES_LO = 0.05, GOES_HI = 0.12, TURN_LO = 0.04, TURN_HI = 0.12, ASIDE = 0.05; /* pixels */
+const int KNOWN = 32;                       /* model[]: what the processor says of each eye, 16 apart */
+const int TOLD = 64, FOUND = 80;            /* what of the move is the stick's, as it goes on; the whole move as the pictures have it, for the next one: 8 apart */
+
+layout(binding = 0) uniform sampler2DArray game;    /* TAKE: its picture, as the format decodes; SUM: as slopes, the older one */
+layout(binding = 1) uniform sampler2DArray halfA;   /* made.comp's, at half size: the older as the newer view sees it ... */
+layout(binding = 2) uniform sampler2DArray halfB;   /* ... and the newer */
+layout(binding = 3) uniform sampler2DArray slopes;  /* the newer at a quarter: brightness, its slope across and down */
+layout(binding = 4) uniform sampler2DArray field;   /* a cell: its motion, how badly it fits */
+layout(binding = 5) uniform sampler2DArray dense;   /* PICK's: a motion, 0, how lost the place is; HALF's until then */
+layout(binding = 6, rgba16f) uniform writeonly image2DArray outF;
+layout(binding = 7, rgba8) uniform writeonly image2DArray outH;
+layout(binding = 8, std430) buffer Colors { uint colors[]; };   /* four halves a pixel, linear light: the game's, or QSSR's (GIVE) */
+layout(binding = 9, std430) writeonly buffer Seen { uint seen[]; }; /* 8 bits a channel, both eyes side by side, for the search */
+layout(binding = 10, std430) writeonly buffer Motion { uint motion[]; }; /* two halves a pixel: to where it was, in pixels */
+layout(binding = 11, std430) writeonly buffer Lost { uint lost[]; };     /* a byte a pixel */
+layout(binding = 12, std430) readonly buffer Turn { vec2 turn[]; };      /* eye, down, across: pixels to add */
+layout(binding = 13, std430) buffer Sums { vec4 sums[]; };               /* eye, workgroup of cells, TERMS / 4 */
+layout(binding = 14, std430) buffer Model { float model[]; };            /* eye, way: its numbers, at 8 the weight behind them (the camera's:
+                                                                          * 9 and 10 all of it aside, 11 how far off what was expected is, 12 how
+                                                                          * much that is believed, 13 how much of a turn); 16 apart.
+                                                                          * KNOWN: the picture's left and upper edge (tangents), pixels a tangent
+                                                                          * across and down; 4: the other eye's place from here; 8: this eye's
+                                                                          * own a picture ago, as the headset has it (metres, right, up, back);
+                                                                          * 12: the turn from here into the other eye */
+layout(binding = 15, std430) buffer Deep { vec2 deep[]; };                /* 2 sets, eye, cell: 1 / metres, how sure (0: not at all);
+                                                                          * a third: its own motion, beyond the camera's; a fourth: how sure;
+                                                                          * fifth and sixth in turns, this picture's and the last one's: what the
+                                                                          * first says in the end, and what that may be off by; a seventh: the same
+                                                                          * before this picture was asked */
+
+layout(push_constant) uniform Push {
+    ivec4 rect;  /* TAKE: the part of the game's picture: left, top, width, height (negative: upside down, top its last row);
+                  * REFINE (SUM: 0 = it wasn't yet): 1 = for the first time, 2 = again; which of the two kept depths it writes; 1 = the other one holds the last picture's */
+    ivec4 size;  /* the game's picture's width and height; the finished one's */
+    ivec4 row;   /* words from a row to the next: colours, motion, lost, the finished picture */
+    vec4 shift;  /* the left eye's and the right eye's: how far the pictures' own offsets moved, added to every motion (search) */
+    ivec4 mode;  /* TAKE: eye, array layer, 1 = it holds display values; GIVE: 1 = linear light goes out; SUM, SOLVE: 1 = from the pictures
+                  * themselves, 2 = for the last time. SUM, SOLVE: groups of cells;
+                  * how many across; which way. FILL: how far the cells it looks at are; the set it reads */
+    vec4 k;      /* SUM: pixels off the model at which a cell counts a quarter, 0 all alike; the search's width and height, the biggest the
+                  * game's picture gets; the last of these again: rows from one eye's to the other's */
+} pc;
+vec2 span() { return pc.k.yz; }
+
+vec3 to_light(vec3 c) { return mix(pow(max((c + 0.055) / 1.055, 0.0), vec3(2.4)), c / 12.92, lessThanEqual(c, vec3(0.04045))); }
+vec3 from_light(vec3 c)
+{
+    c = clamp(c, 0.0, 1.0);
+    return mix(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, lessThanEqual(c, vec3(0.0031308)));
+}
+vec2 turned(vec2 p, int eye)
+{
+    const vec2 q = clamp(p / span(), 0.0, 1.0) * float(GRID - 1);
+    const ivec2 i = min(ivec2(q), ivec2(GRID - 2)); const vec2 f = q - vec2(i);
+    const int o = eye * GRID * GRID + i.y * GRID + i.x;
+    return p + mix(mix(turn[o], turn[o + 1], f.x), mix(turn[o + GRID], turn[o + GRID + 1], f.x), f.y);
+}
+/* The motion of what is d (1 / metres) away before a camera that stood at t and was turned by r: r's are pixels in the
+ * middle of the view, across and down, and the angle it rolled by. A player that turns with the stick makes a degree a
+ * picture, so the turn is to the second order: to the first it is off by a sixth of a pixel. */
+vec2 tangents(vec2 p, int eye) { const int k = KNOWN + eye * 16; return vec2(p.x / model[k + 2] - model[k], model[k + 1] - p.y / model[k + 3]); }
+vec2 camera(vec2 p, float d, int eye)
+{
+    const vec2 q = tangents(p, eye), per = vec2(model[KNOWN + eye * 16 + 2], model[KNOWN + eye * 16 + 3]);
+    const int m = eye * 16;
+    const vec3 t = vec3(model[m], model[m + 1], model[m + 2]), at = vec3(q, -1), r = vec3(model[m + 4] / per.y, model[m + 3] / per.x, -model[m + 5]);
+    const vec3 by = cross(r, at), was = at + by + 0.5 * cross(r, by) - d * t;
+    return (q - was.xy / max(-was.z, 0.2)) * vec2(per.x, -per.y);
+}
+/* A picture read between its texels is a little blurred, one read on them isn't, so two of them look the more alike the nearer
+ * the motion between them is to a whole number: it would be found there. This far aside in both they are blurred alike. */
+vec2 aside(vec2 v) { return 0.5 * (v - round(v)); }
+ivec2 cells() { return textureSize(field, 0).xy; }
+vec2 deep_at(ivec2 c, int eye, int set) { const ivec2 n = cells(); c = clamp(c, ivec2(0), n - 1); return deep[((set * 2 + eye) * n.y + c.y) * n.x + c.x]; }
+
+/* -- the game's picture --------------------------------------------------------------------------------------------------- */
+vec3 shown(vec3 c) { return pc.mode.z != 0 ? clamp(c, 0.0, 1.0) : from_light(c); }
+void take(ivec2 g)
+{
+    const int eye = pc.mode.x;
+    const ivec2 full = ivec2(span());
+    if (all(lessThan(g, pc.size.xy))) {
+        const ivec2 q = ivec2(pc.rect.x + g.x, pc.rect.w < 0 ? pc.rect.y - 1 - g.y : pc.rect.y + g.y);
+        vec3 c = texelFetch(game, ivec3(q, pc.mode.y), 0).rgb;
+        if (pc.size.xy == full) seen[(2 * g.y + eye) * full.x + g.x] = packUnorm4x8(vec4(shown(c), 1));
+        if (pc.mode.z != 0) c = to_light(c);
+        c = clamp(c, 0.0, 65504.0);
+        const int to = eye * pc.row.x * int(pc.k.w) + g.y * pc.row.x + 2 * g.x;
+        colors[to] = packHalf2x16(c.rg), colors[to + 1] = packHalf2x16(vec2(c.b, 1));
+    }
+    if (pc.size.xy == full || any(greaterThanEqual(g, full))) return;
+    /* the search's own size */
+    vec2 p = clamp((vec2(g) + 0.5) * vec2(pc.size.xy) / span(), vec2(0.5), vec2(pc.size.xy) - 0.5);
+    p = vec2(float(pc.rect.x) + p.x, pc.rect.w < 0 ? float(pc.rect.y) - p.y : float(pc.rect.y) + p.y);
+    seen[(2 * g.y + eye) * full.x + g.x] = packUnorm4x8(vec4(shown(textureLod(game, vec3(p / vec2(textureSize(game, 0).xy), pc.mode.y), 0.0).rgb), 1));
+}
+
+/* -- how far away things are ---------------------------------------------------------------------------------------------- */
+vec3 slopes_of(ivec3 g) /* a cell's: squares of the differences across, down, and both */
+{
+    vec3 s = vec3(0);
+    for (int k = 0; k < 16; k++) {
+        const vec2 d = texelFetch(slopes, ivec3(min(g.xy * 4 + ivec2(k & 3, k >> 2), textureSize(slopes, 0).xy - 1), g.z), 0).yz;
+        s += vec3(d.x * d.x, d.x * d.y, d.y * d.y);
+    }
+    return s;
+}
+vec2 over(vec2 p, float d, int eye) /* where the other eye's picture has what is at p in this one's, d (1 / metres) away */
+{
+    const int k = KNOWN + eye * 16, o = KNOWN + (1 - eye) * 16;
+    const vec4 q = vec4(model[k + 12], model[k + 13], model[k + 14], model[k + 15]);
+    vec3 at = vec3(tangents(p, eye), -1) - d * vec3(model[k + 4], model[k + 5], model[k + 6]);
+    const vec3 c = 2.0 * cross(q.xyz, at);
+    at += q.w * c + cross(q.xyz, c);
+    if (at.z > -0.05) return vec2(-1e4);
+    return vec2((at.x / -at.z + model[o]) * model[o + 2], (model[o + 1] - at.y / -at.z) * model[o + 3]);
+}
+/* The two eyes are 63 mm apart, and where: what is so far away lies at one place in the other's picture. So the distances
+ * are gone through, a texel of the quarter's apart, and the best is laid exactly. */
+void deepen(ivec3 g)
+{
+    const ivec2 n = cells();
+    if (any(greaterThanEqual(g.xy, n))) return;
+    const vec2 mid = vec2(g.xy) * 4.0 + 2.0, size = vec2(textureSize(slopes, 0).xy), r = 1.0 / size;
+    const float per = length(over(mid * 4.0, 0.01, g.z) - over(mid * 4.0, 0.0, g.z)) * 100.0; /* pixels for 1 / metre */
+    float d = 0.0, w = 0.0, low = 1e3, next = 1e3;
+    vec3 b[16];
+    for (int i = 0; i < 16; i++) b[i] = textureLod(slopes, vec3((mid + vec2(i & 3, i >> 2) * 2.0 - 3.0) * r, g.z), 0.0).xyz;
+    const float apart_ = 4.0 / max(per, 1.0);
+    const vec2 was = pc.rect.z != 0 ? deep[((5 - pc.rect.y) * 2 + g.z) * n.y * n.x + g.y * n.x + g.x] : vec2(0);
+    float last = -9.0;
+    for (int i = 0; i < 49; i++) {
+        /* 24 of them evenly, then growing by a twelfth; the last picture's; and between the best and the ones beside it */
+        const float at = i < 24 ? float(i) * apart_ : i < 44 ? 23.0 * apart_ * exp2(float(i - 23) * 0.115) : i == 44 ? was.x :
+                         last + apart_ * max(1.0, last / (23.0 * apart_)) * (i == 45 ? -0.5 : i == 46 ? 0.5 : i == 47 ? -0.25 : 0.25);
+        if (at < 0.0 || at > 12.0 || (i == 44 && was.y <= 0.0)) continue;
+        const vec2 by = over(mid * 4.0, at, g.z) * 0.25 - 3.0;
+        if (by.x < -1.0 || by.y < -1.0 || by.x + 6.0 > size.x + 1.0 || by.y + 6.0 > size.y + 1.0) continue;
+        float e = 0.0;
+        for (int k = 0; k < 16; k += 4) {
+            const vec2 o = (by + vec2(0, k >> 1)) * r;
+            e += dot(abs(textureLod(slopes, vec3(o, 1 - g.z), 0.0).xyz - b[k]) + abs(textureLod(slopes, vec3(o + vec2(2, 0) * r, 1 - g.z), 0.0).xyz - b[k + 1]) +
+                     abs(textureLod(slopes, vec3(o + vec2(4, 0) * r, 1 - g.z), 0.0).xyz - b[k + 2]) + abs(textureLod(slopes, vec3(o + vec2(6, 0) * r, 1 - g.z), 0.0).xyz - b[k + 3]),
+                     vec3(1.0 / 16.0));
+        }
+        if (i == 44) e *= 0.85;
+        if (e < low) {
+            if (abs(at - d) > 3.0 * apart_ && i < 45) next = low;
+            low = e, d = at;
+        } else if (abs(at - d) > 3.0 * apart_ && i < 44) next = min(next, e);
+        if (i == 44) last = d;
+    }
+    if (low < 1e3 && per > 1.0) {
+        float says = 0.0, fits = 1.0;
+        for (int it = 0; it < 4; it++) {
+            float se = 0.0, sh = 0.0, ee = 0.0, hh = 0.0, he = 0.0;
+            for (int i = 0; i < 16; i++) {
+                const vec2 c = mid + vec2(i & 3, i >> 2) * 2.0 - 3.0, o = over(c * 4.0, d, g.z) * 0.25, more = aside(c - o);
+                const vec2 way = (over(c * 4.0, d + 0.01, g.z) * 0.25 - o) * 100.0;
+                const vec4 at = vec4(-0.5, -0.5, 0.5, 0.5), oa = ((o + more).xyxy + at) * r.xyxy, ca = ((c + more).xyxy + at) * r.xyxy;
+                const mat4x3 a = mat4x3(textureLod(slopes, vec3(oa.xy, 1 - g.z), 0.0).xyz, textureLod(slopes, vec3(oa.zy, 1 - g.z), 0.0).xyz,
+                                        textureLod(slopes, vec3(oa.xw, 1 - g.z), 0.0).xyz, textureLod(slopes, vec3(oa.zw, 1 - g.z), 0.0).xyz);
+                const mat4x3 z = mat4x3(textureLod(slopes, vec3(ca.xy, g.z), 0.0).xyz, textureLod(slopes, vec3(ca.zy, g.z), 0.0).xyz,
+                                        textureLod(slopes, vec3(ca.xw, g.z), 0.0).xyz, textureLod(slopes, vec3(ca.zw, g.z), 0.0).xyz);
+                const vec4 e = vec4(z[0].x - a[0].x, z[1].x - a[1].x, z[2].x - a[2].x, z[3].x - a[3].x);
+                const vec4 h = -0.5 * vec4(dot(a[0].yz + z[0].yz, way), dot(a[1].yz + z[1].yz, way), dot(a[2].yz + z[2].yz, way), dot(a[3].yz + z[3].yz, way));
+                se += dot(e, vec4(1)), sh += dot(h, vec4(1)), ee += dot(e, e), hh += dot(h, h), he += dot(h, e);
+            }
+            hh -= sh * sh / 64.0, he -= sh * se / 64.0, fits = 0.8 * sqrt(max(ee - se * se / 64.0, 0.0) / 64.0);
+            says = hh;
+            const float by = -he / (hh + 1e-6);
+            d += clamp(by, -2.0 * apart_, 2.0 * apart_);
+            if (abs(by) < 0.01 * apart_) break;
+        }
+        /* the last of it from the pictures at half size (HALF's), where fine things still show */
+        const vec2 half_ = 1.0 / vec2(textureSize(dense, 0).xy), here = vec2(g.xy) * 8.0 + 4.0;
+        for (int it = 0; it < 2 && fits < 0.06; it++) {
+            float se = 0.0, sh = 0.0, ee = 0.0, hh = 0.0, he = 0.0;
+            for (int i = 0; i < 16; i++) {
+                const vec2 c = here + (vec2(i & 3, i >> 2) - 1.5) * 2.0, u = over(c * 2.0, d, g.z) * 0.5, more = aside(c - u);
+                const vec2 way = (over(c * 2.0, d + 0.01, g.z) * 0.5 - u) * 100.0;
+                const vec4 at = vec4(-0.5, -0.5, 0.5, 0.5), ua = ((u + more).xyxy + at) * half_.xyxy, ca = ((c + more).xyxy + at) * half_.xyxy;
+                const mat4x3 a = mat4x3(textureLod(dense, vec3(ua.xy, 1 - g.z), 0.0).xyz, textureLod(dense, vec3(ua.zy, 1 - g.z), 0.0).xyz,
+                                        textureLod(dense, vec3(ua.xw, 1 - g.z), 0.0).xyz, textureLod(dense, vec3(ua.zw, 1 - g.z), 0.0).xyz);
+                const mat4x3 z = mat4x3(textureLod(dense, vec3(ca.xy, g.z), 0.0).xyz, textureLod(dense, vec3(ca.zy, g.z), 0.0).xyz,
+                                        textureLod(dense, vec3(ca.xw, g.z), 0.0).xyz, textureLod(dense, vec3(ca.zw, g.z), 0.0).xyz);
+                const vec4 e = vec4(z[0].x - a[0].x, z[1].x - a[1].x, z[2].x - a[2].x, z[3].x - a[3].x);
+                const vec4 h = -0.5 * vec4(dot(a[0].yz + z[0].yz, way), dot(a[1].yz + z[1].yz, way), dot(a[2].yz + z[2].yz, way), dot(a[3].yz + z[3].yz, way));
+                se += dot(e, vec4(1)), sh += dot(h, vec4(1)), ee += dot(e, e), hh += dot(h, h), he += dot(h, e);
+            }
+            hh -= sh * sh / 64.0, he -= sh * se / 64.0;
+            const float left = 0.8 * sqrt(max(ee - se * se / 64.0, 0.0) / 64.0), by = -he / (hh + 1e-6);
+            if (left > 0.08) break;
+            fits = left, says = hh, d += clamp(by, -apart_, apart_);
+            if (abs(by) < 0.01 * apart_) break;
+        }
+        /* how sure: what is left between the pictures, in pixels of the other eye's view; and whether another distance does as well */
+        const float px = fits * per / sqrt(says + 1e-9);
+        w = (1.0 - smoothstep(0.02, 0.05, fits)) * smoothstep(1.05, 1.3, (next + 0.004) / (low + 0.004)) / (1.0 + 4.0 * px * px);
+        if (d < -0.05 || d > 12.0 || w < 0.15) w = 0.0;
+    }
+    deep[(g.z * n.y + g.y) * n.x + g.x] = vec2(clamp(d, 0.0, 12.0), w);
+}
+void fill(ivec3 g) /* what is beside it says it better than nothing: the edges only one eye sees, bare walls */
+{
+    const ivec2 n = cells();
+    if (any(greaterThanEqual(g.xy, n))) return;
+    const vec2 own = deep_at(g.xy, g.z, pc.mode.y);
+    float d = 0.0, w = 0.0;
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++) {
+            if (x == 0 && y == 0 && own.y <= 0.0) continue;
+            const ivec2 by = ivec2(x, y) * pc.mode.x;
+            const vec2 a = deep_at(g.xy + by, g.z, pc.mode.y), b = deep_at(g.xy + 2 * by, g.z, pc.mode.y);
+            /* over a flat thing 1 / metres goes in a straight line: on with it */
+            const float on = b.y > 0.0 && all(greaterThanEqual(g.xy + 2 * by, ivec2(0))) && all(lessThan(g.xy + 2 * by, n)) ? clamp(2.0 * a.x - b.x, 0.5 * a.x, 1.6 * a.x) : a.x;
+            const float s = a.y * float((2 - abs(x)) * (2 - abs(y)));
+            d += (own.y > 0.0 ? a.x : on) * s, w += s;
+        }
+    const float sure = clamp(own.y * 4.0, 0.0, 1.0);
+    deep[(((1 - pc.mode.y) * 2 + g.z) * n.y + g.y) * n.x + g.x] = vec2(w > 1e-4 ? mix(d / w, own.x, sure) : own.x, max(own.y, min(w / 16.0, 0.1)));
+}
+
+/* -- how the camera moved, and flat things ---------------------------------------------------------------------------------- */
+void half_(ivec3 g) /* the newer picture, and its slopes once for all: to both sides, so that its own noise doesn't pull at a motion */
+{
+    const ivec2 last = imageSize(outF).xy - 1;
+    if (any(greaterThan(g.xy, last))) return;
+    float b[5];
+    for (int i = 0; i < 5; i++)
+        b[i] = texelFetch(halfB, ivec3(clamp(g.xy + ivec2(i == 1 ? -1 : i == 2 ? 1 : 0, i == 3 ? -1 : i == 4 ? 1 : 0), ivec2(0), last), g.z), 0).x;
+    imageStore(outF, g, vec4(b[0], 0.5 * (b[2] - b[1]), 0.5 * (b[4] - b[3]), 0));
+}
+/* A cell of the older picture where a motion says it was, upon the newer: how much each direction's slopes say (s), which way
+ * and how much less would be left with another motion (s times that, in pixels), what is left. The search's own motions are
+ * all a little short, and at a quarter's size a picture has false patterns: this is at half. False: it isn't all in there. */
+bool laid(ivec3 g, float d, vec2 more, out vec3 s, out vec2 to, out float fits)
+{
+    const vec2 size = vec2(textureSize(halfB, 0).xy), r = 1.0 / size;
+    const float eye = float(g.z);
+    vec2 sd = vec2(0); float se = 0.0, ee = 0.0, n = 0.0;
+    s = vec3(0), to = vec2(0);
+    for (int k = 0; k < 16; k++) { /* (four at a time: a GPU waits for them all at once, and they move alike) */
+        const vec2 c = vec2(g.xy * 8 + ivec2(k & 3, k >> 2) * 2) + 1.0;
+        const vec2 v = (camera(c * 2.0, d, g.z) + more) * 0.5, m = c + aside(v), o = m - v;
+        const vec4 at = vec4(-0.5, -0.5, 0.5, 0.5) * r.xyxy, ma = m.xyxy * r.xyxy + at, oa = o.xyxy * r.xyxy + at;
+        const mat4x2 a = mat4x2(textureLod(halfA, vec3(oa.xy, eye), 0.0).xw, textureLod(halfA, vec3(oa.zy, eye), 0.0).xw,
+                                textureLod(halfA, vec3(oa.xw, eye), 0.0).xw, textureLod(halfA, vec3(oa.zw, eye), 0.0).xw);
+        const mat4x3 z = mat4x3(textureLod(dense, vec3(ma.xy, eye), 0.0).xyz, textureLod(dense, vec3(ma.zy, eye), 0.0).xyz,
+                                textureLod(dense, vec3(ma.xw, eye), 0.0).xyz, textureLod(dense, vec3(ma.zw, eye), 0.0).xyz);
+        const vec4 in_ = step(1.0, vec4(a[0].y, a[1].y, a[2].y, a[3].y)); /* 0: past its edge */
+        const vec4 b = (vec4(z[0].x, z[1].x, z[2].x, z[3].x) - vec4(a[0].x, a[1].x, a[2].x, a[3].x)) * in_;
+        const vec4 hx = vec4(z[0].y, z[1].y, z[2].y, z[3].y) * in_, hy = vec4(z[0].z, z[1].z, z[2].z, z[3].z) * in_, one = vec4(1);
+        sd += vec2(dot(hx, one), dot(hy, one)), se += dot(b, one), ee += dot(b, b), n += dot(in_, one);
+        s += vec3(dot(hx, hx), dot(hx, hy), dot(hy, hy)), to -= 2.0 * vec2(dot(hx, b), dot(hy, b));
+    }
+    fits = 1.0;
+    if (n < 48.0) return false;
+    s -= vec3(sd.x * sd.x, sd.x * sd.y, sd.y * sd.y) / n, to += sd * se * 2.0 / n; /* (a light switched on is no motion) */
+    fits = 0.8 * sqrt(max(ee - se * se / n, 0.0) / n);
+    return true;
+}
+/* what the depth from the two eyes may be off by, 1 / metres: how sure it is came from that (deepen); a guess */
+float astray(vec2 eyes, vec2 q, int eye)
+{
+    const int k = KNOWN + eye * 16;
+    const float per = length(model[k + 2] * (vec2(model[k + 4], model[k + 5]) + q * model[k + 6])); /* the other eye's pixels for 1 / metre */
+    return eyes.y > 0.12 ? (0.05 + 0.5 * sqrt(1.0 / eyes.y - 1.0)) / max(per, 1.0) : 0.05 + 0.4 * eyes.x;
+}
+vec2 nearer(vec2 p, float d, int eye) { return (camera(p, d + 0.01, eye) - camera(p, d, eye)) * 100.0; } /* pixels for a step of 1 / metre */
+float noise_of(float fits) { return fits * fits * 50.0 + 8e-4; }
+shared vec4 cell_g[64]; /* what the cell's picture says of a motion across and down (xx, xy, yy); where across it is */
+shared vec4 cell_v[64]; /* where down; its motion, times those three; 1 / metres */
+vec2 does(int k, float x, float y, float d) /* what number k does to a pixel's motion, to the first order */
+{
+    const int m = int(gl_WorkGroupID.z) * 16;
+    const vec2 per = vec2(model[KNOWN + m + 2], model[KNOWN + m + 3]);
+    const float back = pc.k.x > 0.0 ? model[m + 2] : model[KNOWN + m + 10], e = d / max(1.0 + d * back, 0.2);
+    return k == 0 ? vec2(per.x * e, 0) : k == 1 ? vec2(0, -per.y * e) : k == 2 ? vec2(per.x * x, -per.y * y) * e :
+           k == 3 ? vec2(1.0 + x * x, -per.y / per.x * x * y) : k == 4 ? vec2(-per.x / per.y * x * y, 1.0 + y * y) :
+           k == 5 ? vec2(-per.x * y, -per.y * x) : k == 6 ? vec2(1, 0) : vec2(0, 1); /* (6 and 7: all of it aside, see solve()) */
+}
+void sum_read(ivec3 g, uint i)
+{
+    cell_g[i] = cell_v[i] = vec4(0);
+    if (any(greaterThanEqual(g.xy, cells()))) return;
+    const vec4 f = texelFetch(field, g, 0);
+    vec3 s = slopes_of(g); /* an edge says nothing of a motion along it: its slopes say how much each direction is worth */
+    const vec2 p = (vec2(g.xy) + 0.5) * float(CELL), q = tangents(p, g.z), far = deep_at(g.xy, g.z, 1);
+    const vec2 off = f.xy - camera(p, far.x, g.z);
+    float fits = f.z, w = 1.0 / (s.x + s.z + 2e-3);
+    vec2 more = vec2(0); /* the fit is one of the first order: what the camera's motion has beyond that isn't for it */
+    if (pc.k.x > 0.0) {
+        for (int k = 0; k < 6; k++) more += does(k, q.x, q.y, far.x) * model[g.z * 16 + k];
+        more -= camera(p, far.x, g.z);
+    }
+    vec2 to = vec2(s.x * (f.x + more.x) + s.y * (f.y + more.y), s.y * (f.x + more.x) + s.z * (f.y + more.y));
+    if (pc.mode.z != 0) {
+        if (!laid(g, far.x, vec2(0), s, to, fits)) w = 0.0;
+        const vec2 v = camera(p, far.x, g.z) + more;
+        {
+            /* What it says along the way things go as they are nearer or farther is worth as much as its depth is known: a cell only
+             * one eye sees says how the camera moved across that alone. (Else the two follow each other's errors.) */
+            const vec2 is = pc.rect.x == 0 ? vec2(far.x, astray(far, q, g.z)) : deep_at(g.xy, g.z, 6);
+            const vec2 u = nearer(p, far.x, g.z), su = vec2(s.x * u.x + s.y * u.y, s.y * u.x + s.z * u.y);
+            const float hold = noise_of(fits) / (is.y * is.y), all = dot(u, su) + hold;
+            to -= su * (dot(u, to) + hold * (is.x - far.x)) / all;
+            s -= vec3(su.x * su.x, su.x * su.y, su.y * su.y) / all;
+        }
+        to += vec2(s.x * v.x + s.y * v.y, s.y * v.x + s.z * v.y);
+    }
+    w *= 1.0 - smoothstep(0.02, 0.06, fits);
+    if (pc.mode.z == 0) w *= far.y < 0.12 ? 0.0 : far.y; /* (what was filled in has no say) */
+    if (pc.k.x > 0.0) {
+        const float r = 1.0 / (1.0 + dot(off, off) / (pc.k.x * pc.k.x));
+        w *= r * r;
+    }
+    cell_g[i] = vec4(s * w, q.x);
+    cell_v[i] = vec4(q.y, to * w, far.x);
+}
+/* the t-th of the 36 numbers above a symmetric matrix's diagonal, then the 8 of the right side */
+ivec2 place(int t)
+{
+    if (t >= 36) return ivec2(t - 36, 8);
+    int r = 0;
+    while (t >= 8 - r) t -= 8 - r, r++;
+    return ivec2(r, r + t);
+}
+void sum_write(uvec3 group, uint i)
+{
+    if (i >= uint(TERMS)) return;
+    const ivec2 at = place(int(i));
+    float all = 0.0;
+    for (int n = 0; n < 64; n++) {
+        const vec4 g = cell_g[n], c = cell_v[n];
+        if (g.x + g.z <= 0.0) continue;
+        const vec2 a = does(at.x, g.w, c.x, c.w), b = at.y == 8 ? vec2(0) : does(at.y, g.w, c.x, c.w);
+        all += at.y == 8 ? dot(a, c.yz) : a.x * (g.x * b.x + g.y * b.y) + a.y * (g.y * b.x + g.z * b.y);
+    }
+    const int to = (int(group.z) * pc.mode.x + int(group.y) * pc.mode.y + int(group.x)) * TERMS + int(i);
+    sums[to >> 2][to & 3] = all;
+}
+shared vec4 part[64];
+shared float rows_[72]; /* 8 equations of 8 numbers and the right side */
+shared float still_[42]; /* six of them, once only the turn is left in the last three */
+shared float move_[6];
+void solve_read(int eye, uint i)
+{
+    /* five threads share the groups of each four numbers */
+    vec4 all = vec4(0);
+    if (i < 55u)
+        for (int n = int(i / 11u); n < pc.mode.x; n += 5) all += sums[(eye * pc.mode.x + n) * (TERMS / 4) + int(i % 11u)];
+    part[i] = all;
+}
+shared float faster_; /* a stick goes on the way it went, but a game's own clock isn't the headset's: so much farther */
+float told(int eye, int k) { return (k < 3 ? model[KNOWN + eye * 16 + 8 + k] : 0.0) + (1.0 + faster_) * model[TOLD + eye * 8 + k]; }
+void solve(int eye, uint i)
+{
+    const int m = eye * 16;
+    if (i < 11u) part[i] += part[i + 11u] + part[i + 22u] + part[i + 33u] + part[i + 44u];
+    barrier();
+    if (i < uint(TERMS)) {
+        const ivec2 at = place(int(i));
+        const float v = part[i >> 2][i & 3u];
+        rows_[at.x * 9 + at.y] = v;
+        if (at.y < 8) rows_[at.y * 9 + at.x] = v;
+    }
+    if (i == 0u) faster_ = 0.0;
+    barrier();
+    const float weight = rows_[3 * 9 + 3] + rows_[4 * 9 + 4];
+    if (i == 0u) {
+        float says = 0.0, all = 1e-3;
+        for (int r = 0; r < 6; r++) {
+            float left = rows_[r * 9 + 8], by = 0.0;
+            for (int c = 0; c < 6; c++) left -= rows_[r * 9 + c] * told(eye, c), by += rows_[r * 9 + c] * model[TOLD + eye * 8 + c];
+            says += model[TOLD + eye * 8 + r] * left, all += model[TOLD + eye * 8 + r] * by;
+        }
+        faster_ = clamp(says / all, -1.0, 1.0);
+        /* 6 and 7 are no part of a camera's move. They say how far aside all of the picture lies beyond what the headset
+         * knows of: the place in the pixel it was drawn at, if that isn't the one it was told (qsr_follows) */
+        vec2 b = vec2(rows_[6 * 9 + 8], rows_[7 * 9 + 8]);
+        for (int k = 0; k < 6; k++) b -= vec2(rows_[6 * 9 + k], rows_[7 * 9 + k]) * told(eye, k);
+        const float xx = rows_[6 * 9 + 6] + 0.02, yy = rows_[7 * 9 + 7] + 0.02, xy = rows_[6 * 9 + 7];
+        model[m + 9] = (yy * b.x - xy * b.y) / (xx * yy - xy * xy);
+        model[m + 10] = (xx * b.y - xy * b.x) / (xx * yy - xy * xy);
+    }
+    barrier();
+    /* a thread for each of six rows' seven numbers; every step takes one number out of all the other equations */
+    const int r = int(i) / 7, c = int(i) % 7, from = c < 6 ? c : 8;
+    const bool on = r < 6;
+    float v = on ? rows_[r * 9 + from] : 0.0;
+    const float is = v;
+    /* (from here on all of it is what there is beyond what was expected) */
+    if (on && c == 6)
+        for (int k = 0; k < 6; k++) v -= rows_[r * 9 + k] * told(eye, k);
+    if (on && r == c) v += r < 3 ? 1000.0 : r < 5 ? 0.02 : 10.0; /* nothing to go by: as expected */
+    barrier();
+    if (on) rows_[r * 9 + from] = v;
+    for (int k = 0; k < 6; k++) {
+        barrier();
+        if (on && r != k) v -= rows_[r * 9 + k] / rows_[k * 9 + k] * rows_[k * 9 + from];
+        barrier();
+        if (on) rows_[r * 9 + from] = v;
+        if (on && k == 2) still_[r * 7 + c] = v;
+    }
+    barrier();
+    /* A step aside and a little turn look almost the same. A stick turns the player plainly or not at all, and what the head
+     * turned is out of the pictures already: a turn that hardly explains more than none is none. */
+    bool sound = true;
+    if (i == 0u) {
+        float x[6], q = 0.0;
+        for (int k = 0; k < 6; k++) x[k] = rows_[k * 9 + 8] / rows_[k * 9 + k], sound = sound && abs(x[k]) < 4096.0; /* (and not NaN) */
+        for (int k = 3; k < 6; k++) q += x[k] * still_[k * 7 + 6];
+        const float turns = smoothstep(TURN_LO, TURN_HI, sqrt(max(2.0 * q / max(weight, 1e-3), 0.0)));
+        for (int k = 3; k < 6; k++) x[k] *= turns;
+        for (int k = 0; k < 3; k++) x[k] = (still_[k * 7 + 6] - still_[k * 7 + 3] * x[3] - still_[k * 7 + 4] * x[4] - still_[k * 7 + 5] * x[5]) / still_[k * 7 + k];
+        for (int k = 0; k < 6; k++) move_[k] = sound ? x[k] : 0.0;
+        if (pc.mode.z == 2) /* (a turn that goes on: all of it, or the little it is off by would never be told) */
+            for (int k = 0; k < 6; k++)
+                model[FOUND + eye * 8 + k] = !sound ? 0.0 : told(eye, k) + (model[TOLD + eye * 8 + 3] != 0.0 || model[TOLD + eye * 8 + 4] != 0.0 ? rows_[k * 9 + 8] / rows_[k * 9 + k] : x[k]);
+        model[m + 13] = turns;
+    }
+    barrier();
+    /* The headset knows its own move far better than any picture says it, and mostly that is all there is, or a stick moves
+     * the player on as it did a picture ago. So that is believed unless the pictures say something else by so many pixels on
+     * average. */
+    part[i] = on && c < 6 ? vec4(move_[r] * move_[c] * is, 0, 0, 0) : vec4(0);
+    barrier();
+    if (i != 0u) return;
+    float q = 0.0, much = 1.0;
+    if (pc.mode.z == 2 && sound) {
+        for (int k = 0; k < 42; k++) q += part[k].x;
+        const float off = sqrt(max(2.0 * q / max(weight, 1e-3), 0.0));
+        const vec2 sure = model[TOLD + eye * 8] != 0.0 || model[TOLD + eye * 8 + 3] != 0.0 ? vec2(GOES_LO, GOES_HI) : vec2(SURE_LO, SURE_HI);
+        much = weight > 2.0 ? smoothstep(sure.x, sure.y, off) : 0.0;
+        model[m + 11] = off, model[m + 12] = much;
+    }
+    for (int k = 0; k < 6; k++) model[m + k] = sound ? told(eye, k) + move_[k] * much : 0.0;
+    model[m + 8] = sound ? weight : 0.0;
+}
+
+/* -- what moves by itself --------------------------------------------------------------------------------------------------- */
+float apart(ivec3 g, float d) /* how unlike a cell is with that depth: 16 of its texels */
+{
+    const vec2 r = 1.0 / vec2(textureSize(halfB, 0).xy);
+    float e = 0.0, n = 0.0;
+    for (int k = 0; k < 4; k++) {
+        const vec2 c = vec2(g.xy * 8 + ivec2(k & 1, k >> 1) * 4) + 2.0, v = camera(c * 2.0, d, g.z) * 0.5, m = c + aside(v);
+        const vec4 at = vec4(-1, -1, 1, 1), ma = (m.xyxy + at) * r.xyxy, oa = ((m - v).xyxy + at) * r.xyxy;
+        const mat4 a = mat4(textureLod(halfA, vec3(oa.xy, g.z), 0.0), textureLod(halfA, vec3(oa.zy, g.z), 0.0),
+                            textureLod(halfA, vec3(oa.xw, g.z), 0.0), textureLod(halfA, vec3(oa.zw, g.z), 0.0));
+        const mat4 b = mat4(textureLod(halfB, vec3(ma.xy, g.z), 0.0), textureLod(halfB, vec3(ma.zy, g.z), 0.0),
+                            textureLod(halfB, vec3(ma.xw, g.z), 0.0), textureLod(halfB, vec3(ma.zw, g.z), 0.0));
+        for (int i = 0; i < 4; i++) e += dot(abs(a[i].xyz - b[i].xyz), vec3(1, 0.5, 0.5)) * a[i].w, n += a[i].w;
+    }
+    return n > 8.0 ? e / n : 1.0;
+}
+/* What the last picture knew of this place: how far away it is from here, and what that may be off by. False: nothing. */
+bool before(ivec3 g, float d, out vec2 was)
+{
+    const ivec2 n = cells();
+    const int from = (5 - pc.rect.y) * 2 + g.z, m = g.z * 16;
+    const vec2 p = (vec2(g.xy) + 0.5) * float(CELL), q = tangents(p, g.z);
+    const vec3 t = vec3(model[m], model[m + 1], model[m + 2]);
+    was = vec2(0);
+    if (pc.rect.z == 0) return false;
+    for (int it = 0; it < 2; it++) {
+        const vec2 o = turned(p - camera(p, d, g.z), g.z), at = o / float(CELL) - 0.5, f = fract(at);
+        if (any(lessThan(o, vec2(0))) || any(greaterThan(o, span()))) return false;
+        /* A room is made of flat things, and over one of them 1 / metres goes in a straight line: what a cell isn't sure of the
+         * ones around it know. The nearest says which thing it is; another one's have next to no say. */
+        vec2 near = vec2(0); float most = 1e3;
+        for (int i = 0; i < 4; i++) {
+            const ivec2 c = ivec2(floor(at)) + ivec2(i & 1, i >> 1);
+            const vec2 o = vec2(c) - at, a = deep[(from * n.y + clamp(c.y, 0, n.y - 1)) * n.x + clamp(c.x, 0, n.x - 1)];
+            if (a.y > 0.0 && dot(o, o) < most) most = dot(o, o), near = a;
+        }
+        if (near.y <= 0.0) return false;
+        float w = 0.0; vec2 wx = vec2(0), xd = vec2(0); vec3 xx = vec3(0); float wd = 0.0;
+        for (int i = 0; i < 16; i++) {
+            const ivec2 c = ivec2(floor(at)) + ivec2(i & 3, i >> 2) - 1;
+            if (any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, n))) continue;
+            const vec2 a = deep[(from * n.y + c.y) * n.x + c.x], o = vec2(c) - at;
+            if (a.y <= 0.0) continue;
+            const float flat_ = 0.02 * near.x, k = (a.x - near.x) / (3.0 * length(vec3(a.y, near.y, (0.02 + 0.04 * length(o)) * near.x)));
+            const float s = 1.0 / ((a.y * a.y + flat_ * flat_ * dot(o, o)) * (1.0 + k * k) * (1.0 + k * k)), y = a.x - near.x;
+            w += s, wx += s * o, xx += s * vec3(o.x * o.x, o.x * o.y, o.y * o.y), wd += s * y, xd += s * y * o;
+        }
+        const float steep = 1.0 / ((0.1 * near.x + 0.005) * (0.1 * near.x + 0.005)), kx = xx.x + steep, ky = xx.z + steep, all = kx * ky - xx.y * xx.y;
+        const vec2 by = vec2(ky * wx.x - xx.y * wx.y, kx * wx.y - xx.y * wx.x) / all; /* (what its slopes take out of the middle) */
+        const float left = max(w - dot(by, wx), 1e-9);
+        const vec2 a = vec2(max(near.x + (wd - dot(by, xd)) / left, 0.0), max(1.0 / sqrt(left), near.y));
+        /* the head turned and the camera went on: as far from where it stood, that is so far from here */
+        const float far = a.x * length(vec3((q - d * t.xy) / max(1.0 + d * t.z, 0.2), 1)) / length(vec3(tangents(o, g.z), 1));
+        d = clamp(far / max(1.0 - far * t.z, 0.2), 0.0, 12.0);
+        was = vec2(d, a.y);
+    }
+    was.y = length(vec2(was.y, 0.001 + 0.012 * d));
+    return true;
+}
+/* The camera's own move says how far away things are too, and better than the two eyes once it is a big one (a player that
+ * walks): each cell's depth is moved to where the last picture fits best, as far as it may be wrong. What it was found to be
+ * is kept for the next picture: a room stands still, so what is off by chance goes away with time. */
+void refine(ivec3 g)
+{
+    const ivec2 n = cells();
+    if (any(greaterThanEqual(g.xy, n))) return;
+    const int cell = (g.z * n.y + g.y) * n.x + g.x, set = 2 * n.x * n.y, kept = (4 + pc.rect.y) * set + cell;
+    const float now = deep[set + cell].x;
+    if (pc.rect.x == 1) deep[cell] = deep[set + cell]; /* what the two eyes say */
+    const vec2 eyes = deep[cell], p = (vec2(g.xy) + 0.5) * float(CELL);
+    vec2 is = vec2(eyes.x, astray(eyes, tangents(p, g.z), g.z)), was;
+    if (before(g, now, was)) {
+        const float o = is.x - was.x, both = is.y * is.y + was.y * was.y;
+        if (eyes.y <= 0.12) is = was; /* a guess is no news */
+        else if (o * o < 9.0 * both) is = vec2((is.x * was.y * was.y + was.x * is.y * is.y) / both, is.y * was.y / sqrt(both));
+        else if (apart(g, was.x) < apart(g, is.x)) is = was;
+    }
+    float d = is.x, says = 0.0, fits = 1.0; vec3 s; vec2 to;
+    if (is.y > 0.04 + 0.3 * is.x) { /* the other eye doesn't see it, what is beside it is a guess: the depths around that, and what the search says */
+        const vec2 none = camera(p, 0.0, g.z), u = (camera(p, max(d, 0.1), g.z) - none) / max(d, 0.1); /* pixels for 1 / metre */
+        if (length(u) * is.y > 0.5) {
+            const float says = dot(texelFetch(field, g, 0).xy - none, u) / dot(u, u);
+            float low = apart(g, d) * 0.9 - 0.0005;
+            for (int i = 0; i < 10; i++) {
+                const float at = i == 9 ? says : eyes.x * exp2(float(i < 4 ? i - 4 : i - 3) * 0.2);
+                if (at < 0.0 || at > 12.0) continue;
+                const float e = apart(g, at);
+                if (e < low) low = e, d = is.x = at;
+            }
+        }
+    }
+    for (int it = 0; it < 3; it++) {
+        if (!laid(g, d, vec2(0), s, to, fits) || fits > 0.06) {
+            d = is.x, says = 0.0, fits = 1.0;
+            break;
+        }
+        const vec2 u = nearer(p, d, g.z);
+        /* An edge that runs the way things go says little of how far they went: what the camera's move is off by across it
+         * is much more along it. */
+        const vec2 su = vec2(s.x * u.x + s.y * u.y, s.y * u.x + s.z * u.y);
+        const float much = dot(u, su), across = dot(su, vec2(-u.y, u.x)) * ASIDE / max(length(u), 1e-6), noise = noise_of(fits) + across * across / max(much, 1e-9);
+        says = much / noise;
+        const float by = (dot(u, to) / noise + (is.x - d) / (is.y * is.y)) / (says + 1.0 / (is.y * is.y));
+        d = clamp(d + clamp(by, -2.0 * is.y, 2.0 * is.y), 0.0, 12.0);
+        if (abs(by) < 1e-3) break;
+    }
+    const float off = 1.0 / sqrt(says + 1.0 / (is.y * is.y));
+    deep[kept] = vec2(d, off), deep[6 * set + cell] = is;
+    deep[set + cell] = vec2(d, max(eyes.y, 0.7 * (1.0 - smoothstep(0.03, 0.12, off / (d + 0.05))) * (1.0 - smoothstep(0.02, 0.05, fits))));
+}
+vec2 less(vec3 s, vec2 to) /* the step that leaves the least; none where the picture says nothing */
+{
+    s.xz += 1e-3;
+    const vec2 v = vec2(s.z * to.x - s.y * to.y, s.x * to.y - s.y * to.x) / (s.x * s.z - s.y * s.y);
+    return v * min(1.0, 3.0 / max(length(v), 1e-6));
+}
+void stir(ivec3 g) /* each cell's motion beyond the camera's, and whether it has one */
+{
+    const ivec2 n = cells();
+    if (any(greaterThanEqual(g.xy, n))) return;
+    const int at = (g.z * n.y + g.y) * n.x + g.x, set = 2 * n.x * n.y;
+    const vec2 far = deep_at(g.xy, g.z, 1);
+    vec3 s; vec2 to, best = vec2(0); float still, low;
+    float sure = 0.0;
+    if (laid(g, far.x, vec2(0), s, to, still) && still > 0.006) {
+        const vec2 by = less(s, to);
+        if (length(by) > 0.15) {
+            const vec2 f = texelFetch(field, g, 0).xy - camera((vec2(g.xy) + 0.5) * float(CELL), far.x, g.z);
+            low = still;
+            for (int from = 0; from < 2; from++) { /* from the camera's motion, and from the search's */
+                vec2 v = from == 0 ? by : f;
+                if (from == 1 && distance(f, best) < 0.75) break;
+                for (int it = 0; it < 4; it++) {
+                    float e;
+                    if (!laid(g, far.x, v, s, to, e)) break;
+                    if (e < low * (from == 0 ? 1.0 : 0.9)) low = e, best = v;
+                    const vec2 b = less(s, to);
+                    v += b;
+                    if (length(b) < 0.03) break;
+                }
+            }
+            sure = smoothstep(0.2, 0.6, length(best)) * smoothstep(1.1, 1.5, still / (low + 0.002));
+        }
+    }
+    deep[2 * set + at] = best, deep[3 * set + at] = vec2(sure, 0);
+}
+
+/* -- whose motion is a place's --------------------------------------------------------------------------------------------- */
+float unlike(vec2 p, vec2 v, int eye, vec2 r) /* p, v in half-size texels: nine places around it */
+{
+    float e = 0.0, w = 0.0;
+    p += aside(v);
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++) {
+            const vec2 q = p + vec2(x, y) * 1.5;
+            const vec4 a = textureLod(halfA, vec3((q - v) * r, eye), 0.0);
+            const vec3 d = abs(a.xyz - textureLod(halfB, vec3(q * r, eye), 0.0).xyz);
+            const float s = (x == 0 && y == 0 ? 2.0 : 1.0) * a.w; /* past the older picture's edge there is nothing to compare */
+            e += (d.x + 0.5 * (d.y + d.z)) * s, w += s;
+        }
+    return w > 2.0 ? e / w : 0.0;
+}
+float varied(vec2 p, int eye, vec2 r) /* how much there is to see around it, in the same measure: nine other places */
+{
+    float e = 0.0, all = 0.0;
+    float b[9];
+    for (int i = 0; i < 9; i++) b[i] = textureLod(halfB, vec3((p + vec2(i % 3 - 1, i / 3 - 1) * 3.0) * r, eye), 0.0).x, all += b[i] / 9.0;
+    for (int i = 0; i < 9; i++) e += abs(b[i] - all) / 9.0;
+    return e;
+}
+void pick(ivec3 g)
+{
+    if (any(greaterThanEqual(g.xy, imageSize(outF).xy))) return;
+    const vec2 p = vec2(g.xy) + 0.5, r = 1.0 / vec2(textureSize(halfB, 0).xy);
+    const vec2 q = p * 2.0 / float(CELL) - 0.5, f = fract(q); const ivec2 n = ivec2(floor(q));
+    /* how far away it is: as the four cells around it, or one of them */
+    vec2 far[4]; float d = 0.0, w = 0.0;
+    for (int i = 0; i < 4; i++) {
+        far[i] = deep_at(n + ivec2(i & 1, i >> 1), g.z, 1);
+        const float s = ((i & 1) == 1 ? f.x : 1.0 - f.x) * ((i >> 1) == 1 ? f.y : 1.0 - f.y) * far[i].y;
+        d += far[i].x * s, w += s;
+    }
+    vec2 v = vec2(0); float e = 1.0;
+    if (w > 0.0) {
+        v = camera(p * 2.0, d / w, g.z), e = unlike(p, v * 0.5, g.z, r);
+        if (e < 0.006) {
+            imageStore(outF, g, vec4(v, 0, 0));
+            return;
+        }
+        for (int i = 0; i < 4; i++) {
+            if (far[i].y <= 0.0 || abs(far[i].x * w - d) < (0.12 * d + 0.01 * w)) continue; /* (an edge: else chance would choose) */
+            const vec2 c = camera(p * 2.0, far[i].x, g.z);
+            const float s = distance(c, v) > 0.1 ? unlike(p, c * 0.5, g.z, r) : 1.0;
+            if (s * 1.05 + 0.0005 < e) e = s, v = c;
+        }
+    }
+    /* what moves by itself: as one of the four cells around it does; and what hangs at the head (a score, a menu) */
+    const float all = w > 0.0 ? d / w : 0.0;
+    vec2 own = turned(p * 2.0, g.z) - p * 2.0;
+    float low = unlike(p, own * 0.5, g.z, r) * 2.0 + 0.006;
+    for (int i = 0; i < 4; i++) {
+        const ivec2 c = n + ivec2(i & 1, i >> 1);
+        float sure = deep_at(c, g.z, 3).x;
+        if (sure <= 0.0 && w > 0.0) continue;
+        if (sure > 0.0) { /* a thing is mostly bigger than a cell: one that moves alone has to be very sure of it */
+            const vec2 mine = deep_at(c, g.z, 2);
+            float with = 0.0;
+            for (int k = 0; k < 9; k++)
+                if (k != 4) with += deep_at(c + ivec2(k % 3, k / 3) - 1, g.z, 3).x * (1.0 - smoothstep(0.3, 1.0, distance(deep_at(c + ivec2(k % 3, k / 3) - 1, g.z, 2), mine)));
+            sure *= clamp(with * 0.6, 0.0, 1.0);
+        }
+        const vec2 b = camera(p * 2.0, all, g.z) + deep_at(c, g.z, 2);
+        const float s = unlike(p, b * 0.5, g.z, r) * mix(2.5, 1.05, sure) + mix(0.02, 0.0005, sure);
+        if (s < low) low = s, own = b;
+    }
+    if (low < e) e = low, v = own;
+    /* lost: far off, or no more alike than any two places here are */
+    const float gone = max(smoothstep(0.05, 0.09, e), step(0.9 * varied(p, g.z, r) + 0.02, e));
+    imageStore(outF, g, vec4(v, 0, gone));
+}
+void move(ivec3 g)
+{
+    if (any(greaterThanEqual(g.xy, pc.size.xy))) return;
+    const vec2 bigger = span() / vec2(pc.size.xy), p = (vec2(g.xy) + 0.5) * bigger;
+    const ivec2 last = textureSize(dense, 0).xy - 1;
+    const vec2 near = texelFetch(dense, ivec3(min(ivec2(p * 0.5), last), g.z), 0).xy, soft = textureLod(dense, vec3(p * 0.5 / vec2(last + 1), g.z), 0.0).xy;
+    const vec2 v = distance(near, soft) < 0.4 ? soft : near; /* (one thing moves alike all over, but not from it to the next) */
+    const vec2 to = (turned(p - v, g.z) - p + (g.z == 0 ? pc.shift.xy : pc.shift.zw)) / bigger;
+    const int high = int(pc.k.w);
+    motion[(g.z * high + g.y) * pc.row.y + g.x] = packHalf2x16(clamp(to, -16000.0, 16000.0));
+    if ((g.x & 3) != 0) return;
+    uint bits = 0u;
+    for (int i = 0; i < 4; i++)
+        if (texelFetch(dense, ivec3(min(ivec2((vec2(g.x + i, g.y) + 0.5) * bigger * 0.5), last), g.z), 0).w > 0.5) bits |= 0xFFu << (8 * i);
+    lost[(g.z * high + g.y) * pc.row.z + g.x / 4] = bits;
+}
+
+/* -- the finished picture --------------------------------------------------------------------------------------------------- */
+void give(ivec3 g)
+{
+    if (any(greaterThanEqual(g.xy, pc.size.zw))) return;
+    const int at = (g.z * pc.size.w + g.y) * pc.row.w + 2 * g.x;
+    const vec3 c = max(vec3(unpackHalf2x16(colors[at]), unpackHalf2x16(colors[at + 1]).x), 0.0);
+    if (pc.mode.z != 0) imageStore(outF, g, vec4(c, 1));
+    else imageStore(outH, g, vec4(from_light(c), 1));
+}
+
+void main()
+{
+    const ivec3 g = ivec3(gl_GlobalInvocationID);
+    const uint i = gl_LocalInvocationIndex;
+    if (PASS == TAKE) take(g.xy);
+    else if (PASS == DEEP) deepen(g);
+    else if (PASS == FILL) fill(g);
+    else if (PASS == STIR) stir(g);
+    else if (PASS == REFINE) refine(g);
+    else if (PASS == HALF) half_(g);
+    else if (PASS == SUM) {
+        sum_read(g, i);
+        barrier();
+        sum_write(gl_WorkGroupID, i);
+    } else if (PASS == SOLVE) {
+        solve_read(int(gl_WorkGroupID.z), i);
+        barrier();
+        solve(int(gl_WorkGroupID.z), i);
+    } else if (PASS == PICK) pick(g);
+    else if (PASS == MOVE) move(g);
+    else give(g);
+}

@@ -830,7 +830,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
         -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/pc_layers" \
         tests/pc/test_layers.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_gpustart.c $rt/xr_clock.c $rt/xr_prof.c $rt/xr_input.c \
-        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_qssr.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     # XR_PS5XR_reattach_action_sets: OpenComposite's inputs onto the running session, no restart (test_reattach.c)
     rm -f "$out/test_reattach"
@@ -838,7 +838,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
         -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_reattach" \
         tests/pc/test_reattach.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_gpustart.c $rt/xr_clock.c $rt/xr_prof.c $rt/xr_input.c \
-        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_qssr.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     ASAN_OPTIONS=detect_leaks=0 "$out/test_reattach" 2>"$out/test_reattach.log" || { tail -5 "$out/test_reattach.log"; fail=1; }
     # a game that asks for its next frames while it still draws one (Unreal 5.5: Into the Radius 2 765), with psvr2.c itself
@@ -847,7 +847,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
     cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore -I"$out" \
         -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -include math.h -o "$out/test_frame_order" \
         tests/pc/test_frame_order.c $rt/psvr2.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_gpustart.c $rt/xr_clock.c $rt/xr_prof.c $rt/xr_input.c \
-        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_qssr.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     ASAN_OPTIONS=detect_leaks=0 timed "$out/test_frame_order" 2>"$out/test_frame_order.log" || { tail -5 "$out/test_frame_order.log"; fail=1; }
     # where a frame's time goes, in the log (xr_cost.h, test_frame_cost.c): games whose frame rate dips (763, 764)
@@ -856,7 +856,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
         -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_frame_cost" \
         tests/pc/test_frame_cost.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_gpustart.c $rt/xr_clock.c $rt/xr_prof.c $rt/xr_input.c \
-        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_qssr.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     PW_PS5XR_OUTPUT_SCALE=0.5 ASAN_OPTIONS=detect_leaks=0 timed "$out/test_frame_cost" 2>"$out/test_frame_cost.log" || { tail -5 "$out/test_frame_cost.log"; fail=1; }
     # a Sense controller's grip and aim poses as a Touch controller has them (test_hand_pose.c; Boxing Underdog 680)
@@ -865,7 +865,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
         -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_hand_pose" \
         tests/pc/test_hand_pose.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_gpustart.c $rt/xr_clock.c $rt/xr_prof.c $rt/xr_input.c \
-        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_qssr.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     ASAN_OPTIONS=detect_leaks=0 "$out/test_hand_pose" 2>"$out/test_hand_pose.log" || { tail -5 "$out/test_hand_pose.log"; fail=1; }
     # the game's window on the panel, PS5XR's half (xr_menu.c, test_window_view.c; REFramework's menu, w27)
@@ -874,7 +874,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
         -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_window_view" \
         tests/pc/test_window_view.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_gpustart.c $rt/xr_clock.c $rt/xr_prof.c $rt/xr_input.c \
-        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_qssr.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     ASAN_OPTIONS=detect_leaks=0 "$out/test_window_view" 2>"$out/test_window_view.log" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
     # what the game's gamepad got of the DualSense and the Sense pair, and why the pair isn't it (test_pad_tell.c; DMC5 700 713)
@@ -883,7 +883,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
         -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_pad_tell" \
         tests/pc/test_pad_tell.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_gpustart.c $rt/xr_clock.c $rt/xr_prof.c $rt/xr_input.c \
-        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_qssr.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     ASAN_OPTIONS=detect_leaks=0 "$out/test_pad_tell" 2>"$out/test_pad_tell.log" | tail -1; [ "${PIPESTATUS[0]}" = 0 ] || { tail -5 "$out/test_pad_tell.log"; fail=1; }
     # the app's Picture width: the eyes and the picture's size a game gets (test_view_width.c; Borderlands 2 VR 690, 699)
@@ -892,7 +892,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
         -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_view_width" \
         tests/pc/test_view_width.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_gpustart.c $rt/xr_clock.c $rt/xr_prof.c $rt/xr_input.c \
-        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_qssr.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     ASAN_OPTIONS=detect_leaks=0 "$out/test_view_width" 2>"$out/test_view_width.log" || { tail -5 "$out/test_view_width.log"; fail=1; }
     # the room a game is told of, asked as games ask (test_room_xr.c; The Thrill of the Fight)
@@ -901,7 +901,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         -fsanitize=address,undefined -DPS5XR_HOSTED=1 -DXR_ROOM_WAIT_US=300000u -I$rt -Itests/pc -Icore \
         -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_room_xr" \
         tests/pc/test_room_xr.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_gpustart.c $rt/xr_clock.c $rt/xr_prof.c $rt/xr_input.c \
-        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_qssr.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     ASAN_OPTIONS=detect_leaks=0 "$out/test_room_xr" 2>"$out/test_room_xr.log" || { tail -5 "$out/test_room_xr.log"; fail=1; }
     # the render size when the console's direct memory runs out (test_mem_learn.c: below 2000x2040, counted at once)
@@ -910,7 +910,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
         -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_mem_learn" \
         tests/pc/test_mem_learn.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_gpustart.c $rt/xr_clock.c $rt/xr_prof.c $rt/xr_input.c \
-        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_qssr.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     ASAN_OPTIONS=detect_leaks=0 "$out/test_mem_learn" 2>"$out/test_mem_learn.log" || { tail -5 "$out/test_mem_learn.log"; fail=1; }
     # what holds the direct memory, in the log (test_dmem_holders.c, core/dmem_holders.h; G-Rebels 693)
@@ -919,7 +919,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         -fsanitize=address,undefined -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore \
         -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_dmem_holders" \
         tests/pc/test_dmem_holders.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_gpustart.c $rt/xr_clock.c $rt/xr_prof.c $rt/xr_input.c \
-        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
+        $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_qssr.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 |
         grep -v 'ld: warning' || true
     ASAN_OPTIONS=detect_leaks=0 timed "$out/test_dmem_holders" || fail=1
     # the same haptics inside PS5XR: a game, its controllers and the host's pad played by the test (xr_feel.c)
@@ -934,7 +934,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
         -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_made" \
         tests/pc/test_made.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_gpustart.c $rt/xr_clock.c $rt/xr_prof.c $rt/xr_input.c $rt/xr_vulkan.c \
         $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c \
-        $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 | grep -v 'ld: warning' || true
+        $rt/xr_made.c $rt/xr_qssr.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 | grep -v 'ld: warning' || true
     mkdir -p "$out/made120" "$out/made90" "$out/turbo90" "$out/held120" "$out/eyes120" "$out/eyes90"
     made() { PW_PS5XR_OUTPUT_SCALE=0.5 timed "$out/test_made" "$@" >"$out/test_made.txt" 2>"$out/test_made.log" &&
         tail -1 "$out/test_made.txt" || { grep FAIL "$out/test_made.txt"; tail -5 "$out/test_made.log"; fail=1; }; }
@@ -961,7 +961,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
     cc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-unused-function -Werror \
         -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_quads" \
         tests/pc/test_quads.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_gpustart.c $rt/xr_clock.c $rt/xr_prof.c $rt/xr_input.c $rt/xr_vulkan.c \
-        $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c \
+        $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_qssr.c $rt/xr_log.c $rt/xr_tv.c core/*.c \
         -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 | grep -v 'ld: warning' || true
     rm -rf "$out/quads" && mkdir -p "$out/quads"
     # "ask": what the upscaler DLL in a game (pc/upscale) is told of the settings and the eyes; "engine": the Graphics settings on trial
@@ -975,6 +975,23 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
     printf 'quads = 2\n' >"$out/quads/vr.ini"
     guard="$guard $("$out/test_quads" "$out/quads" die 2>/dev/null || true)"
     if [ "$guard" = "on off on" ]; then echo "test_quads (bad-launch guard): ok"; else echo "test_quads (bad-launch guard): FAILED: $guard"; fail=1; fi
+    # QSSR for games without an upscaler (xr_qssr.c, qssr.comp; test_qssr_stage.c, which has xr_qssr.c in it and a stand-in
+    # for Sony's library): what the library would get, against a room with an exact answer, for a player that stands, walks,
+    # turns with the stick; games that draw late, in changing sizes, one eye at a time; a part of the picture, quad views
+    rm -f "$out/test_qssr_stage"
+    cc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-unused-function -Werror \
+        -DPS5XR_HOSTED=1 -I$rt -Itests/pc -Icore -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/test_qssr_stage" \
+        tests/pc/test_qssr_stage.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_gpustart.c $rt/xr_clock.c $rt/xr_prof.c $rt/xr_input.c $rt/xr_vulkan.c \
+        $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c \
+        -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 | grep -v 'ld: warning' || true
+    qssr_stage() { # each in a folder of its own: two at a time, and a crash's guard doesn't reach the next
+        local d="$1/qssr_$2"
+        rm -rf "$d" && mkdir -p "$d"
+        PW_PS5XR_OUTPUT_SCALE=0.5 PW_PS5XR_RENDER_TARGET=0.6 "$1/test_qssr_stage" "$d" "$2" >"$d/out.txt" 2>"$d/log.txt" && tail -1 "$d/out.txt" ||
+            { echo "test_qssr_stage $2: FAILED"; grep FAIL "$d/out.txt" | sort | uniq -c | head -8; tail -3 "$d/log.txt"; return 1; }
+    }
+    export -f qssr_stage
+    printf '%s\n' whole walk turn part quads late once sizes deep refuse turns short off | xargs -P 2 -I{} bash -c 'qssr_stage "$0" {}' "$out" || fail=1
     # rectilinear output (ps5xr.ini warp = 0)
     export PW_PS5XR_OUTPUT_SCALE=1.0 # the 1984x2048 output the references were drawn for
     PW_PS5XR_WARP=0 ASAN_OPTIONS=detect_leaks=0 "$out/pc_layers" 2>"$out/pc_layers.log" || { tail -20 "$out/pc_layers.log"; fail=1; }
@@ -995,7 +1012,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
     cc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Werror -DPS5XR_HOSTED=1 -I$rt \
         -Itests/pc -Icore -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -o "$out/pc_picture" \
         tests/pc/test_picture.c ps4/gpu/filter.c ps4/gpu/compose.c tests/pc/psvr2_null.c $rt/xr_instance.c $rt/xr_session.c $rt/xr_gpustart.c $rt/xr_clock.c $rt/xr_prof.c \
-        $rt/xr_input.c $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan \
+        $rt/xr_input.c $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_qssr.c $rt/xr_log.c $rt/xr_tv.c core/*.c -L"$vk/lib" -lvulkan \
         -Wl,-rpath,"$vk/lib" 2>&1 | grep -v 'ld: warning' || true
     rm -rf "$out/vr" && mkdir -p "$out/vr/a" "$out/vr/b" "$out/vr/c"
     picture() { PW_PS5XR_WARP=0 "$out/pc_picture" "$@" 2>>"$out/pc_picture.log"; }
@@ -1020,7 +1037,7 @@ if [ -f "$vk/lib/libvulkan.dylib" ] || [ -f "$vk/lib/libvulkan.so" ]; then
     reload_image() { # $1 the debug server's source, $2 the image
         cc -std=gnu11 -O1 -g -w -dynamiclib -DPS5XR_HOSTED=1 -DPSVR2_NULL_DEBUG_SERVER -I$rt -Itests/pc -Icore \
             -Iremote/backend -Ipc/ps5xr/third_party/openxr/include -I"$vk/include" -install_name @rpath/wineopenxr.so \
-            -o "$2" $rt/xr_instance.c $rt/xr_session.c $rt/xr_gpustart.c $rt/xr_clock.c $rt/xr_prof.c $rt/xr_input.c $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_log.c \
+            -o "$2" $rt/xr_instance.c $rt/xr_session.c $rt/xr_gpustart.c $rt/xr_clock.c $rt/xr_prof.c $rt/xr_input.c $rt/xr_vulkan.c $rt/xr_exports.c $rt/xr_set.c $rt/xr_menu.c $rt/xr_feel.c $rt/xr_comfort.c $rt/xr_buttons.c $rt/xr_perf.c $rt/xr_frames.c $rt/xr_made.c $rt/xr_qssr.c $rt/xr_log.c \
             $rt/xr_tv.c "$1" tests/pc/psvr2_null.c tests/pc/reload_bridge.c remote/tests/mac_runtime/bridge_sim.c \
             core/*.c -L"$vk/lib" -lvulkan -Wl,-rpath,"$vk/lib" 2>&1 | grep -v 'ld: warning' || true
     }
@@ -1070,6 +1087,9 @@ bash tests/quest/convert/run.sh "$out/quest-convert" || fail=1
 # The upscaler for DLSS, FSR and XeSS games (pc/upscale) under Wine on the Mac's GPU, with a game, stand-in AI back ends, and
 # the real FSR 3.1 and OptiScaler if their packages are here (tests/win/run.sh)
 bash tests/win/run.sh "$out/upscale" || fail=1
+# Sony's QSSR through our own calls, and its pictures on a simulated GPU (tests/qssr): only where tests/local.env names a
+# copy of its library
+r=0; bash tests/qssr/run.sh || r=$?; [ $r = 0 ] || [ $r = 77 ] || fail=1
 # Serious Engine's AMD GPU Services under the Mac's Wine: the games' own AGS 5.0 fails without AMD's driver, the kit's built-in answers
 bash tests/win/ags/run.sh "$out/ags" | tail -3; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 # The 32-bit wineopenxr.dll's OpenXR conversion (pc/wineopenxr/gen_xr32.py) under Wine's WoW64, against a mock PS5XR

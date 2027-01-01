@@ -5,6 +5,7 @@
 
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,6 +58,7 @@ int psvr2_module_data(const char *file, int *handle, uintptr_t addr[4], uint32_t
 int scePthreadSetprio(pthread_t thread, int priority);
 
 #define QUIET_US 100000
+#define HURRY_US 20000 /* gpustart_now: a submission the driver still holds is out by then */
 
 typedef int (*suspend_fn)(void);
 
@@ -66,7 +68,7 @@ static struct {
     _Atomic int mode;
     pthread_t th;
     _Atomic bool running;
-    _Atomic uint64_t frame_us;
+    _Atomic uint64_t frame_us, hurry_us;
     bool looked, quit, want, asleep;
     pthread_mutex_t mu;
     pthread_cond_t cv;
@@ -74,6 +76,10 @@ static struct {
 } G = {.mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER, .mode = GPUSTART_FRAME};
 static gpustart_trial trial;
 static bool automatic;
+/* The threads that want to know: the one that composes, and a DirectX 11 game's with an upscaler (no thread-local storage
+ * here: this runs on Wine's threads). */
+enum { NOBODY, COMING, WATCHING, SENT, WATCHERS = 4 };
+static struct { _Atomic(pthread_t) who; _Atomic int state; } watcher[WATCHERS]; /* a slot is its own thread's from COMING to NOBODY */
 
 uint64_t *gpustart_slot(uintptr_t data, size_t size, uintptr_t fn, unsigned *found)
 {
@@ -130,13 +136,47 @@ static void ask(void)
 static int suspend_point(void)
 {
     const int mode = G.mode;
+    for (int i = 0; i < WATCHERS; i++)
+        if (watcher[i].state == WATCHING && pthread_equal(pthread_self(), watcher[i].who))
+            watcher[i].state = SENT;
     if (mode == GPUSTART_DRIVER || (mode != GPUSTART_NEVER && !G.running))
         return G.real();
     __atomic_add_fetch(&G.n.asked, 1, __ATOMIC_RELAXED);
     /* no frame for a while (a loading screen, a game that isn't in VR yet): each submission again */
-    if (mode == GPUSTART_THREAD || (mode == GPUSTART_FRAME && psvr2_now_us() - G.frame_us > QUIET_US))
+    const uint64_t now = mode == GPUSTART_FRAME ? psvr2_now_us() : 0;
+    if (mode == GPUSTART_THREAD || (mode == GPUSTART_FRAME && (now - G.frame_us > QUIET_US || now < G.hurry_us)))
         ask();
     return 0;
+}
+
+void gpustart_watch(void)
+{
+    for (int i = 0; i < WATCHERS; i++) {
+        int nobody = NOBODY;
+        if (!atomic_compare_exchange_strong(&watcher[i].state, &nobody, COMING))
+            continue;
+        watcher[i].who = pthread_self(), watcher[i].state = WATCHING;
+        return;
+    }
+}
+bool gpustart_watched(void)
+{
+    for (int i = 0; i < WATCHERS; i++) {
+        const int state = watcher[i].state;
+        if (state < WATCHING || !pthread_equal(pthread_self(), watcher[i].who))
+            continue;
+        watcher[i].state = NOBODY;
+        return state == SENT;
+    }
+    return false;
+}
+
+void gpustart_now(void)
+{
+    if (G.mode != GPUSTART_FRAME || !G.slot || !G.running)
+        return;
+    G.hurry_us = psvr2_now_us() + HURRY_US;
+    ask();
 }
 
 void gpustart_frame(void)
@@ -146,14 +186,33 @@ void gpustart_frame(void)
         ask();
 }
 
-static bool put(uint64_t *slot, uint64_t value)
+bool gpustart_find(gpustart_call *c, const char *library, const char *name, unsigned *found)
 {
-    void *page = (void *)((uintptr_t)slot & ~(uintptr_t)0x3fff);
+    int module = -1;
+    uintptr_t addr[4];
+    uint32_t size[4];
+    int prot[4];
+    *c = (gpustart_call){0};
+    *found = 0;
+    if (psvr2_module_data(library, &module, addr, size, prot) < 0 || sceKernelDlsym(module, name, &c->real) != 0 || !c->real)
+        return false;
+    const int segs = psvr2_module_data("libvulkan.prx", &module, addr, size, prot);
+    for (int i = 0; i < segs; i++)
+        if ((prot[i] & 1) && !(prot[i] & 4)) { /* data: a title may not read its code */
+            uint64_t *const at = gpustart_slot(addr[i], size[i], (uintptr_t)c->real, found);
+            c->slot = at ? at : c->slot;
+        }
+    return *found == 1 && c->slot;
+}
+
+bool gpustart_put(const gpustart_call *c, void *fn)
+{
+    void *page = (void *)((uintptr_t)c->slot & ~(uintptr_t)0x3fff);
     if (mprotect(page, 0x4000, PROT_READ | PROT_WRITE) != 0) {
         XRLOG("gpu start: mprotect failed (0x%x)", errno);
         return false;
     }
-    __atomic_store_n(slot, value, __ATOMIC_SEQ_CST);
+    __atomic_store_n(c->slot, (uint64_t)(uintptr_t)fn, __ATOMIC_SEQ_CST);
     return true; /* the page stays writable: the driver's own data is on it on some builds */
 }
 
@@ -191,45 +250,32 @@ void gpustart_install(void)
     gpustart_mode((int)cfg_float("gpu_start", GPUSTART_AUTO));
     if (G.mode == GPUSTART_DRIVER)
         return;
-    int agc = -1, vk = -1;
-    uintptr_t addr[4];
-    uint32_t size[4];
-    int prot[4];
-    void *fn = NULL;
-    if (psvr2_module_data("libSceAgc.sprx", &agc, addr, size, prot) < 0 ||
-        sceKernelDlsym(agc, "sceAgcSuspendPoint", &fn) != 0 || !fn) {
-        XRLOG("gpu start: no sceAgcSuspendPoint here, the driver's way");
-        return;
-    }
-    const int segs = psvr2_module_data("libvulkan.prx", &vk, addr, size, prot);
+    gpustart_call call;
     unsigned found = 0;
-    uint64_t *slot = NULL;
-    for (int i = 0; i < segs; i++)
-        if ((prot[i] & 1) && !(prot[i] & 4)) { /* data: a title may not read its code */
-            uint64_t *const at = gpustart_slot(addr[i], size[i], (uintptr_t)fn, &found);
-            slot = at ? at : slot;
-        }
-    if (found != 1 || !slot) {
-        XRLOG("gpu start: the driver's suspend point found %u times in %d parts, left alone", found, segs);
+    if (!gpustart_find(&call, "libSceAgc.sprx", "sceAgcSuspendPoint", &found)) {
+        if (call.real)
+            XRLOG("gpu start: the driver's suspend point found %u times, left alone", found);
+        else
+            XRLOG("gpu start: no sceAgcSuspendPoint here, the driver's way");
         return;
     }
-    G.real = (suspend_fn)fn;
+    G.real = (suspend_fn)call.real;
     G.quit = false;
     G.running = pthread_create(&G.th, NULL, starter, NULL) == 0;
     if (!G.running) {
         XRLOG("gpu start: no thread, the driver's way");
         return;
     }
-    if (!put(slot, (uint64_t)(uintptr_t)suspend_point))
+    if (!gpustart_put(&call, (void *)suspend_point))
         return;
-    G.slot = slot;
+    G.slot = call.slot;
     XRLOG("gpu start: submissions no longer wait for the GPU (mode %d)", G.mode);
 }
 
 void gpustart_stop(void)
 {
     if (G.slot)
-        put(G.slot, (uint64_t)(uintptr_t)G.real);
+        gpustart_put(&(gpustart_call){.slot = G.slot}, (void *)G.real);
     G.slot = NULL;
     if (G.running) {
         pthread_mutex_lock(&G.mu);
@@ -246,6 +292,11 @@ void gpustart_install(void) {}
 void gpustart_mode(int mode) { (void)mode; }
 void gpustart_cost(double us, double budget_us) { (void)us, (void)budget_us; }
 void gpustart_frame(void) {}
+void gpustart_watch(void) {}
+bool gpustart_watched(void) { return false; }
+void gpustart_now(void) {}
 void gpustart_stop(void) {}
+bool gpustart_find(gpustart_call *c, const char *library, const char *name, unsigned *found) { (void)library, (void)name; *c = (gpustart_call){0}, *found = 0; return false; }
+bool gpustart_put(const gpustart_call *c, void *fn) { (void)c, (void)fn; return false; }
 void gpustart_counts(gpustart_count *out) { memset(out, 0, sizeof *out); }
 #endif

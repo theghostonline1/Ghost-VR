@@ -2,6 +2,7 @@
  * Copyright (C) 2026 theghostonline */
 #ifndef PS5XR_GPUSTART_H
 #define PS5XR_GPUSTART_H
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -23,6 +24,13 @@ void gpustart_frame(void);              /* the frame's last submission has gone 
 void gpustart_mode(int mode);
 void gpustart_cost(double us, double budget_us); /* what the last frame took the game, and what it may take */
 void gpustart_counts(gpustart_count *out);
+/* Whether the driver sent this thread's submission off before vkQueueSubmit came back: from gpustart_watch() to
+ * gpustart_watched(), which is false too where that can't be seen. It has a thread of its own for them once a game waits
+ * for something nobody has signalled yet. */
+void gpustart_watch(void);
+bool gpustart_watched(void);
+/* When it hasn't and somebody waits for that work: what is there starts now, and what comes in the next moments as it comes. */
+void gpustart_now(void);
 void gpustart_stop(void);               /* the driver's own call back, the thread gone: before this module goes */
 
 /* Once a frame is what a PS5 title does, and nothing in the frame waits: the driver can't take a submission while a
@@ -38,6 +46,12 @@ typedef struct {
     uint64_t next_at, pause;
 } gpustart_trial;
 int gpustart_try(gpustart_trial *t, double us, double budget_us, uint64_t now); /* the mode for the next frame */
+
+/* A call the Vulkan driver makes into one of the console's libraries: where the driver has its address, and what it calls.
+ * false: it isn't there exactly once (`found`), or there is no such library. gpustart_put() writes another in its place. */
+typedef struct { uint64_t *slot; void *real; } gpustart_call;
+bool gpustart_find(gpustart_call *c, const char *library, const char *name, unsigned *found);
+bool gpustart_put(const gpustart_call *c, void *fn);
 
 /* The place in a module's data that holds fn, or NULL when there is none or more than one. */
 uint64_t *gpustart_slot(uintptr_t data, size_t size, uintptr_t fn, unsigned *found);

@@ -275,9 +275,11 @@ typedef struct {
     psvr2_pose device, eyes[2];
     float lin_vel[3], ang_vel[3];
     float gaze[2];               /* quad views: where their sharp part is (quads.h), one place a display time */
+    float shift[2];              /* tangents: how far right and up the picture is to be drawn, less than a pixel (xr_qssr.c) */
 } head_sample;
 
 typedef struct made_state made_state; /* xr_made.c */
+typedef struct qsr_state qsr_state;   /* xr_qssr.c */
 
 typedef struct ps5xr_session {
     uint32_t magic;
@@ -371,6 +373,9 @@ typedef struct ps5xr_session {
     void *mn_ptr;
     uint8_t *mn_px;            /* drawn here first: the buffer may be slow to read back */
     made_state *made;          /* made pictures (xr_made.h), NULL until wanted */
+    qsr_state *qsr;            /* QSSR for a game that asks for no upscaler (xr_qssr.h), NULL until wanted */
+    float shift_px[2];         /* a pixel of the game's picture in tangents while its frustum is to move within one, else 0 */
+    uint32_t shift_n, shift_many; /* the next place, how many there are */
     /* frame timing (PLAN B6): GPU timestamps at xrBeginFrame, at the start of the compositor's
      * work (everything the app sent for the frame done) and at its end */
     VkQueryPool ts_pool;       /* TS_SLOTS x {begin, end, composed} */
@@ -500,11 +505,17 @@ bool sess_space_pose(ps5xr_session *s, ps5xr_space *sp, XrTime time, xpose *out,
  * bad handle), and an eye as the headset shows it (tracker-space pose, tangents
  * {left, right, up, down}) for frames without a projection layer. */
 bool sess_locate_handle(ps5xr_session *s, XrSpace space, XrTime time, xpose *out);
+bool sess_space_stands(ps5xr_session *s, XrSpace space); /* one the game's world stands in: not the head's, not a hand's */
 gaze_state sess_gaze(ps5xr_session *s);
 void sess_quad_part(ps5xr_session *s, const head_sample *h, int eye, float tan[4]);
 void sess_quad_drawn(ps5xr_session *s, XrTime time, int eye, xpose view, float tan[4]);
 void sess_eye_view(ps5xr_session *s, XrTime time, int eye, xpose *pose, float tan[4]);
 int32_t sess_upscale(gvr_upscale *a); /* the bridge's gvrUpscale (core/upscale.h) */
+#ifdef PS5XR_QSSR /* the PC kit's build has it in (pc/wineopenxr/build_unix.sh) */
+int32_t qssr_answer(qssr_ask *ask);   /* QSSR's half on the console (core/qssr_ask.h, pc/upscale/qssr/qssr.c) */
+int32_t sess_qssr(qssr_ask *ask);     /* the same for the bridge's gvrQssr, with what the player set */
+void qssr_stop(void);                 /* its thread gone: before this module goes */
+#endif
 int32_t menu_window_io(void *io);      /* the bridge's gvrWindow (core/winview.h wv_io, xr_menu.c) */
 bool sess_aim_ray(const ps5xr_session *s, int hand, float ray[6]); /* a hand's aim pose as a ray, tracker space */
 bool sess_upscaler(void);             /* the game's upscaler runs on ours */
@@ -525,6 +536,14 @@ void input_sync_controllers(ps5xr_session *s, XrTime time);
 
 /* vulkan / compositor */
 XrResult vk_session_init(ps5xr_session *s, const XrGraphicsBindingVulkanKHR *binding);
+/* the compositor's own, for its other passes (xr_qssr.c) */
+void vk_tangents(const XrFovf *f, float t[4]); /* {left, right, up, down}, positive for an ordinary eye */
+XrResult vk_sub_image(const XrSwapchainSubImage *si, ps5xr_swapchain **out);
+VkImageView vk_sc_view(ps5xr_session *s, ps5xr_swapchain *sc, uint32_t index); /* all its layers; NULL: none can be made */
+int vk_decode_flag(VkFormat f); /* not 0: it holds display values that nothing decodes */
+void vk_image_barriers(ps5xr_session *s, VkCommandBuffer cb, VkImage img, uint32_t layer, uint32_t layers, VkImageLayout from,
+                       VkImageLayout to, VkAccessFlags src_access, VkAccessFlags dst_access, VkPipelineStageFlags src_stage,
+                       VkPipelineStageFlags dst_stage);
 int32_t vk_memory_type(ps5xr_session *s, uint32_t bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags prefer);
 void vk_session_destroy(ps5xr_session *s);
 XrResult vk_output_start(ps5xr_session *s);

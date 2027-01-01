@@ -150,12 +150,16 @@ enum { VRP_PICTURE, VRP_COLOUR, VRP_COMFORT, VRP_BUTTONS, VRP_FEEL, VRP_GRAPHICS
       "0:off|1:where you look|2:the middle") \
     X(QUADDETAIL, "quaddetail", VRSET_PC, 0, 2, 0, VRP_MORE, "*Quad detail", \
       "0:balanced|1:faster|2:sharper") \
-    X(UPSCALER, "upscaler", VRSET_PC, 0, 4, 0, VRP_MORE, "AI upscaler", \
-      "0:best there is|1:FSR 4|2:FSR 3|3:DLSS|4:light, no AI") \
+    X(UPSCALER, "upscaler", VRSET_PC, 0, 5, 0, VRP_MORE, "AI upscaler", \
+      "0:best there is|5:QSSR|1:FSR 4|2:FSR 3|3:DLSS|4:light, no AI") \
     X(UPWHERE, "upwhere", VRSET_PC, 0, 2, 0, VRP_MORE, "AI area", \
       "0:where you look|1:the middle|2:whole picture") \
     X(UPPART, "uppart", VRSET_PC, 0, 2, 0, VRP_MORE, "AI area size", \
       "0:balanced|1:smaller|2:bigger") \
+    X(QSSR, "qssr", VRSET_PC, 0, 4, 0, VRP_MORE, "*QSSR, any game", \
+      "0:off|1:quality|2:balanced|3:fast|4:smooth edges only") \
+    X(UPWORK, "upwork", VRSET_PC, 0, 2, 0, VRP_MORE, "*QSSR work", \
+      "0:all of it|1:less, faster|2:least, fastest") \
     X(MADEWAY, "madeway", VRSET_BOTH, 0, 1, 0, VRP_MORE, "Made pictures", \
       "0:between two|1:ahead, no delay") \
     X(TURBO, "turbo", VRSET_PC, 0, 1, 0, VRP_MORE, "*Turbo", \

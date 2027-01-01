@@ -111,8 +111,8 @@ typedef struct {
     int in[2], out[2];
     uint32_t flags;
     float speed[2], bright, shift; /* shift: the eye's place, a share of the picture */
-    bool display_motion, moving_jitter, no_ball;
-    ID3D12Resource *color, *depth, *motion, *result, *truth;
+    bool display_motion, moving_jitter, no_ball, own_exposure, in_light; /* in_light: its upscaler adds light, not the game's sRGB numbers */
+    ID3D12Resource *color, *depth, *motion, *result, *truth, *exposure;
     ffxContext ctx;
     int frame;
     float jitter_was[2];
@@ -128,10 +128,11 @@ static bool game_start(game *g)
     g->motion = gpu_texture(dev, m[0], m[1], DXGI_FORMAT_R16G16_FLOAT);
     g->result = gpu_texture(dev, g->out[0], g->out[1], DXGI_FORMAT_R16G16B16A16_FLOAT);
     g->truth = gpu_texture(dev, g->out[0], g->out[1], DXGI_FORMAT_R16G16B16A16_FLOAT);
+    g->exposure = g->own_exposure ? gpu_texture(dev, 1, 1, DXGI_FORMAT_R32_FLOAT) : NULL;
     g->bright = g->bright > 0 ? g->bright : 1;
     struct ffxCreateBackendDX12Desc be = {{FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12, NULL}, dev};
     struct ffxCreateContextDescUpscale d = {{FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, &be.header}};
-    d.flags = g->flags | FFX_UPSCALE_ENABLE_DEPTH_INVERTED | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE |
+    d.flags = g->flags | FFX_UPSCALE_ENABLE_DEPTH_INVERTED | (g->own_exposure ? 0 : FFX_UPSCALE_ENABLE_AUTO_EXPOSURE) |
               (g->display_motion ? FFX_UPSCALE_ENABLE_DISPLAY_RESOLUTION_MOTION_VECTORS : 0) |
               (g->moving_jitter ? FFX_UPSCALE_ENABLE_MOTION_VECTORS_JITTER_CANCELLATION : 0);
     d.maxRenderSize.width = d.maxUpscaleSize.width = (uint32_t)g->out[0], d.maxRenderSize.height = d.maxUpscaleSize.height = (uint32_t)g->out[1];
@@ -141,9 +142,10 @@ static void game_stop(game *g)
 {
     if (g->ctx)
         up_destroy(&g->ctx, NULL);
-    ID3D12Resource *r[5] = {g->color, g->depth, g->motion, g->result, g->truth};
-    for (int i = 0; i < 5; i++)
-        ID3D12Resource_Release(r[i]);
+    ID3D12Resource *r[6] = {g->color, g->depth, g->motion, g->result, g->truth, g->exposure};
+    for (int i = 0; i < 6; i++)
+        if (r[i])
+            ID3D12Resource_Release(r[i]);
     memset(g, 0, sizeof *g);
 }
 static scene scene_at(const game *g, int frame)
@@ -202,6 +204,8 @@ static void game_frame(game *g)
     d.depth = as_ffx(g->depth, FFX_API_RESOURCE_STATE_COMPUTE_READ);
     d.motionVectors = as_ffx(g->motion, FFX_API_RESOURCE_STATE_COMPUTE_READ);
     d.output = as_ffx(g->result, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+    if (g->exposure)
+        d.exposure = as_ffx(g->exposure, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
     d.jitterOffset.x = s.jitter[0], d.jitterOffset.y = s.jitter[1];
     d.motionVectorScale.x = (float)g->in[0], d.motionVectorScale.y = (float)g->in[1];
     if (g->display_motion)
@@ -229,8 +233,24 @@ static float *truth(game *g)
     scene s = scene_at(g, g->frame - 1);
     s.size[0] = g->out[0], s.size[1] = g->out[1], s.samples = 4;
     ID3D12Resource *v[3] = {g->truth, NULL, NULL};
-    gpu_run(dev, cl, &draw, v, &s, 16, (UINT)g->out[0], (UINT)g->out[1]);
-    return read_picture(g->truth, g->out[0], g->out[1]);
+    if (!g->in_light) {
+        gpu_run(dev, cl, &draw, v, &s, 16, (UINT)g->out[0], (UINT)g->out[1]);
+        return read_picture(g->truth, g->out[0], g->out[1]);
+    }
+    const size_t n = (size_t)g->out[0] * (size_t)g->out[1] * 3;
+    float *sum = calloc(n, sizeof *sum);
+    s.samples = 1;
+    for (int k = 0; k < 4; k++) {
+        s.jitter[0] = k & 1 ? 0.25f : -0.25f, s.jitter[1] = k & 2 ? 0.25f : -0.25f;
+        gpu_run(dev, cl, &draw, v, &s, 16, (UINT)g->out[0], (UINT)g->out[1]);
+        float *p = read_picture(g->truth, g->out[0], g->out[1]);
+        for (size_t i = 0; i < n; i++)
+            sum[i] += 0.25f * powf(fmaxf(p[i], 0), 2.2f);
+        free(p);
+    }
+    for (size_t i = 0; i < n; i++)
+        sum[i] = powf(sum[i], 1 / 2.2f);
+    return sum;
 }
 static float *stretched(game *g)
 {
@@ -288,6 +308,8 @@ static double run_game(game *g, int frames, const char *name, const char *out, d
     for (int i = 0; i < frames; i++)
         game_frame(g);
     float *got = read_picture(g->result, g->out[0], g->out[1]), *real = truth(g), *plain = stretched(g);
+    for (size_t i = 0; g->in_light && i < (size_t)g->out[0] * (size_t)g->out[1] * 3; i++) /* and it is judged by the light */
+        got[i] = powf(fmaxf(got[i], 0), 2.2f), real[i] = powf(real[i], 2.2f), plain[i] = powf(fmaxf(plain[i], 0), 2.2f);
     const double q = quality(g, got, real, NULL, false), p = quality(g, plain, real, NULL, false);
     expect(!g->error && q - p >= least, "%s: %.1f dB, stretched %.1f dB (%+.1f, at least %+.1f)%s, longest call %.1f ms", name, q, p, q - p, least, g->error ? " ERROR" : "", g->worst_ms);
     if (out) {
@@ -352,6 +374,108 @@ static ffxReturnCode_t ngx_dispatch(const struct ffxDispatchDescUpscale *d)
     return r == 1 ? FFX_API_RETURN_OK : (ffxReturnCode_t)r;
 }
 
+/* -- QSSR's half on a made-up console (mock_qssr.h) -- */
+static struct { int32_t alive, makes, draws, calls, objects; uint32_t in[2], out[2], flags; float near_z, far_z, sharpness, pre_exposure; int32_t exposure, resets; } *console;
+static int (*console_left)(void);
+static void until_used(game *g, int back_end, int extra)
+{
+    for (int i = 0; i < 600 && seen->used != back_end; i++)
+        game_frame(g), Sleep(2);
+    for (int i = 0; i < extra; i++)
+        game_frame(g);
+}
+static void qssr_scenario(const char *what, const char *out)
+{
+    answer->where = UP_WHOLE, answer->backend = 5; /* only for who picks it */
+    if (!strcmp(what, "qssr") || !strcmp(what, "qssrsizes")) {
+        static const struct { const char *name; game g; double least; bool sizes; } runs[] = {
+            {"qssr, moving", {.in = {800, 832}, .out = {1600, 1664}, .flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE}, 1.0},
+            {"qssr, motion at the finished size", {.in = {800, 832}, .out = {1600, 1664}, .display_motion = true}, 1.0},
+            {"qssr, jitter in the motion", {.in = {800, 832}, .out = {1600, 1664}, .moving_jitter = true}, 1.0},
+            {"qssr, no multiple of 8", {.in = {803, 829}, .out = {1603, 1661}}, 1.0, true},
+            {"qssr, 1.5x", {.in = {1067, 1109}, .out = {1600, 1664}}, 0.5, true},
+            {"qssr, 1.5x in sRGB", {.in = {1067, 1109}, .out = {1600, 1664}, .flags = FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE | FFX_UPSCALE_ENABLE_DEPTH_INFINITE, .in_light = true}, 0.5, true},
+            {"qssr, more than it draws", {.in = {1100, 1146}, .out = {2200, 2292}}, 0.5, true},
+            {"qssr, the game's exposure", {.in = {800, 832}, .out = {1600, 1664}, .flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE, .own_exposure = true}, 1.0},
+        };
+        for (size_t i = 0; i < sizeof runs / sizeof *runs; i++) {
+            game g = runs[i].g;
+            if (runs[i].sizes != !strcmp(what, "qssrsizes"))
+                continue;
+            g.speed[0] = 0.00216f, g.speed[1] = 0.00085f, g.no_ball = true; /* the stand-in has no eye for what comes out from behind it */
+            game_start(&g);
+            until_used(&g, UP_QSSR, 0);
+            g.frame = 0; /* a cut: how long QSSR took to start must not decide which picture is compared */
+            run_game(&g, 40, runs[i].name, out, runs[i].least);
+            expect(seen->used == UP_QSSR && console->calls == console->draws && console->draws >= 40, "QSSR drew it: %d pictures, %d of its own commands run", console->draws, console->calls);
+            const uint32_t *most = g.out[1] > 2160 ? (const uint32_t[2]){2072, 2160} : (const uint32_t[2]){(uint32_t)(g.out[0] + 7) / 8 * 8, (uint32_t)(g.out[1] + 7) / 8 * 8};
+            expect(console->out[0] == most[0] && console->out[1] == most[1], "%dx%d is drawn as %ux%u from %ux%u", g.out[0], g.out[1], console->out[0], console->out[1], console->in[0], console->in[1]);
+            expect(console->flags == (1u | (g.own_exposure ? 0 : 2u)) && console->exposure == g.own_exposure && fabsf(console->near_z - 0.1f) < 1e-6f && isinf(console->far_z) && console->pre_exposure == 1, "it is told: flags %x, near %g, far %g, exposure %d", console->flags, (double)console->near_z, (double)console->far_z, console->exposure);
+            game_stop(&g);
+            console->draws = console->calls = 0;
+        }
+        expect(console->resets == 8, "one start and the game's one cut each (%d)", console->resets);
+    } else if (!strcmp(what, "qssrfit")) {
+        /* a game's picture bigger than what it draws: the next best, and QSSR again as soon as it fits */
+        game g = {.in = {2100, 2188}, .out = {2200, 2292}, .speed = {0.002f, 0}, .flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE};
+        game_start(&g);
+        until_used(&g, UP_FSR4, 3);
+        expect(seen->used == UP_FSR4 && seen->has >> UP_QSSR & 1 && said_so("QSSR doesn't draw 2200x2292") && !g.error, "a picture 2188 high: FSR 4 draws it, QSSR stays (used %d, has %x)", seen->used, seen->has);
+        answer->where = UP_EYES;
+        until_used(&g, UP_QSSR, 12);
+        expect(seen->used == UP_QSSR && seen->parts == 1 && console->out[1] <= 2160, "and QSSR the part where the eyes are, %ux%u from %ux%u", console->out[0], console->out[1], console->in[0], console->in[1]);
+        const int resets = console->resets;
+        answer->at[0][0] -= 0.15f, answer->at[1][0] -= 0.15f; /* as far apart as before: the part's size stays */
+        for (int i = 0; i < 5; i++)
+            game_frame(&g);
+        expect(console->resets == resets, "its memory goes along with the eyes");
+        answer->backend = 1;
+        until_used(&g, UP_FSR4, 3);
+        expect(seen->used == UP_FSR4, "the player picks FSR 4");
+        answer->backend = 5;
+        until_used(&g, UP_QSSR, 3);
+        expect(seen->used == UP_QSSR && !g.error, "and QSSR by name");
+        answer->backend = 0;
+        until_used(&g, UP_FSR4, 3);
+        expect(seen->used == UP_FSR4 && seen->has >> UP_QSSR & 1 && !g.error, "the best there is leaves QSSR out, though it's there");
+        game_stop(&g);
+    } else if (!strcmp(what, "qssrdepth")) { /* the depth arrives where it belongs */
+        game g = {.in = {803, 829}, .out = {1603, 1661}, .flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE};
+        game_start(&g);
+        until_used(&g, UP_QSSR, 3);
+        const scene s = scene_at(&g, g.frame - 1);
+        float *p = read_picture(g.result, g.out[0], g.out[1]);
+        int off = 0, ball = 0;
+        for (int y = 0; y < g.out[1]; y++)
+            for (int x = 0; x < g.out[0]; x++) {
+                const float u = ((float)x + 0.5f) / (float)g.out[0] - s.ball[0], v = (((float)y + 0.5f) / (float)g.out[1] - s.ball[1]) * s.shape, r = sqrtf(u * u + v * v);
+                const float is = p[(size_t)(y * g.out[0] + x) * 3], should = r < 0.1f ? 0.5f : 0.1f;
+                ball += r < 0.1f;
+                off += fabsf(r - 0.1f) > 0.002f && fabsf(is - should) > 0.01f;
+            }
+        free(p);
+        expect(seen->used == UP_QSSR && ball > 1000 && !off, "the depth is where the picture is (%d of %d wrong)", off, g.out[0] * g.out[1]);
+        game_stop(&g);
+    } else { /* something is missing or stops: the next best draws, and the game hears of nothing */
+        game g = {.in = {800, 832}, .out = {1600, 1664}, .speed = {0.002f, 0}, .flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE};
+        const char *how = getenv("MOCK_QSSR");
+        static const struct { const char *how, *says; } words[] = {{"nolib", "can't be opened"}, {"nomake", "no memory for QSSR"}, {"nodraw", "draws no picture (0x8a8a000e)"},
+            {"nodoor", "no way into the driver"}, {"table", "in a way we don't know"}, {"address", "by another address"}};
+        game_start(&g);
+        until_used(&g, UP_FSR4, 3);
+        expect(seen->used == UP_FSR4 && !(seen->has >> UP_QSSR & 1) && !g.error, "%s: FSR 4 draws instead (used %d, has %x)", how, seen->used, seen->has);
+        for (size_t i = 0; i < sizeof words / sizeof *words; i++)
+            if (!strcmp(words[i].how, how))
+                expect(said_so(words[i].says), "and the log says why");
+        run_game(&g, 20, "after it", NULL, 0.0);
+        game_stop(&g);
+    }
+    Sleep(300); /* what a thread still makes is let go by it */
+    expect(!console_left(), "nothing is left over (%d)", console_left());
+    expect(!said_so("WRONG"), "a console would take all of it");
+    printf("%s", said);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3)
@@ -376,6 +500,15 @@ int main(int argc, char **argv)
     if (!gpu_start())
         return printf("SKIP no DirectX 12 here\n"), 77;
 
+    if (!strncmp(what, "qssr", 4)) {
+        HMODULE m = GetModuleHandleA("wineopenxr.dll");
+        void (*start)(ID3D12Device *) = (void *)GetProcAddress(m, "mock_console");
+        console = (void *)GetProcAddress(m, "mock_qssr"), console_left = (void *)GetProcAddress(m, "mock_left");
+        start(dev);
+        qssr_scenario(what, out);
+        printf("%s\n", failed ? "FAILED" : "all ok");
+        return failed ? 1 : 0;
+    }
     const int SMALL[2] = {800, 832}, BIG[2] = {1600, 1664};
 #define MOVING .speed = {0.00216f, 0.00085f} /* 3.5 and 1.4 finished pixels: between them, the hardest */
 #define GAME(...) {.in = {SMALL[0], SMALL[1]}, .out = {BIG[0], BIG[1]}, .flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE, __VA_ARGS__}
@@ -565,7 +698,7 @@ int main(int argc, char **argv)
     if (!strcmp(what, "eyes")) { /* two contexts, told apart by what they show */
         game l = GAME(.speed = {0.002f, 0}, .shift = 0.1f), r = GAME(.speed = {0.002f, 0}, .shift = -0.1f);
         game_start(&l), game_start(&r);
-        for (int i = 0; i < 400 && !said_so("the left eye"); i++)
+        for (int i = 0; i < 400 && !(said_so("the left eye") && said_so("the right eye")); i++) /* (the GPU says it of one a picture before the other) */
             game_frame(&l), game_frame(&r);
         expect(said_so("the left eye") && said_so("the right eye"), "told apart after %d pictures", l.frame);
         game_frame(&l);

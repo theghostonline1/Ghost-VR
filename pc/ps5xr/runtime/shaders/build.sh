@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-for s in layer.comp filter.comp made.comp; do
+for s in layer.comp filter.comp made.comp qssr.comp; do
     name=${s%.*}_${s##*.}
     glslangValidator -V --target-env vulkan1.0 -I../../../../core -o "$tmp/$name.spv" "$s" >/dev/null
     spirv-val --target-env vulkan1.0 "$tmp/$name.spv"

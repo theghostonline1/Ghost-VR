@@ -23,7 +23,7 @@ import {ShareFixDialog} from '../ui/sharefix.jsx';
 import {VrPanel} from '../ui/vrpanel.jsx';
 import {GraphicsPanel} from '../ui/graphicspanel.jsx';
 import {engineOf, graphicsWay, graphicsWithout, graphicsWords} from '../data/graphics.js';
-import {UpscalePanel} from '../ui/upscalepanel.jsx';
+import {UpscalePanel, qssrForAny} from '../ui/upscalepanel.jsx';
 import {ActionIcon, Panel, SettingRow, Stepping, stepRow} from '../ui/rows.jsx';
 import {lightFor} from '../ui/backdrop.jsx';
 import {useNav} from '../ui/nav.jsx';
@@ -811,9 +811,13 @@ export function GameScreen({params, hide, covered}) {
     row(picture, 'textures', {icon: 'layers', label: 'Texture filtering', value: textureWords(textures), set: textures.aniso > 0,
       onStep: by => change(() => nextTextures(info.tile, by))});
   }
-  // AI upscaling for a game with DLSS, FSR or XeSS of its own (data/upscaling.js): put in and set in a window of its own.
-  const upscaling = tiled && game.t !== 'quest' && streamTick >= 0 ? upscalingOf(info.tile) : null;
-  if (upscaling?.has?.length) {
+  // AI upscaling: for a game with DLSS, FSR or XeSS of its own (data/upscaling.js), put in and set in a window of its own; for any
+  // other, QSSR on the pictures it hands to the headset (PS5XR's xr_qssr.c).
+  const upscaling = tiled && streamTick >= 0 ? upscalingOf(info.tile) : null;
+  if (upscaling && vrAt && !upscaling.on && qssrForAny(game, info)) {
+    const qssr = settingTick >= 0 ? vrValues(vrAt).qssr : 0;
+    row(picture, 'upscale', {icon: 'upscale', label: 'AI upscaling', value: qssr ? `QSSR, ${vrWords('qssr', qssr)}` : 'off', set: qssr > 0, opens: true, onPress: () => setVrOpen('upscale')});
+  } else if (upscaling?.has?.length) {
     const picked = upscaling.on && vrAt ? vrValues(vrAt).upscaler : 0;
     row(picture, 'upscale', {icon: 'upscale', label: 'AI upscaling', value: picked ? vrWords('upscaler', picked) : upscalingWords(upscaling), set: upscaling.on, opens: true, onPress: () => setVrOpen('upscale')});
   }

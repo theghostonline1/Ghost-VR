@@ -14,6 +14,7 @@
  */
 #include "xr_gpustart.h"
 #include "xr_internal.h"
+#include "xr_qssr.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -799,6 +800,7 @@ void vk_session_destroy(ps5xr_session *s)
     s->vk.DeviceWaitIdle(s->vk_device);
     tv_stop(s);
     made_free(s);
+    qsr_free(s);
     vk_swapchain_destroy_all(s);
     layer_pass_free(s);
     filter_free(s);
@@ -1144,7 +1146,7 @@ static XrResult XRAPI_CALL x_ReleaseSwapchainImage(XrSwapchain h, const XrSwapch
 }
 
 /* -- compositor ----------------------------------------------------------------- */
-static void tangents(const XrFovf *f, float t[4])
+void vk_tangents(const XrFovf *f, float t[4])
 {
     t[0] = tanf(-f->angleLeft);
     t[1] = tanf(f->angleRight);
@@ -1152,7 +1154,7 @@ static void tangents(const XrFovf *f, float t[4])
     t[3] = tanf(-f->angleDown);
 }
 
-static void image_barriers(ps5xr_session *s, VkCommandBuffer cb, VkImage img, uint32_t layer, uint32_t layers,
+void vk_image_barriers(ps5xr_session *s, VkCommandBuffer cb, VkImage img, uint32_t layer, uint32_t layers,
                            VkImageLayout from, VkImageLayout to, VkAccessFlags src_access, VkAccessFlags dst_access,
                            VkPipelineStageFlags src_stage, VkPipelineStageFlags dst_stage)
 {
@@ -1171,7 +1173,7 @@ static void image_barrier(ps5xr_session *s, VkCommandBuffer cb, VkImage img, uin
                           VkImageLayout to, VkAccessFlags src_access, VkAccessFlags dst_access,
                           VkPipelineStageFlags src_stage, VkPipelineStageFlags dst_stage)
 {
-    image_barriers(s, cb, img, layer, 1, from, to, src_access, dst_access, src_stage, dst_stage);
+    vk_image_barriers(s, cb, img, layer, 1, from, to, src_access, dst_access, src_stage, dst_stage);
 }
 
 static bool rgba_order(VkFormat f)
@@ -1182,7 +1184,7 @@ static bool rgba_order(VkFormat f)
 /* A layer's sub-image: its swapchain, checked as xrEndFrame must. A negative height is an image upside
  * down, as SteamVR's runtime takes it: OpenComposite passes a Unity game's flipped bounds (vMin 1, vMax 0)
  * on that way, and BONEWORKS had every frame refused. The copy and the layer pass both read it turned over. */
-static XrResult sub_image(const XrSwapchainSubImage *si, ps5xr_swapchain **out)
+XrResult vk_sub_image(const XrSwapchainSubImage *si, ps5xr_swapchain **out)
 {
     ps5xr_swapchain *sc = sc_get(si->swapchain);
     if (!sc)
@@ -1681,8 +1683,6 @@ fail:
     return false;
 }
 
-static int decode_flag(VkFormat f);
-
 /* The base's layer job j (its game picture `si` of `sc`) turned to read the filter's picture, and the filter's own
  * job. split: where across the game's picture the compare view changes sides. */
 static void filter_job_of(const ps5xr_session *s, int e, const XrCompositionLayerProjectionView *view, ps5xr_swapchain *sc,
@@ -1696,7 +1696,7 @@ static void filter_job_of(const ps5xr_session *s, int e, const XrCompositionLaye
     f->pc.rect[1] = h < 0 ? si->imageRect.offset.y + h : si->imageRect.offset.y;
     f->pc.rect[2] = w;
     f->pc.rect[3] = ah;
-    f->pc.mode[0] = decode_flag(sc->format) != 0;
+    f->pc.mode[0] = vk_decode_flag(sc->format) != 0;
     f->pc.mode[1] = (int32_t)(si->imageArrayIndex * sc->faces);
     f->pc.mode[2] = e;
     f->pc.mode[3] = v[VRSET_SMOOTH] >= 2.0f;
@@ -1718,7 +1718,6 @@ static void filter_job_of(const ps5xr_session *s, int e, const XrCompositionLaye
     j->pc.mode[2] = e;
 }
 
-static VkImageView sc_view(ps5xr_session *s, ps5xr_swapchain *sc, uint32_t index);
 
 /* The game's eye pictures through the filter, before the layers read what it made. */
 static void record_filter_jobs(ps5xr_session *s, VkCommandBuffer cb, const filter_job *jobs, uint32_t count)
@@ -1738,7 +1737,7 @@ static void record_filter_jobs(ps5xr_session *s, VkCommandBuffer cb, const filte
     for (uint32_t i = 0; i < count; i++) {
         const filter_job *f = &jobs[i];
         const VkImage img = f->sc->images[f->sc->last_released];
-        const VkDescriptorImageInfo in = {VK_NULL_HANDLE, sc_view(s, f->sc, (uint32_t)f->sc->last_released),
+        const VkDescriptorImageInfo in = {VK_NULL_HANDLE, vk_sc_view(s, f->sc, (uint32_t)f->sc->last_released),
                                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         const VkDescriptorImageInfo out = {VK_NULL_HANDLE, s->fl_view, VK_IMAGE_LAYOUT_GENERAL};
         VkWriteDescriptorSet w[2];
@@ -1752,21 +1751,21 @@ static void record_filter_jobs(ps5xr_session *s, VkCommandBuffer cb, const filte
             w[k].pImageInfo = k ? &out : &in;
         }
         s->vk.UpdateDescriptorSets(s->vk_device, 2, w, 0, NULL);
-        image_barriers(s, cb, img, 0, f->sc->layers * f->sc->faces, /* (the view has them all) */
+        vk_image_barriers(s, cb, img, 0, f->sc->layers * f->sc->faces, /* (the view has them all) */
                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                       VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         s->vk.CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s->fl_layout, 0, 1, &s->fl_sets[i], 0, NULL);
         s->vk.CmdPushConstants(cb, s->fl_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof f->pc, &f->pc);
         s->vk.CmdDispatch(cb, ((uint32_t)f->pc.rect[2] + 7) / 8, ((uint32_t)f->pc.rect[3] + 7) / 8, 1);
-        image_barriers(s, cb, img, 0, f->sc->layers * f->sc->faces, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        vk_image_barriers(s, cb, img, 0, f->sc->layers * f->sc->faces, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                       VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                       VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
     }
 }
 
-static VkImageView sc_view(ps5xr_session *s, ps5xr_swapchain *sc, uint32_t index)
+VkImageView vk_sc_view(ps5xr_session *s, ps5xr_swapchain *sc, uint32_t index)
 {
     if (!sc->views[index]) {
         VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -1782,7 +1781,7 @@ static VkImageView sc_view(ps5xr_session *s, ps5xr_swapchain *sc, uint32_t index
 
 /* sRGB views decode in the sampler and float images hold linear light; UNORM
  * images hold display values, as they go to Hmd2 unchanged on the copy path. */
-static int decode_flag(VkFormat f)
+int vk_decode_flag(VkFormat f)
 {
     return f == VK_FORMAT_R8G8B8A8_UNORM || f == VK_FORMAT_B8G8R8A8_UNORM || f == VK_FORMAT_A2B10G10R10_UNORM_PACK32
                ? LP_DECODE
@@ -1897,7 +1896,7 @@ static bool eye_job(ps5xr_session *s, int e, int type, xpose layer, xpose eye, c
     pc->mode[0] = type;
     pc->mode[1] = (f & XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT ? LP_BLEND : 0) |
                   (f & XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT ? LP_UNPREMUL : 0) |
-                  (f & XR_COMPOSITION_LAYER_INVERTED_ALPHA_BIT_EXT ? LP_INVERT : 0) | decode_flag(sc->format);
+                  (f & XR_COMPOSITION_LAYER_INVERTED_ALPHA_BIT_EXT ? LP_INVERT : 0) | vk_decode_flag(sc->format);
     pc->mode[2] = (int32_t)(si->imageArrayIndex * sc->faces);
     /* An opaque projection layer seen from its own views (the first one, nearly always):
      * the pass reads it one axis at a time. */
@@ -1939,7 +1938,7 @@ static XrResult layer_jobs(ps5xr_session *s, const XrFrameEndInfo *info, const X
         for (int e = 0; e < 2; e++) {
             si[e] = &pr->views[e].subImage;
             layer[e] = xp_mul(space, xp_from_xr(&pr->views[e].pose));
-            tangents(&pr->views[e].fov, shape[e]);
+            vk_tangents(&pr->views[e].fov, shape[e]);
         }
     } else if (l->type == XR_TYPE_COMPOSITION_LAYER_QUAD) {
         const XrCompositionLayerQuad *q = (const XrCompositionLayerQuad *)l;
@@ -1991,7 +1990,7 @@ static XrResult layer_jobs(ps5xr_session *s, const XrFrameEndInfo *info, const X
         if ((vis == XR_EYE_VISIBILITY_LEFT && e == 1) || (vis == XR_EYE_VISIBILITY_RIGHT && e == 0))
             continue;
         ps5xr_swapchain *sc;
-        XrResult r = sub_image(si[e], &sc);
+        XrResult r = vk_sub_image(si[e], &sc);
         if (XR_FAILED(r))
             return r;
         if (*count >= MAX_LAYER_PASSES)
@@ -2092,7 +2091,7 @@ static bool make_menu(ps5xr_session *s)
     sc->width = VRM_W, sc->height = VRM_H;
     sc->layers = sc->faces = sc->mips = sc->samples = sc->count = 1;
     s->mn_px = malloc(VRM_W * VRM_H * 4);
-    if (r == VK_SUCCESS && s->mn_px && sc_view(s, sc, 0)) {
+    if (r == VK_SUCCESS && s->mn_px && vk_sc_view(s, sc, 0)) {
         s->mn_state = 1;
         return true;
     }
@@ -2213,7 +2212,7 @@ static void shrink_job(const ps5xr_session *s, int e, const XrSwapchainSubImage 
     pc->uv[2] = (float)si->imageRect.extent.width / (float)sc->width;
     pc->uv[3] = (float)si->imageRect.extent.height / (float)sc->height;
     pc->mode[0] = LP_SHRINK;
-    pc->mode[1] = decode_flag(sc->format);
+    pc->mode[1] = vk_decode_flag(sc->format);
     pc->mode[2] = (int32_t)(si->imageArrayIndex * sc->faces);
     j->sc = sc;
 }
@@ -2224,7 +2223,7 @@ static bool covers_eye(ps5xr_session *s, const pass_job *j, uint32_t e)
 {
     return j->sc && !j->inset && !j->blind && (j->pc.mode[1] & LP_ALIGNED) && j->pc.out_dim[2] == e * s->eye_w &&
            !j->pc.rect[0] && !j->pc.rect[1] && j->pc.rect[2] == s->eye_w && j->pc.rect[3] == s->eye_h &&
-           (j->filtered ? s->fl_view : sc_view(s, j->sc, (uint32_t)j->sc->last_released)) != VK_NULL_HANDLE;
+           (j->filtered ? s->fl_view : vk_sc_view(s, j->sc, (uint32_t)j->sc->last_released)) != VK_NULL_HANDLE;
 }
 
 static void record_layer_jobs(ps5xr_session *s, VkCommandBuffer cb, int buf, const pass_job *jobs, uint32_t count,
@@ -2239,7 +2238,7 @@ static void record_layer_jobs(ps5xr_session *s, VkCommandBuffer cb, int buf, con
         if (bound != wanted)
             s->vk.CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, bound = wanted);
         const VkImage img = j->sc->images[j->sc->last_released];
-        const VkImageView view = j->filtered ? s->fl_view : sc_view(s, j->sc, (uint32_t)j->sc->last_released);
+        const VkImageView view = j->filtered ? s->fl_view : vk_sc_view(s, j->sc, (uint32_t)j->sc->last_released);
         if (!view)
             continue;
         VkDescriptorImageInfo ii = {VK_NULL_HANDLE, view,
@@ -2555,11 +2554,24 @@ XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, 
             proj = base_upright(given, &turned, turned_views);
             first = i;
         }
+    /* QSSR for a game that has no upscaler (xr_qssr.h): from here on the finished pictures are the game's */
+    const XrCompositionLayerProjection *const own = proj;
+    ps5xr_swapchain *own_sc[2] = {NULL, NULL};
+    qsr_frame staged = {.drawn = false};
+    if (proj && (proj->viewCount == 2 || (s->quad && proj->viewCount == 4))) {
+        for (int e = 0; e < 2; e++) {
+            const XrResult r = vk_sub_image(&proj->views[e].subImage, &own_sc[e]);
+            if (XR_FAILED(r))
+                return r;
+        }
+        if (qsr_stage(s, info, proj, proj->viewCount == 4, &staged))
+            proj = &staged.layer;
+    }
     float *const tan[2] = {tan_l, tan_r};
     xpose eye[2]; /* the output eyes, tracker space */
     ps5xr_swapchain *src[2] = {NULL, NULL};
     /* quad views: the sharp parts' pictures and tangents; the player's filters are for them, where the detail is */
-    const bool quad = proj && s->quad && proj->viewCount == 4;
+    const bool four = proj && s->quad && proj->viewCount == 4, quad = four || (proj == &staged.layer && staged.part);
     ps5xr_swapchain *sharp[2] = {NULL, NULL};
     float part[2][4];
     if (proj) {
@@ -2569,19 +2581,20 @@ XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, 
         if (!sess_locate_handle(s, proj->space, info->displayTime, &space))
             return XR_ERROR_HANDLE_INVALID;
         for (int e = 0; e < 2; e++) {
-            XrResult r = sub_image(&proj->views[e].subImage, &src[e]);
+            XrResult r = vk_sub_image(&proj->views[e].subImage, &src[e]);
             if (XR_FAILED(r))
                 return r;
-            tangents(&proj->views[e].fov, tan[e]);
+            vk_tangents(&proj->views[e].fov, tan[e]);
             view_pose[e] = xp_from_xr(&proj->views[e].pose);
             eye[e] = xp_mul(space, view_pose[e]);
             if (!quad)
                 continue;
             const XrCompositionLayerProjectionView *const v = &proj->views[2 + e];
-            if (XR_FAILED(r = sub_image(&v->subImage, &sharp[e])))
+            if (XR_FAILED(r = vk_sub_image(&v->subImage, &sharp[e])))
                 return r;
-            tangents(&v->fov, part[e]);
-            sess_quad_drawn(s, info->displayTime, e, xp_mul(space, xp_from_xr(&v->pose)), part[e]);
+            vk_tangents(&v->fov, part[e]);
+            if (proj == own)
+                sess_quad_drawn(s, info->displayTime, e, xp_mul(space, xp_from_xr(&v->pose)), part[e]);
             if (!(part[e][0] + part[e][1] > 1e-3f) || !(part[e][2] + part[e][3] > 1e-3f))
                 return XR_ERROR_VALIDATION_FAILURE;
         }
@@ -2607,11 +2620,11 @@ XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, 
     /* What the game really renders: a game's own quality scaling draws into part of a bigger texture
      * (The Lab: a 5552x2866 allocation) and moves that window, so the swapchain's size says little. */
     if (proj) {
-        const XrExtent2Di extent = proj->views[0].subImage.imageRect.extent;
+        const XrExtent2Di extent = own->views[0].subImage.imageRect.extent;
         s->app_w = (uint32_t)extent.width;
         s->app_h = (uint32_t)abs(extent.height);
-        if (quad) { /* a whole picture as fine as the sharp part is */
-            const XrExtent2Di fine = proj->views[2].subImage.imageRect.extent;
+        if (four) { /* a whole picture as fine as the sharp part is */
+            const XrExtent2Di fine = own->views[2].subImage.imageRect.extent;
             s->app_w = (uint32_t)((float)fine.width * (tan[0][0] + tan[0][1]) / (part[0][0] + part[0][1]));
             s->app_h = (uint32_t)((float)abs(fine.height) * (tan[0][2] + tan[0][3]) / (part[0][2] + part[0][3]));
         }
@@ -2621,10 +2634,10 @@ XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, 
             said = extent;
             changes++;
             XRLOG("compositor: eye image %dx%d of a %ux%u swapchain, output %ux%u", extent.width, extent.height,
-                  src[0]->width, src[0]->height, s->eye_w, s->eye_h);
-            if (quad)
+                  own_sc[0]->width, own_sc[0]->height, s->eye_w, s->eye_h);
+            if (four)
                 XRLOG("compositor: quad views, the sharp part %dx%d, as fine as a whole picture of %ux%u",
-                      proj->views[2].subImage.imageRect.extent.width, proj->views[2].subImage.imageRect.extent.height,
+                      own->views[2].subImage.imageRect.extent.width, own->views[2].subImage.imageRect.extent.height,
                       s->app_w, s->app_h);
         }
     }
@@ -2661,7 +2674,7 @@ XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, 
         const XrExtent2Di a = fine_view[0].subImage.imageRect.extent, b = fine_view[1].subImage.imageRect.extent;
         filter = make_filter(s, (uint32_t)(a.width > b.width ? a.width : b.width),
                              (uint32_t)(abs(a.height) > abs(b.height) ? abs(a.height) : abs(b.height))) &&
-                 sc_view(s, fine[0], (uint32_t)fine[0]->last_released) && sc_view(s, fine[1], (uint32_t)fine[1]->last_released);
+                 vk_sc_view(s, fine[0], (uint32_t)fine[0]->last_released) && vk_sc_view(s, fine[1], (uint32_t)fine[1]->last_released);
     }
     /* Where those two are whole: all of the picture, around the gaze or in the middle (gaze.h). */
     float area[4];
@@ -2741,10 +2754,10 @@ XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, 
 
     memcpy(s->out_eye, eye, sizeof eye);
     s->turns_now = ET_BOTH;
-    if (proj && !quad && frames_on() && set[VRSET_EYES] != 0.0f) {
+    if (proj && !four && frames_on() && set[VRSET_EYES] != 0.0f) {
         const int was = s->turns.mode;
-        s->turns_now = et_frame(&s->turns, (const uint32_t[2]){src[0]->releases, src[1]->releases},
-                                (const uint64_t[2]){src[0]->released_us, src[1]->released_us}, src[0] == src[1], psvr2_now_us());
+        s->turns_now = et_frame(&s->turns, (const uint32_t[2]){own_sc[0]->releases, own_sc[1]->releases},
+                                (const uint64_t[2]){own_sc[0]->released_us, own_sc[1]->released_us}, own_sc[0] == own_sc[1], psvr2_now_us());
         if (s->turns.mode != was)
             XRLOG("eyes: the game draws %s", s->turns.mode == ET_PAIR ? "one eye after the other, a frame for both: filled in"
                   : s->turns.mode == ET_EACH ? "one eye a frame: filled in" : "both at once");
@@ -2757,8 +2770,10 @@ XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, 
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     s->vk.BeginCommandBuffer(cb, &bi);
     const bool timed = s->ts_pool && s->ts_begun;
-    if (timed)
+    if (timed && !staged.timed)
         s->vk.CmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s->ts_pool, s->ts_slot * 3 + 1);
+    if (staged.drawn)
+        qsr_give(s, cb);
     const VkPipelineStageFlags prior = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     const VkAccessFlags prior_access = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     for (int e = 0; e < 2 && copy_base; e++) {
@@ -2826,10 +2841,10 @@ XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, 
     const uint64_t pic_now = psvr2_now_us();
     const float pic_every = cfg_float("picture_check", 10.0f);
     const bool pic_due = pic_every >= 0.0f && (!s->pic_at_us || pic_now - s->pic_at_us >= (uint64_t)(pic_every * 1e6f));
-    const bool pic_src = pic_due && proj && src[0]->samples == 1 && src[1]->samples == 1 && pic_bytes(src[0]->format) &&
-                         pic_bytes(src[1]->format) && pic_buffer(s);
+    const bool pic_src = pic_due && proj && own_sc[0]->samples == 1 && own_sc[1]->samples == 1 && pic_bytes(own_sc[0]->format) &&
+                         pic_bytes(own_sc[1]->format) && pic_buffer(s);
     if (pic_src)
-        pic_record(s, cb, src, proj);
+        pic_record(s, cb, own_sc, own);
     if (nfjobs)
         record_filter_jobs(s, cb, fjobs, nfjobs);
     if (what && (redraw || s->mn_state == 1))
@@ -2884,7 +2899,7 @@ XrResult vk_compose(ps5xr_session *s, const XrFrameEndInfo *info, int *buf_out, 
         return r == VK_ERROR_DEVICE_LOST ? XR_ERROR_SESSION_LOST : XR_SUCCESS;
     if (pic_due) {
         s->pic_at_us = pic_now;
-        pic_report(s, buf, src, pic_src, info->layerCount, proj != NULL, g_composed);
+        pic_report(s, buf, own_sc, pic_src, info->layerCount, proj != NULL, g_composed);
     }
     osd_draw(s, buf);
     *buf_out = buf;

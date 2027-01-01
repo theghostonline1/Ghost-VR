@@ -30,16 +30,22 @@ static int sceAgcSuspendPoint_(void)
     const int upto = submitted;
     caller = pthread_self();
     usleep(5000);
-    finished = upto;
     calls++;
+    finished = upto; /* last: drain() waits for it */
     return 0;
 }
 static bool no_agc, no_vk;
-int sceKernelDlsym(int h, const char *n, void **a) { assert(h == 7 && !strcmp(n, "sceAgcSuspendPoint")); *a = (void *)sceAgcSuspendPoint_; return 0; }
+static int sceAgcDriverSubmitDcb_(const void *d) { return *(const int *)d + 1; }
+int sceKernelDlsym(int h, const char *n, void **a)
+{
+    if (h == 8) { assert(!strcmp(n, "sceAgcDriverSubmitDcb")); *a = (void *)sceAgcDriverSubmitDcb_; return 0; }
+    assert(h == 7 && !strcmp(n, "sceAgcSuspendPoint")); *a = (void *)sceAgcSuspendPoint_; return 0;
+}
 static uint64_t *table; /* one page of the driver's data */
 int psvr2_module_data(const char *file, int *h, uintptr_t addr[4], uint32_t size[4], int prot[4])
 {
     if (!strcmp(file, "libSceAgc.sprx")) return no_agc ? -1 : (*h = 7, 0);
+    if (!strcmp(file, "libSceAgcDriver.sprx")) return no_agc ? -1 : (*h = 8, 0);
     assert(!strcmp(file, "libvulkan.prx"));
     if (no_vk) return -1;
     *h = 9;
@@ -56,6 +62,14 @@ static void lay(int times)
     assert(!mprotect(table, 0x4000, PROT_READ));
 }
 static uint64_t frame(int n) { const uint64_t t = now_us(); for (int i = 0; i < n; i++) assert(submit() == 0); return now_us() - t; }
+/* a frame ends, and the start it gives the GPU is over too: what is counted from here on comes from what follows */
+static void settled(void)
+{
+    const int was = calls;
+    gpustart_frame();
+    for (int i = 0; i < 400 && calls == was; i++) usleep(1000);
+    assert(calls == was + 1), calls = 0;
+}
 static void drain(void) { for (int i = 0; i < 400 && finished < submitted; i++) usleep(1000); assert(finished == submitted); }
 
 /* a game whose frame takes a or b ms by the mode it is given, `frames` of them; the last mode, and how many had THREAD */
@@ -87,6 +101,67 @@ static void trials(void)
     assert(play(&t, 20, 26, 20000, &th) == GPUSTART_FRAME);                      /* and changes back when that is better */
 }
 
+/* Two threads that each want to know whether their own submission went off: the one that composes, and a DirectX 11 game's
+ * with an upscaler. A submission of anybody else's says nothing about theirs. */
+static _Atomic int wrong_answers;
+static void *asks(void *p)
+{
+    const int me = (int)(intptr_t)p;
+    for (int i = 0; i < 400; i++) {
+        gpustart_watch();
+        const bool send = (i * 7 + me * 3) % 5 < 2;
+        if (send)
+            submit();
+        wrong_answers += gpustart_watched() != send;
+    }
+    wrong_answers += gpustart_watched(); /* nobody asked */
+    return NULL;
+}
+static void watchers(void)
+{
+    pthread_t t[3];
+    gpustart_frame();
+    for (int i = 0; i < 3; i++)
+        assert(!pthread_create(&t[i], NULL, asks, (void *)(intptr_t)i));
+    for (int i = 0; i < 100; i++)
+        gpustart_frame(), usleep(300);
+    for (int i = 0; i < 3; i++)
+        pthread_join(t[i], NULL);
+    assert(!wrong_answers);
+    gpustart_frame();
+    drain();
+}
+
+/* The other call of the driver's that is taken over, the submission itself (pc/upscale/qssr): beside the first, whichever goes first */
+static gpustart_call sends;
+static int seen_sends;
+static int sees(const void *d) { seen_sends++; return ((int (*)(const void *))sends.real)(d); }
+static void submissions(void)
+{
+    unsigned found;
+    const int d = 41;
+    lay(1);
+    assert(!gpustart_find(&sends, "libSceAgcDriver.sprx", "sceAgcDriverSubmitDcb", &found) && !found && sends.real);
+    for (int first = 0; first < 2; first++) {
+        lay(1);
+        assert(!mprotect(table, 0x4000, PROT_READ | PROT_WRITE));
+        table[1300] = (uint64_t)(uintptr_t)sceAgcDriverSubmitDcb_;
+        assert(!mprotect(table, 0x4000, PROT_READ));
+        if (first) gpustart_install();
+        assert(gpustart_find(&sends, "libSceAgcDriver.sprx", "sceAgcDriverSubmitDcb", &found) && found == 1 && sends.slot == &table[1300]);
+        assert(gpustart_put(&sends, (void *)sees));
+        if (!first) gpustart_install();
+        seen_sends = 0;
+        assert(((int (*)(const void *))(uintptr_t)table[1300])(&d) == 42 && seen_sends == 1);
+        assert(frame(2) < 5000);
+        gpustart_frame(), drain();
+        assert(gpustart_put(&sends, sends.real) && table[1300] == (uint64_t)(uintptr_t)sceAgcDriverSubmitDcb_);
+        assert(((int (*)(const void *))(uintptr_t)table[1300])(&d) == 42 && seen_sends == 1);
+        gpustart_stop();
+        assert(table[1000] == (uint64_t)(uintptr_t)sceAgcSuspendPoint_);
+    }
+}
+
 int main(void)
 {
     trials();
@@ -99,14 +174,24 @@ int main(void)
     assert(strstr(said, "no longer wait"));
     gpustart_counts(&n);
     assert(n.mode == GPUSTART_FRAME);
-    gpustart_frame(); /* a frame ends: one suspend point for all of it */
-    drain(), calls = 0;
+    settled(); /* a frame ends: one suspend point for all of it */
     assert(frame(8) < 5000 && calls == 0);
     usleep(3000);
     assert(calls == 0 && finished < submitted);
     gpustart_frame();
     drain();
     assert(calls == 1 && !pthread_equal(caller, pthread_self()));
+    /* somebody waits for work the driver only sends off a little later, on a thread of its own: it starts as it comes */
+    settled();
+    submit(), usleep(2000);
+    assert(!calls);
+    gpustart_now(), usleep(8000), submit();
+    drain();
+    assert(calls >= 1 && calls <= 2);
+    usleep(25000), settled();
+    submit(), usleep(2000);
+    assert(!calls); /* and then a frame at a time again */
+    watchers();
     usleep(120000); /* no frame for a while (loading): each submission again */
     submit();
     drain();
@@ -146,6 +231,8 @@ int main(void)
         assert(table[1000] == (uint64_t)(uintptr_t)sceAgcSuspendPoint_);
         gpustart_stop();
     }
+    no_agc = no_vk = false, g_mode = -1;
+    submissions();
     printf("gpu start: 8 submissions held the game %.1f ms, now %.2f ms: all passed\n", before / 1000.0, after / 1000.0);
     return 0;
 }

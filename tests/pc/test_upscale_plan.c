@@ -120,15 +120,28 @@ static void choose(void)
 {
     const uint32_t f4 = 1u << UP_FSR4, f3 = 1u << UP_FSR3, dl = 1u << UP_DLSS, qs = 1u << UP_QSSR;
     CHECK(up_choose(0, f4 | f3, 0) == UP_FSR4 && up_choose(0, f3, 0) == UP_FSR3 && up_choose(0, 0, 0) == UP_LIGHT && up_choose(0, f4 | dl, 0) == UP_FSR4, "the best there is");
-    CHECK(up_choose(0, f4 | f3 | qs, 0) == UP_QSSR, "Sony's goes first once it's there");
+    CHECK(up_choose(0, f4 | f3 | qs, 0) == UP_FSR4 && up_choose(0, f3 | qs, 0) == UP_FSR3 && up_choose(0, qs, 0) == UP_LIGHT && up_choose(3, f4 | qs, 0) == UP_FSR4 && up_choose(1, qs, 0) == UP_LIGHT,
+          "QSSR only for who picks it");
     CHECK(up_choose(3, f4 | dl, 0) == UP_DLSS && up_choose(2, f4 | f3, 0) == UP_FSR3, "the player's pick");
     CHECK(up_choose(3, f4 | f3, 0) == UP_FSR4, "a pick that isn't there: the best one");
     CHECK(up_choose(1, f4 | f3, f4) == UP_FSR3 && up_choose(1, f4 | f3, f4 | f3) == UP_LIGHT, "one that failed isn't asked again");
     CHECK(up_choose(4, f4 | f3 | dl | qs, 0) == UP_LIGHT, "light on purpose");
-    CHECK(up_picked(-1) == -1 && up_picked(5) == -1 && up_choose(99, f3, 0) == UP_FSR3, "a pick from nowhere");
+    CHECK(up_choose(5, f4 | qs, 0) == UP_QSSR && up_choose(5, f4, 0) == UP_FSR4 && up_choose(1, f4 | qs, 0) == UP_FSR4, "QSSR as a pick, and FSR 4 beside it");
+    CHECK(up_fits(UP_QSSR, (const int32_t[2]){1920, 1080}, (const int32_t[2]){3840, 2160}) && up_fits(UP_QSSR, (const int32_t[2]){1813, 1850}, (const int32_t[2]){2720, 2776}) &&
+          up_fits(UP_QSSR, (const int32_t[2]){2720, 1388}, (const int32_t[2]){5440, 2776}) && !up_fits(UP_QSSR, (const int32_t[2]){2200, 2244}, (const int32_t[2]){2720, 2776}) &&
+          !up_fits(UP_QSSR, (const int32_t[2]){300, 300}, (const int32_t[2]){1600, 1504}) && !up_fits(UP_QSSR, (const int32_t[2]){1000, 1000}, (const int32_t[2]){900, 1000}) &&
+          up_fits(UP_FSR4, (const int32_t[2]){3000, 3000}, (const int32_t[2]){6000, 6000}), "the sizes QSSR draws");
+    static const uint32_t sizes[][4] = {{3840, 2160, 3840, 2160}, {1920, 1080, 1920, 1080}, {1603, 1661, 1608, 1664}, {2720, 2776, 2120, 2160},
+                                        {5440, 2776, 3840, 1960}, {4096, 2160, 3840, 2024}, {3841, 100, 3840, 96}, {1, 1, 8, 8}};
+    for (size_t i = 0; i < sizeof sizes / sizeof *sizes; i++) {
+        uint32_t drawn[2];
+        qssr_size(sizes[i], drawn);
+        CHECK(drawn[0] == sizes[i][2] && drawn[1] == sizes[i][3], "%ux%u is drawn at %ux%u", sizes[i][0], sizes[i][1], drawn[0], drawn[1]);
+    }
+    CHECK(up_picked(-1) == -1 && up_picked(6) == -1 && up_choose(99, f3, 0) == UP_FSR3, "a pick from nowhere");
     /* the settings list and up_picked() say the same */
     const vrset_def *d = vrset_defs;
-    CHECK(d[VRSET_UPSCALER].lo == 0 && d[VRSET_UPSCALER].hi == 4 && d[VRSET_UPWHERE].hi == UP_WHOLE && d[VRSET_UPPART].hi == 2, "the settings go as far as the lists");
+    CHECK(d[VRSET_UPSCALER].lo == 0 && d[VRSET_UPSCALER].hi == 5 && d[VRSET_UPWHERE].hi == UP_WHOLE && d[VRSET_UPPART].hi == 2, "the settings go as far as the lists");
     for (int w = 0; w < 2; w++)
         CHECK(up_share(w, 1) < up_share(w, 0) && up_share(w, 0) < up_share(w, 2) && up_share(w, 9) == up_share(w, 0), "sizes");
     CHECK(up_share(UP_MIDDLE, 0) > up_share(UP_EYES, 0), "the middle is bigger");

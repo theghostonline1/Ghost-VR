@@ -29,7 +29,7 @@ remote_lib=${GV_REMOTE_LIB:-}
 ssl=${GV_PS5_OPENSSL:-$HOME/ps5sdk/opt/ps5-payload-sdk/target/user/homebrew}
 rm -rf -- "$obj"; mkdir -p "$obj" "$out/ps5lib"
 cc=(sh "$foundation/tooling/prospero-clang18")
-flags=(-DPS5XR_HOSTED=1 -std=gnu11 -O2 -fPIC -ffunction-sections -fdata-sections -w
+flags=(-DPS5XR_HOSTED=1 -DPS5XR_QSSR=1 -std=gnu11 -O2 -fPIC -ffunction-sections -fdata-sections -w
        -I"$ps5xr/runtime/src" -I"$core" -I"$ps5xr/third_party/openxr/include" -I"$radv_inc"
        -I"$pw/wine/ps5" -I"$here" ${PS5XR_CFLAGS:-})
 objects=()
@@ -38,7 +38,7 @@ if [ -n "$remote_lib" ]; then
     python3 "$pcvr/../remote/tools/gen_psvr2_dispatch.py" "$ps5xr/runtime/src/psvr2.h" "$obj/dispatch" >/dev/null
     extra_srcs=("$obj/dispatch/psvr2_dispatch.c")
 fi
-for src in "$ps5xr"/runtime/src/*.c "$core"/*.c "$here/unix/bridge_unix.c" "$pw/wine/ps5/pw_wine_prx.c" ${extra_srcs[@]+"${extra_srcs[@]}"}; do
+for src in "$ps5xr"/runtime/src/*.c "$core"/*.c "$pcvr/upscale/qssr/qssr.c" "$here/unix/bridge_unix.c" "$pw/wine/ps5/pw_wine_prx.c" ${extra_srcs[@]+"${extra_srcs[@]}"}; do
     o=$obj/$(basename "$src" .c).o
     rename=()
     [ -n "$remote_lib" ] && [ "$(basename "$src")" = psvr2.c ] && rename=(-include "$obj/dispatch/hmd_rename.h")

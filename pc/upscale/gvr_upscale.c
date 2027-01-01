@@ -6,7 +6,7 @@
  *
  * OptiScaler turns a game's own DLSS, FSR or XeSS option into calls to that interface and finds this DLL through
  * OptiScaler.ini (FfxDx12SRPath). Behind it are the real upscalers, one folder each beside this DLL, all speaking the same
- * interface: fsr4, fsr3, dlss (the player's own files), qssr (its slot). What this DLL adds:
+ * interface: fsr4, fsr3, and with the player's own files dlss and qssr (gvr_qssr.c). What this DLL adds:
  *  - Where you look. An AI upscaler at a headset's full size costs more than a frame has. Here it draws only a part of the
  *    picture, where the eyes are, and a light upscaler of our own draws the rest (shaders/wide.hlsl). The game's pictures
  *    are cut for it (take.hlsl), as the interface knows no rectangles; its memory follows the part as it moves.
@@ -18,22 +18,7 @@
  * Threads: a context is used by one thread at a time, as the interface asks. Lifetimes: what the GPU may still read is
  * let go KEEP pictures later.
  */
-#define COBJMACROS
-#define WIDL_C_INLINE_WRAPPERS /* the calls that return a struct */
-#define WIN32_LEAN_AND_MEAN
-#include <initguid.h>
-#include <windows.h>
-#include <d3d12.h>
-#include <dxgi1_5.h>
-#include <math.h>
-#include <stdarg.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-#include "ffx/ffx_api_dx12.h"
-#include "ffx/ffx_upscale.h"
-#include "upscale.h"
+#include "up_dx.h"
 #include "up_plan.h"
 #include "up_shaders.h"
 
@@ -44,33 +29,6 @@ static const char VERSION_NAME[] = "4.1.1"; /* OptiScaler reads a number: from 4
 
 static HMODULE g_self;
 static CRITICAL_SECTION g_lock, g_load; /* the eyes; a DLL being loaded (which a picture never waits for) */
-
-/* -- PS5XR ------------------------------------------------------------------------------------------------------------ */
-typedef INT32 (WINAPI *ask_fn)(void *);
-static ask_fn g_ask;
-
-static void say(const char *format, ...) __attribute__((format(printf, 1, 2)));
-static void say(const char *format, ...)
-{
-    gvr_upscale a = {.size = sizeof a, .used = -1};
-    va_list v;
-    va_start(v, format);
-    vsnprintf(a.say, sizeof a.say, format, v);
-    va_end(v);
-    OutputDebugStringA(a.say);
-    if (g_ask)
-        g_ask(&a);
-}
-/* false when no headset runtime is in the game */
-static bool ask(gvr_upscale *a)
-{
-    if (!g_ask) {
-        const HMODULE m = GetModuleHandleW(L"wineopenxr.dll");
-        if (m)
-            g_ask = (ask_fn)(void *)GetProcAddress(m, "gvrUpscale");
-    }
-    return g_ask && g_ask(a) == 0;
-}
 
 /* -- the real upscalers ------------------------------------------------------------------------------------------------ */
 typedef struct {
@@ -85,11 +43,11 @@ typedef struct {
 } backend;
 static backend g_backends[UP_BACKENDS];
 /* Names of their own: OptiScaler watches the game load DLLs and answers AMD's names with the one it already has, this one. */
-static const struct { const wchar_t *file; char version; const char *name; } k_backends[UP_BACKENDS] = {
+static const struct { const wchar_t *file; char version; const char *name; const wchar_t *with; } k_backends[UP_BACKENDS] = {
     [UP_FSR4] = {L"fsr4\\gvr_fsr4.dll", '4', "FSR 4"},
     [UP_FSR3] = {L"fsr3\\gvr_fsr3.dll", '3', "FSR 3"},
     [UP_DLSS] = {L"dlss\\gvr_dlss.dll", 0, "DLSS"},
-    [UP_QSSR] = {L"qssr\\gvr_qssr.dll", 0, "QSSR"},
+    [UP_QSSR] = {L"qssr\\gvr_qssr.dll", 0, "QSSR", L"qssr\\libScePsmlMfsr2b.prx"}, /* with: nothing without it */
 };
 static const char *backend_name(int b) { return b > UP_LIGHT && b < UP_BACKENDS ? k_backends[b].name : "light"; }
 
@@ -103,10 +61,17 @@ static bool backend_path(int b, wchar_t out[MAX_PATH])
     wchar_t *slash = wcsrchr(dir, L'\\');
     slash = slash ? slash + 1 : dir;
     *slash = 0;
-    if (wcslen(dir) + wcslen(k_backends[b].file) >= MAX_PATH)
-        return false;
-    wcscpy(out, dir), wcscat(out, k_backends[b].file);
-    return file_there(out);
+    const wchar_t *files[2] = {k_backends[b].with, k_backends[b].file}; /* the DLL's own path last: it is the answer */
+    for (int i = 0; i < 2; i++) {
+        if (!files[i])
+            continue;
+        if (wcslen(dir) + wcslen(files[i]) >= MAX_PATH)
+            return false;
+        wcscpy(out, dir), wcscat(out, files[i]);
+        if (!file_there(out))
+            return false;
+    }
+    return true;
 }
 /* the ones whose files are there (nothing is loaded yet) */
 static uint32_t backends_there(void)
@@ -226,6 +191,7 @@ typedef struct {
     up_parts was;
     bool was_whole;
     uint32_t failed; /* back ends that failed in this game */
+    uint32_t too_big; /* pictures the best one doesn't draw */
     bool parts_always; /* a test's wish: FSR 3 in parts, to judge them by AMD's own */
     int32_t used;
     char said[160];
@@ -386,7 +352,6 @@ static ID3D12Resource *buffer(up_ctx *c, UINT64 size, bool back)
                                          &IID_ID3D12Resource, (void **)&r);
     return r;
 }
-typedef HRESULT(WINAPI *serialize_fn)(const D3D12_ROOT_SIGNATURE_DESC *, D3D_ROOT_SIGNATURE_VERSION, ID3DBlob **, ID3DBlob **);
 static bool passes_ready(up_ctx *c)
 {
     if (c->ready || c->broken)
@@ -437,49 +402,10 @@ static bool passes_ready(up_ctx *c)
     return true;
 }
 
-typedef struct { D3D12_RESOURCE_BARRIER b[24]; UINT n; } barriers;
-static void change(barriers *l, ID3D12Resource *r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to)
-{
-    if (!r || from == to || l->n == 24)
-        return;
-    D3D12_RESOURCE_BARRIER *b = &l->b[l->n++];
-    memset(b, 0, sizeof *b);
-    b->Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    b->Transition.pResource = r, b->Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    b->Transition.StateBefore = from, b->Transition.StateAfter = to;
-}
 static void change_tex(barriers *l, tex *t, D3D12_RESOURCE_STATES to)
 {
     change(l, t->r, t->state, to);
     t->state = to;
-}
-static void settle(barriers *l, ID3D12GraphicsCommandList *cl)
-{
-    if (l->n)
-        ID3D12GraphicsCommandList_ResourceBarrier(cl, l->n, l->b);
-    l->n = 0;
-}
-
-/* a format a shader can read from or write to */
-static DXGI_FORMAT view_format(DXGI_FORMAT f, bool write)
-{
-    switch (f) {
-    case DXGI_FORMAT_R32G32B32A32_TYPELESS: return DXGI_FORMAT_R32G32B32A32_FLOAT;
-    case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
-    case DXGI_FORMAT_R32G32_TYPELESS: return DXGI_FORMAT_R32G32_FLOAT;
-    case DXGI_FORMAT_R16G16_TYPELESS: return DXGI_FORMAT_R16G16_FLOAT;
-    case DXGI_FORMAT_R10G10B10A2_TYPELESS: return DXGI_FORMAT_R10G10B10A2_UNORM;
-    case DXGI_FORMAT_R8G8B8A8_TYPELESS: return DXGI_FORMAT_R8G8B8A8_UNORM;
-    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return write ? DXGI_FORMAT_R8G8B8A8_UNORM : f;
-    case DXGI_FORMAT_B8G8R8A8_TYPELESS: return DXGI_FORMAT_B8G8R8A8_UNORM;
-    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: return write ? DXGI_FORMAT_B8G8R8A8_UNORM : f;
-    case DXGI_FORMAT_R32_TYPELESS: case DXGI_FORMAT_D32_FLOAT: return DXGI_FORMAT_R32_FLOAT;
-    case DXGI_FORMAT_R32G8X24_TYPELESS: case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
-    case DXGI_FORMAT_R24G8_TYPELESS: case DXGI_FORMAT_D24_UNORM_S8_UINT: return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
-    case DXGI_FORMAT_R16_TYPELESS: case DXGI_FORMAT_D16_UNORM: return DXGI_FORMAT_R16_UNORM;
-    case DXGI_FORMAT_R8_TYPELESS: return DXGI_FORMAT_R8_UNORM;
-    default: return f;
-    }
 }
 typedef struct { ID3D12Resource *srv[6], *uav[5]; bool buffer; } views;
 /* One pass: its views into the heap's next place, its constants, go. */
@@ -516,27 +442,6 @@ static void run(up_ctx *c, ID3D12GraphicsCommandList *cl, ID3D12PipelineState *p
     ID3D12GraphicsCommandList_Dispatch(cl, x, y, 1);
 }
 
-static D3D12_RESOURCE_STATES state_of(uint32_t s)
-{
-    D3D12_RESOURCE_STATES d = D3D12_RESOURCE_STATE_COMMON;
-    if (s & FFX_API_RESOURCE_STATE_UNORDERED_ACCESS)
-        return D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-    if (s & FFX_API_RESOURCE_STATE_RENDER_TARGET)
-        return D3D12_RESOURCE_STATE_RENDER_TARGET;
-    if (s & FFX_API_RESOURCE_STATE_COPY_DEST)
-        return D3D12_RESOURCE_STATE_COPY_DEST;
-    if (s & FFX_API_RESOURCE_STATE_COMPUTE_READ)
-        d |= D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-    if (s & FFX_API_RESOURCE_STATE_PIXEL_READ)
-        d |= D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-    if (s & FFX_API_RESOURCE_STATE_COPY_SRC)
-        d |= D3D12_RESOURCE_STATE_COPY_SOURCE;
-    if (s & FFX_API_RESOURCE_STATE_INDIRECT_ARGUMENT)
-        d |= D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
-    if (s & FFX_API_RESOURCE_STATE_DEPTH_ATTACHMENT)
-        return D3D12_RESOURCE_STATE_DEPTH_WRITE;
-    return d;
-}
 static struct FfxApiResource to_ffx(const tex *t, uint32_t state)
 {
     struct FfxApiResource r = {t->r, {0}, state};
@@ -642,20 +547,28 @@ static ffxReturnCode_t upscale(up_ctx *c, const struct ffxDispatchDescUpscale *d
     const bool headset = ask(&a);
     if (!headset) /* no headset runtime: all of the picture */
         a.backend = 0, a.where = UP_WHOLE, a.running = 1;
-    int want = a.running ? up_choose(a.backend, has, c->failed) : UP_LIGHT; /* before the headset shows it, nothing is made for it */
-    if (!d->depth.resource)
-        want = UP_LIGHT;
 
     EnterCriticalSection(&g_lock);
     const int which = up_eyes_which(&g_eyes, c);
     LeaveCriticalSection(&g_lock);
+    int want = UP_LIGHT;
     up_parts p = {0};
     bool whole = false;
-    if (want != UP_LIGHT) {
+    for (uint32_t left_out = c->failed; a.running && d->depth.resource;) { /* before the headset shows it, nothing is made for it */
+        want = up_choose(a.backend, has, left_out);
+        p = (up_parts){0};
         /* FSR 3 is no AI and costs about what our own pass does: a part of it would save nothing */
-        if (a.where != UP_WHOLE && (want != UP_FSR3 || c->parts_always))
+        if (want != UP_LIGHT && a.where != UP_WHOLE && (want != UP_FSR3 || c->parts_always))
             p = up_parts_for(in, out, (const float(*)[2])a.at, a.part, a.aspect, which, &c->was);
-        whole = !p.n;
+        whole = want != UP_LIGHT && !p.n;
+        bool fits = !whole || up_fits(want, in, out);
+        for (int i = 0; i < p.n; i++)
+            fits &= up_fits(want, (const int32_t[2]){p.x[i].in_n, p.y[i].in_n}, (const int32_t[2]){p.x[i].out_n, p.y[i].out_n});
+        if (fits)
+            break;
+        if (!c->too_big++)
+            say("%s doesn't draw %dx%d from %dx%d: the next best does", backend_name(want), out[0], out[1], in[0], in[1]);
+        left_out |= 1u << want; /* for this picture: a smaller one is welcome again */
     }
     /* the real upscalers it takes; the light one until they are there */
     ai *use[2] = {NULL, NULL};
@@ -892,9 +805,11 @@ API ffxReturnCode_t ffxCreateContext(ffxContext *context, ffxCreateContextDescHe
     gvr_upscale a = {.size = sizeof a, .used = -1};
     ask(&a); /* finds the runtime, so the lines below reach its log */
     c->parts_always = getenv("GVR_UPSCALE_PARTS") != NULL;
-    say("a game's upscaler for %ux%u; here:%s%s%s%s", c->max_out[0], c->max_out[1], backends_there() >> UP_FSR4 & 1 ? " FSR 4" : "",
-        backends_there() >> UP_FSR3 & 1 ? " FSR 3" : "", backends_there() >> UP_DLSS & 1 ? " DLSS" : "",
-        backends_there() ? "" : " only the light one");
+    char here[64] = "";
+    for (int b = UP_LIGHT + 1; b < UP_BACKENDS; b++)
+        if (backends_there() >> b & 1)
+            strcat(here, " "), strcat(here, k_backends[b].name);
+    say("a game's upscaler for %ux%u; here:%s", c->max_out[0], c->max_out[1], here[0] ? here : " only the light one");
     return FFX_API_RETURN_OK;
 }
 

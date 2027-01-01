@@ -1,0 +1,71 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 theghostonline
+// QSSR's two passes for DirectX 11 games (gvr_xess.c), which run on the Vulkan below DXVK: qssr_in.hlsl and qssr_out.hlsl once
+// more, on one stretch of plain memory. BACK 0: the game's picture, depth and motion into it. 1: the finished picture, or with
+// `plain` the game's own, out of it into the game's texture.
+#extension GL_EXT_samplerless_texture_functions : require
+layout(constant_id = 0) const int BACK = 0;
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform texture2D color;
+layout(set = 0, binding = 1) uniform texture2D depth;
+layout(set = 0, binding = 2) uniform texture2D motion;
+layout(set = 0, binding = 3) writeonly uniform image2D result;
+layout(set = 0, binding = 4) buffer whole { uint word[]; };
+layout(push_constant) uniform constants
+{
+    ivec4 in_size;   // the game's picture; the same with its last pixels repeated, up to a size QSSR takes
+    ivec4 out_size;  // the finished picture; the size QSSR draws it at
+    vec4 mv;         // a motion vector to a share of the picture; added to that: the jitter in it. 1: .zw, how far the game's
+                     // picture is off its place by the camera's jitter, when that is what is stretched
+    vec4 mv_size;    // the size the motion vectors were drawn at; a pixel of the finished picture in QSSR's
+    ivec4 at;        // where in the memory, in words: colour, depth, motion, the finished picture
+    ivec4 row;       // and a row of each
+    ivec4 from;      // the picture's corner in the game's textures: colour, depth
+    ivec4 to;        // motion, the finished picture
+    ivec4 how;       // the colours' encoding going in (0 linear light, 1 sRGB), coming out, is there a depth, plain
+};
+vec3 to_light(vec3 c) { return how.x == 0 ? c : mix(pow(max((c + 0.055) / 1.055, vec3(0)), vec3(2.4)), c / 12.92, lessThanEqual(c, vec3(0.04045))); }
+vec3 from_light(vec3 c)
+{
+    c = max(c, vec3(0));
+    return how.y == 0 ? c : clamp(mix(1.055 * pow(c, vec3(1 / 2.4)) - 0.055, c * 12.92, lessThanEqual(c, vec3(0.0031308))), 0, 1);
+}
+vec3 stored(ivec2 p) // the picture `result` is made of
+{
+    const bool plain = how.w != 0;
+    p = clamp(p, ivec2(0), (plain ? in_size.xy : out_size.zw) - 1);
+    const int i = (plain ? at.x + p.y * row.x : at.w + p.y * row.w) + p.x * 2;
+    return vec3(unpackHalf2x16(word[i]), unpackHalf2x16(word[i + 1]).x);
+}
+vec3 between(vec2 p) // Catmull-Rom, no brighter or darker than what is around
+{
+    const vec2 c = floor(p - 0.5), f = p - 0.5 - c;
+    const vec2 w[4] = vec2[4](f * (-0.5 + f * (1 - 0.5 * f)), 1 + f * f * (-2.5 + 1.5 * f), f * (0.5 + f * (2 - 1.5 * f)), f * f * (-0.5 + 0.5 * f));
+    vec3 sum = vec3(0), least = vec3(65504), most = vec3(0);
+    for (int i = 0; i < 16; i++) {
+        const vec3 v = stored(ivec2(c) + ivec2(i & 3, i >> 2) - 1);
+        sum += v * (w[i & 3].x * w[i >> 2].y), least = min(least, v), most = max(most, v);
+    }
+    return clamp(sum, least, most);
+}
+void main()
+{
+    const ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    if (BACK == 1) {
+        if (any(greaterThanEqual(id, out_size.xy)))
+            return;
+        const vec3 c = all(equal(mv_size.zw, vec2(1))) ? stored(id) : between((vec2(id) + 0.5) * mv_size.zw + mv.zw);
+        imageStore(result, id + to.zw, vec4(from_light(c), 1));
+        return;
+    }
+    if (any(greaterThanEqual(id, in_size.zw)))
+        return;
+    const ivec2 p = min(id, in_size.xy - 1);
+    const ivec2 m = min(ivec2((vec2(p) + 0.5) * mv_size.xy / vec2(in_size.xy)), ivec2(mv_size.xy) - 1);
+    const vec3 c = clamp(to_light(texelFetch(color, p + from.xy, 0).rgb), 0, 65504);
+    word[at.x + id.y * row.x + id.x * 2] = packHalf2x16(c.rg);
+    word[at.x + id.y * row.x + id.x * 2 + 1] = packHalf2x16(vec2(c.b, 1));
+    word[at.y + id.y * row.y + id.x] = floatBitsToUint(how.z != 0 ? texelFetch(depth, p + from.zw, 0).x : 0.995);
+    word[at.z + id.y * row.z + id.x] = packHalf2x16((texelFetch(motion, m + to.xy, 0).xy * mv.xy + mv.zw) * vec2(in_size.xy));
+}

@@ -3,6 +3,7 @@
  * loop (paced by Hmd2's predicted display times) and the views.
  */
 #include "xr_internal.h"
+#include "xr_qssr.h"
 #include "xr_set.h"
 #include "xr_jump.h"
 #include "xr_room.h"
@@ -134,6 +135,7 @@ const head_sample *sess_head(ps5xr_session *s, XrTime time)
     if (us > now + 40000)
         us = now + 40000;   /* the tracker predicts a short way ahead */
     h->tracked = psvr2_head(us, &h->device, h->eyes, h->lin_vel, h->ang_vel);
+    qsr_shift(s, h);
     if (s->quad && s->inst->quads == QUADS_EYES) {
         const gaze_state g = sess_gaze(s);
         const float on = g.follow * g.follow * (3.0f - 2.0f * g.follow); /* lost: back to the middle, softly */
@@ -1040,6 +1042,13 @@ bool sess_locate_handle(ps5xr_session *s, XrSpace space, XrTime time, xpose *out
     return true;
 }
 
+bool sess_space_stands(ps5xr_session *s, XrSpace space)
+{
+    ps5xr_space was;
+    const ps5xr_space *const sp = space_or_gone(s, space, &was);
+    return sp && sp->session == s && !sp->action && sp->ref != XR_REFERENCE_SPACE_TYPE_VIEW;
+}
+
 void sess_eye_view(ps5xr_session *s, XrTime time, int eye, xpose *pose, float tan[4])
 {
     XrFovf f;
@@ -1066,6 +1075,16 @@ void sess_quad_part(ps5xr_session *s, const head_sample *h, int eye, float tan[4
     quads_part(tan, all, h->gaze, plan.part, quads_px(w, plan.part), quads_px(hh, plan.part));
 }
 
+/* An eye's tangents as a game gets them for this sample: less than a pixel aside while QSSR draws (xr_qssr.c). */
+static bool fov_shift(const head_sample *h, float t[4])
+{
+    if (h->shift[0] == 0.0f && h->shift[1] == 0.0f)
+        return false;
+    t[0] -= h->shift[0], t[1] += h->shift[0], t[2] += h->shift[1], t[3] -= h->shift[1];
+    return true;
+}
+static XrFovf fov_of(const float t[4]) { return (XrFovf){-atanf(t[0]), atanf(t[1]), atanf(t[2]), -atanf(t[3])}; }
+
 /* The tangents a sharp picture was really drawn for, given the ones the game names (tan) and the view it names (tracker
  * space). Some name others than they drew with (mbucchia's Quad-Views-Foveated found DCS World to): the ones handed out
  * for this frame's time are right then, unless the game shows an older frame again, whose view and tangents agree. */
@@ -1087,6 +1106,7 @@ void sess_quad_drawn(ps5xr_session *s, XrTime time, int eye, xpose view, float t
         if (!h->time)
             continue;
         sess_quad_part(s, h, eye, t);
+        fov_shift(h, t);
         float off = 0;
         for (int k = 0; k < 4; k++)
             off = fmaxf(off, fabsf(t[k] - tan[k]));
@@ -1099,11 +1119,13 @@ void sess_quad_drawn(ps5xr_session *s, XrTime time, int eye, xpose view, float t
     if (!said) {
         said = true;
         sess_quad_part(s, now, eye, t);
+        fov_shift(now, t);
         XRLOG("quad views: the game names another field of view (%.3f %.3f %.3f %.3f) than it was given (%.3f %.3f %.3f "
               "%.3f): the given one is used", (double)tan[0], (double)tan[1], (double)tan[2], (double)tan[3], (double)t[0],
               (double)t[1], (double)t[2], (double)t[3]);
     }
     sess_quad_part(s, now, eye, tan);
+    fov_shift(now, tan);
 }
 
 /* The upscaler in the game's process asks (core/upscale.h, pc/upscale): what the player wants of it and, for its sharp
@@ -1152,6 +1174,23 @@ int32_t sess_upscale(gvr_upscale *a)
     }
     return 0;
 }
+
+#ifdef PS5XR_QSSR
+int32_t sess_qssr(qssr_ask *a)
+{
+    if (a && a->size >= sizeof *a && (a->op == QSSR_WATCH || a->op == QSSR_WATCHED)) { /* (on the asking thread) */
+        a->result = 0;
+        if (a->op == QSSR_WATCH)
+            gpustart_watch();
+        else if (!gpustart_watched())
+            gpustart_now(), a->result = QSSR_E_LATE;
+        return a->result;
+    }
+    if (a && a->size >= sizeof *a && (a->op == QSSR_NEED || a->op == QSSR_MAKE || a->op == QSSR_DRAW) && !a->work)
+        a->work = qssr_work(set_value(VRSET_UPWORK)); /* (a changed pick counts from the next picture on) */
+    return qssr_answer(a);
+}
+#endif
 
 /* Once a session, when the head is tracked: how far apart the two eyes the game draws from are, beside the headset's
  * IPD, and where their middle is in the space the game asks in. A world drawn from eyes set wider than the player's
@@ -1219,11 +1258,16 @@ static XrResult XRAPI_CALL x_LocateViews(XrSession session, const XrViewLocateIn
             game_fov(s->inst, i, &views[i].fov);
         else
             eye_fov(i, &views[i].fov);
+        float t[4];
         if (quad) {
-            float t[4];
             sess_quad_part(s, h, i, t);
+            fov_shift(h, t);
             views[2 + i].pose = views[i].pose;
-            views[2 + i].fov = (XrFovf){-atanf(t[0]), atanf(t[1]), atanf(t[2]), -atanf(t[3])};
+            views[2 + i].fov = fov_of(t);
+        } else {
+            vk_tangents(&views[i].fov, t);
+            if (fov_shift(h, t))
+                views[i].fov = fov_of(t);
         }
     }
     state->viewStateFlags = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;

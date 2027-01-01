@@ -32,3 +32,18 @@ void made_record(ps5xr_session *s, VkCommandBuffer cb, const made_job *j); /* th
 turn_found made_read(ps5xr_session *s); /* after the GPU is done: what the matching saw, in cells of 16 x 16 pixels */
 void made_forget(ps5xr_session *s);     /* the pictures seen so far don't count */
 void made_free(ps5xr_session *s);
+
+/* The same search on pictures of another size, for the motion alone (xr_qssr.c): a job with no pictures to make. */
+typedef struct { /* what it leaves behind, in VK_IMAGE_LAYOUT_GENERAL, an eye a layer; good until the next job */
+    VkImageView half_a, half_b;  /* the two pictures at half size: brightness, two colour differences; the older as the newer
+                                  * view sees it, with 1 beside them where it has a picture at all */
+    VkImageView slopes, older;   /* the newer and the older at a quarter: brightness, its slope across and down */
+    VkImageView field, calm;     /* a cell of 16 x 16 pixels: its motion from the older to the newer, how badly it fits; its surroundings' */
+    VkImageView spare;           /* RGBA8, nobody reads it */
+    VkBuffer turn;               /* the job's turn[] */
+} made_motion;
+made_state *made_new(ps5xr_session *s, uint32_t w, uint32_t h); /* 8-bit pictures; NULL = this device can't */
+void made_find(ps5xr_session *s, made_state *m, VkCommandBuffer cb, const made_job *j, made_motion *out);
+turn_found made_saw(const made_state *m);
+void made_lose(made_state *m); /* the pictures seen so far don't count */
+void made_end(ps5xr_session *s, made_state *m);

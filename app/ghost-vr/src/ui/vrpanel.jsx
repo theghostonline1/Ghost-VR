@@ -38,7 +38,7 @@ const SOON = 'Shows at once in a running game.';
 const KINDS = {
   picture: {title: 'Picture settings', groups: VR_GROUPS, first: 'sharpen', menu: `${SOON} In the headset: L1 + R1 + touchpad.`},
   frames: {title: 'Frame rate', groups: FRAME_GROUPS, menu: 'For games under 90 or 120 frames a second. In the headset: L1 + R1 + touchpad.'},
-  upscale: {title: 'AI upscaling', groups: UPSCALE_GROUPS, first: 'upscaler'},
+  upscale: {title: 'AI upscaling', groups: UPSCALE_GROUPS},
   graphics: {title: 'Graphics', groups: GRAPHICS_GROUPS, presets: GRAPHICS_PRESETS, menu: `${SOON} In the headset: L1 + R1 + touchpad.`},
   comfort: {title: 'Comfort', groups: COMFORT_GROUPS, presets: VR_PRESETS, menu: 'Turning takes the right stick from the game. In the headset: L1 + R1 + touchpad.'},
   buttons: {title: 'Buttons', groups: BUTTON_GROUPS, menu: 'At once in a running game. In the headset: L1 + R1 + touchpad.'},
@@ -49,10 +49,10 @@ const KINDS = {
 
 /** `kind`: one of KINDS. `pad`: the game takes the DualSense, not only the hands. `lead`: the line over the rows, `hint(key,
  * value)`: what to say instead for a row, `actions`: more buttons (ui/upscalepanel.jsx), `without`: settings this game has no use
- * for, `onSaved(now, before)`: after each change, `extra`: a row of the game's own under the presets ({label, value, set, onStep,
+ * for, `names`: other names for rows, `first`: the row to begin on, `onSaved(now, before)`: after each change, `extra`: a row of the game's own under the presets ({label, value, set, onStep,
  * hint}; ui/graphicspanel.jsx). */
-export function VrPanel({place, color, kind = 'picture', pad = true, lead, hint, actions, without = [], onSaved, extra, onClose}) {
-  const {title, groups, first, menu, presets, width = 1040, col = COL} = KINDS[kind], feel = kind === 'feel', buttons = kind === 'buttons';
+export function VrPanel({place, color, kind = 'picture', pad = true, lead, hint, actions, without = [], names = {}, first: at0, onSaved, extra, onClose}) {
+  const {title, groups, first = at0, menu, presets, width = 1040, col = COL} = KINDS[kind], feel = kind === 'feel', buttons = kind === 'buttons';
   const [values, setValues] = useState(() => vrValues(place));
   const [off, setOff] = useState(() => vrLeftOff(place));
   const [at, setAt] = useState(null);   // the focused setting
@@ -110,7 +110,7 @@ export function VrPanel({place, color, kind = 'picture', pad = true, lead, hint,
                     {here.map(key => {
                       const r = vrRow(key), steps = r.choices.map(([v]) => v).sort((a, b) => a - b);
                       return <SettingRow key={key} framed width={col} focusKey={`vr-${key}`} autoFocus={key === first} color={color}
-                        label={r.label} value={vrWords(key, values[key])} set={values[key] !== r.def} dots={[steps.length, steps.indexOf(values[key])]}
+                        label={names[key] || r.label} value={vrWords(key, values[key])} set={values[key] !== r.def} dots={[steps.length, steps.indexOf(values[key])]}
                         onStep={by => step(key, by)} onFocus={() => setAt(key)} />;
                     })}
                   </View>

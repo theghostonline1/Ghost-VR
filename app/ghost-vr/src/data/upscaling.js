@@ -1,23 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 theghostonline
 // AI upscaling for a PC game that has DLSS, FSR 2/3 or XeSS of its own: OptiScaler stands in for those and hands the game's
-// pictures to our upscaler (pc/upscale), which draws with FSR 4, FSR 3 or the player's own DLSS files, sharp where the eyes
-// look. Which one, where and how big are picture settings (vrset.js, live in the headset); this puts the files in and out.
-//   Shared by every game, in <data>/upscale: our DLL, fsr4/, fsr3/, dlss/ and what goes into a game (opti/). All of it but our
-// DLL comes from its makers' own releases on the player's console. Into a game go OptiScaler, under a name the game loads by
+// pictures to our upscaler (pc/upscale), which draws with FSR 4, FSR 3 or the player's own DLSS or QSSR files, sharp where the
+// eyes look. Which one, where and how big are picture settings (vrset.js, live in the headset); this puts the files in and out.
+// In DirectX 11 it is OptiScaler's own FSR 3.1, or QSSR as a pick (OptiScaler has no way there to AMD's interface, which our DLL answers).
+//   Shared by every game, in <data>/upscale: our DLLs, fsr4/, fsr3/, dlss/, qssr/ and what goes into a game (opti/). All of it but our
+// DLLs comes from its makers' own releases on the player's console. Into a game go OptiScaler, under a name the game loads by
 // itself, and its settings, as one entry of the mod list (nexusmods.js), so an update, a reinstall and Remove treat it as a mod.
 //   A first run that ends in a crash takes it out again (`left`, shown on the page).
 import {FileSystem} from '@ps5-react/core';
 import {tool} from './engine.js';
 import {fetchAsset, named, releaseWith, unzip} from './install.js';
 import {inMods} from './nexusmods.js';
-import {usesEac} from './console.js';
+import {installInfo, usesEac} from './console.js';
 import {needSpace} from './drives.js';
 import {dropFile} from './nexus.js';
 import {lastRunFacts} from './reports.js';
 import {DATA_DIR, note} from './state.js';
 import {is32Bit, writeUevrScripts} from './tiles.js';
 import {clearUpscaling, keepUpscaling, textOf, upscalingOf} from './upscalerstate.js';
+import {vrPlace, vrValues} from './vrset.js';
 
 const SHARED = `${DATA_DIR}/upscale`;
 const KIT = '/app0/data/kit';
@@ -30,6 +32,14 @@ const FSR4 = {repo: 'daniel-h-0/bc250-fsr4-fork', tag: 'v4.0.0-rc12', asset: 'bc
 /** The player's own DLSS files (HelixSR's, made from NVIDIA's DLL), never ours to give. */
 export const DLSS_FOLDER = `${DATA_DIR}/mods/dlss`;
 const HELIX = /^amd_fidelityfx_(upscaler_)?dx12\.dll$/i;
+/** Sony's QSSR for the standard PS5: the library out of a game of the player's that has it, never ours to give either. */
+export const QSSR_FOLDER = `${DATA_DIR}/mods/qssr`;
+export const QSSR_LIBRARY = 'libScePsmlMfsr2b.prx';
+/** Where players have it already: the QSSR mods for GTA VI. The runtime looks in the same places (pc/upscale/qssr/qssr.c). */
+const QSSR_KNOWN = ['/data/QSSR', '/data/VI-QSSR'];
+const QSSR = 'qssr/gvr_qssr.dll';   // our half of it
+const QSSR_11 = 'qssr/gvr_xess.dll';   // and for DirectX 11 games, where OptiScaler looks for Intel's XeSS (pc/upscale/gvr_xess.c)
+const MINE = [OURS, QSSR, QSSR_11];
 
 /** What the first install fetches, for every game (the two packages above). */
 export const UPSCALER_BYTES = 124e6;
@@ -98,15 +108,15 @@ function lay(from, to) {
   FileSystem.chmod(to, 0o777);
 }
 
-/** Our own DLL, from the app: new with an app update. */
+/** Our own DLLs, from the app: new with an app update. */
 async function layOurs() {
   const now = textOf(`${KIT}/upscale.txt`).trim();
   if (!now) throw new Error('This Ghost VR has no upscaler in it');
-  if (versions().ours === now && FileSystem.exists(`${SHARED}/${OURS}`)) return false;
+  if (versions().ours === now && MINE.every(name => FileSystem.exists(`${SHARED}/${name}`))) return false;
   const stage = `${SHARED}/.ours`;
   FileSystem.mkdir(SHARED, {recursive: true});
   await unzip(quiet, `${KIT}/upscale.zip`, stage);
-  lay(`${stage}/${OURS}`, `${SHARED}/${OURS}`);
+  for (const name of MINE) lay(`${stage}/${name}`, `${SHARED}/${name}`);
   clear(stage);
   saveVersions({...versions(), ours: now});
   return true;
@@ -128,6 +138,27 @@ async function layDlss() {
   }
   saveVersions({...versions(), dlss: sign});
   note(`upscaling: ${home ? 'DLSS from the player’s own files' : 'no DLSS files any more'}`);
+  return true;
+}
+
+const qssrHome = () => [QSSR_FOLDER, ...list(QSSR_FOLDER).filter(entry => entry.isDirectory).map(entry => `${QSSR_FOLDER}/${entry.name}`), ...QSSR_KNOWN]
+  .flatMap(dir => list(dir).filter(entry => !entry.isDirectory && entry.name.toLowerCase() === QSSR_LIBRARY.toLowerCase()).map(entry => ({dir, name: entry.name, size: entry.size})))[0];
+export const hasQssrFile = () => Boolean(qssrHome());
+/** The player's QSSR library, beside our half of it: without it our DLL leaves QSSR out. */
+export async function layQssr() {
+  const home = qssrHome(), sign = home ? `${home.dir}/${home.name}:${home.size}` : '';
+  const to = `${SHARED}/qssr/${QSSR_LIBRARY}`, stage = `${SHARED}/.qssr`;
+  if ((versions().qssr || '') === sign && Boolean(home) === FileSystem.exists(to)) return false;
+  if (FileSystem.exists(to)) FileSystem.remove(to);
+  if (home) {
+    clear(stage);
+    FileSystem.mkdir(stage, {recursive: true});
+    await tool('copy', {from: home.dir, to: stage, names: home.name});
+    lay(`${stage}/${home.name}`, to);
+    clear(stage);
+  }
+  saveVersions({...versions(), qssr: sign});
+  note(`upscaling: ${home ? 'QSSR from the player’s own file' : 'no QSSR file any more'}`);
   return true;
 }
 
@@ -160,13 +191,28 @@ async function ensureShared(job, report) {
     saveVersions({...versions(), fsr4: FSR4.tag});
   }
   await layDlss();
+  await layQssr();
 }
 
-/** OptiScaler's settings for every game: AMD's interface for DirectX 12, where our DLL answers; its own FSR 3.1 for DirectX 11;
- * nothing of its own on the screen, no frame generation, no calls home. The rest is as it ships. */
-export const optiIni = () => ['; Ghost VR', '[Upscalers]', 'Dx12Upscaler=fsr31', 'Dx11Upscaler=fsr31', '', '[Libraries]', `FfxDx12SRPath=Z:${SHARED.replace(/\//g, '\\')}`, '',
+/** OptiScaler's settings: AMD's interface for DirectX 12, where our DLL answers; for DirectX 11 its own FSR 3.1, or with `qssr`
+ * ours in the place of Intel's; nothing of its own on the screen, no frame generation, no calls home. The rest is as it ships. */
+export const optiIni = (qssr = false) => ['; Ghost VR', '[Upscalers]', 'Dx12Upscaler=fsr31', `Dx11Upscaler=${qssr ? 'xess' : 'fsr31'}`, '', '[Libraries]', `FfxDx12SRPath=Z:${SHARED.replace(/\//g, '\\')}`,
+  ...(qssr ? [`XeSSDx11Path=Z:${SHARED.replace(/\//g, '\\')}\\qssr\\gvr_xess.dll`] : []), '',
   '[FrameGen]', 'Enabled=false', '', '[FSR]', 'Fsr4Update=false', 'Fsr4DoNotLoadAmdxc64=true', 'FsrAgilitySDKUpgrade=false', '', '[Menu]', 'OverlayMenu=false', 'DisableSplash=true', '',
   '[Plugins]', 'LoadAsiPlugins=false', '', '[Log]', 'LogToFile=true', 'LogLevel=2', 'LogAsync=true', '', '[Hotfix]', 'CheckForUpdate=false', ''].join('\r\n');
+
+// QSSR only for who picks it (5), as in core/upscale.h's up_choose
+const optiFor = (game, here) => optiIni(hasQssrFile() && vrValues(vrPlace(game, here)).upscaler === 5);
+/** A game's settings for OptiScaler again, where they have changed: DirectX 11 has QSSR while the player's library is there and
+ * they have picked it. From the game's next start on. */
+export function settleOpti(game) {
+  const here = installInfo(game);
+  if (here?.kind !== 'pc' || !here.path || !upscalingOf(here.tile).on) return false;
+  const ini = join(here.path, dirOf(here.exe || ''), 'OptiScaler.ini'), was = textOf(ini), now = optiFor(game, here);
+  if (!was.startsWith('; Ghost VR') || was === now) return false;
+  FileSystem.writeFile(ini, now, {sync: true});
+  return true;
+}
 
 // --- in and out ------------------------------------------------------------------------------------
 
@@ -195,7 +241,7 @@ export async function installUpscaler(job, game, report, facts = lastRunFacts) {
       await tool('copy', {from: `${SHARED}/opti`, to: stage});
       putIn(mod, {from: `${stage}/OptiScaler.dll`, to: join(home, `${proxy}.dll`)});
       for (const name of ['fakenvapi.dll', 'fakenvapi.ini']) if (FileSystem.exists(`${stage}/${name}`)) putIn(mod, {from: `${stage}/${name}`, to: join(home, name)});
-      putIn(mod, {text: optiIni(), to: join(home, 'OptiScaler.ini')});
+      putIn(mod, {text: optiFor(game, here), to: join(home, 'OptiScaler.ini')});
       mod.overrides = overridesOf(mod, home);
     } finally { clear(stage); }
     keepUpscaling(here.tile, {...known, on: true, left: false, trial: facts(here.tile)?.mark || 'first'});
@@ -219,7 +265,7 @@ export async function removeUpscaler(job, game, report) {
 }
 
 /** At the app's start, for the games that have it: a first run that crashed takes it out, one that went well settles it; our
- * DLL and the player's DLSS files are brought up to date. `games`: [{game, title}]. */
+ * DLLs and the player's DLSS and QSSR files are brought up to date. `games`: [{game, title}]. */
 export async function refreshUpscaling(games, facts = lastRunFacts) {
   const on = games.filter(({title}) => upscalingOf(title).on);
   for (const {game, title} of on) {
@@ -232,7 +278,9 @@ export async function refreshUpscaling(games, facts = lastRunFacts) {
     if (run.end === 'unhandled' || run.end === 'early') await out(game, true);
     else keepUpscaling(title, {...was, trial: ''});
   }
+  await layQssr();   // PS5XR takes it from there for games without an upscaler (pc/upscale/qssr/qssr.c), nothing installed
   if (!FileSystem.exists(`${SHARED}/${OURS}`)) return;
-  if (await layOurs()) note('upscaling: our DLL is up to date');
+  if (await layOurs()) note('upscaling: our DLLs are up to date');
   await layDlss();
+  for (const {game} of on) settleOpti(game);
 }

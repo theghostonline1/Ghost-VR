@@ -649,6 +649,25 @@ pixels and the AI fills in the rest, best where you look. Your own DLSS files go
 
 Not for games with Easy Anti-Cheat.
 
+#### QSSR
+
+Sony's own AI upscaler for the standard PS5, not the PS5 Pro. It's experimental and off until you pick it. It has run on a PS5 in The Lab
+and in Open Brush from Quest, but not yet in a game with DLSS, FSR or XeSS of its own. Ghost VR can't include it: put `libScePsmlMfsr2b.prx` from your own copy of
+a PS5 game that uses it (its `psml` folder, decrypted) in `/data/ghostvr/mods/qssr`. If you already have it in `/data/QSSR` or
+`/data/VI-QSSR` for GTA VI, Ghost VR finds it there.
+
+- **A PC game with DLSS, FSR or XeSS:** press **Install**, then set **AI upscaler** to **QSSR**. It works in DirectX 12 and DirectX 11 games. **Best there
+  is** never takes it. In a DirectX 11 game it counts from the next start.
+- **Any other PC VR game, UEVR, REFramework and every Quest game:** nothing to install. Open **AI upscaling** and pick **quality**,
+  **balanced** or **fast**: the game draws a smaller picture and QSSR makes it big again. **Smooth edges only** keeps the size. It counts
+  from the next start.
+- **QSSR work:** **less, faster** takes up to 40 % of QSSR's work off the graphics chip and is a little less sharp. **Least, fastest** takes
+  up to 70 % off and is softer. The smaller the game's own picture, the more it saves. It changes while you play. When the game leaves too
+  little memory, QSSR goes down a step by itself.
+
+Use it for a game that is too heavy for its picture size. A game that already runs well looks as good without it, and is faster.
+PS4 and PS VR games don't have it: there it would take longer than a whole frame.
+
 ### Comfort
 
 Four presets, or set it yourself: **turning** in steps or smoothly with the right stick, **blinders** that darken the edges while you move,

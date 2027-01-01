@@ -1822,6 +1822,22 @@ __declspec(dllexport) INT32 WINAPI gvrUpscale(void *ask)
 #endif
 }
 
+/* For the QSSR back end in the game (core/qssr_ask.h, pc/upscale/gvr_qssr.c): Sony's upscaler on the console's side
+ * (pc/upscale/qssr); below 0 when this PS5XR has none. A game without VR gets here too: nothing in it needs a session */
+__declspec(dllexport) INT32 WINAPI gvrQssr(void *ask);
+__declspec(dllexport) INT32 WINAPI gvrQssr(void *ask)
+{
+#ifdef _WIN64
+    static UINT64 fn;
+    if (!fn)
+        fn = native_proc("gvrQssr");
+    return fn ? (INT32)forward(fn, (UINT64)(UINT_PTR)ask, 0, 0, 0, 0, 0, 0, 0) : -1;
+#else
+    (void)ask;
+    return -1;
+#endif
+}
+
 /* For our REFramework plugin (pc/refw/gvr_window.c): the game's window in the headset, PS5XR's half (core/winview.h,
  * wv_io); below 0 when this PS5XR has none */
 __declspec(dllexport) INT32 WINAPI gvrWindow(void *io);

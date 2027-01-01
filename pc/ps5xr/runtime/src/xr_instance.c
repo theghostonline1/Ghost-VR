@@ -5,6 +5,7 @@
 #include "xr_clock.h"
 #include "xr_gpustart.h"
 #include "xr_internal.h"
+#include "xr_qssr.h"
 #include "xr_frames.h"
 #include "xr_set.h"
 #include "ps5xr_host.h"
@@ -574,6 +575,9 @@ static XrResult XRAPI_CALL x_DestroyInstance(XrInstance instance)
     gpustart_stop();
     clock_stop();
     set_stop();
+#ifdef PS5XR_QSSR
+    qssr_stop();
+#endif
     XRLOG("instance destroyed");
     if (host.shutdown_on_destroy) {
         frames_halt();
@@ -1713,8 +1717,11 @@ static XrResult XRAPI_CALL x_EnumerateViewConfigurationViews(XrInstance instance
     const quads_plan plan = quads_for(inst->quads, inst->quad_detail);
     for (uint32_t i = 0; i < n; i++) {
         const float share = n == 2 ? 1.0f : i < 2 ? plan.wide : plan.part;
-        views[i].recommendedImageRectWidth = n == 2 ? view_px(inst, w) : quads_px(w, share);
-        views[i].recommendedImageRectHeight = n == 2 ? h : quads_px(h, share);
+        uint32_t vw = n == 2 ? view_px(inst, w) : quads_px(w, share), vh = n == 2 ? h : quads_px(h, share);
+        if (n == 2 || i >= 2) /* fewer pixels for a picture that QSSR finishes */
+            qsr_size(&vw, &vh);
+        views[i].recommendedImageRectWidth = vw;
+        views[i].recommendedImageRectHeight = vh;
         views[i].maxImageRectWidth = PS5XR_MAX_SWAPCHAIN_SIZE;
         views[i].maxImageRectHeight = PS5XR_MAX_SWAPCHAIN_SIZE;
         views[i].recommendedSwapchainSampleCount = 1;
@@ -1860,6 +1867,9 @@ static fn_entry kFns[] = {
     LOCAL_ENTRY(xrAddressPS5XR, x_AddressPS5XR)
     LOCAL_ENTRY(xrMemoryLeftPS5XR, x_MemoryLeftPS5XR)
     LOCAL_ENTRY(gvrUpscale, sess_upscale)
+#ifdef PS5XR_QSSR
+    LOCAL_ENTRY(gvrQssr, sess_qssr)
+#endif
     LOCAL_ENTRY(gvrWindow, menu_window_io)
     XR_SESSION_FNS(SESSION_ENTRY)
 };
