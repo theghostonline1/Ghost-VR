@@ -129,6 +129,23 @@ engine has.</p>
 <p>For PC games with DLSS, FSR or XeSS of their own. <strong>Install</strong> downloads what it needs once, about 124 MB. The game then draws fewer
 pixels and the AI fills in the rest, best where you look. Your own DLSS files go in the folder the window names.</p>
 <p>Not for games with Easy Anti-Cheat.</p>
+<h3 id="qssr">QSSR</h3>
+<p>Sony's own AI upscaler for the standard PS5, not the PS5 Pro. It's experimental and off until you pick it. It has run on a PS5 in The Lab
+and in Open Brush from Quest, but not yet in a game with DLSS, FSR or XeSS of its own. Ghost VR can't include it: put <code>libScePsmlMfsr2b.prx</code> from your own copy of
+a PS5 game that uses it (its <code>psml</code> folder, decrypted) in <code>/data/ghostvr/mods/qssr</code>. If you already have it in <code>/data/QSSR</code> or
+<code>/data/VI-QSSR</code> for GTA VI, Ghost VR finds it there.</p>
+<ul>
+<li><strong>A PC game with DLSS, FSR or XeSS:</strong> press <strong>Install</strong>, then set <strong>AI upscaler</strong> to <strong>QSSR</strong>. It works in DirectX 12 and DirectX 11 games. <strong>Best there
+  is</strong> never takes it. In a DirectX 11 game it counts from the next start.</li>
+<li><strong>Any other PC VR game, UEVR, REFramework and every Quest game:</strong> nothing to install. Open <strong>AI upscaling</strong> and pick <strong>quality</strong>,
+  <strong>balanced</strong> or <strong>fast</strong>: the game draws a smaller picture and QSSR makes it big again. <strong>Smooth edges only</strong> keeps the size. It counts
+  from the next start.</li>
+<li><strong>QSSR work:</strong> <strong>less, faster</strong> takes up to 40 % of QSSR's work off the graphics chip and is a little less sharp. <strong>Least, fastest</strong> takes
+  up to 70 % off and is softer. The smaller the game's own picture, the more it saves. It changes while you play. When the game leaves too
+  little memory, QSSR goes down a step by itself.</li>
+</ul>
+<p>Use it for a game that is too heavy for its picture size. A game that already runs well looks as good without it, and is faster.
+PS4 and PS VR games don't have it: there it would take longer than a whole frame.</p>
 <h2 id="comfort">Comfort</h2>
 <p>Four presets, or set it yourself: <strong>turning</strong> in steps or smoothly with the right stick, <strong>blinders</strong> that darken the edges while you move,
 your <strong>height</strong>, <strong>playing seated</strong> in a standing game, and <strong>look further</strong> for when your neck doesn't turn enough.</p>
